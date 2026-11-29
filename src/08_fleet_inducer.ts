@@ -58,11 +58,13 @@ const FLEET_SCAN_FILE = path.join(STATE_DIR, 'live_fleet_scan.json')
 const FLEET_STATE_FILE = path.join(STATE_DIR, 'fleet_inducer_state.json')
 const TICK_MS = Number(process.env.FLEET_TICK_MS ?? '30000')
 const HARVEST_TICK_MS = Number(process.env.FLEET_HARVEST_TICK_MS ?? '600000')
-const MIN_SOL_GUARD = Number(process.env.FLEET_MIN_SOL_GUARD ?? '0.20') // strictly above keeper's 0.18 SOL reserve
+const MIN_SOL_FEE_GUARD = Number(process.env.FLEET_MIN_SOL_FEE_GUARD ?? '0.183') // strictly above keeper 0.180 SOL reserve (setFeeRate costs ~0.000006 SOL)
+const MIN_SOL_GUARD = Number(process.env.FLEET_MIN_SOL_GUARD ?? '0.205') // larger buffer for proto upgrades / ATA harvests
 const MIN_HARVEST_USD = Number(process.env.FLEET_MIN_HARVEST_USD ?? '0.15')
 const PRIO_FEE = Number(process.env.PRIO_FEE ?? '3000')
 const MAX_PROTO_RATE = 2500 // 25.00% max Orca Whirlpool protocol rake
 const BSDD_SOL_USDC_POOL = 'BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ'
+const BSDD_FLOOR_FEE = 300 // 3.00bp (3x old 1bp while clearing normal 4-10bp SOL/USDC arb ticks)
 
 interface ScannedPool {
   pool: string
@@ -218,12 +220,8 @@ async function runFeeSurfTick(
   const now = Date.now()
   const solBalLam = await conn.getBalance(manager.publicKey, 'confirmed')
   const solBal = solBalLam / LAMPORTS_PER_SOL
-  if (solBal < MIN_SOL_GUARD) {
-    log(`[fleet] skip tick: native SOL ${solBal.toFixed(4)} < guard ${MIN_SOL_GUARD}`)
-    return { feeChanges: 0, harvested: 0, newHarvestMs: lastHarvestMs }
-  }
 
-  // 1. Single batched RPC fetch for all watched pool states + Jupiter external prices
+  // 1. Always run read-only batched RPC fetch + Jupiter external prices (never skip monitoring!)
   const keys = watched.map((p) => new PublicKey(p.pool))
   const [wpAccs, prices] = await Promise.all([
     conn.getMultipleAccountsInfo(keys, 'confirmed'),
@@ -236,6 +234,7 @@ async function runFeeSurfTick(
     poolPx: number
     jupPx: number
     gapBps: number | null
+    isDirectJupGap: boolean
     owedUsd: number
   }> = []
 
@@ -268,6 +267,7 @@ async function runFeeSurfTick(
     const wp = parseWhirlpool(acc.data)
     if (wp.liquidity === 0n) continue
     const poolPx = sqrtPriceX64ToPrice(wp.sqrtPrice, meta.decA, meta.decB)
+    const isDirectJupGap = Boolean(prices[meta.mintA] && prices[meta.mintB])
     const pA = prices[meta.mintA] || internalUsd.get(meta.mintA)?.px || 0
     const pB = prices[meta.mintB] || internalUsd.get(meta.mintB)?.px || 0
     const jupPx = pA > 0 && pB > 0 ? pA / pB : 0
@@ -275,13 +275,13 @@ async function runFeeSurfTick(
     const owedUsd =
       (Number(wp.protocolFeeOwedA) / 10 ** meta.decA) * (prices[meta.mintA] || 0) +
       (Number(wp.protocolFeeOwedB) / 10 ** meta.decB) * (prices[meta.mintB] || 0)
-    live.push({ meta, wp, poolPx, jupPx, gapBps, owedUsd })
+    live.push({ meta, wp, poolPx, jupPx, gapBps, isDirectJupGap, owedUsd })
   }
 
   // 2. Compute optimal dynamic feeRate actions across all watched pools!
   const feeUpdates: Array<{ meta: ScannedPool; curFee: number; targetFee: number; reason: string }> = []
   for (const item of live) {
-    const { meta, wp, gapBps } = item
+    const { meta, wp, gapBps, isDirectJupGap } = item
     const curFee = wp.feeRate
     const owedKey = `${wp.protocolFeeOwedA}:${wp.protocolFeeOwedB}`
     const tr: PoolTrack = st.pools[meta.pool] ?? {
@@ -289,7 +289,7 @@ async function runFeeSurfTick(
       lastActivityMs: now,
       lastFeeChangeMs: 0,
       pulseUntilMs: 0,
-      baseFeeRate: meta.pool === BSDD_SOL_USDC_POOL ? 600 : curFee,
+      baseFeeRate: meta.pool === BSDD_SOL_USDC_POOL ? BSDD_FLOOR_FEE : curFee,
       feeChanges: 0,
       harvests: 0,
     }
@@ -307,61 +307,75 @@ async function runFeeSurfTick(
     // Minimum 90s cooldown per pool between fee flips (prevents bot cache thrashing & keeps gas tiny)
     if (now - tr.lastFeeChangeMs < 90_000) continue
 
+    const idleMs = now - tr.lastActivityMs
     let desiredFee = curFee
     let reason = ''
 
     // Special smart rule for BSdd SOL/USDC ($587 TVL, live Jupiter routed!):
-    // Keep 6bp floor (6x more fee capture than 1bp while tighter than 25-30bp pools!), surf up to 25bp on gaps
+    // Keep 3bp dynamic floor (clears 4-10bp SOL/USDC arb ticks!), surf UP to 25bp on gaps >= 7bp,
+    // and drop to 2bp if idle >= 4 min with a real >= 3bp gap!
     if (meta.pool === BSDD_SOL_USDC_POOL) {
       const absGap = Math.abs(gapBps ?? 0)
-      if (absGap >= 14) {
-        desiredFee = clampFee(absGap * 55, 600, 2500)
+      if (absGap >= 7) {
+        desiredFee = clampFee(absGap * 55, BSDD_FLOOR_FEE, 2500)
         reason = `SOL/USDC gap=${absGap.toFixed(1)}bp → capture 55%`
-      } else if (curFee < 600) {
-        desiredFee = 600
-        reason = `SOL/USDC lift 1bp→6bp floor (6x protocol rake)`
-      } else if (curFee > 600 && absGap < 8) {
-        desiredFee = 600
-        reason = `SOL/USDC return to 6bp floor (gap=${absGap.toFixed(1)}bp)`
+      } else if (idleMs >= 4 * 60_000 && absGap >= 3 && curFee > 200) {
+        desiredFee = 200
+        reason = `SOL/USDC idle ${(idleMs / 60_000).toFixed(0)}m (gap=${absGap.toFixed(1)}bp) → 2bp invite`
+      } else if (curFee > BSDD_FLOOR_FEE && absGap < 7) {
+        desiredFee = BSDD_FLOOR_FEE
+        reason = `SOL/USDC tighten to 3bp floor (gap=${absGap.toFixed(1)}bp)`
+      } else if (curFee < 200) {
+        desiredFee = BSDD_FLOOR_FEE
+        reason = `SOL/USDC lift to 3bp floor`
       }
     } else if (gapBps !== null && Number.isFinite(gapBps) && Math.abs(gapBps) < 50_000) {
       const absGap = Math.abs(gapBps)
       const curBp = curFee / 100
-      if (absGap >= 15 && curBp >= absGap - 5) {
-        // Pool is FEE-LOCKED (fee >= gap): drop fee to 55% of gap so Jupiter/Jito arbers immediately arb it!
-        desiredFee = clampFee(absGap * 55, 200, 30_000)
+      const maxCap = isDirectJupGap ? 10_000 : 3000 // never fee-lock cross-pool/unpriced legs above 30bp!
+      if (idleMs >= 3 * 60_000 && absGap >= 8 && curFee > 200) {
+        // Adaptive decay hunting: real gap exists, yet ZERO arb fills for >= 3m!
+        // Step fee down by 35% every 3m until Jupiter/Jito bots bite and reveal the clearing fee!
+        desiredFee = clampFee(Math.min(curFee * 0.65, absGap * 50), 200, maxCap)
+        reason = `HUNT clearing fee (gap=${absGap.toFixed(1)}bp, idle ${(idleMs / 60_000).toFixed(0)}m): ${curBp.toFixed(1)}bp → ${(desiredFee / 100).toFixed(1)}bp`
+      } else if (absGap >= 12 && curBp >= absGap - 4) {
+        // Pool is FEE-LOCKED (fee >= gap): drop fee to 50% of gap so Jupiter/Jito arbers immediately arb it!
+        desiredFee = clampFee(absGap * 50, 200, maxCap)
         reason = `UNLOCK arb gap=${absGap.toFixed(0)}bp (was fee-locked at ${curBp.toFixed(1)}bp)`
-      } else if (absGap >= 20 && curBp < absGap * 0.30) {
-        // Pool is UNDER-CHARGING on a wide gap (e.g. CdvD 3bp on +67bp gap): lift fee to 55% of gap!
-        desiredFee = clampFee(absGap * 55, 500, 30_000)
+      } else if (absGap >= 15 && curBp < absGap * 0.25 && idleMs < 3 * 60_000) {
+        // Pool is freshly active & under-charging on a wide gap: lift fee to 50% of gap (capped)!
+        desiredFee = clampFee(absGap * 50, 300, maxCap)
         reason = `CAPTURE wide gap=${absGap.toFixed(0)}bp (was ${curBp.toFixed(1)}bp)`
-      } else if (absGap < 12 && curBp > 30 && meta.tvlUsd >= 20) {
+      } else if (curFee > maxCap) {
+        desiredFee = maxCap
+        reason = `cap fee to ${(maxCap / 100).toFixed(0)}bp to avoid fee-locking cross-pool arbs`
+      } else if (absGap < 10 && curBp > 30 && meta.tvlUsd >= 20) {
         desiredFee = 3000
         reason = `normalize fee to 30bp (gap=${absGap.toFixed(1)}bp)`
       }
     } else if (meta.tvlUsd >= 20) {
       // Unpriced-by-Jup high-TVL pools (e.g. LADDERS/SOL, LAUNCHIT/SOL, HOOK/SOL, FLY/SOL):
-      // Pulse fee down to 5bp for 2 min after 15 min idle to invite arb bots, then restore 30bp!
+      // Pulse fee down to 5bp for 2 min after 10 min idle to invite arb bots, then restore 30bp!
       if (tr.pulseUntilMs > 0 && now >= tr.pulseUntilMs) {
         desiredFee = Math.min(3000, Math.max(1000, tr.baseFeeRate))
         tr.pulseUntilMs = 0
         reason = `end 2m arb-invite pulse → restore ${(desiredFee / 100).toFixed(0)}bp`
-      } else if (tr.pulseUntilMs === 0 && curFee > 1000 && now - tr.lastActivityMs >= 15 * 60_000) {
+      } else if (tr.pulseUntilMs === 0 && curFee > 1000 && idleMs >= 10 * 60_000) {
         tr.baseFeeRate = curFee
         tr.pulseUntilMs = now + 2 * 60_000
         desiredFee = 500
-        reason = `15m idle ($${meta.tvlUsd.toFixed(0)} TVL) → 2m 5bp arb-invite pulse`
+        reason = `10m idle ($${meta.tvlUsd.toFixed(0)} TVL) → 2m 5bp arb-invite pulse`
       }
     }
 
-    // Only transmit if change is meaningful (>= 3bp or >= 25% relative)
-    if (desiredFee !== curFee && (Math.abs(desiredFee - curFee) >= 300 || Math.abs(desiredFee - curFee) / Math.max(1, curFee) >= 0.25)) {
+    // Only transmit if change is meaningful (>= 1bp or >= 20% relative)
+    if (desiredFee !== curFee && (Math.abs(desiredFee - curFee) >= 100 || Math.abs(desiredFee - curFee) / Math.max(1, curFee) >= 0.20)) {
       feeUpdates.push({ meta, curFee, targetFee: desiredFee, reason })
     }
   }
 
   let feeChanges = 0
-  if (feeUpdates.length > 0) {
+  if (feeUpdates.length > 0 && solBal >= MIN_SOL_FEE_GUARD) {
     const BATCH = 9
     for (let i = 0; i < feeUpdates.length; i += BATCH) {
       const chunk = feeUpdates.slice(i, i + BATCH)
@@ -399,6 +413,8 @@ async function runFeeSurfTick(
         log(`[fleet-surf] tx error: ${(e as Error).message.slice(0, 160)}`)
       }
     }
+  } else if (feeUpdates.length > 0) {
+    log(`[fleet-surf] deferring ${feeUpdates.length} fee updates: native SOL ${solBal.toFixed(4)} < ${MIN_SOL_FEE_GUARD}`)
   }
 
   // 3. Auto-harvest SOL/USDC protocol fees (zero-waste: only pools where BOTH mints are SOL/USDC or >= $0.50!)
@@ -503,7 +519,7 @@ async function main() {
 
   const watched = scan.pools.filter((p) => p.feeAuth && !keeperPools.has(p.pool) && p.tvlUsd >= 5)
   log(
-    `=== 08_fleet_inducer v1.0 (${DRY_RUN ? 'DRY-RUN' : 'LIVE'}) | auth=${orcaAuth.publicKey.toBase58().slice(0, 8)}.. ` +
+    `=== 08_fleet_inducer v1.1 (${DRY_RUN ? 'DRY-RUN' : 'LIVE'}) | auth=${orcaAuth.publicKey.toBase58().slice(0, 8)}.. ` +
       `| payer=${manager.publicKey.toBase58().slice(0, 8)}.. | active=${scan.pools.length} | watched(>=$5)=${watched.length} ===`,
   )
 
