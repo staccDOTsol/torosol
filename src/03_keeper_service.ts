@@ -99,7 +99,7 @@ const FAST_TICK_MS = Number(process.env.FAST_TICK_MS ?? '10000') // 10s ticks (o
 const BURN_TICK_MS = Number(process.env.BURN_TICK_MS ?? '120000')
 const COLLECT_TICK_MS = Number(process.env.COLLECT_TICK_MS ?? '300000')
 const MULETA_ENABLED = process.env.MULETA_ENABLED !== '0'
-const MULETA_IDLE_MS = Number(process.env.MULETA_IDLE_MS ?? '120000') // 2m cadence (+50% faster NAV lift & volume at ~0.00033 SOL/wave!)
+const MULETA_IDLE_MS = Number(process.env.MULETA_IDLE_MS ?? '60000') // 60s arber-inducer cadence (2x volume & NAV lift; smooth paceMult still protects 24h cap!)
 const MULETA_MIN_EDGE_BPS = Number(process.env.MULETA_MIN_EDGE_BPS ?? '12') // Live-proven: 11.00bp unsniped, 12.00bp = 100% 2s fill floor!
 const MULETA_MAX_EDGE_BPS = Number(process.env.MULETA_MAX_EDGE_BPS ?? '45')
 const RECOUP_MAX_PCT = BigInt(process.env.RECOUP_MAX_PCT ?? '95') // Recoup <=95% of wave T22 tax (38% lower net wave cost!), still burn >=5% every wave & 100% on organic buys!
@@ -108,7 +108,7 @@ const MIN_COLLECT_LAMPORTS = BigInt(process.env.MIN_COLLECT_LAMPORTS ?? '1000000
 const MAX_DAILY_BAIT_SOL = Number(process.env.MAX_DAILY_BAIT_SOL ?? '0.12')
 const MAX_EQUITY_DRAWDOWN_SOL = Number(process.env.MAX_EQUITY_DRAWDOWN_SOL ?? '0.35')
 const MIN_SOL_RESERVE = Number(process.env.MIN_SOL_RESERVE ?? '0.18')
-const BAND_LOW_MULT = Number(process.env.BAND_LOW_MULT ?? '1.018') // 70-tick bid wall (+43% L & NAV/wave vs 1.015, still >=+1.8% above NAV!)
+const BAND_LOW_MULT = Number(process.env.BAND_LOW_MULT ?? '1.0205') // ~30-tick concentrated bid wall (~2x L & arb volume per wave vs 1.018, still >=+2.05% above NAV!)
 const BAND_HIGH_MULT = Number(process.env.BAND_HIGH_MULT ?? '1.030')
 const DUST_MOVE_FILTER_BPS = Number(process.env.DUST_MOVE_FILTER_BPS ?? '8')
 const MIN_CLAIM_ATOMS = BigInt(process.env.MIN_CLAIM_ATOMS ?? '500000')
@@ -350,7 +350,7 @@ async function main() {
   let lastFullGpaBurnMs = 0
   let lastGasRefillMs = 0
 
-  log(`=== 03_keeper_service v2.43 — SELF-TUNING MATADOR (${DRY_RUN ? 'DRY-RUN' : 'LIVE'}) ===`)
+  log(`=== 03_keeper_service v2.44 — SELF-TUNING MATADOR (${DRY_RUN ? 'DRY-RUN' : 'LIVE'}) ===`)
   log(`pool=${whirlpoolPk.toBase58()} | pos=${positionPk.toBase58()} | mint=${mint.toBase58()}`)
   log(
     `band=[${BAND_LOW_MULT}x,${BAND_HIGH_MULT}x] | idle=${MULETA_IDLE_MS / 1000}s | ` +
@@ -1032,7 +1032,7 @@ async function main() {
   ): Promise<boolean> {
     // Keep a 100% lock-free runway for external arber bots during an active Muleta snipe window!
     if (ks.pendingWaveCheck && Date.now() - ks.pendingWaveSentMs < 90_000) return false
-    const orcaRebalReady = Date.now() - ks.lastRebalanceMs >= 150_000
+    const orcaRebalReady = Date.now() - ks.lastRebalanceMs >= 45_000
 
     const { toroWallet, wsolWallet, nativeNow, reserveLamports } = snap
     const maxResTokens = maxRedeemableTokens(reserveLamports, poolState)
@@ -1167,10 +1167,12 @@ async function main() {
     const lpToroValSol = Number(lpToro) * poolState.navSolPerToken
     const lpTotalValSol = Number(lpSol) + lpToroValSol
     const lpToroShare = lpTotalValSol > 0 ? lpToroValSol / lpTotalValSol : 0
-    if (orcaRebalReady && solIsA && lpToroShare > 0.34 && lpToro > 1_150_000_000n && maxResTokens >= 180_000_000n) {
-      // Tighten up to 2/3 of the way on Step 1, keeping >= 0.52 toroSOL inside LP (so the next Muleta wave NEVER
-      // starves on ask & strands idle SOL!) AND capped to ReserveStake instant liquidity (ZERO Custom:35!).
-      const MIN_POST_BOOST_TORO = 520_000_000n
+    if (orcaRebalReady && solIsA && lpToroShare > 0.30 && lpToro > 400_000_000n && maxResTokens >= 90_000_000n) {
+      // Scale-invariant Step 1: recycle every sub-minimum reserve inflow back into concentrated SOL bid while keeping
+      // a dynamic ask floor (16% of LP value, clamped 0.20..0.52 toroSOL) & strictly obeying maxRedeemableTokens!
+      const MIN_POST_BOOST_TORO = BigInt(
+        Math.max(200_000_000, Math.min(520_000_000, Math.floor((lpTotalValSol * 0.16) / poolState.navSolPerToken))),
+      )
       const maxAskTick = alignTickFloor(wp.tickCurrentIndex - tickSpacing, tickSpacing)
       const twoThirdsTick = alignTickFloor(Math.floor((pos.tickLowerIndex + 2 * wp.tickCurrentIndex) / 3), tickSpacing)
       const step1Cap = maxAskTick - tickSpacing > pos.tickLowerIndex ? maxAskTick - tickSpacing : maxAskTick
@@ -1187,7 +1189,7 @@ async function main() {
         const withdrawnToro = posAmts.reqB > newAmts.reqB ? posAmts.reqB - newAmts.reqB : 0n
         const rawRedeem = (withdrawnToro * 999n) / 1000n
         const redeemTokens = rawRedeem < maxResTokens ? rawRedeem : maxResTokens
-        if (redeemTokens >= 150_000_000n) {
+        if (redeemTokens >= 90_000_000n) {
           const redeemedSol = (redeemTokens * poolState.totalLamports) / poolState.poolTokenSupply
           const newLowSt = getStartTickIndex(newTickLow, tickSpacing)
           const exLowSt = getStartTickIndex(pos.tickLowerIndex, tickSpacing)
