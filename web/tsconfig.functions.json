@@ -11,5 +11,5 @@
     "noEmit": true,
     "strict": true
   },
-  "include": ["functions"]
+  "include": ["functions", "src/worker.ts"]
 }

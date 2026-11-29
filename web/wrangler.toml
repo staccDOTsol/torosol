@@ -1,10 +1,16 @@
 name = "torosol"
-compatibility_date = "2025-02-01"
+main = "src/worker.ts"
+compatibility_date = "2025-02-14"
 compatibility_flags = ["nodejs_compat"]
-pages_build_output_dir = "dist"
 
-# Configure these secrets in Cloudflare Pages dashboard or via `wrangler pages secret put`:
-# RPC_URL          = "https://mainnet.helius-rpc.com/?api-key=..."
-# RPC_URL_FALLBACK = "https://api.mainnet-beta.solana.com"
-# WS_RPC_URL       = "wss://mainnet.helius-rpc.com/?api-key=..."
-# FLEET_JSON_URL   = optional raw URL to live fleet_telemetry.json
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*"]
+
+# Live Cloudflare Worker secrets (preserved via keep_bindings = ["secret_text"]):
+# HELIUS_RPC_URL   = "https://mainnet.helius-rpc.com/?api-key=..."
+# RPC_URL          = optional alias (also supports SOLANA_RPC_URL, RPC_URL_FALLBACK)
+# WS_RPC_URL       = optional WebSocket override (auto-derived from HELIUS_RPC_URL / RPC_URL)
+# FLEET_JSON_URL   = optional raw URL (defaults to https://raw.githubusercontent.com/staccDOTsol/torosol/main/fleet-telemetry.json)

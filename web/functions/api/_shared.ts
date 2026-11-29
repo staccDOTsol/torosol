@@ -79,10 +79,11 @@ export const ADDR = {
 export const DEFAULT_RPC = 'https://api.mainnet-beta.solana.com'
 
 export function jsonResponse(data: unknown, status = 200, extraHeaders: Record<string, string> = {}): Response {
-  return new Response(JSON.stringify(data), {
+  const isNullBody = status === 204 || status === 205 || status === 304
+  return new Response(isNullBody ? null : JSON.stringify(data), {
     status,
     headers: {
-      'Content-Type': 'application/json; charset=utf-8',
+      ...(isNullBody ? {} : { 'Content-Type': 'application/json; charset=utf-8' }),
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
       'Access-Control-Allow-Headers': 'Content-Type',
