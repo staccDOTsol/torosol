@@ -84,7 +84,7 @@ import {
 } from './whirlpool'
 
 // ------------------------------------------------------------------- runtime flags & guardrails
-const ENGINE_VERSION = '2.3.0'
+const ENGINE_VERSION = '2.4.0'
 const DRY_RUN = process.env.DRY_RUN === '1' || process.env.DRY_RUN === 'true'
 const ONCE = process.argv.includes('--once')
 const SIM_ZERO_FEE = process.argv.includes('--sim-zero-fee')
@@ -119,6 +119,7 @@ const T22_SCAN_FILE = path.join(STATE_DIR, 'fee_sweep_t22.json')
 const TOROSOL_FLAGSHIP_POOL = '3m5V1UfeYiFUiMRQxvdZQv6kktUcSCHzbMa4HsVSt2Up'
 const TOROSOL_USDC_POOL = '559rsvoXtSiwdXZJX6rYhvanz7frfrCb7V1HHSfEXAd3'
 const TOROSOL_JITOSOL_POOL = '8zudQbYNr1vbVVcGNxTNUQFiH9rRTMXvJWeVVC8gJib1'
+const TOROSOL_MSOL_POOL = '4nvwGThsRNmWLE1sREmse7tKcK94HVHXHhecVmsnoLXu'
 const TOROSOL_STAKE_POOL = '3X1zrKG6mkWPrbKNuBckNEwUKeQkEB3FEcbSAUdzzAfp'
 const TOROSOL_RESERVE_STAKE = 'FewUSFpSCUorumAgnUjTTSG1zaQXTnKwNQjFo2fSRhuS'
 
@@ -157,6 +158,7 @@ const ORCA_HGUB_LADDER = [
 
 const TOROSOL_MINT = 'Gmd2K22WVRjhMH7eFfAWNa2y782zKSgHcgd8Gd457Mzt'
 const JITOSOL_MINT = 'J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn'
+const MSOL_MINT = 'mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So'
 const HOOK_MINT = 'XEEu6i2pqjsZn63spYuyDCd5yizaE1pJ7iPbNPW1oMo'
 const FQSR_MINT = 'FqsRsiUMo6SsMbidtv1NwEKdHLiRpgBf9setZzc4jbRf'
 const FR28_MINT = 'Fr28jEWz2msSCKLaHzus2nCKrwqbpTx2EyDYtsVVpump'
@@ -167,6 +169,7 @@ const KNOWN_SYMBOLS: Record<string, string> = {
   [USDC_MINT.toBase58()]: 'USDC',
   [TOROSOL_MINT]: 'toroSOL',
   [JITOSOL_MINT]: 'JitoSOL',
+  [MSOL_MINT]: 'mSOL',
   [HOOK_MINT]: 'HOOK',
   [FQSR_MINT]: 'FqsRsi',
   [FR28_MINT]: '100xbroker',
@@ -1647,6 +1650,7 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
       WSOL_MINT.toBase58(),
       USDC_MINT.toBase58(),
       JITOSOL_MINT,
+      MSOL_MINT,
       FR28_MINT,
       PSYR_MINT,
       '9ZGVzP8HQBmejSHtfY4cx7pC1qmUtxmfNjP1EekF4wWV',
@@ -1992,12 +1996,13 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
           })
         }
       } else if (spec.tier === 4 && spec.whirlpool !== TOROSOL_FLAGSHIP_POOL && spec.whirlpool !== TOROSOL_USDC_POOL) {
-        // Tier 4 Correlated-LST Bridge (8zudQbYN toroSOL/JitoSOL, base 10.00bp = 1000):
-        // Hold stationary 10.00bp (keeps [5-25bp] FTDI bucket populated!); surge capture only >= 280bp dislocation!
+        // Tier 4 Correlated-LST Bridges (4A 8zudQbYN toroSOL/JitoSOL 10bp, 4B 4nvwGThs mSOL/toroSOL 75bp):
+        // Hold stationary baseFee (keeps [5-25bp] & [50-150bp] FTDI buckets populated!); surge capture only >= 280bp dislocation!
         const baseFee = spec.feeRate || 1000
+        const maxSurgeFee = Math.max(2500, baseFee * 2)
         const absPrem = Math.abs(premBps ?? 0)
         if (absPrem >= 280) {
-          const target = clampFee((absPrem - 210) * 40, baseFee, 2500)
+          const target = clampFee((absPrem - 210) * 40, baseFee, maxSurgeFee)
           if (Math.abs(target - curFee) >= 100) {
             rigFeeUpdates.push({
               spec,
@@ -2283,7 +2288,7 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
 
   // Loop 9: Zero-Bait Correlated-LST Triangle — SOL <-> JitoSOL <-> toroSOL (8zudQbYN 10bp LIVE!) <-> Sanctum (0% Mint)
   {
-    const rigD = liveKingmakerRigs.find((r) => r.pool === TOROSOL_JITOSOL_POOL || r.tier === 4)
+    const rigD = liveKingmakerRigs.find((r) => r.pool === TOROSOL_JITOSOL_POOL || r.id === 'jitosol-toro-lst')
     if (rigD) {
       const sumFeeBp = round(rigD.feeRateBp + 1 + 200, 2) // 10bp Orca + ~1bp JitoSOL/SOL + 200bp T22 burn
       const triGap = rigD.premiumVsNavBps
@@ -2300,6 +2305,29 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
         sumFeeBp,
         netUnlockableBps: netClear,
         status: !rigD.active ? 'DORMANT_L0' : netClear !== null && netClear > 2 ? 'ARB_OPEN' : 'LIVE_ACTIVE',
+      })
+    }
+  }
+
+  // Loop 10: Zero-Bait Correlated-LST Triangle — SOL <-> mSOL <-> toroSOL (4nvwGThs 75bp LIVE!) <-> Sanctum (0% Mint)
+  {
+    const rigE = liveKingmakerRigs.find((r) => r.pool === TOROSOL_MSOL_POOL || r.id === 'msol-toro-lst')
+    if (rigE) {
+      const sumFeeBp = round(rigE.feeRateBp + 1 + 200, 2) // 75bp Orca + ~1bp mSOL/SOL + 200bp T22 burn
+      const triGap = rigE.premiumVsNavBps
+      const netClear = triGap !== null ? round(Math.abs(triGap) - sumFeeBp, 1) : null
+      triangularLoops.push({
+        id: 'msol-torosol-lst-bridge',
+        name: 'SOL <-> mSOL <-> toroSOL (4nvwGThs 75bp LIVE) <-> Sanctum (0% Mint)',
+        legs: [
+          MSOL_MINT,
+          rigE.pool,
+          TOROSOL_STAKE_POOL,
+        ],
+        gapBps: triGap,
+        sumFeeBp,
+        netUnlockableBps: netClear,
+        status: !rigE.active ? 'DORMANT_L0' : netClear !== null && netClear > 2 ? 'ARB_OPEN' : 'LIVE_ACTIVE',
       })
     }
   }
@@ -3015,7 +3043,7 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
   const totalOwedWatched = live.reduce((s, x) => s + x.owedUsd, 0)
   const bsddGapStr = bsddLive?.gapBps != null ? `${bsddLive.gapBps.toFixed(1)}bp@${(bsddLive.wp.feeRate / 100).toFixed(2)}bp` : 'n/a'
   const activeToroCount = liveKingmakerRigs.filter((r) => r.active).length
-  const totalToroRigs = Math.max(5, liveKingmakerRigs.length)
+  const totalToroRigs = Math.max(6, liveKingmakerRigs.length)
   const kbi = telemetry.kingmakerScorecard.kingmakerBlessingIndex
   log(
     `[fleet-tick] v${ENGINE_VERSION} watched=${live.length} toroRigs=${activeToroCount}/${totalToroRigs} KBI=${kbi.toroSolOnlyScore}/${kbi.blendedEmpireScore} ` +
@@ -3070,6 +3098,7 @@ function buildTelemetryPayload(args: {
     pool: '3m5V1UfeYiFUiMRQxvdZQv6kktUcSCHzbMa4HsVSt2Up',
     usdcPool: '559rsvoXtSiwdXZJX6rYhvanz7frfrCb7V1HHSfEXAd3',
     jitosolPool: TOROSOL_JITOSOL_POOL,
+    msolPool: TOROSOL_MSOL_POOL,
     isolatedFromFleet: true,
     navSolPerToro: round(navSol, 6),
     navGainPct: round((navSol - 1) * 100, 2),
@@ -3304,10 +3333,10 @@ function buildTelemetryPayload(args: {
     },
     {
       id: 'kingmaker-cascade-detonator',
-      lever: 'Kingmaker 5-Tier Constellation & Detonator',
-      authority: '12Nqk2jy (standby configs) + 331nEBz4 (4 live side rigs)',
-      range: 'T0 (2bp) · T1 (30bp) · T2 (300bp↔5bp) · T3 (USDC 30bp) · T4 (JitoSOL 10bp)',
-      currentSetting: `${liveKingmakerRigs.filter((r) => r.active).length}/${Math.max(5, liveKingmakerRigs.length)} live toroSOL tiers (Flagship 3m5V1Ufe isolated!)`,
+      lever: 'Kingmaker 6-Tier Constellation & Detonator',
+      authority: '12Nqk2jy (standby configs) + 331nEBz4 (5 live side rigs)',
+      range: 'T0 (2bp) · T1 (30bp) · T2 (300bp↔5bp) · T3 (USDC 30bp) · T4A (JitoSOL 10bp) · T4B (mSOL 75bp)',
+      currentSetting: `${liveKingmakerRigs.filter((r) => r.active).length}/${Math.max(6, liveKingmakerRigs.length)} live toroSOL tiers (Flagship 3m5V1Ufe isolated!)`,
       constraint: `331 SOL >= ${MIN_SOL_FEE_GUARD} SOL, T2 detonates only >=0.005 SOL bid & >=+300bp vs NAV, auto-restore 300bp`,
       status: liveKingmakerRigs.some((r) => r.detonationActive)
         ? 'CASCADE_DETONATING'
@@ -3337,7 +3366,8 @@ function buildTelemetryPayload(args: {
   const activeToroRigs = liveKingmakerRigs.filter((r) => r.active)
   const toroSolActiveRigs = Math.max(1, activeToroRigs.length)
   const usdcRigActive = liveKingmakerRigs.some((r) => r.pool === TOROSOL_USDC_POOL && r.active)
-  const jitoRigActive = liveKingmakerRigs.some((r) => (r.pool === TOROSOL_JITOSOL_POOL || r.tier === 4) && r.active)
+  const jitoRigActive = liveKingmakerRigs.some((r) => (r.pool === TOROSOL_JITOSOL_POOL || r.id === 'jitosol-toro-lst') && r.active)
+  const msolRigActive = liveKingmakerRigs.some((r) => (r.pool === TOROSOL_MSOL_POOL || r.id === 'msol-toro-lst') && r.active)
   const toroFtdiStats = computeFtdiFromFeeBps(activeToroRigs.map((r) => r.feeRateBp))
   const empireFtdi = cachedFullFleet?.empireFtdi ?? 89.59
 
@@ -3351,17 +3381,18 @@ function buildTelemetryPayload(args: {
   const vanilla5dBaselinePct = 0.095
   const realizedAlphaMultiple = navGainPctLive > 0 ? round(navGainPctLive / vanilla5dBaselinePct, 1) : 0
 
-  // Multi-venue route coverage: 2/6 base (Sanctum SOL + Orca SOL), +1/6 USDC (559rsvoX), +1/6 JitoSOL (8zudQbYN) -> 66.7%!
+  // Multi-venue route coverage: 2/6 base (Sanctum SOL + Orca SOL), +1/6 USDC (559rsvoX), +1/6 JitoSOL (8zudQbYN), +1/6 mSOL (4nvwGThs) -> 83.3%!
   const activeRoutePairs = [
     'SOL (Sanctum SP12tWFx Direct)',
     `SOL (Orca 3m5V1Ufe${activeToroRigs.some((r) => r.tier === 0) ? '+ENoK' : ''}${activeToroRigs.some((r) => r.tier === 2) ? '+6hJB' : ''} / Jupiter 2-way)`,
     ...(usdcRigActive ? ['USDC (Orca 559rsvoX / Jupiter 2-way LIVE!)'] : []),
     ...(jitoRigActive ? ['JitoSOL (Orca 8zudQbYN / Jupiter 2-way LIVE!)'] : []),
+    ...(msolRigActive ? ['mSOL (Orca 4nvwGThs / Jupiter 2-way LIVE!)'] : []),
   ]
   const inactiveRoutePairs = [
     ...(usdcRigActive ? [] : ['USDC (559rsvoX L=0)']),
     ...(jitoRigActive ? [] : ['JitoSOL']),
-    'mSOL',
+    ...(msolRigActive ? [] : ['mSOL']),
     'stacSOL / HOOK',
   ]
   const routeCovSub = round((activeRoutePairs.length / 6) * 100, 1)
@@ -3466,7 +3497,7 @@ function buildTelemetryPayload(args: {
       maxImmediateExitFrictionPct,
       ponsPaperContrast: 'Unbounded retail loss (-196.80 ETH / -63,815 USDG across 153 graduated Pons charts)',
     },
-    multiVenueOverlapTokens: ['SOL', 'USDC', 'toroSOL', '100xbroker', 'HOOK', 'orca', 'GgsS', 'pSYRpD', 'FLY'],
+    multiVenueOverlapTokens: ['SOL', 'USDC', 'toroSOL', 'JitoSOL', 'mSOL', '100xbroker', 'HOOK', 'orca', 'GgsS', 'pSYRpD', 'FLY'],
     fleetFillsPerHour: round((st.fillsTotal ?? 0) / runtimeHours, 2),
     toroSolSnipeRatePct: snipeRatePct,
     retailMonotonicFloorProtected: true,
@@ -3590,6 +3621,7 @@ async function main() {
     USDC_MINT.toBase58(),
     TOROSOL_MINT,
     JITOSOL_MINT,
+    MSOL_MINT,
     HOOK_MINT,
     FQSR_MINT,
     FR28_MINT,

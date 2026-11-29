@@ -136,11 +136,20 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
     () => allPools.find((p) => p.address === TORO_KINGMAKER_POOLS.TIER4_JITOSOL_TORO) ?? CURATED_ORCA_POOLS[4],
     [allPools],
   )
+  const msolToroPool = useMemo(
+    () => allPools.find((p) => p.address === TORO_KINGMAKER_POOLS.TIER4B_MSOL_TORO) ?? CURATED_ORCA_POOLS[5],
+    [allPools],
+  )
   const fleetOnlyPools = useMemo(
     () =>
       allPools
         .filter((p) => p.tier === 'FLEET')
-        .sort((a, b) => Number(b.rigTier === 4) - Number(a.rigTier === 4) || b.tvlUsd - a.tvlUsd),
+        .sort(
+          (a, b) =>
+            Number(b.rigTier === 4 || b.rigTier === 5) - Number(a.rigTier === 4 || a.rigTier === 5) ||
+            (a.rigTier ?? 99) - (b.rigTier ?? 99) ||
+            b.tvlUsd - a.tvlUsd,
+        ),
     [allPools],
   )
 
@@ -485,11 +494,11 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
 
   const openFleetModal = (pool: OrcaLpPoolMeta) => {
     setModalPool(pool)
-    const isTier4 = pool.rigTier === 4
-    setModalPresetId(isSplashPool(pool.tickSpacing) ? 'full-range' : isTier4 ? 'tight-10' : 'mid-25')
+    const isCorrelatedLst = pool.rigTier === 4 || pool.rigTier === 5
+    setModalPresetId(isSplashPool(pool.tickSpacing) ? 'full-range' : isCorrelatedLst ? 'tight-10' : 'mid-25')
     setModalAutoMint(false)
-    setModalInputA(pool.symbolA === 'USDC' ? '10' : isTier4 ? '0.1' : '0.15')
-    setModalInputB(pool.symbolB === 'USDC' ? '10' : isTier4 ? '0.1' : '100')
+    setModalInputA(pool.symbolA === 'USDC' ? '10' : isCorrelatedLst ? '0.1' : '0.15')
+    setModalInputB(pool.symbolB === 'USDC' ? '10' : isCorrelatedLst ? '0.1' : '100')
     setModalAnchor('A')
     setModalBanner(null)
   }
@@ -1249,15 +1258,15 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
       </div>
 
       {/* =====================================================================
-          5-TIER KINGMAKER MULTI-CONFIG SIDE-POOL CONSTELLATION (5/5 LIVE!)
+          6-RIG KINGMAKER MULTI-CONFIG SIDE-POOL CONSTELLATION (6/6 LIVE · 5/5 FTDI!)
          ===================================================================== */}
       <div className="lp-card">
         <div className="lp-section-head">
           <div className="lp-section-title">
             <Layers size={16} color="var(--gold)" />
-            SELF-KINGMAKING 5-TIER SIDE-POOL CONSTELLATION (5 LIVE RIGS · 343 STANDBY CONFIGS)
+            SELF-KINGMAKING 6-RIG CONSTELLATION (6 LIVE RIGS · 5 / 5 FTDI BUCKETS · 342 STANDBY CONFIGS)
           </div>
-          <span className="lp-badge emerald">5 / 5 TIERS LIVE ON MAINNET</span>
+          <span className="lp-badge emerald">6 / 6 LIVE · 100% FTDI BUCKETS</span>
         </div>
         <div className="lp-tiers-grid">
           {KINGMAKER_SIDE_POOL_ROADMAP.map((t) => {
@@ -1286,6 +1295,8 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
                       document.getElementById('lp-usdc-toro-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
                     } else if (rt === 4) {
                       openFleetModal(jitoToroPool)
+                    } else if (rt === 5) {
+                      openFleetModal(msolToroPool)
                     } else {
                       setSelectedSolTier(rt)
                       setSolPresetId(rt === 2 ? 'fomo-shield' : 'arber-snipe')
@@ -1374,7 +1385,8 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
                       <div className="lp-pair-cell">
                         <div className="lp-pair-main">
                           {p.pair}
-                          {p.rigTier === 4 && <span className="lp-badge cyan">TIER 4 LIVE</span>}
+                          {p.rigTier === 4 && <span className="lp-badge cyan">TIER 4A LIVE</span>}
+                          {p.rigTier === 5 && <span className="lp-badge cyan">TIER 4B LIVE</span>}
                           {p.dualControl && <span className="lp-badge emerald">DUAL-CONTROL</span>}
                           {p.hookBricked && <span className="lp-badge crimson">HOOK BRICKED</span>}
                           {t22Fee > 0 && (

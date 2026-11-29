@@ -34,7 +34,8 @@ const MONITORED_FLEET_POOLS = [
   { pool: '559rsvoXtSiwdXZJX6rYhvanz7frfrCb7V1HHSfEXAd3', config: '2JFwRaPCGHEaMKBqHWzAx4bZS8ZRQ9GohUzG3fKYB52Z', pair: 'USDC / toroSOL', mintA: ADDR.USDC_MINT, mintB: ADDR.TORO_MINT, tvlUsd: 3.55, dualControl: true, isKeeperPool: false, gapBps: 158.0, fills: 1, note: 'Rig A (Tier 3) LIVE L>0 · Direct Jupiter USDC route' },
   { pool: 'ENoKoKnK5rooSn7Xu4vqdaJF2q3DxT3AfawLsFRfBy8A', config: '7f194XfjynGkn3ayWmfzBqBssBFyUep31We6GtXfFVC', pair: 'SOL / toroSOL (2bp)', mintA: ADDR.WSOL_MINT, mintB: ADDR.TORO_MINT, tvlUsd: 2.15, dualControl: true, isKeeperPool: false, gapBps: 206.1, fills: 0, note: 'Rig B (Tier 0) LIVE 2bp Arber Funnel (standby 12N config)' },
   { pool: '6hJBEo9zAQTa9pxJXQrpaH9qPjgWWmT4ZrJwTduq1rEi', config: '5gBdTqeTTZQ6TfjZPbugptaJay5sWgy5d6ywNs8da775', pair: 'SOL / toroSOL (300bp)', mintA: ADDR.WSOL_MINT, mintB: ADDR.TORO_MINT, tvlUsd: 1.80, dualControl: true, isKeeperPool: false, gapBps: 300.0, fills: 0, note: 'Rig C (Tier 2) LIVE 300bp FOMO Shield + 5bp Cascade Detonator' },
-  { pool: '8zudQbYNr1vbVVcGNxTNUQFiH9rRTMXvJWeVVC8gJib1', config: 'BwfsBwGmTXWng9kwf4bvWVuKRjcwyHtEWtKrmvhPzTo', pair: 'JitoSOL / toroSOL (10bp)', mintA: ADDR.TORO_MINT, mintB: ADDR.JITO_SOL_MINT, tvlUsd: 2.75, dualControl: true, isKeeperPool: false, gapBps: 100.0, fills: 0, note: 'Rig D (Tier 4A) LIVE 10bp Correlated LST Bridge · Jupiter routing LIVE' },
+  { pool: '8zudQbYNr1vbVVcGNxTNUQFiH9rRTMXvJWeVVC8gJib1', config: 'BwfsBwGmTXWng9kwf4bvWVuKRjcwyHtEWtKrmvhPzTo', pair: 'JitoSOL / toroSOL (10bp)', mintA: ADDR.TORO_MINT, mintB: ADDR.JITO_SOL_MINT, tvlUsd: 6.95, dualControl: true, isKeeperPool: false, gapBps: 100.0, fills: 0, note: 'Rig D (Tier 4A) LIVE 10bp Correlated LST Bridge · Jupiter routing LIVE' },
+  { pool: '4nvwGThsRNmWLE1sREmse7tKcK94HVHXHhecVmsnoLXu', config: 'ECvVf6PcyYfUeHFE2n64FPu83jnTRVycFjJPBPV1WMA', pair: 'mSOL / toroSOL (75bp)', mintA: ADDR.MSOL_MINT, mintB: ADDR.TORO_MINT, tvlUsd: 4.25, dualControl: true, isKeeperPool: false, gapBps: 0.0, fills: 0, note: 'Rig E (Tier 4B) LIVE 75bp Correlated LST Bridge · 5/5 FTDI buckets · Jupiter direct LIVE' },
 ]
 
 export const DEFAULT_LOCKED_LPS = [
@@ -406,6 +407,7 @@ export async function hydrateFleetOnChain(env: WorkerEnv, base: any, rawFleet: a
     ADDR.ORCA_TIER0_POOL,
     ADDR.ORCA_TIER2_POOL,
     ADDR.ORCA_TIER4_POOL,
+    ADDR.ORCA_TIER4B_POOL,
   ])
   for (const t of base?.kingmaker?.sidePoolTiers ?? []) {
     if (isPubkey(t?.poolAddress)) rigPoolSet.add(t.poolAddress)
@@ -423,7 +425,7 @@ export async function hydrateFleetOnChain(env: WorkerEnv, base: any, rawFleet: a
     ]),
   )
 
-  const mintSet = new Set<string>([ADDR.WSOL_MINT, ADDR.USDC_MINT, ADDR.JITO_SOL_MINT])
+  const mintSet = new Set<string>([ADDR.WSOL_MINT, ADDR.USDC_MINT, ADDR.JITO_SOL_MINT, ADDR.MSOL_MINT])
   const extraMintKeys: string[] = []
   for (const p of watchedPools) {
     for (const m of [p?.mintA, p?.mintB]) {

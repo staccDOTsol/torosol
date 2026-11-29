@@ -815,6 +815,9 @@ export const TORO_KINGMAKER_POOLS = {
   TIER4_JITOSOL_TORO: '8zudQbYNr1vbVVcGNxTNUQFiH9rRTMXvJWeVVC8gJib1',
   TIER4_CONFIG: 'BwfsBwGmTXWng9kwf4bvWVuKRjcwyHtEWtKrmvhPzTo',
   JITOSOL_MINT: 'J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn',
+  TIER4B_MSOL_TORO: '4nvwGThsRNmWLE1sREmse7tKcK94HVHXHhecVmsnoLXu',
+  TIER4B_CONFIG: 'ECvVf6PcyYfUeHFE2n64FPu83jnTRVycFjJPBPV1WMA',
+  MSOL_MINT: 'mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So',
 } as const
 
 export interface OrcaLpPoolMeta {
@@ -840,7 +843,7 @@ export interface OrcaLpPoolMeta {
   tvlUsd: number
   gapBps: number | null
   tier: 'FLAGSHIP_SOL_TORO' | 'FLAGSHIP_USDC_TORO' | 'FLEET'
-  rigTier?: 0 | 1 | 2 | 3 | 4
+  rigTier?: 0 | 1 | 2 | 3 | 4 | 5
   ilRisk: IlRiskTag
   dualControl: boolean
   hookBricked?: boolean
@@ -853,6 +856,7 @@ export const KNOWN_MINT_SYMBOLS: Record<string, { symbol: string; decimals: numb
   [CHAIN.USDC_MINT]: { symbol: 'USDC', decimals: 6, t22: false, feeBps: 0 },
   [CHAIN.TORO_MINT]: { symbol: 'toroSOL', decimals: 9, t22: true, feeBps: 200 },
   'J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn': { symbol: 'JitoSOL', decimals: 9, t22: false, feeBps: 0 },
+  'mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So': { symbol: 'mSOL', decimals: 9, t22: false, feeBps: 0 },
   '7C95pQAtX8M2U97Txut8JSKUp7VLJVyPVEL7xknUAWFy': { symbol: 'FLY', decimals: 6, t22: true, feeBps: 0 },
   'CaLyryATQhnVZaau425zAJ9fNf4uNWVa1GKD6JN94AX9': { symbol: 'orca', decimals: 9, t22: false, feeBps: 0 },
   'Gh34uRdnNKPDxFDkZCzaNVKTHsdk6Rjm26Kxwt5s1vQd': { symbol: 'LADDERS', decimals: 6, t22: true, feeBps: 0 },
@@ -1015,6 +1019,35 @@ export const CURATED_ORCA_POOLS: OrcaLpPoolMeta[] = [
     dualControl: true,
     kingmakerRole: 'Tier 4A LIVE Correlated-LST Rig (ts=8, 10bp, cfg BwfsBwGm, LIVE on Jupiter SOL→JitoSOL→toroSOL!)',
     highlightBadge: 'LIVE TIER 4A // VIRTUALLY IL-FREE CORRELATED LST BRIDGE',
+  },
+  {
+    address: '4nvwGThsRNmWLE1sREmse7tKcK94HVHXHhecVmsnoLXu',
+    config: 'ECvVf6PcyYfUeHFE2n64FPu83jnTRVycFjJPBPV1WMA',
+    pair: 'mSOL / toroSOL',
+    symbolA: 'mSOL',
+    symbolB: 'toroSOL',
+    mintA: 'mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So',
+    mintB: CHAIN.TORO_MINT,
+    decimalsA: 9,
+    decimalsB: 9,
+    isToken2022A: false,
+    isToken2022B: true,
+    t22FeeBpsA: 0,
+    t22FeeBpsB: 200,
+    tickSpacing: 16,
+    feeRate: 7500,
+    protocolFeeRate: 2500,
+    liquidity: '953402880',
+    sqrtPrice: '19152700000000000000',
+    tickCurrent: 752,
+    tvlUsd: 4.15,
+    gapBps: 281.0,
+    tier: 'FLEET',
+    rigTier: 5,
+    ilRisk: 'IL-FREE LST',
+    dualControl: true,
+    kingmakerRole: 'Tier 4B LIVE Marinade LST Rig (ts=16, 75bp, cfg ECvVf6Pc — 5/5 FTDI buckets, DIRECT Jupiter!)',
+    highlightBadge: 'LIVE TIER 4B // 75bp CORRELATED LST BRIDGE (5/5 FTDI BUCKETS)',
   },
   {
     address: 'BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ',
@@ -2362,15 +2395,26 @@ export const KINGMAKER_SIDE_POOL_ROADMAP = [
     role: 'LIVE & Jupiter-routed! Zero-bait macro triangle with BSddxwYW SOL/USDC (3bp) + Sanctum 0% mint.',
   },
   {
-    tier: 'TIER 4',
-    pair: 'toroSOL / JitoSOL (LST Bridge)',
+    tier: 'TIER 4A',
+    pair: 'toroSOL / JitoSOL',
     poolAddress: '8zudQbYNr1vbVVcGNxTNUQFiH9rRTMXvJWeVVC8gJib1',
     rigTier: 4 as const,
     spec: '8zudQbYN · ts=8 · 10bp · JUP LIVE',
     status: 'LIVE ON-CHAIN',
     clearBps: '+215.0bp',
     il: 'IL-FREE LST',
-    role: 'LIVE on standby 12N config BwfsBwGm! Virtually IL-free correlated LST bridge ALREADY routing SOL→JitoSOL→toroSOL on Jupiter (343 standby configs left for mSOL/stacSOL/HOOK).',
+    role: 'LIVE on standby 12N config BwfsBwGm! Deepened 2.54x (L=1.53B) — virtually IL-free correlated LST bridge routing direct on Jupiter.',
+  },
+  {
+    tier: 'TIER 4B',
+    pair: 'mSOL / toroSOL',
+    poolAddress: '4nvwGThsRNmWLE1sREmse7tKcK94HVHXHhecVmsnoLXu',
+    rigTier: 5 as const,
+    spec: '4nvwGThs · ts=16 · 75bp · JUP DIRECT',
+    status: 'LIVE ON-CHAIN',
+    clearBps: '+281.0bp',
+    il: 'IL-FREE LST',
+    role: 'LIVE on standby 12N config ECvVf6Pc! Fills the 5th/5th FTDI bucket (93.82 FTDI) & 83.3% route coverage — direct Jupiter mSOL→toroSOL live.',
   },
 ] as const
 

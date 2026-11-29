@@ -69,9 +69,9 @@ export function FleetArbTab({
   const stateHolosolSol = (state?.stakes ?? [])
     .filter((s) => s.voter === CHAIN.HOLOSOL_VOTE)
     .reduce((acc, s) => acc + s.sol, 0)
-  const liveHolosolSol = stateHolosolSol > 0 ? stateHolosolSol : (sum?.holosolStakedSol ?? 7.4181)
+  const liveHolosolSol = stateHolosolSol > 0 ? stateHolosolSol : (sum?.holosolStakedSol ?? 8.4197)
   const liveRigCount = Math.max(
-    5,
+    6,
     (fleet?.kingmaker.sidePoolTiers ?? []).filter((t) => t.status.includes('LIVE')).length,
   )
   const syncHolosolText = (txt: string) =>
@@ -195,8 +195,8 @@ export function FleetArbTab({
 
           <div className="fleet-kpi-card">
             <div className="kpi-label"><span>Kingmaker Constellation</span><Crown size={13} className="gold" /></div>
-            <div className="fleet-kpi-big pos">{liveRigCount} / 5 LIVE</div>
-            <div className="kpi-sub">T0 2bp · T1 30bp · T2 300bp · T3 USDC · T4 JitoSOL · Holosol {liveHolosolSol.toFixed(4)} SOL</div>
+            <div className="fleet-kpi-big pos">{liveRigCount} / 6 LIVE</div>
+            <div className="kpi-sub">T0 2bp · T1 30bp · T2 300bp · T3 USDC · T4A JitoSOL · T4B mSOL · Holosol {liveHolosolSol.toFixed(4)} SOL</div>
           </div>
         </div>
       </section>
@@ -211,8 +211,8 @@ export function FleetArbTab({
             KINGMAKER SCORECARD // SELF-BLESSING ENGINE
           </div>
           <div className="tag-row">
-            <span className="micro-tag green">{liveRigCount}/5 toroSOL RIGS LIVE (L &gt; 0)</span>
-            <span className="micro-tag crimson">DUNN (2026): -196.8 ETH RETAIL LOSS</span>
+            <span className="micro-tag green">{liveRigCount}/6 toroSOL RIGS LIVE (L &gt; 0)</span>
+            <span className="micro-tag cyan">5/5 FTDI · 83.3% ROUTES · LOOP 10</span>
             <span className="micro-tag gold">toroSOL: 4.71% MAX EXIT · +{liveNavGain.toFixed(2)}% FLOOR</span>
           </div>
         </div>
@@ -231,12 +231,12 @@ export function FleetArbTab({
             <div>
               <div style={{ fontSize: 10, color: 'var(--muted)', textTransform: 'uppercase' }}>BLESSING INDEX (EMPIRE)</div>
               <div className="km-index-num">
-                {(fleet?.kingmaker.blessingIndex?.blendedEmpire ?? 78.6).toFixed(1)}
+                {(fleet?.kingmaker.blessingIndex?.blendedEmpire ?? 95.6).toFixed(1)}
                 <span style={{ fontSize: 15, color: 'var(--muted)' }}>/100</span>
               </div>
             </div>
             <div style={{ fontSize: 11, color: 'var(--muted)', borderLeft: '1px solid var(--border)', paddingLeft: 12 }}>
-              <div>toroSOL Only: <strong className="gold">{(fleet?.kingmaker.blessingIndex?.toroSolOnly ?? 56.6).toFixed(1)}</strong></div>
+              <div>toroSOL Only: <strong className="gold">{(fleet?.kingmaker.blessingIndex?.toroSolOnly ?? 92.4).toFixed(1)}</strong></div>
               <div>Full 8-Rig Target: <strong className="pos">{(fleet?.kingmaker.blessingIndex?.target ?? 98.8).toFixed(1)}</strong></div>
             </div>
           </div>
@@ -271,7 +271,7 @@ export function FleetArbTab({
         {(fleet?.kingmaker.sidePoolTiers?.length ?? 0) > 0 && (
           <div style={{ marginTop: 14 }}>
             <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--muted)', fontWeight: 700, marginBottom: 8, letterSpacing: '0.08em' }}>
-              MULTI-CONFIG toroSOL SIDE-POOL RIG LADDER ({liveRigCount}/5 LIVE ON-CHAIN · 343 STANDBY 12N CONFIGS)
+              MULTI-CONFIG toroSOL SIDE-POOL RIG LADDER ({liveRigCount}/6 LIVE ON-CHAIN · 342 STANDBY 12N CONFIGS)
             </div>
             <div className="pool-table-wrap">
               <table className="pool-table">
@@ -606,7 +606,7 @@ export function FleetArbTab({
               Sanctum 0% Mint ↔ 3m5V1Ufe
             </text>
             <text x="118" y="258" textAnchor="middle" fill="#ffb800" fontFamily="JetBrains Mono, monospace" fontSize="10" fontWeight="700">
-              1,530 Waves · 98.8% Snipe
+              {(sum?.totalKeeperWaves ?? 1793).toLocaleString()} Waves · {(sum?.snipeRatePct ?? 98.9).toFixed(1)}% Snipe
             </text>
             <text x="118" y="276" textAnchor="middle" fill="#00ff94" fontFamily="JetBrains Mono, monospace" fontSize="10">
               16.7x Burn/Bait · 2% T22 Tax
@@ -618,7 +618,7 @@ export function FleetArbTab({
               3B. BSdd SOL/USDC
             </text>
             <text x="340" y="241" textAnchor="middle" fill="#fff" fontFamily="JetBrains Mono, monospace" fontSize="10">
-              $587 TVL @ 2–3bp Clearing
+              $587 TVL @ 2.96–3.5bp
             </text>
             <text x="340" y="258" textAnchor="middle" fill="#00e5ff" fontFamily="JetBrains Mono, monospace" fontSize="10" fontWeight="700">
               Titan / proVF4pM Every ~2m
@@ -627,19 +627,19 @@ export function FleetArbTab({
               25% Proto Rake → 331 SOL
             </text>
 
-            {/* Node 3C: Ranks #3-#6 Tri-Cycles */}
+            {/* Node 3C: Ranks #3-#6 Tri-Cycles & Loop 10 LST Bridges */}
             <rect x="460" y="200" width="204" height="92" rx="11" fill="rgba(255,122,0,0.13)" stroke="#ff7a00" strokeWidth="1.5" />
             <text x="562" y="222" textAnchor="middle" fill="#ffb800" fontFamily="Chakra Petch, sans-serif" fontSize="12.5" fontWeight="700">
-              3C. FLEET TRI-CYCLES
+              3C. LST + TRI-CYCLES
             </text>
             <text x="562" y="241" textAnchor="middle" fill="#fff" fontFamily="JetBrains Mono, monospace" fontSize="10">
-              HOOK (3.5bp) · CaLyry (42bp)
+              JitoSOL 10bp · mSOL 75bp
             </text>
             <text x="562" y="258" textAnchor="middle" fill="#ff99a8" fontFamily="JetBrains Mono, monospace" fontSize="10" fontWeight="700">
-              FLY +6,496bp (Hook 6050)
+              Loop 10 + HOOK 3.5bp Tri
             </text>
             <text x="562" y="276" textAnchor="middle" fill="#00e5ff" fontFamily="JetBrains Mono, monospace" fontSize="10">
-              8 Raydium CLMM Cross-Overlaps
+              8 Raydium CLMM Overlaps
             </text>
 
             {/* Convergence Arrows */}

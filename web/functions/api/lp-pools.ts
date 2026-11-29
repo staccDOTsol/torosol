@@ -6,7 +6,7 @@ type RpcAccountInfo = { data: [string, string]; owner: string } | null
 interface SeedSpec {
   address: string
   tier: 'FLAGSHIP_SOL_TORO' | 'FLAGSHIP_USDC_TORO' | 'FLEET'
-  rigTier?: 0 | 1 | 2 | 3 | 4
+  rigTier?: 0 | 1 | 2 | 3 | 4 | 5
   ilRisk: 'IL-FREE LST' | 'SOL/USD MODERATE' | 'CORRELATED' | 'HIGH VOL'
   dualControl: boolean
   hookBricked?: boolean
@@ -65,6 +65,16 @@ const SEED_POOLS: SeedSpec[] = [
     kingmakerRole: 'Tier 4A LIVE Correlated-LST Rig (toroSOL/JitoSOL, ts=8, 10bp, cfg BwfsBwGm, LIVE on Jupiter!)',
     highlightBadge: 'LIVE TIER 4A // VIRTUALLY IL-FREE CORRELATED LST BRIDGE',
     gapBps: 215.0,
+  },
+  {
+    address: '4nvwGThsRNmWLE1sREmse7tKcK94HVHXHhecVmsnoLXu',
+    tier: 'FLEET',
+    rigTier: 5,
+    ilRisk: 'IL-FREE LST',
+    dualControl: true,
+    kingmakerRole: 'Tier 4B LIVE Marinade LST Rig (mSOL/toroSOL, ts=16, 75bp, cfg ECvVf6Pc — 5/5 FTDI buckets, DIRECT Jupiter!)',
+    highlightBadge: 'LIVE TIER 4B // 75bp CORRELATED LST BRIDGE (5/5 FTDI BUCKETS)',
+    gapBps: 281.0,
   },
   {
     address: 'BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ',

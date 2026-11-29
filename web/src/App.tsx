@@ -263,6 +263,7 @@ export function App() {
 
   const vol24hUsd = state?.prices.vol24hUsd ?? 0
   const volBreakdown = state?.prices.vol24hBreakdown
+  const volTrackedCount = Math.max(6, volBreakdown?.trackedPoolCount ?? 6)
   const volSourceRaw = (volBreakdown?.source ?? state?.prices.vol24hSource ?? '').toLowerCase()
   const volSourceLabel =
     volSourceRaw === 'geckoterminal-multi' ||
@@ -270,7 +271,7 @@ export function App() {
     volSourceRaw === 'gecko-cached' ||
     volSourceRaw === 'jupiter-cached' ||
     volSourceRaw === 'jupiter-live'
-      ? '5-RIG LIVE'
+      ? `${volTrackedCount}-RIG LIVE`
       : volSourceRaw === 'geckoterminal-token' ||
           volSourceRaw === 'live' ||
           volSourceRaw === 'cached' ||
@@ -563,10 +564,13 @@ export function App() {
                       <div className="kpi-sub">
                         {volBreakdown && vol24hUsd > 0 ? (
                           <>
-                            {volBreakdown.trackedPoolCount ?? 5}-Rig CLMM · SOL {formatUsd(volBreakdown.solToroUsd + (volBreakdown.tier0Usd ?? 0) + (volBreakdown.tier2Usd ?? 0), 0)} · USDC {formatUsd(volBreakdown.usdcToroUsd, 0)}
+                            {volTrackedCount}-Rig CLMM · SOL {formatUsd(volBreakdown.solToroUsd + (volBreakdown.tier0Usd ?? 0) + (volBreakdown.tier2Usd ?? 0), 0)} · USDC {formatUsd(volBreakdown.usdcToroUsd, 0)}
+                            {(volBreakdown.tier4aUsd ?? 0) + (volBreakdown.tier4bUsd ?? 0) > 0
+                              ? ` · LST ${formatUsd((volBreakdown.tier4aUsd ?? 0) + (volBreakdown.tier4bUsd ?? 0), 0)}`
+                              : ''}
                           </>
                         ) : (
-                          '5-Rig Orca CLMM (locked)'
+                          '6-Rig Orca CLMM (locked)'
                         )}
                       </div>
                     </div>
@@ -971,6 +975,7 @@ export function App() {
                         ['Tier 0 Funnel SOL/toro (2bp)', CHAIN.ORCA_TIER0_POOL],
                         ['Tier 2 FOMO Rig SOL/toro (300bp)', CHAIN.ORCA_TIER2_POOL],
                         ['Tier 4A LST JitoSOL/toro (10bp)', CHAIN.ORCA_TIER4_JITOSOL_POOL],
+                        ['Tier 4B LST mSOL/toro (75bp)', CHAIN.ORCA_TIER4B_MSOL_POOL],
                       ] as const
                     ).map(([label, addr]) => (
                       <div key={addr} className="data-row" style={{ padding: '7px 10px' }}>

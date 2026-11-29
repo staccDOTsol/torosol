@@ -831,16 +831,16 @@
   text-decoration: underline;
 }
 
-/* 5-Tier Kingmaker Side-Pool Constellation Strip */
+/* 6-Rig Kingmaker Side-Pool Constellation Strip (3x2 balanced grid on desktop) */
 .lp-tiers-grid {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
 }
 
-@media (max-width: 1120px) {
+@media (max-width: 960px) {
   .lp-tiers-grid {
-    grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
   }
 }
 

@@ -69,6 +69,8 @@ export const ADDR = {
   ORCA_TIER2_CONFIG: '5gBdTqeTTZQ6TfjZPbugptaJay5sWgy5d6ywNs8da775',
   ORCA_TIER4_POOL: '8zudQbYNr1vbVVcGNxTNUQFiH9rRTMXvJWeVVC8gJib1',
   ORCA_TIER4_CONFIG: 'BwfsBwGmTXWng9kwf4bvWVuKRjcwyHtEWtKrmvhPzTo',
+  ORCA_TIER4B_POOL: '4nvwGThsRNmWLE1sREmse7tKcK94HVHXHhecVmsnoLXu',
+  ORCA_TIER4B_CONFIG: 'ECvVf6PcyYfUeHFE2n64FPu83jnTRVycFjJPBPV1WMA',
   ORCA_PROGRAM: 'whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc',
   OPERATOR: '331nEBz4i3XjyaUHVyHnpw9xBoW7D6P1qMPnUPd76Mth',
   MANAGER_FEE_ATA: 'DruV37zLUcsTdDmPzMWZSw2jXKBrogcTo9BYCc2TQgLj',
@@ -78,6 +80,7 @@ export const ADDR = {
   WSOL_MINT: 'So11111111111111111111111111111111111111112',
   USDC_MINT: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
   JITO_SOL_MINT: 'J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn',
+  MSOL_MINT: 'mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So',
 } as const
 
 export const DEFAULT_RPC = 'https://api.mainnet-beta.solana.com'
@@ -502,6 +505,8 @@ export interface CachedVol24h {
   usdcToroUsd: number
   tier0Usd: number
   tier2Usd: number
+  tier4aUsd?: number
+  tier4bUsd?: number
   trackedPoolCount: number
   source:
     | 'geckoterminal-multi'
@@ -518,7 +523,7 @@ export interface CachedVol24h {
 
 const VOL_FRESH_MS = 90_000
 const VOL_STALE_MAX_MS = 6 * 60 * 60 * 1000
-const VOL_CACHE_KEY = 'https://torosol.fun/__internal_cache/vol24h_v4_4rig'
+const VOL_CACHE_KEY = 'https://torosol.fun/__internal_cache/vol24h_v5_6rig'
 
 let lastGoodVol: CachedVol24h | null = null
 
@@ -562,13 +567,14 @@ export async function fetchDeterministicVol24h(env: WorkerEnv): Promise<CachedVo
     } catch {}
   }
 
-  // 4. Primary fetch: GeckoTerminal multi-pool across ALL 5 LIVE toroSOL Kingmaker pools in 1 HTTP call
+  // 4. Primary fetch: GeckoTerminal multi-pool across ALL 6 LIVE toroSOL Kingmaker pools in 1 HTTP call
   const allToroPools = [
     ADDR.ORCA_SOL_POOL,
     ADDR.ORCA_USDC_POOL,
     ADDR.ORCA_TIER0_POOL,
     ADDR.ORCA_TIER2_POOL,
     ADDR.ORCA_TIER4_POOL,
+    ADDR.ORCA_TIER4B_POOL,
   ]
   try {
     const multiUrl = `https://api.geckoterminal.com/api/v2/networks/solana/pools/multi/${allToroPools.join(',')}`
@@ -584,7 +590,8 @@ export async function fetchDeterministicVol24h(env: WorkerEnv): Promise<CachedVo
       let usdcToroUsd = 0
       let tier0Usd = 0
       let tier2Usd = 0
-      let tier4Usd = 0
+      let tier4aUsd = 0
+      let tier4bUsd = 0
       for (const item of j.data ?? []) {
         const addr = item.attributes?.address || (item.id ?? '').replace('solana_', '')
         const h24 = Number(item.attributes?.volume_usd?.h24 ?? 0)
@@ -593,16 +600,19 @@ export async function fetchDeterministicVol24h(env: WorkerEnv): Promise<CachedVo
         else if (addr === ADDR.ORCA_USDC_POOL) usdcToroUsd = h24
         else if (addr === ADDR.ORCA_TIER0_POOL) tier0Usd = h24
         else if (addr === ADDR.ORCA_TIER2_POOL) tier2Usd = h24
-        else if (addr === ADDR.ORCA_TIER4_POOL) tier4Usd = h24
+        else if (addr === ADDR.ORCA_TIER4_POOL) tier4aUsd = h24
+        else if (addr === ADDR.ORCA_TIER4B_POOL) tier4bUsd = h24
       }
-      const total = solToroUsd + usdcToroUsd + tier0Usd + tier2Usd + tier4Usd
+      const total = solToroUsd + usdcToroUsd + tier0Usd + tier2Usd + tier4aUsd + tier4bUsd
       if (total > 0) {
         const fresh: CachedVol24h = {
           vol24hUsd: total,
           solToroUsd,
           usdcToroUsd,
           tier0Usd,
-          tier2Usd: tier2Usd + tier4Usd,
+          tier2Usd,
+          tier4aUsd,
+          tier4bUsd,
           trackedPoolCount: allToroPools.length,
           source: 'geckoterminal-multi',
           updatedAt: new Date(now).toISOString(),
@@ -630,6 +640,8 @@ export async function fetchDeterministicVol24h(env: WorkerEnv): Promise<CachedVo
       let usdcToroUsd = 0
       let tier0Usd = 0
       let tier2Usd = 0
+      let tier4aUsd = 0
+      let tier4bUsd = 0
       let otherUsd = 0
       for (const item of j.pools ?? []) {
         const addr = item.id ?? ''
@@ -639,9 +651,11 @@ export async function fetchDeterministicVol24h(env: WorkerEnv): Promise<CachedVo
         else if (addr === ADDR.ORCA_USDC_POOL) usdcToroUsd += h24
         else if (addr === ADDR.ORCA_TIER0_POOL) tier0Usd += h24
         else if (addr === ADDR.ORCA_TIER2_POOL) tier2Usd += h24
+        else if (addr === ADDR.ORCA_TIER4_POOL) tier4aUsd += h24
+        else if (addr === ADDR.ORCA_TIER4B_POOL) tier4bUsd += h24
         else otherUsd += h24
       }
-      const total = solToroUsd + usdcToroUsd + tier0Usd + tier2Usd + otherUsd
+      const total = solToroUsd + usdcToroUsd + tier0Usd + tier2Usd + tier4aUsd + tier4bUsd + otherUsd
       if (total > 0) {
         const fresh: CachedVol24h = {
           vol24hUsd: total,
@@ -649,6 +663,8 @@ export async function fetchDeterministicVol24h(env: WorkerEnv): Promise<CachedVo
           usdcToroUsd,
           tier0Usd,
           tier2Usd,
+          tier4aUsd,
+          tier4bUsd,
           trackedPoolCount: allToroPools.length,
           source: 'jupiter-pools',
           updatedAt: new Date(now).toISOString(),
@@ -771,10 +787,14 @@ async function persistVolCache(cfCache: any, env: WorkerEnv, fresh: CachedVol24h
   }
 }
 
-let solUsdCache: { price: number; jitoPerSol: number; at: number } | null = null
+let solUsdCache: { price: number; jitoPerSol: number; msolPerSol: number; at: number } | null = null
 
 export function getCachedJitoPerSol(): number {
   return solUsdCache?.jitoPerSol ?? 1.314
+}
+
+export function getCachedMsolPerSol(): number {
+  return solUsdCache?.msolPerSol ?? 1.42
 }
 
 export async function fetchSolUsd(): Promise<number> {
@@ -782,16 +802,18 @@ export async function fetchSolUsd(): Promise<number> {
   if (solUsdCache && now - solUsdCache.at < 30_000) return solUsdCache.price
   try {
     const r = await fetch(
-      `https://lite-api.jup.ag/price/v3?ids=${ADDR.WSOL_MINT},${ADDR.JITO_SOL_MINT}`,
+      `https://lite-api.jup.ag/price/v3?ids=${ADDR.WSOL_MINT},${ADDR.JITO_SOL_MINT},${ADDR.MSOL_MINT}`,
       { signal: AbortSignal.timeout(5000) },
     )
     if (r.ok) {
       const j = (await r.json()) as Record<string, { usdPrice?: number }>
       const p = Number(j[ADDR.WSOL_MINT]?.usdPrice ?? 0)
       const jp = Number(j[ADDR.JITO_SOL_MINT]?.usdPrice ?? 0)
+      const mp = Number(j[ADDR.MSOL_MINT]?.usdPrice ?? 0)
       if (Number.isFinite(p) && p > 1) {
         const jitoPerSol = Number.isFinite(jp) && jp > 1 ? jp / p : (solUsdCache?.jitoPerSol ?? 1.314)
-        solUsdCache = { price: p, jitoPerSol, at: now }
+        const msolPerSol = Number.isFinite(mp) && mp > 1 ? mp / p : (solUsdCache?.msolPerSol ?? 1.42)
+        solUsdCache = { price: p, jitoPerSol, msolPerSol, at: now }
         return p
       }
     }
@@ -805,7 +827,12 @@ export async function fetchSolUsd(): Promise<number> {
       const j = (await r.json()) as { data?: { attributes?: { token_prices?: Record<string, string> } } }
       const p = Number(j.data?.attributes?.token_prices?.[ADDR.WSOL_MINT] ?? 0)
       if (Number.isFinite(p) && p > 1) {
-        solUsdCache = { price: p, jitoPerSol: solUsdCache?.jitoPerSol ?? 1.314, at: now }
+        solUsdCache = {
+          price: p,
+          jitoPerSol: solUsdCache?.jitoPerSol ?? 1.314,
+          msolPerSol: solUsdCache?.msolPerSol ?? 1.42,
+          at: now,
+        }
         return p
       }
     }
