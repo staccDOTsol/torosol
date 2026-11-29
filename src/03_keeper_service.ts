@@ -99,7 +99,7 @@ const FAST_TICK_MS = Number(process.env.FAST_TICK_MS ?? '10000') // 10s ticks (o
 const BURN_TICK_MS = Number(process.env.BURN_TICK_MS ?? '120000')
 const COLLECT_TICK_MS = Number(process.env.COLLECT_TICK_MS ?? '300000')
 const MULETA_ENABLED = process.env.MULETA_ENABLED !== '0'
-const MULETA_IDLE_MS = Number(process.env.MULETA_IDLE_MS ?? '40000') // 40s arber-inducer cadence (+50% volume & NAV lift; smooth paceMult still protects 24h cap!)
+const MULETA_IDLE_MS = Number(process.env.MULETA_IDLE_MS ?? '35000') // 35s arber-inducer cadence (paceMult still protects 24h cap!)
 const MULETA_MIN_EDGE_BPS = Number(process.env.MULETA_MIN_EDGE_BPS ?? '12') // Live-proven: 11.00bp unsniped, 12.00bp = 100% 2s fill floor!
 const MULETA_MAX_EDGE_BPS = Number(process.env.MULETA_MAX_EDGE_BPS ?? '45')
 const RECOUP_MAX_PCT = BigInt(process.env.RECOUP_MAX_PCT ?? '95') // Recoup <=95% of wave T22 tax (38% lower net wave cost!), still burn >=5% every wave & 100% on organic buys!
@@ -108,7 +108,7 @@ const MIN_COLLECT_LAMPORTS = BigInt(process.env.MIN_COLLECT_LAMPORTS ?? '1000000
 const MAX_DAILY_BAIT_SOL = Number(process.env.MAX_DAILY_BAIT_SOL ?? '0.12')
 const MAX_EQUITY_DRAWDOWN_SOL = Number(process.env.MAX_EQUITY_DRAWDOWN_SOL ?? '0.35')
 const MIN_SOL_RESERVE = Number(process.env.MIN_SOL_RESERVE ?? '0.18')
-const BAND_LOW_MULT = Number(process.env.BAND_LOW_MULT ?? '1.0218') // ~18-24 tick concentrated bid wall (~1.6x L & arb volume per wave vs 1.0205, still >=+2.18% above NAV!)
+const BAND_LOW_MULT = Number(process.env.BAND_LOW_MULT ?? '1.0226') // ~14-tick cushion below arbLine (~700B+ steady L / 1T+ boost!)
 const BAND_HIGH_MULT = Number(process.env.BAND_HIGH_MULT ?? '1.030')
 const DUST_MOVE_FILTER_BPS = Number(process.env.DUST_MOVE_FILTER_BPS ?? '8')
 const MIN_CLAIM_ATOMS = BigInt(process.env.MIN_CLAIM_ATOMS ?? '500000')
@@ -350,7 +350,7 @@ async function main() {
   let lastFullGpaBurnMs = 0
   let lastGasRefillMs = 0
 
-  log(`=== 03_keeper_service v2.46 — SELF-TUNING MATADOR (${DRY_RUN ? 'DRY-RUN' : 'LIVE'}) ===`)
+  log(`=== 03_keeper_service v2.47 — SELF-TUNING MATADOR (${DRY_RUN ? 'DRY-RUN' : 'LIVE'}) ===`)
   log(`pool=${whirlpoolPk.toBase58()} | pos=${positionPk.toBase58()} | mint=${mint.toBase58()}`)
   log(
     `band=[${BAND_LOW_MULT}x,${BAND_HIGH_MULT}x] | idle=${MULETA_IDLE_MS / 1000}s | ` +
