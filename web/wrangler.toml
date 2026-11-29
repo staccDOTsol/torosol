@@ -1,0 +1,10 @@
+name = "torosol"
+compatibility_date = "2025-02-01"
+compatibility_flags = ["nodejs_compat"]
+pages_build_output_dir = "dist"
+
+# Configure these secrets in Cloudflare Pages dashboard or via `wrangler pages secret put`:
+# RPC_URL          = "https://mainnet.helius-rpc.com/?api-key=..."
+# RPC_URL_FALLBACK = "https://api.mainnet-beta.solana.com"
+# WS_RPC_URL       = "wss://mainnet.helius-rpc.com/?api-key=..."
+# FLEET_JSON_URL   = optional raw URL to live fleet_telemetry.json

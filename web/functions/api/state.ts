@@ -1,0 +1,441 @@
+import { PublicKey } from '@solana/web3.js'
+import {
+  ADDR,
+  base64ToBytes,
+  deriveTransientStakeAccount,
+  deriveValidatorStakeAccount,
+  fetchDeterministicVol24h,
+  fetchSolUsd,
+  jsonResponse,
+  parseMintT22,
+  parseStakePool,
+  parseValidatorList,
+  parseWhirlpoolBasic,
+  readU16LE,
+  readU64LE,
+  rpcCall,
+  sqrtPriceX64ToPrice,
+  type WorkerEnv,
+} from './_shared'
+
+export interface ParsedEvent {
+  signature: string
+  blockTime: number
+  slot: number
+  kind: string
+  label: string
+  detail: string
+  toroDelta: number
+  solDelta: number
+  actor: string
+  err: boolean
+}
+
+export function classifyTransaction(signature: string, tx: any): ParsedEvent {
+  const slot = Number(tx?.slot ?? 0)
+  const blockTime = Number(tx?.blockTime ?? Math.floor(Date.now() / 1000))
+  const err = Boolean(tx?.meta?.err)
+  const logs: string[] = tx?.meta?.logMessages ?? []
+  const logStr = logs.join('\n')
+  const accountKeys: string[] = (tx?.transaction?.message?.accountKeys ?? []).map((k: any) =>
+    typeof k === 'string' ? k : k?.pubkey ?? '',
+  )
+  const actor = accountKeys[0] ?? ''
+
+  // Compute net toroSOL & SOL deltas for actor or pool
+  const preToks: any[] = tx?.meta?.preTokenBalances ?? []
+  const postToks: any[] = tx?.meta?.postTokenBalances ?? []
+  let maxToroDelta = 0
+  let actorToroDelta = 0
+  const preMap = new Map<number, number>()
+  for (const b of preToks) {
+    if (b.mint === ADDR.TORO_MINT) preMap.set(b.accountIndex, Number(b.uiTokenAmount?.uiAmount ?? 0))
+  }
+  const seenIdx = new Set<number>()
+  for (const b of postToks) {
+    if (b.mint === ADDR.TORO_MINT) {
+      seenIdx.add(b.accountIndex)
+      const diff = Number(b.uiTokenAmount?.uiAmount ?? 0) - (preMap.get(b.accountIndex) ?? 0)
+      if (Math.abs(diff) > Math.abs(maxToroDelta)) maxToroDelta = diff
+      if (b.owner === actor) actorToroDelta += diff
+    }
+  }
+  for (const [idx, pre] of preMap) {
+    if (!seenIdx.has(idx)) {
+      const diff = -pre
+      if (Math.abs(diff) > Math.abs(maxToroDelta)) maxToroDelta = diff
+    }
+  }
+
+  const preBal = Number(tx?.meta?.preBalances?.[0] ?? 0) / 1e9
+  const postBal = Number(tx?.meta?.postBalances?.[0] ?? 0) / 1e9
+  const solDelta = postBal - preBal
+  const toroDelta = actorToroDelta !== 0 ? actorToroDelta : maxToroDelta
+
+  const hasBurn = logStr.includes('Instruction: Burn') || logStr.includes('BurnChecked')
+  const hasWithheld = logStr.includes('WithdrawWithheld') || logStr.includes('HarvestWithheld')
+  const hasSwap = logStr.includes('Instruction: Swap') || logStr.includes('TwoHopSwap')
+  const hasDepositSol = logStr.includes('Instruction: DepositSol')
+  const hasWithdraw = logStr.includes('Instruction: WithdrawSol') || logStr.includes('WithdrawStake')
+  const hasLiquidity =
+    logStr.includes('IncreaseLiquidity') ||
+    logStr.includes('DecreaseLiquidity') ||
+    logStr.includes('OpenPosition')
+  const hasStakeCrank = logStr.includes('UpdateStakePoolBalance') || logStr.includes('UpdateValidatorListBalance')
+
+  let kind = 'TRANSFER'
+  let label = 'MAINNET PULSE'
+  let detail = `${Math.abs(toroDelta).toFixed(4)} toroSOL transfer`
+
+  if (hasWithdraw && hasWithheld) {
+    kind = 'REDEEM_NAV'
+    label = 'REDEEM + FEE SWEEP'
+    detail = `${Math.abs(toroDelta).toFixed(4)} toroSOL -> ${Math.abs(solDelta).toFixed(4)} SOL (+ T22 fee sweep)`
+  } else if (hasWithdraw) {
+    kind = 'REDEEM_NAV'
+    label = 'NATIVE STAKE REDEEM'
+    detail = `${Math.abs(toroDelta).toFixed(4)} toroSOL -> ${Math.abs(solDelta).toFixed(4)} SOL`
+  } else if (hasBurn && hasStakeCrank && !hasWithheld && Math.abs(toroDelta) > 0.0001) {
+    kind = 'BURN_TO_NAV'
+    label = 'BURN TO NAV FLOOR ↑'
+    detail = `Burned ${Math.abs(toroDelta).toFixed(4)} toroSOL permanently (+crank)`
+  } else if (hasBurn || hasWithheld) {
+    kind = 'BURN_CRANK'
+    label = 'T22 FEE BURN + NAV UP'
+    detail = 'Fee harvest & NAV crank'
+  } else if (hasDepositSol) {
+    kind = 'MINT_NAV'
+    label = 'DIRECT 0% NAV MINT'
+    detail = `${Math.abs(solDelta).toFixed(4)} SOL -> ${Math.abs(toroDelta).toFixed(4)} toroSOL`
+  } else if (hasSwap && actor !== ADDR.OPERATOR) {
+    kind = toroDelta >= 0 ? 'ORCA_BUY' : 'ORCA_SELL'
+    label = toroDelta >= 0 ? 'ATOMIC ARB SNIPE' : 'ORCA WHIRLPOOL SELL'
+    detail = `${Math.abs(toroDelta).toFixed(4)} toroSOL (${Math.abs(solDelta).toFixed(3)} SOL leg)`
+  } else if (hasLiquidity) {
+    kind = 'LP_SHIFT'
+    label = 'MULETA LP SHIFT'
+    detail = `CLMM range rebalance (${Math.abs(solDelta).toFixed(3)} SOL)`
+  } else if (hasStakeCrank) {
+    kind = 'STAKE_CRANK'
+    label = 'SANCTUM EPOCH CRANK'
+    detail = 'Updated validator & pool NAV ledger'
+  }
+
+  return {
+    signature,
+    blockTime,
+    slot,
+    kind,
+    label,
+    detail,
+    toroDelta,
+    solDelta,
+    actor,
+    err,
+  }
+}
+
+export async function buildArenaState(env: WorkerEnv) {
+  const [epochInfo, solUsd, volInfo, multiAccs, sigs] = await Promise.all([
+    rpcCall<{ epoch: number; absoluteSlot: number; slotIndex: number; slotsInEpoch: number }>(
+      env,
+      'getEpochInfo',
+      [{ commitment: 'confirmed' }],
+    ),
+    fetchSolUsd(),
+    fetchDeterministicVol24h(env),
+    rpcCall<{ value: Array<{ data: [string, string]; lamports: number } | null> }>(
+      env,
+      'getMultipleAccounts',
+      [
+        [
+          ADDR.STAKE_POOL,
+          ADDR.TORO_MINT,
+          ADDR.VALIDATOR_LIST,
+          ADDR.RESERVE_STAKE,
+          ADDR.OPERATOR,
+          ADDR.ORCA_SOL_POOL,
+          ADDR.ORCA_USDC_POOL,
+        ],
+        { encoding: 'base64', commitment: 'confirmed' },
+      ],
+    ),
+    rpcCall<Array<{ signature: string; slot: number; blockTime?: number; err: unknown }>>(
+      env,
+      'getSignaturesForAddress',
+      [ADDR.TORO_MINT, { limit: 10, commitment: 'confirmed' }],
+    ).catch(() => []),
+  ])
+
+  const accs = multiAccs?.value ?? []
+  const spBytes = accs[0]?.data?.[0] ? base64ToBytes(accs[0].data[0]) : null
+  const mintBytes = accs[1]?.data?.[0] ? base64ToBytes(accs[1].data[0]) : null
+  const vlBytes = accs[2]?.data?.[0] ? base64ToBytes(accs[2].data[0]) : null
+  const reserveLamports = Number(accs[3]?.lamports ?? 0)
+  const operatorLamports = Number(accs[4]?.lamports ?? 0)
+  const solPoolBytes = accs[5]?.data?.[0] ? base64ToBytes(accs[5].data[0]) : null
+  const usdcPoolBytes = accs[6]?.data?.[0] ? base64ToBytes(accs[6].data[0]) : null
+
+  const sp = spBytes ? parseStakePool(spBytes) : null
+  const mint = mintBytes ? parseMintT22(mintBytes, epochInfo.epoch) : null
+  const validators = vlBytes ? parseValidatorList(vlBytes) : []
+  const solWp = solPoolBytes ? parseWhirlpoolBasic(solPoolBytes) : null
+  const usdcWp = usdcPoolBytes ? parseWhirlpoolBasic(usdcPoolBytes) : null
+
+  // Fetch pool vaults + T22 holders + recent txs in parallel
+  const vaultKeys = [
+    solWp?.vaultA.toBase58(),
+    solWp?.vaultB.toBase58(),
+    usdcWp?.vaultA.toBase58(),
+    usdcWp?.vaultB.toBase58(),
+  ].filter(Boolean) as string[]
+
+  const [vaultBalances, t22Accs, recentTxResults] = await Promise.all([
+    vaultKeys.length > 0
+      ? rpcCall<{ value: Array<{ data: [string, string] } | null> }>(env, 'getMultipleAccounts', [
+          vaultKeys,
+          { encoding: 'base64', commitment: 'confirmed' },
+        ]).catch(() => ({ value: [] }))
+      : Promise.resolve({ value: [] }),
+    rpcCall<Array<{ pubkey: string; account: { data: [string, string] } }>>(env, 'getProgramAccounts', [
+      ADDR.TOKEN_2022_PROGRAM,
+      {
+        commitment: 'confirmed',
+        encoding: 'base64',
+        filters: [{ memcmp: { offset: 0, bytes: ADDR.TORO_MINT } }],
+      },
+    ]).catch(() => []),
+    Promise.all(
+      (sigs ?? []).slice(0, 10).map((s) =>
+        rpcCall(env, 'getTransaction', [
+          s.signature,
+          { encoding: 'jsonParsed', maxSupportedTransactionVersion: 0, commitment: 'confirmed' },
+        ])
+          .then((tx) => (tx ? classifyTransaction(s.signature, tx) : null))
+          .catch(() => null),
+      ),
+    ),
+  ])
+
+  const readTokenBal = (idx: number, dec: number) => {
+    const raw = vaultBalances?.value?.[idx]?.data?.[0]
+    if (!raw) return 0
+    const b = base64ToBytes(raw)
+    if (b.length < 72) return 0
+    return Number(readU64LE(b, 64)) / 10 ** dec
+  }
+
+  const navSol = sp?.navSol ?? 1.2804
+  const navUsd = navSol * solUsd
+  const navGainPct = (navSol - 1) * 100
+  const tvlSol = sp ? Number(sp.totalLamports) / 1e9 : 6.417
+  const poolTokenSupply = sp ? Number(sp.poolTokenSupply) / 1e9 : 5.011
+  const mintSupply = mint ? Number(mint.supply) / 1e9 : poolTokenSupply
+
+  // Parse holders & pending withheld T22 fees
+  let pendingWithheldAtoms = mint?.withheldInMint ?? 0n
+  const holdersRaw: Array<{ owner: string; ata: string; amount: number; isPool: boolean; isOperator: boolean }> = []
+  let historicalAccounts = 0
+  for (const item of t22Accs ?? []) {
+    const d = base64ToBytes(item.account.data[0])
+    if (d.length <= 165 || d[165] !== 2) continue
+    historicalAccounts++
+    const owner = new PublicKey(d.slice(32, 64)).toBase58()
+    const amount = Number(readU64LE(d, 64)) / 1e9
+    let off = 166
+    while (off + 4 <= d.length) {
+      const type = readU16LE(d, off)
+      const len = readU16LE(d, off + 2)
+      if (type === 0) break
+      if (type === 2 && off + 12 <= d.length) {
+        pendingWithheldAtoms += readU64LE(d, off + 4)
+        break
+      }
+      off += 4 + len
+    }
+    if (amount > 0.000001) {
+      holdersRaw.push({
+        owner,
+        ata: item.pubkey,
+        amount,
+        isPool: owner === ADDR.ORCA_SOL_POOL || owner === ADDR.ORCA_USDC_POOL,
+        isOperator: owner === ADDR.OPERATOR,
+      })
+    }
+  }
+  holdersRaw.sort((a, b) => b.amount - a.amount)
+  const holders = holdersRaw.slice(0, 15).map((h) => ({
+    ...h,
+    pct: mintSupply > 0 ? (h.amount / mintSupply) * 100 : 0,
+  }))
+
+  // Stakes list
+  const stakes: Array<{
+    address: string
+    sol: number
+    type: string
+    voter: string | null
+    label: string
+    activationEpoch: number | null
+    deactivationEpoch: number | null
+    status: string
+  }> = []
+  const stakePoolPk = new PublicKey(ADDR.STAKE_POOL)
+  for (const v of validators) {
+    const isHolo = v.voteAccount.toBase58() === ADDR.HOLOSOL_VOTE
+    if (v.transientStakeLamports > 0n) {
+      stakes.push({
+        address: deriveTransientStakeAccount(v.voteAccount, stakePoolPk, v.transientSeedSuffix).toBase58(),
+        sol: Number(v.transientStakeLamports) / 1e9,
+        type: 'delegated',
+        voter: v.voteAccount.toBase58(),
+        label: isHolo ? 'Holosol' : 'Validator',
+        activationEpoch: epochInfo.epoch,
+        deactivationEpoch: null,
+        status: 'ACTIVATING',
+      })
+    }
+    if (v.activeStakeLamports > 0n) {
+      stakes.push({
+        address: deriveValidatorStakeAccount(v.voteAccount, stakePoolPk, v.validatorSeedSuffix).toBase58(),
+        sol: Number(v.activeStakeLamports) / 1e9,
+        type: 'delegated',
+        voter: v.voteAccount.toBase58(),
+        label: isHolo ? 'Holosol' : 'Validator',
+        activationEpoch: Math.max(0, epochInfo.epoch - 1),
+        deactivationEpoch: null,
+        status: 'ACTIVE',
+      })
+    }
+  }
+  stakes.push({
+    address: ADDR.RESERVE_STAKE,
+    sol: reserveLamports / 1e9,
+    type: 'initialized',
+    voter: null,
+    label: 'Pool Reserve',
+    activationEpoch: null,
+    deactivationEpoch: null,
+    status: 'RESERVE',
+  })
+
+  // Orca SOL/toroSOL pool (mintA=WSOL 9dec, mintB=toroSOL 9dec -> price = B/A, so SOL/toro = 1/price)
+  const solToroRawPrice = solWp ? sqrtPriceX64ToPrice(solWp.sqrtPrice, 9, 9) : 1 / navSol
+  const solToroSpot =
+    solWp?.mintA.toBase58() === ADDR.WSOL_MINT
+      ? solToroRawPrice > 0
+        ? 1 / solToroRawPrice
+        : navSol
+      : solToroRawPrice
+  const vaultSol = readTokenBal(0, 9)
+  const vaultToroSolPool = readTokenBal(1, 9)
+
+  // Orca USDC/toroSOL pool (mintA=USDC 6dec, mintB=toroSOL 9dec or vice versa)
+  const usdcIsA = usdcWp?.mintA.toBase58() === ADDR.USDC_MINT
+  const usdcRawPrice = usdcWp ? sqrtPriceX64ToPrice(usdcWp.sqrtPrice, usdcIsA ? 6 : 9, usdcIsA ? 9 : 6) : 1 / navUsd
+  const usdcSpotUsd = usdcIsA ? (usdcRawPrice > 0 ? 1 / usdcRawPrice : navUsd) : usdcRawPrice
+  const usdcImpliedSol = solUsd > 0 ? usdcSpotUsd / solUsd : navSol
+  const vaultUsdc = readTokenBal(2, usdcIsA ? 6 : 9)
+  const vaultToroUsdcPool = readTokenBal(3, usdcIsA ? 9 : 6)
+
+  const recentEvents = recentTxResults.filter((x): x is ParsedEvent => x !== null)
+  const recentWindowUsd = recentEvents
+    .filter((e) => ['ORCA_BUY', 'ORCA_SELL', 'MINT_NAV', 'REDEEM_NAV'].includes(e.kind))
+    .reduce((s, e) => s + Math.abs(e.toroDelta) * navUsd, 0)
+
+  const cachedAgeSec = Math.max(0, Math.round((Date.now() - volInfo.fetchedAtMs) / 1000))
+
+  return {
+    fetchedAt: new Date().toISOString(),
+    epoch: {
+      current: epochInfo.epoch,
+      slot: epochInfo.absoluteSlot,
+      slotIndex: epochInfo.slotIndex,
+      slotsInEpoch: epochInfo.slotsInEpoch,
+      progressPct: (epochInfo.slotIndex / Math.max(1, epochInfo.slotsInEpoch)) * 100,
+      poolLastUpdateEpoch: sp?.lastUpdateEpoch ?? epochInfo.epoch,
+      needsEpochCrank: sp ? sp.lastUpdateEpoch < epochInfo.epoch : false,
+    },
+    prices: {
+      solUsd,
+      navSol,
+      navUsd,
+      navGainPct,
+      // ROCK-SOLID 24h DEX volume — NEVER falls back to 10-tx recentEvents sum!
+      vol24hUsd: volInfo.vol24hUsd,
+      vol24hSource: volInfo.source,
+      vol24hUpdatedAt: volInfo.updatedAt,
+      vol24hBreakdown: {
+        solToroUsd: volInfo.solToroUsd,
+        usdcToroUsd: volInfo.usdcToroUsd,
+        source: volInfo.source,
+        cachedAgeSec,
+        updatedAt: volInfo.updatedAt,
+        recentWindowUsd,
+        recentWindowTxs: recentEvents.length,
+      },
+    },
+    backing: {
+      tvlSol,
+      tvlUsd: tvlSol * solUsd,
+      poolTokenSupply,
+      mintSupply,
+      supplyDrift: mintSupply - poolTokenSupply,
+      reserveSol: reserveLamports / 1e9,
+      operatorSol: operatorLamports / 1e9,
+      transferFeeBps: mint?.transferFeeBps ?? 200,
+      freezeAuthority: mint?.freezeAuthority ?? null,
+      transferFeeConfigAuthority: mint?.transferFeeConfigAuthority ?? ADDR.OPERATOR,
+      managerFeeAccount: sp?.managerFeeAccount.toBase58() ?? ADDR.MANAGER_FEE_ATA,
+      pendingWithheldToro: Number(pendingWithheldAtoms) / 1e9,
+      holderCount: holdersRaw.length,
+      historicalAccounts,
+    },
+    stakes,
+    pools: {
+      solToro: {
+        address: ADDR.ORCA_SOL_POOL,
+        liquidity: (solWp?.liquidity ?? 0n).toString(),
+        active: (solWp?.liquidity ?? 0n) > 0n,
+        tickCurrent: solWp?.tickCurrent ?? 0,
+        feePct: (solWp?.feeRate ?? 3000) / 10_000,
+        protocolRakePct: (solWp?.protocolFeeRate ?? 2500) / 100,
+        spotSolPerToro: solToroSpot,
+        spotUsdPerToro: solToroSpot * solUsd,
+        spreadVsNavPct: navSol > 0 ? (solToroSpot / navSol - 1) * 100 : 0,
+        vaultSol,
+        vaultToro: vaultToroSolPool,
+        tvlUsd: vaultSol * solUsd + vaultToroSolPool * navUsd,
+      },
+      usdcToro: {
+        address: ADDR.ORCA_USDC_POOL,
+        liquidity: (usdcWp?.liquidity ?? 0n).toString(),
+        active: (usdcWp?.liquidity ?? 0n) > 0n,
+        tickCurrent: usdcWp?.tickCurrent ?? 0,
+        feePct: (usdcWp?.feeRate ?? 3000) / 10_000,
+        protocolRakePct: (usdcWp?.protocolFeeRate ?? 2500) / 100,
+        spotUsdPerToro: usdcSpotUsd,
+        impliedSolPerToro: usdcImpliedSol,
+        spreadVsNavPct: navUsd > 0 ? (usdcSpotUsd / navUsd - 1) * 100 : 0,
+        vaultUsdc,
+        vaultToro: vaultToroUsdcPool,
+        tvlUsd: vaultUsdc + vaultToroUsdcPool * navUsd,
+      },
+    },
+    holders,
+    recentEvents,
+  }
+}
+
+export const onRequestGet: PagesFunction<WorkerEnv> = async ({ env }) => {
+  try {
+    const state = await buildArenaState(env)
+    return jsonResponse(state, 200, {
+      'Cache-Control': 'public, max-age=4, stale-while-revalidate=15',
+    })
+  } catch (e: any) {
+    return jsonResponse({ error: e?.message || 'Failed to hydrate mainnet state' }, 502)
+  }
+}
+
+export const onRequestOptions: PagesFunction = async () => jsonResponse({}, 204)

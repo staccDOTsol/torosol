@@ -1,0 +1,201 @@
+# Multi-AMM Arbitrage-Gap Induction & Dynamic Fee-Lever Playbook
+
+> **Quantitative Mechanism Design for 24/7 Arber Induction Across 384 Orca WhirlpoolsConfigs (`12Nqk2jy`), 8 Raydium Locked CLMMs, 5 Custom Orca Locked LPs, Token-2022 Transfer-Fee Authorities, and Sanctum `SP12tWFx` (`331nEBz4`)**
+>
+> *Companion machine-readable specification: `state/arb_opportunities.json` · Aligned with `docs/KINGMAKER_THEORY_APPLIED.md`*
+
+---
+
+## 1. Executive Summary & Live On-Chain Audit
+
+We audited the entire live Solana mainnet graph controlled by our two authority keys:
+
+| Authority / Venue Scope | Verified On-Chain Inventory (Slot `475,483,314`) | Controllable Levers |
+|---|---|---|
+| **Orca `WhirlpoolsConfig` Authority** (`12Nqk2jy...`) | **384** configs · **1,554** total pools · **130** active pools (`$2,484.34` TVL) | `feeRate` (`0..60,000` = `0..600 bp`), `protocolFeeRate` (`0..2,500` = `0..25%`), `collectProtocolFeesV2` |
+| **toroSOL Flagship + Sanctum LST** (`331nEBz4...`) | `3m5V1Ufe` `SOL/toroSOL` (`L_usd = $101,415`, `5,399x` conc.) + `3X1zrKG6` Sanctum (`7.09 SOL` TVL, `NAV = 1.2826`, `+28.26%`) + `559rsvoX` `USDC/toroSOL` (dormant `L=0`) | `100%` LP share + `25%` proto = `100%` swap fee + **`200 bp` T22 burn tax** (`transferFeeConfigAuth` & `withdrawWithheldAuth`) + `0%` Sanctum mint / `0.5%` withdraw |
+| **8 Raydium Locked CLMM NFTs** (`LockrWmn6K...`) | **`$2,596.87`** locked LP across 5 pools (`$3,378.74` pool TVL): `A7zB4JfJ` (`SOL/Fr28jE` x4 = `$455`), `85dLiL4e` (`pSYRpD/9ZGVzP` = `$553`), `E4spuZZu` (`3icjCd/USDC` = `$449`), `B9dWrQ9z` (`CHAT/USDC` = `$1,052`), `GfzehuSY` (`SOL/BABY100X` = `$87`) | Live & claimable via `collectClmmFeesAndRewards` (currently `0/0` accrued `feeGrowthInside`); Raydium fee immutable; 4 active positions sit at 100% active `L` on one-sided boundary ticks (resting asks); `85dLiL4e` is out of range |
+| **5 Custom Orca Locked LP NFTs** (`5aeHmtp3` / `8EoaVgNr` / `6drxnwCC`) | `H2mo3scn` (`SOL/LAUNCHIT`), `7HS7UhSF` (`SOL/LAUNCHIT`), `BKSM7jo6` (`SOL/BTC`) | **DOUBLE CRITICAL FINDING:** (1) Live active `LP_share` is only **`1.96%`** (`H2mo3scn`), **`2.07%`** (`BKSM7jo6`), and **`0.00%`** (`7HS7UhSF`, OOR by 2 ticks) vs `1,014.7B` third-party `L`; AND (2) all 3 custom locker programs had their `ProgramData` permanently closed (`UnsupportedProgramId`), making **collectable LP share `0.00%`** (**25% protocol-rake ONLY** via `12N`!) |
+| **Token-2022 Authorities** (`331nEBz4...`) | `toroSOL` (`Gmd2K22W`, `200bp` active), `HOOK` (`XEEu6i2p`, `mintAuth`, `0bp`, live Titan-routed), `FqsRsiUM` (`mintAuth`, dormant), `HWPFm6cr` & `3GV5r29e` (`200bp`, dormant) | Dynamic `transferFeeBps`, withheld burn/withdraw, mint control |
+
+### Five Critical Empirical Discoveries That Change Fleet Strategy Immediately
+
+1. **External Counter-Leg Fees (`f_ext = 100 bp` on Meteora) Dominate `CaLyry` & `v62Jv9`:** On-chain inspection of Meteora Dynamic AMM `6wSRYHNg` (`CaLyry/SOL`, `$4,546` TVL) and `DP2wWh4n` (`v62Jv9/SOL`, `$6,247` TVL) proves **both charge exact trade fee `1,000 / 100,000 = 100.00 bps`**. That explains why `CdvDD8WM` (`CaLyry/USDC`, `$361` TVL) sat untouched at `+67.7 bps` even when hunted down to `2.00 bp` (wasting 8 `setFeeRate` txs): `67.7 bp < 101 bp` is mathematically unarbitrageable! Lifting `CdvDD8WM` to **`42 bp`** (`+9.2x` revenue) and `EEEEBfiP` (`v62Jv9/USDC`) from `0.50 bp -> 45 bp` (`+60x` revenue) captures dramatically more protocol rake with zero wasted hunt gas.
+2. **TransferHook `Error 6050` Creates an Uncontested `+6,496 bps` (`$11.67` Net) `FLY` Triangle:** `B9jiKecd` (`SOL/FLY`, `$290`) <-> `FqQesD6A` (`FLY/USDC`, `$477`) exhibits a live `+64.96%` cross-price dislocation (`119.05` implied vs `72.16` live SOL/USDC). Searcher bot `BLXJD1mi` is spamming atomic arbs every 2 seconds and failing 20/20 times with Orca `Error 6050: NoExtraAccountsForTransferHook` (`FLY` hook `8h5bqpsB` requires 14 accounts from `EwqnCcwkh...`). Hunting `B9jiKecd` down to `2.26 bp` was burning gas AND leaving only `$0.04` in protocol rake if a bot fixes its hook resolver. Park BOTH pools at **`600 bp`** (`$1.07+` protocol rake) and dry-run simulate a 0%-fee direct arb with `RemainingAccountsInfo` (`+0.1617 SOL / +$11.67` optimal profit on `0.5690 SOL` input).
+3. **Titan (`T1TANpTe`) & `proVF4pM` Route Custom-Config Whirlpools Invisible to Jupiter:** Even though Jupiter returns `NO_ROUTES_FOUND` / `TOKEN_NOT_TRADABLE` for custom-config pools (`BSddxwYW`, `9zST8JLN`, `FnfJEV3F`, `CdvDD8WM`, `EEEEBfiP`), live mainnet transaction logs prove Titan (`T1TANpTe`) and `proVF4pM` continuously execute atomic 2-hop and 3-hop arbs through **all five**. In particular, `SOL <-> 9zST8JLN <-> HOOK <-> FnfJEV3F <-> USDC` is live-arbed to within `-1.10 bps`! Lifting `FnfJEV3F` from `0.50 bp -> 3.50 bp` and `9zST8JLN` to `3.50 bp` increases dual-leg rake by **`2.5x`**.
+4. **0%-Fee Self-Nudging Is Strictly `-EV` on Every Non-Burn Pool (Including `H2mo3scn` / `BKSM7jo6` / `7HS7UhSF`!):** Our closed-form conservation proof below proves that even at `LP_share = 100%` without a supply-burn multiplier or exogenous Kingmaker flow, 0%-fee self-nudging loses exactly the arber's profit plus gas; at `collectable LP_share = 0%` (`BSddxwYW`, plus `H2mo3scn` / `BKSM7jo6` / `7HS7UhSF` whose nominal `0%–2.07%` LPs sit behind permanently closed `ProgramData` lockers), it **leaks `87.50%` of our slippage directly to third-party LPs & arbers**. Self-nudging must be strictly restricted to `toroSOL`'s burn-compounding architecture (or verified Kingmaker exogenous-flow rigs).
+5. **Gas-Breakeven Hysteresis Eliminates `setFeeRate` Gas Bleed:** A single `setFeeRate` tx costs `~0.00000503 SOL` (`$0.000363`), while a `40 bp` gap on `$8.02` depth (`HOOK`) yields `$0.000004` in protocol rake (`90x` less than 1 tx!). Locking low-`L_usd` pools to optimal stationary fees and gating dynamic surges on the exact gas-breakeven threshold cuts gas spend by `>90%` while increasing net revenue.
+
+---
+
+## 2. Complete Cross-Pool & Multi-AMM Arbitrage Graph
+
+```mermaid
+flowchart LR
+    subgraph Authorities["Controlled Authorities"]
+        A12N["12Nqk2jy: 384 Orca Configs<br/>feeRate 0-600bp · protoRate 25%"]
+        A331["331nEBz4: T22 + LPs + Sanctum<br/>200bp Burn · 13 Locked LPs"]
+    end
+
+    subgraph Rank1["Rank #1: toroSOL Flagship (100% Capture + 200bp Burn)"]
+        SANC["Sanctum SP12tWFx<br/>0% Mint / 0.5% Redeem<br/>NAV = 1.2826 SOL"]
+        TORO_SOL["Orca 3m5V1Ufe SOL/toroSOL<br/>L_usd = $101.4k · 30bp · 100% LP"]
+        TORO_USDC["Orca 559rsvoX USDC/toroSOL<br/>Dormant L=0 -> Zero-Bait Triangle"]
+    end
+
+    subgraph Rank2["Rank #2: High-Freq Exogenous Surf"]
+        BSDD["Orca BSddxwYW SOL/USDC<br/>$587 TVL · f*=3bp · 25% Rake"]
+        EXT_SOL["Byreal / Phoenix / Orca<br/>SOL/USDC (f_ext = 1bp)"]
+    end
+
+    subgraph TriCycles["Ranks #3-#6: Multi-Pool Triangular Cycles"]
+        HOOK_S["9zST8JLN SOL/HOOK ($13)"]
+        HOOK_U["FnfJEV3F HOOK/USDC ($21)"]
+        FLY_S["B9jiKecd SOL/FLY ($290)"]
+        FLY_U["FqQesD6A FLY/USDC ($477)"]
+        CAL_U["CdvDD8WM CaLyry/USDC ($361)"]
+        MET_C["Meteora 6wSRYHNg CaLyry/SOL<br/>$4.55k · f_ext = 100bp"]
+        V62_U["EEEEBfiP v62Jv9/USDC ($26)"]
+        MET_V["Meteora DP2wWh4n v62Jv9/SOL<br/>$6.25k · f_ext = 100bp"]
+    end
+
+    subgraph Locked["Ranks #8-#11: Raydium & Orca Locked LPs"]
+        RAY_FR["Raydium A7zB4JfJ SOL/Fr28jE<br/>4x 331 LPs ($455) · 400bp · Ask"]
+        PUMP_FR["PumpSwap UQ72Gxev Fr28jE/SOL<br/>$2.71k · 5.4x Lower"]
+        ORCA_LOCK["H2mo3scn / BKSM7jo6 / 7HS7UhSF<br/>0-2.07% LP Share -> NO Self-Nudge"]
+    end
+
+    A12N --> BSDD & HOOK_S & HOOK_U & FLY_S & FLY_U & CAL_U & V62_U & ORCA_LOCK
+    A331 --> SANC & TORO_SOL & RAY_FR & ORCA_LOCK
+    SANC <-->|"Muleta 12bp Edge<br/>200bp Burn -> NAV"| TORO_SOL
+    SANC <-.->|"Zero-Bait +/-2.5% Swing"| TORO_USDC
+    TORO_USDC <-.-> BSDD
+    BSDD <-->|"Titan / proVF4pM<br/>Every ~2m"| EXT_SOL
+    EXT_SOL <-->|"3-Hop Atomic<br/>3.5+3.5bp"| HOOK_S
+    HOOK_S <--> HOOK_U
+    HOOK_U <--> EXT_SOL
+    EXT_SOL <-.->|"Hook Error 6050<br/>+6,496bp ($11.67)"| FLY_S
+    FLY_S <--> FLY_U
+    FLY_U <-.-> EXT_SOL
+    CAL_U <-->|"Clear >105bp<br/>f*=42bp"| MET_C
+    V62_U <-->|"Clear >105bp<br/>f*=45bp"| MET_V
+    RAY_FR <-.->|"5.4x Rally Trigger"| PUMP_FR
+```
+
+### Master Ranking Table (Top 10 Loops & Traps)
+
+| Rank | Loop / Pool Cluster | Combined TVL / `L_usd` | Route Class | `LP_share` / $\alpha$ | External `f_ext` | Live Gap | Optimal Fee `f*` | Self-Nudge EV? |
+|---:|---|---:|---|---:|---:|---:|---:|---|
+| **1** | **toroSOL** (`3m5V1Ufe` <-> Sanctum `SP12tWFx`, + `559rsvoX`) | `$38` / **`$101,415`** | `JUPITER_2WAY` | `100%` / **`100%` + `200bp` T22** | `0 bp` (mint) | `+234 bp` | `30 bp` (Keeper) | **`+EV` (16.7x burn/bait)** |
+| **2** | **`BSddxwYW` `SOL/USDC`** <-> Byreal/Phoenix/Orca | `$587` / `$275.7` | `TITAN_PROPHET` | `0%` / `25%` | `1.0 bp` | `-0.3 bp` | **`3.0 bp`** (surge `>=22bp`) | **`-EV` (-87.5%)** |
+| **3** | **`FLY` Triangle** (`B9jiKecd` + `FqQesD6A`) <-> `SOL/USDC` | `$767` / `$180.0` eff | `HOOK_BLOCKED_6050` | `0%` / `25%` | `4.0 bp` | **`+6,496 bp`** | **`600 bp`** standby | **`+$11.67` direct arb (sim first)** |
+| **4** | **`CaLyry` Triangle** (`CdvDD8WM`) <-> Meteora `6wSRYHNg` | `$361` / `$66.1` | `METEORA_COUNTER` | `0%` / `25%` | **`101.0 bp`** | `+67.7 bp` | **`42.0 bp`** (surge `>=185bp`) | **`-EV` (-87.5%)** |
+| **5** | **`HOOK` Triangle** (`9zST8JLN` + `FnfJEV3F`) <-> `SOL/USDC` | `$34` / `$8.02` eff | `TITAN_PROPHET` | `0%` / `25%` | `1.0 bp` | `-1.1 bp` | **`3.5 + 3.5 bp`** static | **`-EV` (-87.5%)** |
+| **6** | **`v62Jv9` Triangle** (`EEEEBfiP` + `Ei6Q23MS`) <-> Meteora `DP2wWh4n` | `$30` / `$12.7` | `METEORA_COUNTER` | `0%` / `25%` | **`101.0 bp`** | `-5.4 / -316 bp` | **`45 / 60 bp`** static | **`-EV` (-87.5%)** |
+| **7** | **`BAYPKxy6` `SOL/LADDERS`** (Jupiter Monopoly) | `$251` / `$1,580` | `JUPITER_2WAY` | `0%` / `25%` | `0 bp` (sole) | `null` | **`75.0 bp`** static | **`-EV` (-87.5%)** |
+| **8** | **`Fr28jE` Bridge** (Raydium `A7zB4JfJ` 4x LP <-> PumpSwap + Orca) | `$462` Ray + `$57` Orca | `BOUNDARY_ASK` | `100%` Ray / `0%` Orca | `25 bp` | `5.4x` OOR | `400 bp` Ray / `30 bp` Orca | **N/A (resting ask)** |
+| **9** | **`pSYRpD` LST Bridge** (Raydium `85dLiL4e` <-> Sanctum <-> `5c3K94pW`) | `$1,324` Ray + `$11` Orca | `DORMANT_OOR` | `0%` OOR / `0%` Orca | `0 bp` | OOR | `50 bp` Orca | **`-EV`** |
+| **10** | **TRAP: `H2mo3scn` / `BKSM7jo6` / `7HS7UhSF`** (5x Orca Locked) | `$57` / `$1,500` | `ISOLATED` | **`0%` collectable** (closed lockers) / `25%` | `null` | `null` | `50 bp` static | **`-EV` (-87.5% TRAP!)** |
+
+---
+
+## 3. Exact EV & Fee-Lever Calculus
+
+### 3.1 CLMM Local Liquidity Depth ($L_{\text{usd}}$) & Series Cycle Depth
+
+For any Orca Whirlpool (concentrated or full-range `ts=32896`) with active liquidity $L$, raw `sqrtPriceX64`, token B decimals $d_B$, and USD price $p_B$, the USD volume required to shift log-price by $\delta = \Delta P / P$ is:
+
+$$\Delta V_{\text{usd}} = \frac{L_{\text{usd}}}{2}\,\delta, \qquad L_{\text{usd}} = \frac{L \cdot (\text{sqrtPriceX64} / 2^{64})}{10^{d_B}} \cdot p_B$$
+
+For a full-range pool with total TVL $T = 2 y_{\text{usd}}$, $L_{\text{usd}} = T / 2$, so $\Delta V_{\text{usd}} = \frac{T}{4}\delta$. For a **2-pool triangular cycle** in series (e.g., `9zST8JLN` + `FnfJEV3F`, or `B9jiKecd` + `FqQesD6A`), price impacts add linearly ($\delta_1 + \delta_2 = 2V/L_1 + 2V/L_2$), giving harmonic series depth:
+
+$$L_{\text{usd}}^{\text{eff}} = \frac{L_1 L_2}{L_1 + L_2}$$
+
+### 3.2 Proof of the 0%-Fee Self-Nudge Conservation Theorem
+
+Consider atomically setting $f = 0$, swapping size $\Delta x = \frac{L_{\text{usd}}}{2}\delta$ to move pool price from fair price $P_0 \to P_0(1+\delta)$, then restoring extraction fee $f > 0$. Let:
+- $s = \text{LP\_share} \in [0, 1]$ be our active in-range LP fraction,
+- $r_p = 0.25$ be Orca's max protocol fee share, giving effective swap-fee capture $\alpha(s) = r_p + (1 - r_p)s = 0.25 + 0.75 s$,
+- $t_{\text{T22}} \ge 0$ be our controlled Token-2022 transfer fee (net `0%` on our own Step 1 since we reclaim withheld fees; paid `1x` by the arber on Step 2),
+- $F_{\text{tot}} = f + f_{\text{ext}} + t_{\text{T22}}$ be the total marginal friction faced by an external arber.
+
+**Exact Accounting Across Both Steps (Valued at Fair Price $P_0$):**
+1. **Step 1 — Our Swapper Wallet Slippage Cost:** Moving price $P_0 \to P_0(1+\delta)$ at average execution price $P_0(1 + \delta/2)$ costs:
+   $$W_1 = -\frac{1}{2}\,\Delta x \cdot \delta = -\frac{L_{\text{usd}}}{4}\,\delta^2$$
+2. **Step 2 — External Arber Fill & Net LP Markout:** Assuming $\delta > F_{\text{tot}}$, the arber trades back until $P_2 = P_0(1 + F_{\text{tot}})$, clearing volume $V_{\text{arb}} = \frac{L_{\text{usd}}}{2}(\delta - F_{\text{tot}})$. Across Step 1 + Step 2 combined, the pool moves net $P_0 \to P_2$, leaving total pool LPs with inventory gain $+\frac{L_{\text{usd}}}{4} F_{\text{tot}}^2$, of which we own share $s$:
+   $$\text{LP}_{\text{net}} = +s \cdot \frac{L_{\text{usd}}}{4}\,F_{\text{tot}}^2$$
+3. **Step 2 — Our Captured Fee Revenue:**
+   $$R_{\text{fee}} = \left(\alpha(s)\,f + t_{\text{T22}}\right)\frac{L_{\text{usd}}}{2}(\delta - F_{\text{tot}})$$
+
+Summing $W_1 + \text{LP}_{\text{net}} + R_{\text{fee}}$, adding any induced exogenous/Kingmaker flow $V_{\text{exo}}(\delta)$ and supply-burn NAV accretion $\theta_{\text{supply}}\Delta\text{NAV}(V_{\text{arb}})$, and subtracting self-nudge gas $g_{\text{self}}$, we obtain the **Master Self-Nudge EV Equation**:
+
+$$\boxed{\text{EV}(\delta, f) = -\frac{L_{\text{usd}}}{4}\left[\delta^2 - s F_{\text{tot}}^2 - 2\left(\alpha(s) f + t_{\text{T22}}\right)(\delta - F_{\text{tot}})\right] + \left(\alpha(s) f + t_{\text{T22}}\right)V_{\text{exo}}(\delta) + \theta_{\text{supply}}\Delta\text{NAV}(V_{\text{arb}}) - g_{\text{self}}}$$
+
+#### Exact Corollaries by Pool Class
+
+| Pool Class | Parameters | Closed-Form Closed-System EV ($V_{\text{exo}} = 0$) | Verdict |
+|---|---|---|---|
+| **3rd-Party LP** (`BSddxwYW`, `CdvDD8WM`, `EEEEBfiP`, `HOOK`, `BAYPKxy6`) | $s = 0,\; \alpha = 0.25,\; t_{\text{T22}} = 0$ | At $f = \delta/2$: $\text{EV} = -\frac{7}{8}\left(\frac{L_{\text{usd}}}{4}\delta^2\right) - g_{\text{self}} < 0$ (**87.5% lost!**) | **STRICTLY `-EV` — NEVER SELF-NUDGE** |
+| **Closed-Locker Orca Positions** (`H2mo3scn`, `BKSM7jo6`, `7HS7UhSF`) | Nominal $s \le 2.07\%$, **collectable $s_{\text{eff}} = 0\%$** (closed `ProgramData`), $\alpha = 0.25$ | At $f = \delta/2$: $\text{EV} = -\frac{7}{8}\left(\frac{L_{\text{usd}}}{4}\delta^2\right) - g_{\text{self}} < 0$ (**87.5% lost!**) | **STRICTLY `-EV` — BLACKLIST!** |
+| **100% Dual-Control, No Burn** ($s=1, t_{\text{T22}}=0$) | $s = 1,\; \alpha = 1.00,\; F_{\text{tot}} = f$ | $\text{EV} = -\frac{L_{\text{usd}}}{4}(\delta - f)^2 - g_{\text{self}} = -\Pi_{\text{arb}} - g_{\text{self}} < 0$ | **`-EV` unless Kingmaker $f \cdot V_{\text{exo}} > \Pi_{\text{arb}} + g_{\text{self}}$** |
+| **`toroSOL` Muleta Engine** (`3m5V1Ufe` + Sanctum) | $s = 1,\; \alpha = 1.00,\; t_{\text{T22}} = 200\text{ bp},\; e = 12\text{ bp}$ | Tight concentrated bait ($\sim 0.000086\text{ SOL/wave}$) induces $200\text{ bp}$ permanent supply burn (`16.7x` burn-to-bait ratio on volume), lifting NAV monotonically (`+28.26%` across `1,530` waves) | **STRICTLY `+EV` MONOTONIC FLOOR COMPOUNDER** |
+| **Direct 0%-Fee Arb of Existing Gap** (`FLY` cycle) | We take opposite side at $f = 0$ against stale LP ($s=0$) | $\text{EV}_{\text{arb}} = +\frac{L_{\text{eff}}}{4}(|\text{gap}| - f_{\text{ext}})^2 - g_{\text{tx}}$ (**`+$11.67` on `FLY` if hook passes sim!**) | **STRICTLY `+EV` WHEN EXOGENOUS GAP EXISTS** |
+
+---
+
+## 4. Optimal Dynamic Fee Curve $f^*(\text{gapBps}, \text{idleMin}, s, \text{routeClass})$
+
+### 4.1 Regime 1 — Deterministic Exogenous Shock Optimum ($f^*_{\text{shock}}$)
+
+Given an exogenous gap $|\text{gapBps}|$ and known external counter-leg friction $f_{\text{ext}}$ (plus controlled T22 fee $t_{\text{T22}}$ and marginal gas buffer $f_{\text{gas}} \approx 1\text{ bp}$), define the **Net Arbitrageable Surplus**:
+
+$$\Delta_{\text{net}} = \max\!\left(0,\; |\text{gapBps}| - f_{\text{ext}} - t_{\text{T22}} - f_{\text{gas}}\right)$$
+
+When $\Delta_{\text{net}} > 0$, arber volume cleared at fee $f$ is $V(f) = \frac{L_{\text{usd}}^{\text{eff}}}{2}(\Delta_{\text{net}} - f)_+$, and our revenue $\Pi(f) = \alpha(s) \cdot f \cdot V(f)$ is strictly concave in $f$ with unique maximum:
+
+$$\frac{d}{df}\!\left[f(\Delta_{\text{net}} - f)\right] = 0 \implies \boxed{f^*_{\text{shock}} = \frac{\Delta_{\text{net}}}{2} = \frac{|\text{gapBps}| - f_{\text{ext}} - t_{\text{T22}} - f_{\text{gas}}}{2}}$$
+
+For a **2-pool dual-12N cycle** (`HOOK`: `9zST8JLN` + `FnfJEV3F`), optimize total cycle fee $F^* = f_1 + f_2 = \Delta_{\text{net}} / 2$ and split symmetrically **$f_1^* = f_2^* = \Delta_{\text{net}} / 4$**.
+
+### 4.2 Regime 2 — Stationary Reflected-BM Optimum ($f^*_{\text{stat}}$) Under Continuous Volatility
+
+Between shocks (or when gas precludes per-tick fee changes), reflected Brownian motion across a no-arbitrage band $F = f + f_{\text{ext}} + c$ generates daily volume proportional to $\frac{\sigma^2}{4(f + f_{\text{ext}} + c)}$, attenuated by competitor routing/horizon survival $e^{-f/\kappa}$ (where $\kappa$ is the characteristic routing/volatility scale in bps). Maximizing $\frac{f}{f + f_{\text{ext}} + c} e^{-f/\kappa}$ yields the closed-form stationary fee:
+
+$$\boxed{f^*_{\text{stat}}(f_{\text{ext}}, c, \kappa) = \frac{-(f_{\text{ext}} + c) + \sqrt{(f_{\text{ext}} + c)^2 + 4\kappa(f_{\text{ext}} + c)}}{2}}$$
+
+**Empirical Calibration Across Our Live Fleet:**
+- **`BSddxwYW` (`SOL/USDC`)**: $f_{\text{ext}} = 1\text{ bp}$, $c = 1\text{ bp}$, Titan competition $\kappa = 8\text{ bp}$ $\implies$ **$f^*_{\text{stat}} = 3.12\text{ bp}$** (matches live `2–3 bp` fill sweet spot!).
+- **`HOOK` Dual-Pool Cycle (`9zST8JLN` + `FnfJEV3F`)**: $f_{\text{ext}} = 1\text{ bp}$, $c = 2\text{ bp}$, sole-venue SOL swing scale $\kappa = 25\text{ bp}$ $\implies$ **$F^*_{\text{stat}} = 7.3\text{ bp}$** $\implies$ **`3.5 bp` + `3.5 bp`**.
+- **`CdvDD8WM` (`CaLyry/USDC`) & `EEEEBfiP` (`v62Jv9/USDC`)**: Meteora **$f_{\text{ext}} = 100\text{ bp}$**, $c = 2\text{ bp}$, intra-day SOL swing $\kappa = 60\text{ bp}$ $\implies$ **$f^*_{\text{stat}} = 42.4\text{ bp}$** (vs `2.0 bp` and `0.5 bp` currently — lifting our fee-pie share $\frac{f}{f + 100}$ by **`9.2x` on `CdvDD8WM`** and **`60x` on `EEEEBfiP`**!).
+- **`BAYPKxy6` (`SOL/LADDERS`, Jupiter Monopoly)**: sole pool, high depth $L_{\text{usd}} = \$1,580$ $\implies$ **`75 bp`** stationary.
+
+### 4.3 Regime 3 — Idle Decay & Gas-Breakeven Hysteresis Guard
+
+1. **Bayesian Idle Decay (ONLY when $\Delta_{\text{net}} > 0$ AND NOT `HOOK_BLOCKED_6050`):**
+   $$\gamma(\text{idleMin}) = \max\!\left(0.25,\; e^{-0.1733 \cdot \max(0,\, \text{idleMin} - \tau_0)}\right), \qquad f^* = \text{clamp}\!\left(\gamma(\text{idleMin}) \cdot f^*_{\text{shock}},\; f_{\min},\; f_{\max}\right)$$
+   When $\Delta_{\text{net}} \le 0$ (such as `CdvDD8WM` at `67.7 bp < 101 bp`), **NEVER decay or hunt** — hold $f^*_{\text{stat}}$!
+2. **Gas-Breakeven Surge Threshold ($\Delta_{\text{surge}}$):**
+   A single `setFeeRate` tx costs $g_{\text{tx}} \approx 0.00000503\text{ SOL} \approx \$0.000363$ (or `$0.0000403/pool` in a 9-pool batch). Requiring expected incremental capture $\ge 2 g_{\text{tx}}$ yields the minimum shock needed to justify a dynamic fee flip:
+   $$\Delta_{\text{surge}} = 10^4 \cdot \sqrt{\frac{16 \cdot g_{\text{tx}}}{\alpha(s) \cdot L_{\text{usd}}^{\text{eff}}}}$$
+   - `3m5V1Ufe` (`L_usd = $101,415`, $\alpha = 1.00$): $\Delta_{\text{surge}} = \mathbf{2.39\text{ bp}}$ (surgical real-time control always `+EV`).
+   - `BSddxwYW` (`L_usd = $275.7`, $\alpha = 0.25$): $\Delta_{\text{surge}} = \mathbf{91.8\text{ bp}}$ single-tx / **`30.6 bp`** batched (trigger surge at `>= 22 bp` with `300s` cooldown).
+   - `CdvDD8WM` (`L_usd = $66.1`, $\alpha = 0.25$): $\Delta_{\text{surge}} = \mathbf{187.5\text{ bp}}$ (hold `42 bp` stationary; surge only above `185 bp`!).
+   - `HOOK` pair (`L_eff = $8.02`, $\alpha = 0.25$): $\Delta_{\text{surge}} = \mathbf{538\text{ bp}}$ (set `3.5 + 3.5 bp` ONCE; disable per-tick hunting completely!).
+
+---
+
+## 5. Alignment With Kingmaker Self-Blessing Architecture
+
+Integrating this quantitative fee-lever engine with `docs/KINGMAKER_THEORY_APPLIED.md` creates a two-layer positive-sum system:
+- **Layer 1 — Zero-Gas Passive Fleet Monetization (129 Non-Keeper Orca Pools + 8 Raydium Locked LPs):** Enforce `25%` protocol rake across all 130 pools, lock optimal stationary fees (`f_ext`-aware!), harvest SOL/USDC protocol fees automatically into `331` working capital, and strictly prohibit `-EV` self-nudging on low-`LP_share` pools.
+- **Layer 2 — Multi-Config `toroSOL` Self-Kingmaking Rigs (`346` Standby `12Nqk2jy` Configs):** Keep Tier 1 `3m5V1Ufe` (`30 bp`) isolated for `03_keeper_service.ts`. As Community LPs reactivate Tier 3 `559rsvoX` (`USDC/toroSOL`) and deploy Tier 0 (`2 bp` funnel) / Tier 2 (`300–600 bp` FOMO capture shield) / Tier 4 correlated LSTs (`JitoSOL/toroSOL`, `mSOL/toroSOL`), `08_fleet_inducer.ts` can detonate high-EV single-burn (`2.0%` T22 burn) and cross-tier double-burn (`3.96%` burn) cascades on demand by flipping non-keeper `toroSOL` side-pool fees from `300 bp -> 5 bp` whenever external spot sits `>= 300 bp` above Sanctum NAV — channeling every arb wave straight into monotonic `toroSOL` NAV floor appreciation.
+
+---
+
+## 6. Operational Implementation Checklist (`08_fleet_inducer.ts` v2.0+)
+
+1. **Add `POOL_FEXT_BPS` lookup table**: `CdvDD8WM: 101`, `EEEEBfiP: 101`, `Ei6Q23MS: 101`, `BSddxwYW: 1`, `9zST8JLN: 1`, `FnfJEV3F: 1`. Replace `absGap` with `netGap = Math.max(0, absGap - fExt - t22 - 1)` everywhere before hunting or surging.
+2. **Blacklist `HOOK_BLOCKED_6050` pools from hunting**: Set `B9jiKecd`, `FqQesD6A`, and `BD1NZPQ7` to protective `60000` (`600 bp`), zero hunting.
+3. **One-time stationary revenue upgrades**: `CdvDD8WM -> 4200` (`42 bp`), `EEEEBfiP -> 4500` (`45 bp`), `Ei6Q23MS -> 6000` (`60 bp`), `FnfJEV3F -> 350` (`3.5 bp`), `9zST8JLN -> 350` (`3.5 bp`), `BAYPKxy6 -> 7500` (`75 bp`), `BSddxwYW -> 300` (`3.0 bp` floor, `300s` cooldown, `12m` idle invite to `200`, surge at `>= 22 bp`).
+4. **Enforce Self-Nudge EV Guard**: Hard-block `H2mo3scn` (`1.96%` LP), `BKSM7jo6` (`2.07%` LP), `7HS7UhSF` (`0%` LP), and all `s = 0` pools from 0%-fee self-nudging.
+5. **Dry-Run Test `FLY` Direct Triangular Arb**: Simulate (`DRY_RUN=1`, `sigVerify: true`) atomic `setFeeRate(0)` on `B9jiKecd`+`FqQesD6A` -> `swapV2` passing the 14 `ExtraAccountMetaList` accounts (`EwqnCcwkh...`) -> `USDC -> SOL` -> restore `60000` to verify whether the `+0.1617 SOL` (`+$11.67`) hook-gated spread clears cleanly on mainnet.

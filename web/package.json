@@ -1,0 +1,30 @@
+{
+  "name": "torosol-web",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "typecheck": "tsc -b --noEmit",
+    "preview": "vite preview --host 127.0.0.1 --port 4173",
+    "deploy": "npm run build && npx wrangler pages deploy dist --project-name torosol"
+  },
+  "dependencies": {
+    "@solana/web3.js": "^1.95.8",
+    "@wallet-standard/app": "^1.1.0",
+    "buffer": "^6.0.3",
+    "lucide-react": "^0.468.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250214.0",
+    "@types/node": "^22.13.4",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.7.3",
+    "vite": "^6.1.1"
+  }
+}

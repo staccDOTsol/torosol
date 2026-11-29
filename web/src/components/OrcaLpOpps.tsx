@@ -1,0 +1,1543 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import { Keypair } from '@solana/web3.js'
+import {
+  ArrowUpRight,
+  CheckCircle2,
+  Coins,
+  ExternalLink,
+  Flame,
+  Layers,
+  Loader2,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
+  Wallet,
+  X,
+  Zap,
+} from 'lucide-react'
+import { CHAIN, formatUsd, shortAddr } from '../lib/constants'
+import type { FleetPoolRow } from '../lib/types'
+import {
+  computeAlignedTicksForPool,
+  computeIlComparison,
+  CURATED_ORCA_POOLS,
+  fetchLiveLpPools,
+  fetchWalletOrcaPositions,
+  GENERIC_CLMM_PRESETS,
+  IL_BENCHMARKS_FULL_RANGE,
+  isSplashPool,
+  KINGMAKER_SIDE_POOL_ROADMAP,
+  mergeFleetIntoCatalog,
+  orcaPoolDeepLink,
+  prepareLpTransaction,
+  quoteOrcaDeposit,
+  signAndBroadcastOrcaTx,
+  SOL_TORO_PRESETS,
+  USDC_TORO_PRESETS,
+  type OrcaLpPoolMeta,
+  type WalletOrcaPosition,
+} from '../lib/orcaLp'
+import './OrcaLpOpps.css'
+
+export interface OrcaLpWalletProp {
+  address: string | null
+  connected: boolean
+  wallet?: any
+  account?: any
+  openConnectModal: () => void
+  signAndBroadcast?: (b64: string) => Promise<string>
+}
+
+export interface OrcaLpOppsProps {
+  wallet: OrcaLpWalletProp
+  navSol?: number
+  solUsd?: number
+  vol24hUsd?: number
+  toroTransferFeeBps?: number
+  fleetPools?: FleetPoolRow[]
+  onTxConfirmed?: (evt: {
+    kind: 'LP_OPEN' | 'LP_COLLECT' | 'LP_CLOSE'
+    signature: string
+    summary: string
+  }) => void
+}
+
+type TxBannerState = {
+  tone: 'info' | 'ok' | 'err'
+  text: string
+  signature?: string
+  positionMint?: string
+} | null
+
+type FleetFilter = 'ALL' | 'LOW_IL' | 'DUAL' | 'SPLASH' | 'CLMM'
+
+function fmtNum(v: number, dp = 4): string {
+  if (!Number.isFinite(v)) return '0'
+  if (Math.abs(v) >= 10_000) return v.toLocaleString('en-US', { maximumFractionDigits: 1 })
+  if (Math.abs(v) >= 100) return v.toLocaleString('en-US', { maximumFractionDigits: 2 })
+  if (Math.abs(v) < 0.0001 && v !== 0) return v.toExponential(2)
+  return v.toFixed(dp)
+}
+
+export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
+  wallet,
+  navSol = 1.281,
+  solUsd = 72.5,
+  vol24hUsd = 6200,
+  toroTransferFeeBps = 200,
+  fleetPools,
+  onTxConfirmed,
+}) => {
+  // Live on-chain Orca pool hydration + merged fleet telemetry
+  const [livePools, setLivePools] = useState<OrcaLpPoolMeta[]>(CURATED_ORCA_POOLS)
+  const [poolsRefreshing, setPoolsRefreshing] = useState(false)
+
+  const refreshPools = useCallback(async () => {
+    setPoolsRefreshing(true)
+    try {
+      const fetched = await fetchLiveLpPools()
+      setLivePools(fetched)
+    } finally {
+      setPoolsRefreshing(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void refreshPools()
+  }, [refreshPools])
+
+  const allPools = useMemo(() => {
+    const merged = mergeFleetIntoCatalog(livePools, fleetPools)
+    // Keep toroSOL transfer fee synced with live state if provided
+    return merged.map((p) =>
+      p.mintB === CHAIN.TORO_MINT ? { ...p, t22FeeBpsB: toroTransferFeeBps } : p,
+    )
+  }, [livePools, fleetPools, toroTransferFeeBps])
+
+  const solToroPool = useMemo(
+    () => allPools.find((p) => p.address === CHAIN.ORCA_SOL_POOL) ?? CURATED_ORCA_POOLS[0],
+    [allPools],
+  )
+  const usdcToroPool = useMemo(
+    () => allPools.find((p) => p.address === CHAIN.ORCA_USDC_POOL) ?? CURATED_ORCA_POOLS[1],
+    [allPools],
+  )
+  const fleetOnlyPools = useMemo(
+    () => allPools.filter((p) => p.tier === 'FLEET'),
+    [allPools],
+  )
+
+  // Connected wallet Orca positions scanner (both SPL + Token-2022 Position NFTs!)
+  const [positions, setPositions] = useState<WalletOrcaPosition[]>([])
+  const [posLoading, setPosLoading] = useState(false)
+  const [posBusyId, setPosBusyId] = useState<string | null>(null)
+  const [posBanner, setPosBanner] = useState<TxBannerState>(null)
+
+  const refreshPositions = useCallback(async () => {
+    if (!wallet.connected || !wallet.address) {
+      setPositions([])
+      return
+    }
+    setPosLoading(true)
+    try {
+      const list = await fetchWalletOrcaPositions(wallet.address)
+      setPositions(list)
+    } finally {
+      setPosLoading(false)
+    }
+  }, [wallet.connected, wallet.address])
+
+  useEffect(() => {
+    void refreshPositions()
+  }, [refreshPositions])
+
+  // ============================================================================
+  // Flagship #1: SOL / toroSOL State (Virtually IL-Free Monotonic LST)
+  // ============================================================================
+  const [solPresetId, setSolPresetId] = useState<string>('arber-snipe')
+  const [solAutoMint, setSolAutoMint] = useState<boolean>(true)
+  const [solInputA, setSolInputA] = useState<string>('0.5')
+  const [solInputB, setSolInputB] = useState<string>('0.2')
+  const [solAnchor, setSolAnchor] = useState<'A' | 'B'>('A')
+  const [solSlippageBps, setSolSlippageBps] = useState<number>(150)
+  const [solBusy, setSolBusy] = useState<boolean>(false)
+  const [solBanner, setSolBanner] = useState<TxBannerState>(null)
+  const [ilSolUsdSwing, setIlSolUsdSwing] = useState<number>(-40)
+  const [ilNavClimb, setIlNavClimb] = useState<number>(5)
+
+  const solPreset = useMemo(
+    () => SOL_TORO_PRESETS.find((p) => p.id === solPresetId) ?? SOL_TORO_PRESETS[0],
+    [solPresetId],
+  )
+
+  const solTicks = useMemo(
+    () =>
+      computeAlignedTicksForPool({
+        pool: solToroPool,
+        lowPctVsRef: solPreset.lowPctVsRef,
+        highPctVsRef: solPreset.highPctVsRef,
+        refSolPerToro: navSol,
+      }),
+    [solToroPool, solPreset, navSol],
+  )
+
+  const solQuote = useMemo(
+    () =>
+      quoteOrcaDeposit({
+        pool: solToroPool,
+        tickLower: solTicks.tickLower,
+        tickUpper: solTicks.tickUpper,
+        inputAmountA: Math.max(0, Number(solInputA) || 0),
+        inputAmountB: Math.max(0, Number(solInputB) || 0),
+        inputAnchor: solAutoMint ? 'A' : solAnchor,
+        slippageBps: solSlippageBps,
+        autoMintToroSol: solAutoMint,
+        navSol,
+        solUsd,
+        vol24hUsd,
+      }),
+    [solToroPool, solTicks, solInputA, solInputB, solAutoMint, solAnchor, solSlippageBps, navSol, solUsd, vol24hUsd],
+  )
+
+  const ilCompare = useMemo(
+    () => computeIlComparison({ solUsdChangePct: ilSolUsdSwing, navClimbPct: ilNavClimb, clmmRangePct: 15 }),
+    [ilSolUsdSwing, ilNavClimb],
+  )
+
+  // ============================================================================
+  // Flagship #2: USDC / toroSOL State (WIDE OPEN L=0 -> 100% LP FEE SHARE!)
+  // ============================================================================
+  const [usdcPresetId, setUsdcPresetId] = useState<string>('balanced-runway')
+  const [usdcAutoMint, setUsdcAutoMint] = useState<boolean>(false)
+  const [usdcInputA, setUsdcInputA] = useState<string>('25')
+  const [usdcInputB, setUsdcInputB] = useState<string>('0.25')
+  const [usdcAnchor, setUsdcAnchor] = useState<'A' | 'B'>('A')
+  const [usdcBusy, setUsdcBusy] = useState<boolean>(false)
+  const [usdcBanner, setUsdcBanner] = useState<TxBannerState>(null)
+
+  const usdcPreset = useMemo(
+    () => USDC_TORO_PRESETS.find((p) => p.id === usdcPresetId) ?? USDC_TORO_PRESETS[1],
+    [usdcPresetId],
+  )
+
+  const usdcTicks = useMemo(
+    () =>
+      computeAlignedTicksForPool({
+        pool: usdcToroPool,
+        lowPctVsRef: usdcPreset.lowPctVsRef,
+        highPctVsRef: usdcPreset.highPctVsRef,
+        refUsdPerToro: solUsd * navSol,
+      }),
+    [usdcToroPool, usdcPreset, solUsd, navSol],
+  )
+
+  const usdcQuote = useMemo(
+    () =>
+      quoteOrcaDeposit({
+        pool: usdcToroPool,
+        tickLower: usdcTicks.tickLower,
+        tickUpper: usdcTicks.tickUpper,
+        inputAmountA: Math.max(0, Number(usdcInputA) || 0),
+        inputAmountB: Math.max(0, Number(usdcInputB) || 0),
+        inputAnchor: usdcAnchor,
+        slippageBps: 200,
+        autoMintToroSol: usdcAutoMint,
+        navSol,
+        solUsd,
+        vol24hUsd,
+      }),
+    [usdcToroPool, usdcTicks, usdcInputA, usdcInputB, usdcAnchor, usdcAutoMint, navSol, solUsd, vol24hUsd],
+  )
+
+  // ============================================================================
+  // Fleet Table Filter + Universal Pool Deposit Modal State
+  // ============================================================================
+  const [fleetFilter, setFleetFilter] = useState<FleetFilter>('ALL')
+  const [fleetSearch, setFleetSearch] = useState<string>('')
+  const [modalPool, setModalPool] = useState<OrcaLpPoolMeta | null>(null)
+  const [modalPresetId, setModalPresetId] = useState<string>('mid-25')
+  const [modalInputA, setModalInputA] = useState<string>('0.2')
+  const [modalInputB, setModalInputB] = useState<string>('10')
+  const [modalAnchor, setModalAnchor] = useState<'A' | 'B'>('A')
+  const [modalBusy, setModalBusy] = useState<boolean>(false)
+  const [modalBanner, setModalBanner] = useState<TxBannerState>(null)
+
+  const filteredFleet = useMemo(() => {
+    const q = fleetSearch.trim().toLowerCase()
+    return fleetOnlyPools.filter((p) => {
+      if (fleetFilter === 'LOW_IL' && p.ilRisk !== 'IL-FREE LST' && p.ilRisk !== 'SOL/USD MODERATE' && p.ilRisk !== 'CORRELATED') {
+        return false
+      }
+      if (fleetFilter === 'DUAL' && !p.dualControl) return false
+      if (fleetFilter === 'SPLASH' && !isSplashPool(p.tickSpacing)) return false
+      if (fleetFilter === 'CLMM' && isSplashPool(p.tickSpacing)) return false
+      if (q) {
+        const hay = `${p.pair} ${p.address} ${p.config} ${p.kingmakerRole}`.toLowerCase()
+        if (!hay.includes(q)) return false
+      }
+      return true
+    })
+  }, [fleetOnlyPools, fleetFilter, fleetSearch])
+
+  const modalPreset = useMemo(
+    () => GENERIC_CLMM_PRESETS.find((p) => p.id === modalPresetId) ?? GENERIC_CLMM_PRESETS[1],
+    [modalPresetId],
+  )
+
+  const modalTicks = useMemo(() => {
+    if (!modalPool) return { tickLower: -427648, tickUpper: 427648, minHumanPrice: 0, maxHumanPrice: Infinity }
+    return computeAlignedTicksForPool({
+      pool: modalPool,
+      lowPctVsRef: modalPreset.lowPctVsRef,
+      highPctVsRef: modalPreset.highPctVsRef,
+      refSolPerToro: navSol,
+      refUsdPerToro: solUsd * navSol,
+    })
+  }, [modalPool, modalPreset, navSol, solUsd])
+
+  const modalQuote = useMemo(() => {
+    if (!modalPool) return null
+    return quoteOrcaDeposit({
+      pool: modalPool,
+      tickLower: modalTicks.tickLower,
+      tickUpper: modalTicks.tickUpper,
+      inputAmountA: Math.max(0, Number(modalInputA) || 0),
+      inputAmountB: Math.max(0, Number(modalInputB) || 0),
+      inputAnchor: modalAnchor,
+      slippageBps: 200,
+      autoMintToroSol: false,
+      navSol,
+      solUsd,
+      vol24hUsd,
+    })
+  }, [modalPool, modalTicks, modalInputA, modalInputB, modalAnchor, navSol, solUsd, vol24hUsd])
+
+  // ============================================================================
+  // Shared Browser-Wallet Execution Engine
+  // ============================================================================
+
+  const executeOpenPosition = useCallback(
+    async (args: {
+      pool: OrcaLpPoolMeta
+      quote: ReturnType<typeof quoteOrcaDeposit>
+      autoMintToroSol: boolean
+      setBusy: (b: boolean) => void
+      setBanner: (s: TxBannerState) => void
+    }) => {
+      const { pool, quote, autoMintToroSol, setBusy, setBanner } = args
+      if (!wallet.connected || !wallet.address) {
+        wallet.openConnectModal()
+        return
+      }
+      if (quote.liquidity <= 0n) {
+        setBanner({ tone: 'err', text: 'Enter a deposit amount above 0 to compute valid liquidity.' })
+        return
+      }
+
+      setBusy(true)
+      setBanner({ tone: 'info', text: 'Generating Token-2022 Position NFT & simulating on Solana mainnet...' })
+      try {
+        // Ephemeral Position NFT keypair stays 100% client-side — server only sees its public key!
+        const posMintKp = Keypair.generate()
+        const wrapSolLamports =
+          pool.mintA === CHAIN.WSOL_MINT
+            ? quote.tokenMaxA
+            : pool.mintB === CHAIN.WSOL_MINT
+              ? quote.tokenMaxB
+              : 0n
+
+        const prep = await prepareLpTransaction({
+          action: 'open_and_deposit',
+          payer: wallet.address,
+          poolAddress: pool.address,
+          positionMint: posMintKp.publicKey.toBase58(),
+          tickLower: quote.tickLower,
+          tickUpper: quote.tickUpper,
+          liquidity: quote.liquidity.toString(),
+          tokenMaxA: quote.tokenMaxA.toString(),
+          tokenMaxB: quote.tokenMaxB.toString(),
+          wrapSolLamports: wrapSolLamports.toString(),
+          autoMintSolLamports: autoMintToroSol ? quote.autoMintSolLamports.toString() : '0',
+        })
+
+        if (!prep.simulation.ok) {
+          const tail = prep.simulation.logs.slice(-3).join(' · ')
+          throw new Error(
+            `Mainnet simulation rejected (${JSON.stringify(prep.simulation.err)})${tail ? ` — ${tail}` : ''}`,
+          )
+        }
+
+        setBanner({
+          tone: 'info',
+          text: `Simulation OK (${prep.simulation.unitsConsumed.toLocaleString()} CU · ${prep.byteLength} B). Approve in browser wallet...`,
+        })
+
+        const sig = await signAndBroadcastOrcaTx({
+          unsignedTxBase64: prep.unsignedTxBase64,
+          connected: {
+            name: wallet.wallet?.name ?? 'Solana Wallet',
+            address: wallet.address,
+            wallet: wallet.wallet,
+            account: wallet.account,
+          },
+          extraSigners: [posMintKp],
+          fallbackSignAndBroadcast: wallet.signAndBroadcast,
+        })
+
+        const summary = `Opened ${pool.pair} Orca LP (${fmtNum(quote.uiGrossA, 3)} ${pool.symbolA} + ${fmtNum(quote.uiGrossB, 3)} ${pool.symbolB})`
+        setBanner({
+          tone: 'ok',
+          text: `${summary}!`,
+          signature: sig,
+          positionMint: posMintKp.publicKey.toBase58(),
+        })
+        onTxConfirmed?.({ kind: 'LP_OPEN', signature: sig, summary })
+        void refreshPositions()
+        void refreshPools()
+      } catch (err: any) {
+        setBanner({ tone: 'err', text: err?.message || 'LP transaction cancelled or failed' })
+      } finally {
+        setBusy(false)
+      }
+    },
+    [wallet, onTxConfirmed, refreshPositions, refreshPools],
+  )
+
+  const executePositionAction = useCallback(
+    async (pos: WalletOrcaPosition, action: 'collect_fees' | 'close_position') => {
+      if (!wallet.connected || !wallet.address) {
+        wallet.openConnectModal()
+        return
+      }
+      setPosBusyId(`${pos.positionPda}:${action}`)
+      setPosBanner({
+        tone: 'info',
+        text:
+          action === 'collect_fees'
+            ? `Simulating updateFeesAndRewards + collectFeesV2 on ${pos.pair}...`
+            : `Simulating full withdraw + collect + close on ${pos.pair}...`,
+      })
+      try {
+        const prep = await prepareLpTransaction({
+          action,
+          payer: wallet.address,
+          poolAddress: pos.whirlpool,
+          positionPda: pos.positionPda,
+          positionMint: pos.positionMint,
+          positionTokenAccount: pos.positionTokenAccount,
+          positionTokenProgram: pos.positionTokenProgram,
+        })
+        if (!prep.simulation.ok) {
+          throw new Error(`Simulation rejected: ${JSON.stringify(prep.simulation.err)}`)
+        }
+        setPosBanner({
+          tone: 'info',
+          text: `Simulation OK (${prep.simulation.unitsConsumed.toLocaleString()} CU). Approve in wallet...`,
+        })
+        const sig = await signAndBroadcastOrcaTx({
+          unsignedTxBase64: prep.unsignedTxBase64,
+          connected: {
+            name: wallet.wallet?.name ?? 'Solana Wallet',
+            address: wallet.address,
+            wallet: wallet.wallet,
+            account: wallet.account,
+          },
+          fallbackSignAndBroadcast: wallet.signAndBroadcast,
+        })
+        const summary =
+          action === 'collect_fees'
+            ? `Collected ${fmtNum(pos.feeOwedA, 5)} ${pos.symbolA} + ${fmtNum(pos.feeOwedB, 5)} ${pos.symbolB} from ${pos.pair}`
+            : `Withdrew & closed ${pos.pair} Orca LP position`
+        setPosBanner({ tone: 'ok', text: summary, signature: sig })
+        onTxConfirmed?.({
+          kind: action === 'collect_fees' ? 'LP_COLLECT' : 'LP_CLOSE',
+          signature: sig,
+          summary,
+        })
+        void refreshPositions()
+      } catch (err: any) {
+        setPosBanner({ tone: 'err', text: err?.message || 'Position action failed' })
+      } finally {
+        setPosBusyId(null)
+      }
+    },
+    [wallet, onTxConfirmed, refreshPositions],
+  )
+
+  const openFleetModal = (pool: OrcaLpPoolMeta) => {
+    setModalPool(pool)
+    setModalPresetId(isSplashPool(pool.tickSpacing) ? 'full-range' : 'mid-25')
+    setModalInputA(pool.symbolA === 'USDC' ? '10' : '0.15')
+    setModalInputB(pool.symbolB === 'USDC' ? '10' : '100')
+    setModalAnchor('A')
+    setModalBanner(null)
+  }
+
+  return (
+    <section className="lp-root" id="orca-lp-opps">
+      {/* =====================================================================
+          HERO BANNER: COMMUNITY LIQUIDITY RIG // SELF-KINGMAKING ORCA LPs
+         ===================================================================== */}
+      <div className="lp-banner">
+        <div className="lp-banner-left">
+          <div className="lp-kicker">
+            <Sparkles size={13} />
+            COMMUNITY LIQUIDITY RIG // 12Nqk2jy 384-CONFIG ORCA FLEET
+          </div>
+          <h2 className="lp-title">Browser-Wallet Orca LP Opportunities — Co-Kingmake toroSOL</h2>
+          <p className="lp-subtitle">
+            Deposit directly from Phantom, Solflare, or Backpack into our owned Orca Whirlpools (Token-2022 native,
+            dynamic tick arrays, automatic transfer-fee gross-up). Start with{' '}
+            <strong>virtually IL-free SOL / toroSOL</strong> — earning <strong>75% of every Muleta arb swap</strong>{' '}
+            while every 2% burn permanently lifts the Sanctum SOL floor!
+          </p>
+        </div>
+        <div className="lp-banner-stats">
+          <div className="lp-stat-chip">
+            <span className="lp-stat-chip-label">LP Fee Share</span>
+            <span className="lp-stat-chip-val">75.0%</span>
+          </div>
+          <div className="lp-stat-chip">
+            <span className="lp-stat-chip-label">Live 24h Flow</span>
+            <span className="lp-stat-chip-val gold">{formatUsd(vol24hUsd, 0)}</span>
+          </div>
+          <div className="lp-stat-chip">
+            <span className="lp-stat-chip-label">Our Orca Configs</span>
+            <span className="lp-stat-chip-val cyan">384 / 130 LIVE</span>
+          </div>
+        </div>
+      </div>
+
+      {/* =====================================================================
+          MY CONNECTED WALLET ORCA POSITIONS (SPL + T22 AUTO-DISCOVERY)
+         ===================================================================== */}
+      <div className="lp-positions-card">
+        <div className="lp-section-head">
+          <div className="lp-section-title">
+            <Wallet size={16} color="var(--cyan)" />
+            MY CONNECTED WALLET ORCA POSITIONS
+            {wallet.connected && (
+              <span className="lp-badge cyan">{positions.length} DETECTED</span>
+            )}
+          </div>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            {wallet.connected ? (
+              <button
+                type="button"
+                className="lp-btn-sm"
+                onClick={() => void refreshPositions()}
+                disabled={posLoading}
+              >
+                <RefreshCw size={12} className={posLoading ? 'lp-spin' : ''} />
+                {posLoading ? 'SCANNING...' : 'SCAN WALLET NFTs'}
+              </button>
+            ) : (
+              <button type="button" className="lp-btn-sm emerald" onClick={wallet.openConnectModal}>
+                <Wallet size={12} /> CONNECT WALLET TO SCAN POSITIONS & COLLECT FEES
+              </button>
+            )}
+          </div>
+        </div>
+
+        {posBanner && (
+          <div className={`lp-status ${posBanner.tone}`}>
+            <span>{posBanner.text}</span>
+            {posBanner.signature && (
+              <a href={`https://solscan.io/tx/${posBanner.signature}`} target="_blank" rel="noreferrer">
+                SOLSCAN TX ↗
+              </a>
+            )}
+          </div>
+        )}
+
+        {wallet.connected && positions.length === 0 && !posLoading && (
+          <div style={{ fontSize: 12.5, color: 'var(--muted)', fontFamily: 'var(--font-mono)' }}>
+            No Orca Whirlpool Position NFTs (Token-2022 or SPL) found in {shortAddr(wallet.address, 5)} yet.
+            Open a virtually IL-free SOL / toroSOL or wide-open USDC / toroSOL LP below to start collecting 75% of swap fees!
+          </div>
+        )}
+
+        {positions.length > 0 && (
+          <div className="lp-pos-grid">
+            {positions.map((pos) => {
+              const collecting = posBusyId === `${pos.positionPda}:collect_fees`
+              const closing = posBusyId === `${pos.positionPda}:close_position`
+              return (
+                <div key={pos.positionPda} className={`lp-pos-item ${pos.isOurConfig ? 'our-config' : ''}`}>
+                  <div className="lp-pos-top">
+                    <span className="lp-pos-pair">{pos.pair}</span>
+                    <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
+                      {pos.isOurConfig && <span className="lp-badge emerald">OUR CONFIG</span>}
+                      <span className={`lp-badge ${pos.inRange ? 'emerald' : 'gold'}`}>
+                        {pos.isSplash ? 'SPLASH FULL' : pos.inRange ? 'IN RANGE' : 'OUT OF RANGE'}
+                      </span>
+                      <span className="lp-badge muted">{pos.isToken2022Position ? 'T22 NFT' : 'SPL NFT'}</span>
+                    </div>
+                  </div>
+                  <div className="lp-pos-meta">
+                    <div className="lp-pos-metric">
+                      <div className="lp-pos-metric-k">Deposited Position</div>
+                      <div className="lp-pos-metric-v">
+                        {fmtNum(pos.amountA, 4)} {pos.symbolA}
+                        <br />
+                        {fmtNum(pos.amountB, 4)} {pos.symbolB}
+                      </div>
+                    </div>
+                    <div className="lp-pos-metric">
+                      <div className="lp-pos-metric-k">Live Uncollected Fees</div>
+                      <div className="lp-pos-metric-v fees">
+                        +{fmtNum(pos.feeOwedA, 6)} {pos.symbolA}
+                        <br />+{fmtNum(pos.feeOwedB, 6)} {pos.symbolB}
+                      </div>
+                    </div>
+                  </div>
+                  <div style={{ fontSize: 10.5, fontFamily: 'var(--font-mono)', color: 'var(--muted)' }}>
+                    Ticks [{pos.tickLower}, {pos.tickUpper}] · NFT{' '}
+                    <a
+                      href={`https://solscan.io/token/${pos.positionMint}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      style={{ color: 'var(--cyan)' }}
+                    >
+                      {shortAddr(pos.positionMint, 4)} ↗
+                    </a>
+                  </div>
+                  <div className="lp-pos-actions">
+                    <button
+                      type="button"
+                      className="lp-btn-sm emerald"
+                      disabled={Boolean(posBusyId)}
+                      onClick={() => void executePositionAction(pos, 'collect_fees')}
+                    >
+                      {collecting ? <Loader2 size={12} className="lp-spin" /> : <Coins size={12} />}
+                      {collecting ? 'COLLECTING...' : 'COLLECT FEES'}
+                    </button>
+                    <button
+                      type="button"
+                      className="lp-btn-sm crimson"
+                      disabled={Boolean(posBusyId)}
+                      onClick={() => void executePositionAction(pos, 'close_position')}
+                    >
+                      {closing ? <Loader2 size={12} className="lp-spin" /> : <X size={12} />}
+                      {closing ? 'CLOSING...' : 'WITHDRAW & CLOSE'}
+                    </button>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* =====================================================================
+          FLAGSHIP DUO: #1 SOL/toroSOL (IL-FREE) + #2 USDC/toroSOL (WIDE OPEN L=0)
+         ===================================================================== */}
+      <div className="lp-flagship-grid">
+        {/* FLAGSHIP #1: SOL / toroSOL */}
+        <div className="lp-card flagship-emerald">
+          <div className="lp-badge-row">
+            <span className="lp-badge emerald">
+              <ShieldCheck size={12} /> VIRTUALLY IL-FREE (100% SOL-BACKED MONOTONIC LST)
+            </span>
+            <span className="lp-badge cyan">TIER 1 FLAGSHIP · ts=8 · 0.30% FEE</span>
+            <span className="lp-badge muted">25% PROTO → 75% TO LPs</span>
+          </div>
+
+          <div className="lp-pool-header">
+            <div>
+              <div className="lp-pool-name">
+                SOL / toroSOL
+                <span className="lp-badge emerald">TVL {formatUsd(solToroPool.tvlUsd, 0)}</span>
+              </div>
+              <div className="lp-pool-addr">
+                <span>Pool {shortAddr(solToroPool.address, 5)} · Config {shortAddr(solToroPool.config, 5)}</span>
+                <a href={`https://solscan.io/account/${solToroPool.address}`} target="_blank" rel="noreferrer">
+                  Solscan ↗
+                </a>
+                <a href={orcaPoolDeepLink(solToroPool)} target="_blank" rel="noreferrer">
+                  Orca ↗
+                </a>
+              </div>
+            </div>
+            <div style={{ textAlign: 'right', fontFamily: 'var(--font-mono)' }}>
+              <div style={{ fontSize: 10, color: 'var(--muted)' }}>LIVE SANCTUM FLOOR</div>
+              <div style={{ fontSize: 16, fontWeight: 800, color: 'var(--emerald)' }}>
+                {navSol.toFixed(5)} SOL/toro
+              </div>
+            </div>
+          </div>
+
+          <div className="lp-why-grid">
+            <div className="lp-why-tile">
+              <strong>0% SOL/USD IL EXPOSURE</strong>
+              Both legs are 100% SOL-denominated. SOL can drop -50% or 3x vs USD and your SOL/toroSOL ratio barely
+              flinches.
+            </div>
+            <div className="lp-why-tile">
+              <strong>MONOTONIC SANCTUM FLOOR</strong>
+              Unmodified SP12tWFx backing + 2% T22 burn tax lifts NAV strictly upward (+{((navSol - 1) * 100).toFixed(1)}
+              % since launch).
+            </div>
+            <div className="lp-why-tile">
+              <strong>24/7 MULETA ARB FLOW</strong>
+              1,519+ automated waves (98.7% snipe fill) push continuous swap volume right through active ticks — 75% of
+              fees go straight to LPs!
+            </div>
+          </div>
+
+          {/* Range Presets */}
+          <div>
+            <div className="lp-label">
+              <span>1. SELECT CONCENTRATED RANGE BAND</span>
+              <span style={{ color: 'var(--cyan)' }}>
+                [{solTicks.minHumanPrice.toFixed(4)} .. {solTicks.maxHumanPrice.toFixed(4)} SOL/toro]
+              </span>
+            </div>
+            <div className="lp-preset-grid">
+              {SOL_TORO_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  className={`lp-range-btn ${solPresetId === preset.id ? 'active' : ''}`}
+                  onClick={() => {
+                    setSolPresetId(preset.id)
+                    if (preset.solOnlyHint) setSolAutoMint(true)
+                  }}
+                >
+                  <div className="lp-range-btn-title">{preset.label}</div>
+                  <div className="lp-range-btn-sub">{preset.sublabel}</div>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* 1-Click Auto-Mint vs Dual Wallet Mode */}
+          <div>
+            <div className="lp-label">
+              <span>2. DEPOSIT MODE & AMOUNT</span>
+              <span style={{ color: 'var(--emerald)' }}>
+                {solQuote.depositMode === 'SINGLE_A'
+                  ? '100% SOL SINGLE-SIDED (0% T22 FEE!)'
+                  : solAutoMint
+                    ? 'ATOMIC 0% SANCTUM MINT + LP IN 1 TX'
+                    : 'DIRECT WALLET SOL + toroSOL'}
+              </span>
+            </div>
+            <div className="lp-mode-switch" style={{ marginBottom: 10 }}>
+              <button
+                type="button"
+                className={`lp-mode-btn ${solAutoMint ? 'active' : ''}`}
+                onClick={() => setSolAutoMint(true)}
+              >
+                <Zap size={11} style={{ verticalAlign: -1, marginRight: 4 }} />
+                1-CLICK SOL ONLY (0% AUTO-MINT)
+              </button>
+              <button
+                type="button"
+                className={`lp-mode-btn ${!solAutoMint ? 'active' : ''}`}
+                onClick={() => setSolAutoMint(false)}
+              >
+                DUAL WALLET (SOL + toroSOL)
+              </button>
+            </div>
+
+            {solAutoMint ? (
+              <div className="lp-input-wrap">
+                <div className="lp-input-head">
+                  <span>TOTAL SOL TO DEPLOY (SPLITS ATOMICALLY)</span>
+                  <span>≈ {formatUsd((Number(solInputA) || 0) * solUsd, 2)}</span>
+                </div>
+                <input
+                  className="lp-input-field"
+                  type="number"
+                  min="0.02"
+                  step="0.05"
+                  value={solInputA}
+                  onChange={(e) => setSolInputA(e.target.value)}
+                />
+                <div className="lp-quick-row">
+                  {['0.1', '0.25', '0.5', '1.0', '2.5'].map((v) => (
+                    <button key={v} type="button" className="lp-quick-btn" onClick={() => setSolInputA(v)}>
+                      {v} SOL
+                    </button>
+                  ))}
+                  <span style={{ marginLeft: 'auto', fontSize: 10.5, fontFamily: 'var(--font-mono)', color: 'var(--muted)', alignSelf: 'center' }}>
+                    Slippage: {(solSlippageBps / 100).toFixed(1)}%
+                  </span>
+                </div>
+              </div>
+            ) : (
+              <div className="lp-inputs-row">
+                <div className="lp-input-wrap">
+                  <div className="lp-input-head">
+                    <span>SOL (WSOL WRAP)</span>
+                    <span>{solAnchor === 'A' ? 'ANCHOR' : 'PAIRED'}</span>
+                  </div>
+                  <input
+                    className="lp-input-field"
+                    type="number"
+                    min="0"
+                    step="0.05"
+                    value={solAnchor === 'A' ? solInputA : fmtNum(solQuote.uiGrossA, 4)}
+                    onChange={(e) => {
+                      setSolAnchor('A')
+                      setSolInputA(e.target.value)
+                    }}
+                  />
+                </div>
+                <div className="lp-input-wrap">
+                  <div className="lp-input-head">
+                    <span>toroSOL (INCL. {(toroTransferFeeBps / 100).toFixed(0)}% T22)</span>
+                    <span>{solAnchor === 'B' ? 'ANCHOR' : 'PAIRED'}</span>
+                  </div>
+                  <input
+                    className="lp-input-field"
+                    type="number"
+                    min="0"
+                    step="0.05"
+                    value={solAnchor === 'B' ? solInputB : fmtNum(solQuote.uiGrossB, 4)}
+                    onChange={(e) => {
+                      setSolAnchor('B')
+                      setSolInputB(e.target.value)
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Live Quote & Transfer-Fee Breakdown */}
+          <div className="lp-quote-box">
+            <div className="lp-quote-row">
+              <span className="lp-quote-k">Computed Liquidity Δ (L)</span>
+              <span className="lp-quote-v cyan">{solQuote.liquidity.toLocaleString()}</span>
+            </div>
+            <div className="lp-quote-row">
+              <span className="lp-quote-k">Net Vault Deposit (SOL + toroSOL)</span>
+              <span className="lp-quote-v">
+                {fmtNum(solQuote.uiNetA, 4)} SOL + {fmtNum(solQuote.uiNetB, 4)} toroSOL
+              </span>
+            </div>
+            <div className="lp-quote-row">
+              <span className="lp-quote-k">
+                T22 Transfer-Fee Gross-Up ({(toroTransferFeeBps / 100).toFixed(2)}% · 1.0205x)
+              </span>
+              <span className="lp-quote-v gold">
+                +{fmtNum(solQuote.uiT22FeeB, 5)} toroSOL (burned → lifts floor!)
+              </span>
+            </div>
+            {solAutoMint && solQuote.autoMintSolLamports > 0n && (
+              <div className="lp-quote-row">
+                <span className="lp-quote-k">Atomic Sanctum 0% Mint Leg</span>
+                <span className="lp-quote-v emerald">
+                  {(Number(solQuote.autoMintSolLamports) / 1e9).toFixed(4)} SOL → {fmtNum(solQuote.uiGrossB, 4)} toroSOL
+                </span>
+              </div>
+            )}
+            <div className="lp-quote-divider" />
+            <div className="lp-quote-row">
+              <span className="lp-quote-k">Projected Active Pool Share</span>
+              <span className="lp-quote-v emerald">{solQuote.lpSharePct.toFixed(2)}% of active L</span>
+            </div>
+            <div className="lp-quote-row">
+              <span className="lp-quote-k">Est. Daily LP Fees / APR (at {formatUsd(Math.max(vol24hUsd, 5500), 0)}/d)</span>
+              <span className="lp-quote-v emerald">
+                {formatUsd(solQuote.estDailyFeesUsd, 2)}/day · {solQuote.estAprPct.toFixed(0)}% APR
+              </span>
+            </div>
+          </div>
+
+          {/* Interactive IL Comparison vs Volatile Pair */}
+          <div className="lp-il-box">
+            <div className="lp-label" style={{ marginBottom: 0 }}>
+              <span>IMPERMANENT LOSS SIMULATOR // SOL/toroSOL vs VOLATILE PAIRS</span>
+              <span style={{ color: 'var(--emerald)' }}>DUNN (2026) INVERSION</span>
+            </div>
+            <div className="lp-il-slider-row">
+              <span>SOL/USD Move:</span>
+              <input
+                type="range"
+                min={-60}
+                max={150}
+                step={5}
+                value={ilSolUsdSwing}
+                onChange={(e) => setIlSolUsdSwing(Number(e.target.value))}
+              />
+              <strong style={{ minWidth: 54, textAlign: 'right', color: ilSolUsdSwing < 0 ? '#ff627d' : 'var(--emerald)' }}>
+                {ilSolUsdSwing >= 0 ? `+${ilSolUsdSwing}%` : `${ilSolUsdSwing}%`}
+              </strong>
+            </div>
+            <div className="lp-il-slider-row">
+              <span>toroSOL NAV Climb:</span>
+              <input
+                type="range"
+                min={1}
+                max={25}
+                step={1}
+                value={ilNavClimb}
+                onChange={(e) => setIlNavClimb(Number(e.target.value))}
+              />
+              <strong style={{ minWidth: 54, textAlign: 'right', color: 'var(--emerald)' }}>+{ilNavClimb}%</strong>
+            </div>
+            <div className="lp-il-compare">
+              <div className="lp-il-pill safe">
+                <div style={{ fontSize: 10, color: 'var(--muted)' }}>SOL / toroSOL IL</div>
+                <div className="lp-il-pill-val" style={{ color: 'var(--emerald)' }}>
+                  {ilCompare.solToroFullIlPct.toFixed(3)}%
+                </div>
+                <div style={{ fontSize: 10, color: 'var(--muted)' }}>
+                  CLMM ±8% IL: {ilCompare.solToroClmmIlPct.toFixed(2)}%
+                </div>
+              </div>
+              <div className="lp-il-pill danger">
+                <div style={{ fontSize: 10, color: 'var(--muted)' }}>VOLATILE SOL/USDC CLMM IL</div>
+                <div className="lp-il-pill-val" style={{ color: '#ff627d' }}>
+                  {ilCompare.volatileClmmIlPct.toFixed(2)}%
+                </div>
+                <div style={{ fontSize: 10, color: 'var(--muted)' }}>
+                  Full-range IL: {ilCompare.volatileFullIlPct.toFixed(2)}%
+                </div>
+              </div>
+            </div>
+            <div className="lp-il-bench">
+              {IL_BENCHMARKS_FULL_RANGE.map((b) => (
+                <div key={b.scenario} className="lp-il-bench-item">
+                  <span style={{ color: 'var(--muted)' }}>{b.scenario}</span>
+                  <strong style={{ color: b.safe ? 'var(--emerald)' : '#ff627d' }}>{b.ilPct.toFixed(2)}%</strong>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {solBanner && (
+            <div className={`lp-status ${solBanner.tone}`}>
+              <span>{solBanner.text}</span>
+              <div style={{ display: 'flex', gap: 10 }}>
+                {solBanner.signature && (
+                  <a href={`https://solscan.io/tx/${solBanner.signature}`} target="_blank" rel="noreferrer">
+                    SOLSCAN TX ↗
+                  </a>
+                )}
+                {solBanner.positionMint && (
+                  <a href={`https://solscan.io/token/${solBanner.positionMint}`} target="_blank" rel="noreferrer">
+                    POSITION NFT ↗
+                  </a>
+                )}
+              </div>
+            </div>
+          )}
+
+          <button
+            type="button"
+            className="lp-cta emerald"
+            disabled={solBusy}
+            onClick={() =>
+              void executeOpenPosition({
+                pool: solToroPool,
+                quote: solQuote,
+                autoMintToroSol: solAutoMint,
+                setBusy: setSolBusy,
+                setBanner: setSolBanner,
+              })
+            }
+          >
+            {solBusy ? (
+              <>
+                <Loader2 size={17} className="lp-spin" /> SIMULATING & SIGNING...
+              </>
+            ) : !wallet.connected ? (
+              <>
+                <Wallet size={17} /> CONNECT WALLET TO OPEN IL-FREE SOL / toroSOL LP
+              </>
+            ) : (
+              <>
+                <Flame size={17} />
+                {solAutoMint
+                  ? `1-CLICK MINT + OPEN SOL/toroSOL LP (${fmtNum(solQuote.totalSolNeeded, 3)} SOL)`
+                  : `OPEN SOL/toroSOL LP (${fmtNum(solQuote.uiGrossA, 3)} SOL + ${fmtNum(solQuote.uiGrossB, 3)} toro)`}
+              </>
+            )}
+          </button>
+        </div>
+
+        {/* FLAGSHIP #2: USDC / toroSOL (WIDE OPEN L=0) */}
+        <div className="lp-card flagship-gold">
+          <div className="lp-badge-row">
+            <span className="lp-badge gold">
+              <Zap size={12} /> WIDE OPEN (L={BigInt(usdcToroPool.liquidity || '0') === 0n ? '0' : 'ACTIVE'}) // EARN{' '}
+              {BigInt(usdcToroPool.liquidity || '0') === 0n ? '100%' : '75%'} OF LP FEES
+            </span>
+            <span className="lp-badge cyan">TIER 3 SIDE-POOL RIG · ts=64 · 0.30%</span>
+          </div>
+
+          <div className="lp-pool-header">
+            <div>
+              <div className="lp-pool-name">
+                USDC / toroSOL
+                <span className="lp-badge gold">RESTORE USDC ROUTING</span>
+              </div>
+              <div className="lp-pool-addr">
+                <span>Pool {shortAddr(usdcToroPool.address, 5)} · Config {shortAddr(usdcToroPool.config, 5)}</span>
+                <a href={`https://solscan.io/account/${usdcToroPool.address}`} target="_blank" rel="noreferrer">
+                  Solscan ↗
+                </a>
+                <a href={orcaPoolDeepLink(usdcToroPool)} target="_blank" rel="noreferrer">
+                  Orca ↗
+                </a>
+              </div>
+            </div>
+            <div style={{ textAlign: 'right', fontFamily: 'var(--font-mono)' }}>
+              <div style={{ fontSize: 10, color: 'var(--muted)' }}>LIVE NAV USD</div>
+              <div style={{ fontSize: 16, fontWeight: 800, color: 'var(--gold)' }}>
+                {formatUsd(solUsd * navSol, 2)}/toro
+              </div>
+            </div>
+          </div>
+
+          <div className="lp-why-tile gold" style={{ fontSize: 12.5 }}>
+            <strong>ZERO-BAIT MACRO TRIANGLE // +236.8bp CLEAR</strong>
+            Reactivating <code>559rsvoX</code> completes a zero-bait 3-venue loop:{' '}
+            <strong>BSddxwYW SOL/USDC (2bp) ↔ Sanctum SP12tWFx (0bp) ↔ USDC/toroSOL (30bp)</strong>. Every ±2.5%
+            SOL/USD move triggers natural Jupiter arbs — and with <strong>L=0</strong> right now, the first LP captures{' '}
+            <strong>100% of the LP fee share</strong>!
+          </div>
+
+          {/* Range Presets */}
+          <div>
+            <div className="lp-label">
+              <span>1. SELECT USD PRICE RUNWAY</span>
+              <span style={{ color: 'var(--gold)' }}>
+                [${usdcTicks.minHumanPrice.toFixed(1)} .. ${usdcTicks.maxHumanPrice.toFixed(1)} / toro]
+              </span>
+            </div>
+            <div className="lp-preset-grid cols-3">
+              {USDC_TORO_PRESETS.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  className={`lp-range-btn ${usdcPresetId === preset.id ? 'active-gold' : ''}`}
+                  onClick={() => setUsdcPresetId(preset.id)}
+                >
+                  <div className="lp-range-btn-title">{preset.label}</div>
+                  <div className="lp-range-btn-sub">{preset.sublabel}</div>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* USDC + toroSOL Inputs */}
+          <div>
+            <div className="lp-label">
+              <span>2. DEPOSIT AMOUNTS</span>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, cursor: 'pointer', color: 'var(--cyan)' }}>
+                <input
+                  type="checkbox"
+                  checked={usdcAutoMint}
+                  onChange={(e) => setUsdcAutoMint(e.target.checked)}
+                />
+                AUTO-MINT toroSOL FROM SOL (0%)
+              </label>
+            </div>
+            <div className="lp-inputs-row">
+              <div className="lp-input-wrap">
+                <div className="lp-input-head">
+                  <span>USDC</span>
+                  <span>{usdcAnchor === 'A' ? 'ANCHOR' : 'PAIRED'}</span>
+                </div>
+                <input
+                  className="lp-input-field"
+                  type="number"
+                  min="1"
+                  step="5"
+                  value={usdcAnchor === 'A' ? usdcInputA : fmtNum(usdcQuote.uiGrossA, 2)}
+                  onChange={(e) => {
+                    setUsdcAnchor('A')
+                    setUsdcInputA(e.target.value)
+                  }}
+                />
+                <div className="lp-quick-row">
+                  {['10', '25', '50', '100'].map((v) => (
+                    <button
+                      key={v}
+                      type="button"
+                      className="lp-quick-btn"
+                      onClick={() => {
+                        setUsdcAnchor('A')
+                        setUsdcInputA(v)
+                      }}
+                    >
+                      ${v}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="lp-input-wrap">
+                <div className="lp-input-head">
+                  <span>{usdcAutoMint ? 'AUTO-MINT toroSOL' : 'toroSOL (INCL. 2% T22)'}</span>
+                  <span>{usdcAnchor === 'B' ? 'ANCHOR' : 'PAIRED'}</span>
+                </div>
+                <input
+                  className="lp-input-field"
+                  type="number"
+                  min="0"
+                  step="0.05"
+                  value={usdcAnchor === 'B' ? usdcInputB : fmtNum(usdcQuote.uiGrossB, 4)}
+                  onChange={(e) => {
+                    setUsdcAnchor('B')
+                    setUsdcInputB(e.target.value)
+                  }}
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="lp-quote-box">
+            <div className="lp-quote-row">
+              <span className="lp-quote-k">Computed Liquidity Δ (L)</span>
+              <span className="lp-quote-v cyan">{usdcQuote.liquidity.toLocaleString()}</span>
+            </div>
+            <div className="lp-quote-row">
+              <span className="lp-quote-k">Net Vault Deposit</span>
+              <span className="lp-quote-v">
+                ${fmtNum(usdcQuote.uiNetA, 2)} USDC + {fmtNum(usdcQuote.uiNetB, 4)} toroSOL
+              </span>
+            </div>
+            <div className="lp-quote-row">
+              <span className="lp-quote-k">T22 Gross-Up (2.00% burn floor lift)</span>
+              <span className="lp-quote-v gold">+{fmtNum(usdcQuote.uiT22FeeB, 5)} toroSOL</span>
+            </div>
+            {usdcAutoMint && usdcQuote.autoMintSolLamports > 0n && (
+              <div className="lp-quote-row">
+                <span className="lp-quote-k">Atomic Sanctum SOL Needed</span>
+                <span className="lp-quote-v emerald">
+                  {(Number(usdcQuote.autoMintSolLamports) / 1e9).toFixed(4)} SOL (0% mint fee)
+                </span>
+              </div>
+            )}
+            <div className="lp-quote-divider" />
+            <div className="lp-quote-row">
+              <span className="lp-quote-k">Your Pool Share</span>
+              <span className="lp-quote-v gold">{usdcQuote.lpSharePct.toFixed(1)}% OF ALL LP FEES</span>
+            </div>
+            <div className="lp-quote-row">
+              <span className="lp-quote-k">Est. Reactivated Yield</span>
+              <span className="lp-quote-v emerald">
+                {formatUsd(usdcQuote.estDailyFeesUsd, 2)}/day · {usdcQuote.estAprPct.toFixed(0)}% APR
+              </span>
+            </div>
+          </div>
+
+          {usdcBanner && (
+            <div className={`lp-status ${usdcBanner.tone}`}>
+              <span>{usdcBanner.text}</span>
+              {usdcBanner.signature && (
+                <a href={`https://solscan.io/tx/${usdcBanner.signature}`} target="_blank" rel="noreferrer">
+                  SOLSCAN TX ↗
+                </a>
+              )}
+            </div>
+          )}
+
+          <button
+            type="button"
+            className="lp-cta gold"
+            disabled={usdcBusy}
+            onClick={() =>
+              void executeOpenPosition({
+                pool: usdcToroPool,
+                quote: usdcQuote,
+                autoMintToroSol: usdcAutoMint,
+                setBusy: setUsdcBusy,
+                setBanner: setUsdcBanner,
+              })
+            }
+          >
+            {usdcBusy ? (
+              <>
+                <Loader2 size={17} className="lp-spin" /> SIMULATING & SIGNING...
+              </>
+            ) : !wallet.connected ? (
+              <>
+                <Wallet size={17} /> CONNECT WALLET TO REACTIVATE USDC / toroSOL
+              </>
+            ) : (
+              <>
+                <Zap size={17} /> REACTIVATE USDC / toroSOL POOL ({formatUsd(usdcQuote.depositUsd, 0)})
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+
+      {/* =====================================================================
+          5-TIER KINGMAKER MULTI-CONFIG SIDE-POOL CONSTELLATION
+         ===================================================================== */}
+      <div className="lp-card">
+        <div className="lp-section-head">
+          <div className="lp-section-title">
+            <Layers size={16} color="var(--gold)" />
+            SELF-KINGMAKING 5-TIER SIDE-POOL CONSTELLATION (346 STANDBY 12Nqk2jy CONFIGS)
+          </div>
+          <span className="lp-badge gold">MULTI-CONFIG FEE DISPERSION</span>
+        </div>
+        <div className="lp-tiers-grid">
+          {KINGMAKER_SIDE_POOL_ROADMAP.map((t) => (
+            <div
+              key={t.tier}
+              className={`lp-tier-tile ${t.status === 'LIVE FLAGSHIP' ? 'live' : t.status.includes('WIDE OPEN') ? 'open' : ''}`}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                <span className="lp-badge muted">{t.tier}</span>
+                <span
+                  className={`lp-badge ${
+                    t.status === 'LIVE FLAGSHIP' ? 'emerald' : t.status.includes('WIDE OPEN') ? 'gold' : 'cyan'
+                  }`}
+                >
+                  {t.status}
+                </span>
+              </div>
+              <div style={{ fontFamily: 'var(--font-display)', fontWeight: 700, fontSize: 15 }}>{t.pair}</div>
+              <div style={{ fontFamily: 'var(--font-mono)', fontSize: 10.5, color: 'var(--cyan)' }}>
+                {t.spec} · Clear {t.clearBps}
+              </div>
+              <div style={{ fontSize: 11.5, color: 'var(--muted)', lineHeight: 1.4 }}>{t.role}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* =====================================================================
+          OUR-CONFIG ORCA FLEET LP OPPORTUNITIES TABLE (12Nqk2jy's 384 CONFIGS)
+         ===================================================================== */}
+      <div className="lp-card">
+        <div className="lp-section-head">
+          <div className="lp-section-title">
+            <Coins size={16} color="var(--emerald)" />
+            OUR-CONFIG ORCA FLEET LP OPPORTUNITIES (12Nqk2jy · 384 CONFIGS)
+          </div>
+          <button
+            type="button"
+            className="lp-btn-sm"
+            onClick={() => void refreshPools()}
+            disabled={poolsRefreshing}
+          >
+            <RefreshCw size={12} className={poolsRefreshing ? 'lp-spin' : ''} />
+            REFRESH ON-CHAIN STATE
+          </button>
+        </div>
+
+        <div className="lp-filter-bar">
+          <div className="lp-filter-pills">
+            {(
+              [
+                ['ALL', `ALL POOLS (${fleetOnlyPools.length})`],
+                ['LOW_IL', 'LOW IL / MAJORS'],
+                ['DUAL', 'DUAL-CONTROL (12N+331)'],
+                ['SPLASH', 'SPLASH FULL-RANGE'],
+                ['CLMM', 'CLMM CONCENTRATED'],
+              ] as Array<[FleetFilter, string]>
+            ).map(([key, lbl]) => (
+              <button
+                key={key}
+                type="button"
+                className={`lp-filter-pill ${fleetFilter === key ? 'active' : ''}`}
+                onClick={() => setFleetFilter(key)}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
+          <input
+            className="lp-search"
+            placeholder="Filter pair, pool, config..."
+            value={fleetSearch}
+            onChange={(e) => setFleetSearch(e.target.value)}
+          />
+        </div>
+
+        <div className="lp-table-wrap">
+          <table className="lp-table">
+            <thead>
+              <tr>
+                <th>Pool & Config</th>
+                <th>Type</th>
+                <th>TVL</th>
+                <th>Fee Lever</th>
+                <th>Proto Rake</th>
+                <th>Live Gap</th>
+                <th>IL Risk</th>
+                <th>Browser Wallet LP</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredFleet.map((p) => {
+                const splash = isSplashPool(p.tickSpacing)
+                const t22Fee = Math.max(p.t22FeeBpsA, p.t22FeeBpsB)
+                return (
+                  <tr key={p.address}>
+                    <td>
+                      <div className="lp-pair-cell">
+                        <div className="lp-pair-main">
+                          {p.pair}
+                          {p.dualControl && <span className="lp-badge emerald">DUAL-CONTROL</span>}
+                          {t22Fee > 0 && (
+                            <span className="lp-badge gold">T22 {(t22Fee / 100).toFixed(1)}%</span>
+                          )}
+                        </div>
+                        <div className="lp-pair-sub">
+                          {shortAddr(p.address, 4)} · cfg {shortAddr(p.config, 4)} · {p.kingmakerRole}
+                        </div>
+                      </div>
+                    </td>
+                    <td>
+                      <span className={`lp-badge ${splash ? 'cyan' : 'muted'}`}>
+                        {splash ? 'SPLASH FULL' : `CLMM ts=${p.tickSpacing}`}
+                      </span>
+                    </td>
+                    <td style={{ fontWeight: 700 }}>{formatUsd(p.tvlUsd, 2)}</td>
+                    <td style={{ color: 'var(--cyan)', fontWeight: 700 }}>
+                      {(p.feeRate / 100).toFixed(p.feeRate % 100 === 0 ? 0 : 1)}bp
+                    </td>
+                    <td>
+                      <span className={`lp-badge ${p.protocolFeeRate >= 2500 ? 'emerald' : 'muted'}`}>
+                        {(p.protocolFeeRate / 100).toFixed(0)}%
+                      </span>
+                    </td>
+                    <td
+                      style={{
+                        color:
+                          p.gapBps == null
+                            ? 'var(--muted)'
+                            : Math.abs(p.gapBps) >= 20
+                              ? 'var(--gold)'
+                              : 'var(--emerald)',
+                        fontWeight: 700,
+                      }}
+                    >
+                      {p.gapBps == null ? '—' : `${p.gapBps > 0 ? '+' : ''}${p.gapBps.toFixed(1)}bp`}
+                    </td>
+                    <td>
+                      <span
+                        className={`lp-badge ${
+                          p.ilRisk === 'IL-FREE LST'
+                            ? 'emerald'
+                            : p.ilRisk === 'SOL/USD MODERATE' || p.ilRisk === 'CORRELATED'
+                              ? 'gold'
+                              : 'crimson'
+                        }`}
+                      >
+                        {p.ilRisk}
+                      </span>
+                    </td>
+                    <td>
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        <button
+                          type="button"
+                          className="lp-btn-sm emerald"
+                          onClick={() => openFleetModal(p)}
+                        >
+                          <Zap size={11} /> DEPOSIT LP
+                        </button>
+                        <a
+                          className="lp-btn-sm"
+                          href={orcaPoolDeepLink(p)}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          ORCA <ExternalLink size={11} />
+                        </a>
+                      </div>
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* =====================================================================
+          UNIVERSAL OUR-CONFIG ORCA FLEET DEPOSIT MODAL
+         ===================================================================== */}
+      {modalPool && modalQuote && (
+        <div className="lp-modal-backdrop" onClick={() => !modalBusy && setModalPool(null)}>
+          <div className="lp-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="lp-modal-head">
+              <div>
+                <div className="lp-badge-row" style={{ marginBottom: 6 }}>
+                  <span className="lp-badge cyan">
+                    {isSplashPool(modalPool.tickSpacing)
+                      ? 'SPLASH POOL (FULL-RANGE [-427648, 427648])'
+                      : `CLMM WHIRLPOOL ts=${modalPool.tickSpacing}`}
+                  </span>
+                  <span className="lp-badge emerald">
+                    {(modalPool.feeRate / 100).toFixed(1)}bp FEE · {(modalPool.protocolFeeRate / 100).toFixed(0)}% RAKE
+                  </span>
+                </div>
+                <div className="lp-pool-name">{modalPool.pair} — Browser Wallet LP</div>
+                <div className="lp-pool-addr">
+                  <span>Pool {shortAddr(modalPool.address, 6)} · Config {shortAddr(modalPool.config, 5)}</span>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="lp-icon-btn"
+                onClick={() => !modalBusy && setModalPool(null)}
+                aria-label="Close deposit modal"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {!isSplashPool(modalPool.tickSpacing) && (
+              <div>
+                <div className="lp-label">
+                  <span>CONCENTRATED RANGE</span>
+                  <span style={{ color: 'var(--cyan)' }}>
+                    Ticks [{modalTicks.tickLower}, {modalTicks.tickUpper}]
+                  </span>
+                </div>
+                <div className="lp-preset-grid">
+                  {GENERIC_CLMM_PRESETS.map((pr) => (
+                    <button
+                      key={pr.id}
+                      type="button"
+                      className={`lp-range-btn ${modalPresetId === pr.id ? 'active' : ''}`}
+                      onClick={() => setModalPresetId(pr.id)}
+                    >
+                      <div className="lp-range-btn-title">{pr.label}</div>
+                      <div className="lp-range-btn-sub">{pr.sublabel}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="lp-inputs-row">
+              <div className="lp-input-wrap">
+                <div className="lp-input-head">
+                  <span>
+                    {modalPool.symbolA}
+                    {modalPool.t22FeeBpsA > 0 ? ` (T22 ${(modalPool.t22FeeBpsA / 100).toFixed(1)}%)` : ''}
+                  </span>
+                  <span>{modalAnchor === 'A' ? 'ANCHOR' : 'PAIRED'}</span>
+                </div>
+                <input
+                  className="lp-input-field"
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={modalAnchor === 'A' ? modalInputA : fmtNum(modalQuote.uiGrossA, 5)}
+                  onChange={(e) => {
+                    setModalAnchor('A')
+                    setModalInputA(e.target.value)
+                  }}
+                />
+              </div>
+              <div className="lp-input-wrap">
+                <div className="lp-input-head">
+                  <span>
+                    {modalPool.symbolB}
+                    {modalPool.t22FeeBpsB > 0 ? ` (T22 ${(modalPool.t22FeeBpsB / 100).toFixed(1)}%)` : ''}
+                  </span>
+                  <span>{modalAnchor === 'B' ? 'ANCHOR' : 'PAIRED'}</span>
+                </div>
+                <input
+                  className="lp-input-field"
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={modalAnchor === 'B' ? modalInputB : fmtNum(modalQuote.uiGrossB, 5)}
+                  onChange={(e) => {
+                    setModalAnchor('B')
+                    setModalInputB(e.target.value)
+                  }}
+                />
+              </div>
+            </div>
+
+            <div className="lp-quote-box">
+              <div className="lp-quote-row">
+                <span className="lp-quote-k">Liquidity Δ (L)</span>
+                <span className="lp-quote-v cyan">{modalQuote.liquidity.toLocaleString()}</span>
+              </div>
+              <div className="lp-quote-row">
+                <span className="lp-quote-k">Net Vault Deposit</span>
+                <span className="lp-quote-v">
+                  {fmtNum(modalQuote.uiNetA, 5)} {modalPool.symbolA} + {fmtNum(modalQuote.uiNetB, 5)} {modalPool.symbolB}
+                </span>
+              </div>
+              {(modalQuote.t22FeeA > 0n || modalQuote.t22FeeB > 0n) && (
+                <div className="lp-quote-row">
+                  <span className="lp-quote-k">Auto T22 Transfer-Fee Gross-Up</span>
+                  <span className="lp-quote-v gold">
+                    +{fmtNum(modalQuote.uiT22FeeA, 5)} {modalPool.symbolA} / +{fmtNum(modalQuote.uiT22FeeB, 5)}{' '}
+                    {modalPool.symbolB}
+                  </span>
+                </div>
+              )}
+              <div className="lp-quote-row">
+                <span className="lp-quote-k">Projected Pool Share</span>
+                <span className="lp-quote-v emerald">{modalQuote.lpSharePct.toFixed(2)}%</span>
+              </div>
+            </div>
+
+            {modalBanner && (
+              <div className={`lp-status ${modalBanner.tone}`}>
+                <span>{modalBanner.text}</span>
+                {modalBanner.signature && (
+                  <a href={`https://solscan.io/tx/${modalBanner.signature}`} target="_blank" rel="noreferrer">
+                    SOLSCAN TX ↗
+                  </a>
+                )}
+              </div>
+            )}
+
+            <button
+              type="button"
+              className="lp-cta emerald"
+              disabled={modalBusy}
+              onClick={() =>
+                void executeOpenPosition({
+                  pool: modalPool,
+                  quote: modalQuote,
+                  autoMintToroSol: false,
+                  setBusy: setModalBusy,
+                  setBanner: setModalBanner,
+                })
+              }
+            >
+              {modalBusy ? (
+                <>
+                  <Loader2 size={16} className="lp-spin" /> SIMULATING & SIGNING...
+                </>
+              ) : !wallet.connected ? (
+                <>
+                  <Wallet size={16} /> CONNECT WALLET TO DEPOSIT LP
+                </>
+              ) : (
+                <>
+                  <CheckCircle2 size={16} /> OPEN {modalPool.pair} LP POSITION (TOKEN-2022 NFT)
+                </>
+              )}
+            </button>
+
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: 'var(--muted)', fontFamily: 'var(--font-mono)' }}>
+              <span>Executes openPositionWithTokenExtensions + increaseLiquidityV2</span>
+              <a
+                href={orcaPoolDeepLink(modalPool)}
+                target="_blank"
+                rel="noreferrer"
+                style={{ color: 'var(--cyan)', display: 'inline-flex', alignItems: 'center', gap: 3 }}
+              >
+                Open on Orca <ArrowUpRight size={12} />
+              </a>
+            </div>
+          </div>
+        </div>
+      )}
+    </section>
+  )
+}
+
+export default OrcaLpOpps

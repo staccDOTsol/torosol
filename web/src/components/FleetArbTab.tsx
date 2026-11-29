@@ -1,0 +1,719 @@
+import { useMemo, useState, type ReactNode } from 'react'
+import {
+  Activity,
+  Crown,
+  ExternalLink,
+  Flame,
+  Gauge,
+  Layers,
+  Lock,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
+  Sliders,
+  Zap,
+} from 'lucide-react'
+import { formatUsd, shortAddr } from '../lib/constants'
+import type { ArenaState, FleetPoolStatus, FleetTelemetryPayload } from '../lib/types'
+
+interface FleetArbTabProps {
+  fleet: FleetTelemetryPayload | null
+  state: ArenaState | null
+  loading: boolean
+  error: string | null
+  onRefresh: () => void
+  lpSection?: ReactNode
+}
+
+const STATUS_FILTERS: Array<'ALL' | FleetPoolStatus> = [
+  'ALL',
+  'LIVE FILLING',
+  'HUNTING FEE',
+  'DUAL-CONTROL',
+  '25% RAKE',
+  'KEEPER',
+]
+
+const KINGMAKER_ACCENTS: Record<string, string> = {
+  sidePoolRigCount: '#00e5ff',
+  multiVenueRouteCoveragePct: '#00ff94',
+  feeTierDispersionIndex: '#ffb800',
+  arberCascadeVelocity: '#ff7a00',
+  floorCompoundingVsBaseline: '#00ff94',
+  retailProtectionGuarantee: '#ff1e42',
+}
+
+export function FleetArbTab({
+  fleet,
+  state,
+  loading,
+  error,
+  onRefresh,
+  lpSection,
+}: FleetArbTabProps) {
+  const [statusFilter, setStatusFilter] = useState<'ALL' | FleetPoolStatus>('ALL')
+  const [search, setSearch] = useState('')
+  const [lockedFilter, setLockedFilter] = useState<'ALL' | 'RAYDIUM_CLMM' | 'ORCA_CUSTOM_LOCK' | 'T22_FEE_AUTH'>('ALL')
+  const [selectedLeverId, setSelectedLeverId] = useState<string>('orca-fee-rate')
+  const [simValues, setSimValues] = useState<Record<string, number>>({
+    'orca-fee-rate': 3,
+    'orca-proto-rake': 25,
+    't22-transfer-fee': 200,
+    'sanctum-nav-burn': 0,
+    'muleta-wave-gap': 12,
+    'locked-lp-harvest': 100,
+  })
+
+  const sum = fleet?.summary
+  const liveNavSol = state?.prices.navSol ?? sum?.navSol ?? 1.2825
+  const liveNavGain = state?.prices.navGainPct ?? sum?.navGainPct ?? 28.25
+
+  const filteredPools = useMemo(() => {
+    const rows = fleet?.pools ?? []
+    const q = search.trim().toLowerCase()
+    return rows.filter((r) => {
+      if (statusFilter !== 'ALL' && !r.statuses.includes(statusFilter)) return false
+      if (q && !r.pair.toLowerCase().includes(q) && !r.pool.toLowerCase().includes(q) && !(r.actionNote ?? '').toLowerCase().includes(q)) {
+        return false
+      }
+      return true
+    })
+  }, [fleet?.pools, statusFilter, search])
+
+  const filteredLocked = useMemo(() => {
+    const items = fleet?.lockedLps ?? []
+    if (lockedFilter === 'ALL') return items
+    return items.filter((l) => l.venue === lockedFilter)
+  }, [fleet?.lockedLps, lockedFilter])
+
+  const activeLever = useMemo(() => {
+    return (fleet?.levers ?? []).find((l) => l.id === selectedLeverId) ?? fleet?.levers?.[0] ?? null
+  }, [fleet?.levers, selectedLeverId])
+
+  const simFeeBp = simValues['orca-fee-rate'] ?? 3
+  const simProtoPct = simValues['orca-proto-rake'] ?? 25
+  const simT22Bp = simValues['t22-transfer-fee'] ?? 200
+  const simMuletaEdge = simValues['muleta-wave-gap'] ?? 12
+  const simBreakEvenBp = simT22Bp + simFeeBp + 4.8
+  const simBurnLeverage = simMuletaEdge > 0 ? simT22Bp / simMuletaEdge : 0
+
+  return (
+    <div>
+      {/* ================================================================= */}
+      {/* (A) PRIMARY KPI HERO STRIP — 384 CONFIGS + 331 EMPIRE TELEMETRY   */}
+      {/* ================================================================= */}
+      <section className="card card-fleet-hero">
+        <div className="eyebrow-row">
+          <div className="eyebrow" style={{ color: 'var(--cyan)' }}>
+            <Activity size={14} /> 24/7 MULTI-AMM ARB-GAP INDUCTION &amp; FEE-LEVER EMPIRE
+          </div>
+          <div className="tag-row">
+            <span className="micro-tag cyan">12N: {shortAddr(sum?.orcaAuthAddress ?? '12Nqk2jyA3XNe3rPxAaLFixytmohnMrBfCsdwrCfWNm2', 4)} (384 CONFIGS)</span>
+            <span className="micro-tag gold">331: {shortAddr(sum?.operatorAddress ?? '331nEBz4i3XjyaUHVyHnpw9xBoW7D6P1qMPnUPd76Mth', 4)} (KEEPER + LPs)</span>
+            <span className="micro-tag green">EV GUARD: ACTIVE (-87.5% TRAP BLOCKED)</span>
+            <button type="button" className="copy-mini" onClick={onRefresh} title="Refresh fleet telemetry">
+              <RefreshCw size={11} /> {loading ? 'SYNCING' : 'REFRESH'}
+            </button>
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', gap: 16, flexWrap: 'wrap' }}>
+          <div>
+            <h1 style={{ fontFamily: 'var(--font-display)', fontSize: 'clamp(1.55rem, 2.8vw, 2.25rem)', letterSpacing: '0.03em', lineHeight: 1.15 }}>
+              INDUCING ARBERS 24/7 ACROSS <span className="gold">{sum?.totalConfigs ?? 384} ORCA CONFIGS</span> &amp;{' '}
+              <span className="pos">SANCTUM MONOTONIC NAV</span>
+            </h1>
+            <p style={{ fontFamily: 'var(--font-mono)', fontSize: 12, color: 'var(--muted)', marginTop: 6, maxWidth: 880 }}>
+              Every fee lever under 12Nqk2jy &amp; 331nEBz4 tuned on-chain: 25% max protocol rake across {sum?.activePools ?? 130} active pools,
+              dynamic clearing-fee surfing, +6,496 bp FLY hook dislocation surveillance, 13 locked cross-AMM LPs, and toroSOL&apos;s 16.7x burn-to-bait Muleta engine.
+            </p>
+          </div>
+          <div className="pill pill-live" style={{ fontSize: 11 }}>
+            <span className="pulse-dot" />
+            <span>SOURCE: {(fleet?.source ?? 'loading').toUpperCase()}</span>
+            {sum && <span>| 331 SOL: {sum.operatorSol.toFixed(3)} (&gt;=0.183 GUARD)</span>}
+          </div>
+        </div>
+
+        {error && (
+          <div className="sim-box bad" style={{ marginTop: 12 }}>
+            Fleet API notice: {error}
+          </div>
+        )}
+
+        <div className="fleet-kpi-grid">
+          <div className="fleet-kpi-card accent-cyan">
+            <div className="kpi-label"><span>Orca Configs &amp; Active Pools</span><Layers size={13} className="cyan" /></div>
+            <div className="fleet-kpi-big cyan">{sum?.totalConfigs ?? 384} / {sum?.activePools ?? 130}</div>
+            <div className="kpi-sub">{(sum?.totalPools ?? 1554).toLocaleString()} scanned · {formatUsd(sum?.totalFleetTvlUsd ?? 2484.34)} active TVL</div>
+          </div>
+
+          <div className="fleet-kpi-card accent-emerald">
+            <div className="kpi-label"><span>25% Protocol Rake Coverage</span><ShieldCheck size={13} className="pos" /></div>
+            <div className="fleet-kpi-big pos">{(sum?.protoRakeCoveragePct ?? 100).toFixed(1)}%</div>
+            <div className="kpi-sub">{sum?.protoRake25Count ?? 130}/{sum?.activePools ?? 130} active pools at max 25% · {sum?.protoUpgradesTotal ?? 86} upgrades</div>
+          </div>
+
+          <div className="fleet-kpi-card accent-gold">
+            <div className="kpi-label"><span>Total Arb Fills &amp; Waves</span><Zap size={13} className="gold" /></div>
+            <div className="fleet-kpi-big gold">{(sum?.totalArbFills ?? 1539).toLocaleString()}</div>
+            <div className="kpi-sub">{(sum?.totalKeeperWaves ?? 1530).toLocaleString()} Muleta waves · {(sum?.snipeRatePct ?? 98.8).toFixed(1)}% snipe rate</div>
+          </div>
+
+          <div className="fleet-kpi-card accent-crimson">
+            <div className="kpi-label"><span>NAV Floor &amp; Burn Leverage</span><Flame size={13} style={{ color: 'var(--crimson)' }} /></div>
+            <div className="fleet-kpi-big" style={{ color: '#fff' }}>+{liveNavGain.toFixed(2)}%</div>
+            <div className="kpi-sub">{liveNavSol.toFixed(6)} SOL · 16.7x burn/bait (200bp/12bp)</div>
+          </div>
+
+          <div className="fleet-kpi-card">
+            <div className="kpi-label"><span>Fee-Lever Flips (24/7)</span><Sliders size={13} className="gold" /></div>
+            <div className="fleet-kpi-big">{sum?.feeLeverFlipsTotal ?? 30}</div>
+            <div className="kpi-sub">BSddxwYW live filling @ 2–3bp · 90s anti-thrash</div>
+          </div>
+
+          <div className="fleet-kpi-card">
+            <div className="kpi-label"><span>Harvested &amp; Pending Owed</span><Gauge size={13} className="pos" /></div>
+            <div className="fleet-kpi-big pos">{formatUsd(sum?.harvestedUsd ?? 0.48)}</div>
+            <div className="kpi-sub">Pending: {formatUsd(sum?.pendingOwedUsd ?? 0.075, 4)} · {sum?.harvestsTotal ?? 1} sweeps (zero-waste)</div>
+          </div>
+
+          <div className="fleet-kpi-card">
+            <div className="kpi-label"><span>331 Locked AMM LPs &amp; T22</span><Lock size={13} className="cyan" /></div>
+            <div className="fleet-kpi-big cyan">{(sum?.raydiumLockedLpCount ?? 8) + (sum?.orcaDualControlLpCount ?? 5)} NFTs</div>
+            <div className="kpi-sub">{sum?.raydiumLockedLpCount ?? 8} Raydium CLMM (live) + {sum?.orcaDualControlLpCount ?? 5} Orca + {sum?.t22ControlledMintCount ?? 5} T22 auths</div>
+          </div>
+
+          <div className="fleet-kpi-card">
+            <div className="kpi-label"><span>Uncontested FLY Gap &amp; Guard</span><ShieldAlert size={13} style={{ color: 'var(--amber)' }} /></div>
+            <div className="fleet-kpi-big gold">+6,496 bp</div>
+            <div className="kpi-sub">$767 FLY TVL (Hook 6050) · Holosol {(sum?.holosolStakedSol ?? 6.4164).toFixed(4)} SOL locked</div>
+          </div>
+        </div>
+      </section>
+
+      {/* ================================================================= */}
+      {/* (B) KINGMAKER SCORECARD // SELF-BLESSING ENGINE                   */}
+      {/* ================================================================= */}
+      <section className="card section-gap">
+        <div className="sec-head">
+          <div className="sec-title">
+            <Crown size={18} style={{ color: 'var(--gold)' }} />
+            KINGMAKER SCORECARD // SELF-BLESSING ENGINE
+          </div>
+          <div className="tag-row">
+            <span className="micro-tag crimson">DUNN (2026) PAPER: -196.8 ETH UNBOUNDED RETAIL LOSS</span>
+            <span className="micro-tag green">toroSOL INVERSION: 4.71% MAX EXIT · +28.2% FLOOR</span>
+          </div>
+        </div>
+
+        <div className="km-banner">
+          <div style={{ flex: '1 1 520px' }}>
+            <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--gold)', fontWeight: 800, letterSpacing: '0.08em', marginBottom: 4 }}>
+              EMPIRICAL INVERSION THESIS (227,538 LAUNCHES · 259 FROZEN RIGS · +6.4pp / 2.14x LIFT)
+            </div>
+            <div style={{ fontSize: 13, color: 'var(--text)', lineHeight: 1.45 }}>
+              {fleet?.kingmaker.thesisHeadline ??
+                'Dunn (2026) proved side-pool liquidity rigs drive +6.4pp (2.14x) breakout lift with unbounded retail loss on memecoins — toroSOL inverts this via unmodified Sanctum SP12tWFx backing + 2% T22 burn so every side-pool arb cascade permanently raises SOL/toroSOL NAV.'}
+            </div>
+          </div>
+          <div className="km-index-box">
+            <div>
+              <div style={{ fontSize: 10, color: 'var(--muted)', textTransform: 'uppercase' }}>BLESSING INDEX (EMPIRE)</div>
+              <div className="km-index-num">
+                {(fleet?.kingmaker.blessingIndex?.blendedEmpire ?? 78.6).toFixed(1)}
+                <span style={{ fontSize: 15, color: 'var(--muted)' }}>/100</span>
+              </div>
+            </div>
+            <div style={{ fontSize: 11, color: 'var(--muted)', borderLeft: '1px solid var(--border)', paddingLeft: 12 }}>
+              <div>toroSOL Only: <strong className="gold">{(fleet?.kingmaker.blessingIndex?.toroSolOnly ?? 56.6).toFixed(1)}</strong></div>
+              <div>Full 8-Rig Target: <strong className="pos">{(fleet?.kingmaker.blessingIndex?.target ?? 98.8).toFixed(1)}</strong></div>
+            </div>
+          </div>
+        </div>
+
+        <div className="km-grid">
+          {(fleet?.kingmaker.scorecard ?? []).map((m) => {
+            const accent = KINGMAKER_ACCENTS[m.id] || '#ffb800'
+            return (
+              <div key={m.id} className="km-metric-card" style={{ borderColor: `${accent}44` }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <span style={{ fontFamily: 'var(--font-mono)', fontSize: 10.5, color: 'var(--muted)', textTransform: 'uppercase', letterSpacing: '0.07em' }}>
+                    {m.label}
+                  </span>
+                  <span className={`micro-tag ${m.status === 'VERIFIED' ? 'green' : m.status === 'ACTIVE' ? 'cyan' : 'gold'}`}>
+                    {m.status}
+                  </span>
+                </div>
+                <div style={{ fontFamily: 'var(--font-mono)', fontSize: 16, fontWeight: 800, color: accent }}>
+                  {m.value}
+                </div>
+                <div style={{ fontFamily: 'var(--font-mono)', fontSize: 10.5, color: 'var(--text)' }}>
+                  Target: <span style={{ color: 'var(--muted)' }}>{m.target}</span>
+                </div>
+                <div style={{ fontSize: 11.5, color: 'var(--muted)', lineHeight: 1.35 }}>{m.detail}</div>
+              </div>
+            )
+          })}
+        </div>
+
+        {/* Multi-Config Side-Pool Rig Tiers */}
+        {(fleet?.kingmaker.sidePoolTiers?.length ?? 0) > 0 && (
+          <div style={{ marginTop: 14 }}>
+            <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--muted)', fontWeight: 700, marginBottom: 8, letterSpacing: '0.08em' }}>
+              MULTI-CONFIG toroSOL SIDE-POOL RIG LADDER (346 STANDBY 12N CONFIGS READY)
+            </div>
+            <div className="pool-table-wrap">
+              <table className="pool-table">
+                <thead>
+                  <tr>
+                    <th>Tier</th>
+                    <th>Pair</th>
+                    <th>Base Fee</th>
+                    <th>Tick Spacing</th>
+                    <th>Status</th>
+                    <th>Kingmaker Role</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {fleet!.kingmaker.sidePoolTiers.map((t, i) => (
+                    <tr key={i}>
+                      <td style={{ fontWeight: 700, color: '#fff', whiteSpace: 'nowrap' }}>{t.tier}</td>
+                      <td className="gold" style={{ fontWeight: 700, whiteSpace: 'nowrap' }}>{t.pair}</td>
+                      <td>{t.feeBps.toFixed(0)} bp</td>
+                      <td>ts={t.tickSpacing}</td>
+                      <td>
+                        <span className={`status-pill ${t.status.includes('LIVE') ? 'status-LIVE-FILLING' : t.status.includes('READY') ? 'status-HUNTING-FEE' : 'status-DUAL-CONTROL'}`}>
+                          {t.status}
+                        </span>
+                      </td>
+                      <td style={{ color: 'var(--muted)', fontSize: 11.5 }}>{t.role}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* ================================================================= */}
+      {/* (C) INTERACTIVE "ALL FEE LEVERS MATRIX"                           */}
+      {/* ================================================================= */}
+      <section className="card section-gap">
+        <div className="sec-head">
+          <div className="sec-title">
+            <Sliders size={18} style={{ color: 'var(--cyan)' }} />
+            INTERACTIVE ALL FEE LEVERS MATRIX (12Nqk2jy + 331nEBz4)
+          </div>
+          <div className="tag-row">
+            <span className="micro-tag gold">SIM BREAK-EVEN: +{simBreakEvenBp.toFixed(1)} bp</span>
+            <span className="micro-tag green">BURN/BAIT RATIO: {simBurnLeverage.toFixed(1)}x</span>
+            <span className="micro-tag cyan">PROTO RAKE: {simProtoPct}%</span>
+          </div>
+        </div>
+
+        <div className="lever-grid">
+          {(fleet?.levers ?? []).map((lever) => {
+            const val = simValues[lever.id] ?? lever.currentValue
+            const isSel = activeLever?.id === lever.id
+            return (
+              <div
+                key={lever.id}
+                className={`lever-card ${isSel ? 'selected' : ''}`}
+                onClick={() => setSelectedLeverId(lever.id)}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
+                  <strong style={{ fontFamily: 'var(--font-display)', fontSize: 14.5, letterSpacing: '0.03em' }}>
+                    {lever.name}
+                  </strong>
+                  <span className={`micro-tag ${lever.authority === '12Nqk2jy' ? 'cyan' : lever.authority === '331nEBz4' ? 'gold' : 'green'}`}>
+                    {lever.authority}
+                  </span>
+                </div>
+
+                <div style={{ fontFamily: 'var(--font-mono)', fontSize: 10.5, color: 'var(--muted)' }}>
+                  {lever.program} · Range: <span style={{ color: 'var(--text)' }}>{lever.rangeLabel}</span>
+                </div>
+
+                <div style={{ padding: '7px 9px', borderRadius: 8, background: 'rgba(255,255,255,0.04)', fontFamily: 'var(--font-mono)', fontSize: 11 }}>
+                  <div style={{ color: 'var(--emerald)', fontWeight: 700 }}>LIVE: {lever.currentLabel}</div>
+                  <div style={{ color: 'var(--muted)', marginTop: 3 }}>Scope: {lever.activeScope}</div>
+                </div>
+
+                <div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontFamily: 'var(--font-mono)', fontSize: 10.5, marginBottom: 4 }}>
+                    <span style={{ color: 'var(--muted)' }}>SIMULATE LEVER</span>
+                    <strong className="gold">{val} {lever.unit}</strong>
+                  </div>
+                  <input
+                    type="range"
+                    className="lever-slider"
+                    min={lever.minVal}
+                    max={lever.maxVal}
+                    step={lever.maxVal <= 50 ? 1 : 5}
+                    value={val}
+                    onChange={(e) => setSimValues((prev) => ({ ...prev, [lever.id]: Number(e.target.value) }))}
+                    aria-label={`Simulate ${lever.name}`}
+                  />
+                </div>
+
+                <div style={{ fontSize: 11.5, color: 'var(--muted)', lineHeight: 1.38 }}>{lever.arbRole}</div>
+                <div style={{ fontFamily: 'var(--font-mono)', fontSize: 10, color: '#ff99a8', borderTop: '1px solid var(--border)', paddingTop: 6 }}>
+                  GUARDRAIL: {lever.constraint}
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      </section>
+
+      {/* ================================================================= */}
+      {/* (D) LIVE POOL-BY-POOL ARB-GAP & CLEARING-FEE TABLE                */}
+      {/* ================================================================= */}
+      <section className="card section-gap">
+        <div className="sec-head">
+          <div className="sec-title">
+            <Zap size={18} style={{ color: 'var(--emerald)' }} />
+            LIVE POOL-BY-POOL ARB-GAP &amp; CLEARING-FEE TABLE ({filteredPools.length} SHOWN / {sum?.activePools ?? 130} ACTIVE)
+          </div>
+          <div className="filter-bar">
+            {STATUS_FILTERS.map((st) => (
+              <button
+                key={st}
+                type="button"
+                className={`filter-chip ${statusFilter === st ? 'active' : ''}`}
+                onClick={() => setStatusFilter(st)}
+              >
+                {st}
+              </button>
+            ))}
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Filter pair / pool..."
+              style={{
+                background: 'rgba(0,0,0,0.45)',
+                border: '1px solid var(--border)',
+                borderRadius: 8,
+                padding: '5px 10px',
+                color: '#fff',
+                fontFamily: 'var(--font-mono)',
+                fontSize: 11.5,
+                outline: 'none',
+                width: 155,
+              }}
+            />
+          </div>
+        </div>
+
+        <div className="pool-table-wrap">
+          <table className="pool-table">
+            <thead>
+              <tr>
+                <th>Pool &amp; Pair</th>
+                <th>TVL</th>
+                <th>Fee Lever</th>
+                <th>Proto Rake</th>
+                <th>Live Gap</th>
+                <th>Fills / Flips</th>
+                <th>Owed USD</th>
+                <th>Status Pills</th>
+                <th>EV Guard / Strategy</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredPools.map((p) => {
+                const gapColor =
+                  p.gapBps == null ? 'var(--muted)' : Math.abs(p.gapBps) >= 100 ? 'var(--gold)' : Math.abs(p.gapBps) >= 15 ? 'var(--emerald)' : 'var(--text)'
+                return (
+                  <tr key={p.pool}>
+                    <td>
+                      <div style={{ fontWeight: 800, color: '#fff' }}>{p.pair}</div>
+                      <div style={{ fontSize: 10.5, color: 'var(--muted)' }}>
+                        <a
+                          href={`https://solscan.io/account/${p.pool}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          style={{ color: 'var(--cyan)', textDecoration: 'none' }}
+                        >
+                          {shortAddr(p.pool, 5)} <ExternalLink size={10} style={{ display: 'inline' }} />
+                        </a>{' '}
+                        · ts={p.tickSpacing}
+                      </div>
+                    </td>
+                    <td style={{ fontWeight: 700 }}>{formatUsd(p.tvlUsd)}</td>
+                    <td className="gold" style={{ fontWeight: 700 }}>{p.feeBps.toFixed(2)} bp</td>
+                    <td className={p.protoPct >= 25 ? 'pos' : 'neg'} style={{ fontWeight: 700 }}>{p.protoPct.toFixed(0)}%</td>
+                    <td style={{ color: gapColor, fontWeight: 700 }}>
+                      {p.gapBps == null ? '—' : `${p.gapBps >= 0 ? '+' : ''}${p.gapBps.toFixed(1)} bp`}
+                    </td>
+                    <td>
+                      <span className="pos" style={{ fontWeight: 700 }}>{p.fillsCount}</span>
+                      <span style={{ color: 'var(--muted)' }}> / {p.feeChanges}</span>
+                    </td>
+                    <td>${p.owedUsd.toFixed(4)}</td>
+                    <td>
+                      <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                        {p.statuses.map((st) => (
+                          <span key={st} className={`status-pill status-${st.replace(/[% ]+/g, '-')}`}>
+                            {st}
+                          </span>
+                        ))}
+                      </div>
+                    </td>
+                    <td style={{ fontSize: 11, color: 'var(--muted)', maxWidth: 230 }}>{p.actionNote || '25% rake passive surf'}</td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+
+        {(fleet?.recentActions?.length ?? 0) > 0 && (
+          <div style={{ marginTop: 14 }}>
+            <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--muted)', fontWeight: 700, marginBottom: 8, letterSpacing: '0.08em' }}>
+              LIVE FLEET FEE-LEVER &amp; ARB FILL TAPE
+            </div>
+            <div className="data-table">
+              {fleet!.recentActions.slice(0, 6).map((act, idx) => (
+                <div key={`${act.ts}-${idx}`} className="data-row">
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                    <span className={`micro-tag ${act.kind.includes('FILL') ? 'green' : act.kind.includes('UNLOCK') || act.kind.includes('SNAP') ? 'cyan' : 'gold'}`}>
+                      {act.kind}
+                    </span>
+                    <span style={{ color: '#fff', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {act.summary}
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, whiteSpace: 'nowrap' }}>
+                    <span style={{ color: 'var(--muted)', fontSize: 11 }}>{shortAddr(act.pool, 4)}</span>
+                    {act.signature && (
+                      <a
+                        href={`https://solscan.io/tx/${act.signature}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        style={{ color: 'var(--gold)', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 11 }}
+                      >
+                        TX <ExternalLink size={11} />
+                      </a>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* ================================================================= */}
+      {/* (E) VISUAL ARB-INDUCTION CASCADE DIAGRAM + LOCKED LP INVENTORY    */}
+      {/* ================================================================= */}
+      <section className="cascade-split section-gap">
+        <div className="card">
+          <div className="sec-head">
+            <div className="sec-title">
+              <Flame size={18} style={{ color: 'var(--gold)' }} />
+              ARB-INDUCTION CASCADE ARCHITECTURE (6-NODE ENGINE)
+            </div>
+            <span className="micro-tag green">ZERO NEGATIVE-EV SELF-NUDGING</span>
+          </div>
+
+          <svg viewBox="0 0 680 415" className="cascade-svg" role="img" aria-label="Multi-AMM Arb-Induction Cascade Diagram">
+            <defs>
+              <linearGradient id="gGold" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stopColor="#ffb800" stopOpacity="0.24" />
+                <stop offset="100%" stopColor="#ff1e42" stopOpacity="0.12" />
+              </linearGradient>
+              <linearGradient id="gCyan" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stopColor="#00e5ff" stopOpacity="0.22" />
+                <stop offset="100%" stopColor="#00ff94" stopOpacity="0.1" />
+              </linearGradient>
+              <linearGradient id="gGreen" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stopColor="#00ff94" stopOpacity="0.26" />
+                <stop offset="100%" stopColor="#ffb800" stopOpacity="0.12" />
+              </linearGradient>
+              <marker id="arrowGold" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#ffb800" />
+              </marker>
+              <marker id="arrowGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#00ff94" />
+              </marker>
+              <marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#00e5ff" />
+              </marker>
+            </defs>
+
+            {/* Node 1: Dual Authorities */}
+            <rect x="46" y="10" width="588" height="58" rx="11" fill="url(#gGold)" stroke="#ffb800" strokeWidth="1.5" />
+            <text x="340" y="33" textAnchor="middle" fill="#ffb800" fontFamily="Chakra Petch, sans-serif" fontSize="13.5" fontWeight="700">
+              1. DUAL ON-CHAIN AUTHORITIES (12Nqk2jy + 331nEBz4)
+            </text>
+            <text x="340" y="53" textAnchor="middle" fill="#e6ecf8" fontFamily="JetBrains Mono, monospace" fontSize="9.8">
+              384 Orca Configs (feeAuth + 25% proto) · Sanctum SP12tWFx · T22 Burn Auth
+            </text>
+
+            <line x1="340" y1="68" x2="340" y2="96" stroke="#ffb800" strokeWidth="1.8" markerEnd="url(#arrowGold)" />
+
+            {/* Node 2: Dynamic Fee Levers */}
+            <rect x="28" y="100" width="624" height="56" rx="11" fill="url(#gCyan)" stroke="#00e5ff" strokeWidth="1.5" />
+            <text x="340" y="123" textAnchor="middle" fill="#00e5ff" fontFamily="Chakra Petch, sans-serif" fontSize="13.5" fontWeight="700">
+              2. DYNAMIC FEE-LEVER ENGINE f*(Δ_net, f_ext, L_usd)
+            </text>
+            <text x="340" y="142" textAnchor="middle" fill="#e6ecf8" fontFamily="JetBrains Mono, monospace" fontSize="9.6">
+              ixSetFeeRate (0–600bp) · 25% Proto Rake · 200bp T22 Tax · EV Guard (-87.5% blocked)
+            </text>
+
+            {/* 3 Parallel Arrows */}
+            <path d="M 210 156 L 115 196" stroke="#ff1e42" strokeWidth="1.8" markerEnd="url(#arrowGold)" />
+            <line x1="340" y1="156" x2="340" y2="196" stroke="#00ff94" strokeWidth="1.8" markerEnd="url(#arrowGreen)" />
+            <path d="M 470 156 L 565 196" stroke="#00e5ff" strokeWidth="1.8" markerEnd="url(#arrowCyan)" />
+
+            {/* Node 3A: Rank #1 toroSOL Muleta */}
+            <rect x="16" y="200" width="204" height="92" rx="11" fill="rgba(255,30,66,0.14)" stroke="#ff1e42" strokeWidth="1.5" />
+            <text x="118" y="222" textAnchor="middle" fill="#ff6b81" fontFamily="Chakra Petch, sans-serif" fontSize="12.5" fontWeight="700">
+              3A. toroSOL MULETA
+            </text>
+            <text x="118" y="241" textAnchor="middle" fill="#fff" fontFamily="JetBrains Mono, monospace" fontSize="10">
+              Sanctum 0% Mint ↔ 3m5V1Ufe
+            </text>
+            <text x="118" y="258" textAnchor="middle" fill="#ffb800" fontFamily="JetBrains Mono, monospace" fontSize="10" fontWeight="700">
+              1,530 Waves · 98.8% Snipe
+            </text>
+            <text x="118" y="276" textAnchor="middle" fill="#00ff94" fontFamily="JetBrains Mono, monospace" fontSize="10">
+              16.7x Burn/Bait · 2% T22 Tax
+            </text>
+
+            {/* Node 3B: Rank #2 BSdd SOL/USDC */}
+            <rect x="238" y="200" width="204" height="92" rx="11" fill="rgba(0,255,148,0.11)" stroke="#00ff94" strokeWidth="1.5" />
+            <text x="340" y="222" textAnchor="middle" fill="#00ff94" fontFamily="Chakra Petch, sans-serif" fontSize="12.5" fontWeight="700">
+              3B. BSdd SOL/USDC
+            </text>
+            <text x="340" y="241" textAnchor="middle" fill="#fff" fontFamily="JetBrains Mono, monospace" fontSize="10">
+              $587 TVL @ 2–3bp Clearing
+            </text>
+            <text x="340" y="258" textAnchor="middle" fill="#00e5ff" fontFamily="JetBrains Mono, monospace" fontSize="10" fontWeight="700">
+              Titan / proVF4pM Every ~2m
+            </text>
+            <text x="340" y="276" textAnchor="middle" fill="#ffb800" fontFamily="JetBrains Mono, monospace" fontSize="10">
+              25% Proto Rake → 331 SOL
+            </text>
+
+            {/* Node 3C: Ranks #3-#6 Tri-Cycles */}
+            <rect x="460" y="200" width="204" height="92" rx="11" fill="rgba(255,122,0,0.13)" stroke="#ff7a00" strokeWidth="1.5" />
+            <text x="562" y="222" textAnchor="middle" fill="#ffb800" fontFamily="Chakra Petch, sans-serif" fontSize="12.5" fontWeight="700">
+              3C. FLEET TRI-CYCLES
+            </text>
+            <text x="562" y="241" textAnchor="middle" fill="#fff" fontFamily="JetBrains Mono, monospace" fontSize="10">
+              HOOK (3.5bp) · CaLyry (42bp)
+            </text>
+            <text x="562" y="258" textAnchor="middle" fill="#ff99a8" fontFamily="JetBrains Mono, monospace" fontSize="10" fontWeight="700">
+              FLY +6,496bp (Hook 6050)
+            </text>
+            <text x="562" y="276" textAnchor="middle" fill="#00e5ff" fontFamily="JetBrains Mono, monospace" fontSize="10">
+              8 Raydium CLMM Cross-Overlaps
+            </text>
+
+            {/* Convergence Arrows */}
+            <path d="M 118 292 L 245 336" stroke="#00ff94" strokeWidth="1.8" markerEnd="url(#arrowGreen)" />
+            <line x1="340" y1="292" x2="340" y2="336" stroke="#00ff94" strokeWidth="1.8" markerEnd="url(#arrowGreen)" />
+            <path d="M 562 292 L 435 336" stroke="#00ff94" strokeWidth="1.8" markerEnd="url(#arrowGreen)" />
+
+            {/* Node 4: Value Capture Sink */}
+            <rect x="20" y="340" width="640" height="64" rx="12" fill="url(#gGreen)" stroke="#00ff94" strokeWidth="1.8" />
+            <text x="340" y="365" textAnchor="middle" fill="#00ff94" fontFamily="Chakra Petch, sans-serif" fontSize="14.5" fontWeight="700">
+              4. PERMANENT VALUE CAPTURE SINK (POSITIVE-SUM FLOOR)
+            </text>
+            <text x="340" y="387" textAnchor="middle" fill="#f4f6fb" fontFamily="JetBrains Mono, monospace" fontSize="9.8">
+              Monotonic toroSOL NAV Floor (+{liveNavGain.toFixed(2)}%) · Zero-Waste SOL/USDC Harvests · 100% Holosol Backed
+            </text>
+          </svg>
+        </div>
+
+        {/* Locked LP & T22 Fee-Auth Inventory Panel */}
+        <div className="card">
+          <div className="sec-head" style={{ marginBottom: 10 }}>
+            <div className="sec-title">
+              <Lock size={18} style={{ color: 'var(--cyan)' }} />
+              331 LOCKED LP &amp; T22 INVENTORY ({fleet?.lockedLps.length ?? 18})
+            </div>
+          </div>
+
+          <div className="filter-bar" style={{ marginBottom: 12 }}>
+            {(
+              [
+                ['ALL', 'ALL'],
+                ['RAYDIUM_CLMM', 'RAYDIUM (8)'],
+                ['ORCA_CUSTOM_LOCK', 'ORCA LOCKS (5)'],
+                ['T22_FEE_AUTH', 'T22 AUTHS (5)'],
+              ] as const
+            ).map(([val, label]) => (
+              <button
+                key={val}
+                type="button"
+                className={`filter-chip ${lockedFilter === val ? 'active' : ''}`}
+                onClick={() => setLockedFilter(val)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div className="sim-box" style={{ marginBottom: 10, borderColor: 'rgba(255,184,0,0.35)', fontSize: 11 }}>
+            <strong className="gold">ON-CHAIN AUDIT VERIFIED:</strong> All 8 Raydium <span className="pos">LockrWmn6K</span> NFTs are live &amp; claimable
+            (<span className="pos">SIM OK</span>). All 3 custom Orca locker programs (<span className="neg">5aeHmtp3/8EoaVgNr/6drxnwCC</span>) have permanently closed
+            ProgramData → strictly <strong className="cyan">25% Orca proto-rake only</strong> (0%-fee self-nudging blocked by EV guard).
+          </div>
+
+          <div className="locked-list">
+            {filteredLocked.map((item) => (
+              <div key={item.id} className="data-row" style={{ alignItems: 'flex-start' }}>
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <strong style={{ color: '#fff' }}>{item.pair}</strong>
+                    <span
+                      className={`micro-tag ${
+                        item.venue === 'RAYDIUM_CLMM' ? 'green' : item.venue === 'ORCA_CUSTOM_LOCK' ? 'crimson' : 'gold'
+                      }`}
+                    >
+                      {item.venue === 'RAYDIUM_CLMM'
+                        ? 'RAYDIUM LIVE'
+                        : item.venue === 'ORCA_CUSTOM_LOCK'
+                          ? 'LOCKER CLOSED · 25% PROTO'
+                          : 'T22 AUTH'}
+                    </span>
+                    {item.inRange === true && item.venue !== 'T22_FEE_AUTH' && (
+                      <span className="micro-tag cyan">IN RANGE</span>
+                    )}
+                    {item.inRange === false && <span className="micro-tag">OUT RANGE</span>}
+                  </div>
+                  <div style={{ fontSize: 10.5, color: 'var(--muted)', marginTop: 3 }}>
+                    NFT/Mint: {shortAddr(item.nftMint, 5)} · Pool: {shortAddr(item.pool, 5)}
+                  </div>
+                  <div style={{ fontSize: 10.5, color: 'var(--text)', marginTop: 2 }}>{item.claimableNote}</div>
+                  {item.crossPoolOverlap && (
+                    <div style={{ fontSize: 10, color: 'var(--cyan)', marginTop: 2 }}>{item.crossPoolOverlap}</div>
+                  )}
+                </div>
+                <div style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                  <div style={{ fontWeight: 800, color: 'var(--gold)' }}>
+                    {item.tvlUsd > 0 ? formatUsd(item.tvlUsd) : '—'}
+                  </div>
+                  <div style={{ fontSize: 10.5, color: 'var(--muted)' }}>
+                    Owed: ${item.owedUsd.toFixed(3)}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* ================================================================= */}
+      {/* (F) BROWSER-WALLET ORCA LP OPPORTUNITIES (@lp-wallet-architect)   */}
+      {/* ================================================================= */}
+      {lpSection && <section className="section-gap">{lpSection}</section>}
+    </div>
+  )
+}

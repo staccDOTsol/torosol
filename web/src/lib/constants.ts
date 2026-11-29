@@ -1,0 +1,59 @@
+export const CHAIN = {
+  TORO_MINT: 'Gmd2K22WVRjhMH7eFfAWNa2y782zKSgHcgd8Gd457Mzt',
+  STAKE_POOL: '3X1zrKG6mkWPrbKNuBckNEwUKeQkEB3FEcbSAUdzzAfp',
+  STAKE_POOL_PROGRAM: 'SP12tWFxD9oJsVWNavTTBZvMbA6gkAmxtVgxdqvyvhY',
+  WITHDRAW_AUTH: 'yGRadR1WvSvozEPdJ318qvABDZ4nY1aAg1eovx6ia8k',
+  RESERVE_STAKE: 'FewUSFpSCUorumAgnUjTTSG1zaQXTnKwNQjFo2fSRhuS',
+  VALIDATOR_LIST: '9mzC5oFsYvDehZzJHVc39kZeGTekLXRrhP54R2UUUq5k',
+  HOLOSOL_VOTE: 'MJnfCZPZFDjKVMDSiNAug4gdeURDM1CpJQtFyL23NL9',
+  HOLOSOL_VSA: '359PASXFFmtQ3Sax4FJRjPhFoUgTJpkGZkXA4A9H9sCC',
+  HOLOSOL_TSA: '5NQF7UCSTUrDpH2MWsnjvt5Tm56zKz2Rc1mymSBFHXuE',
+  ORCA_SOL_POOL: '3m5V1UfeYiFUiMRQxvdZQv6kktUcSCHzbMa4HsVSt2Up',
+  ORCA_USDC_POOL: '559rsvoXtSiwdXZJX6rYhvanz7frfrCb7V1HHSfEXAd3',
+  ORCA_CONFIG: '2JFwRaPCGHEaMKBqHWzAx4bZS8ZRQ9GohUzG3fKYB52Z',
+  ORCA_PROGRAM: 'whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc',
+  OPERATOR: '331nEBz4i3XjyaUHVyHnpw9xBoW7D6P1qMPnUPd76Mth',
+  MANAGER_FEE_ATA: 'DruV37zLUcsTdDmPzMWZSw2jXKBrogcTo9BYCc2TQgLj',
+  ORCA_AUTH_WALLET: '12Nqk2jyA3XNe3rPxAaLFixytmohnMrBfCsdwrCfWNm2',
+  TOKEN_2022_PROGRAM: 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb',
+  TOKEN_PROGRAM: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',
+  ATA_PROGRAM: 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL',
+  WSOL_MINT: 'So11111111111111111111111111111111111111112',
+  USDC_MINT: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
+  RAYDIUM_LOCK_PROGRAM: 'LockrWmn6K5twhz3y9w1dQERbmgSaRkfnTeTKbpofwE',
+  TORO_DECIMALS: 9,
+} as const
+
+export const LINKS = {
+  JUPITER: `https://jup.ag/tokens/${CHAIN.TORO_MINT}`,
+  ORCA_SOL_GECKO: `https://www.geckoterminal.com/solana/pools/${CHAIN.ORCA_SOL_POOL}`,
+  ORCA_APP: `https://www.orca.so/?tokenIn=${CHAIN.WSOL_MINT}&tokenOut=${CHAIN.TORO_MINT}`,
+  SOLSCAN_MINT: `https://solscan.io/token/${CHAIN.TORO_MINT}`,
+  GITHUB: 'https://github.com/staccDOTsol/torosol',
+  RECEIPTS: 'https://github.com/staccDOTsol/torosol/blob/main/RECEIPTS.md',
+  TOKEN_IMAGE: 'https://i.imgur.com/vAs7XNs.jpeg',
+  AICHAT: 'https://aichat.fyi',
+  AGAVE: 'https://github.com/staccdotsol/agave',
+} as const
+
+export function shortAddr(addr: string | null | undefined, n = 4): string {
+  if (!addr || addr.length <= n * 2 + 3) return addr ?? ''
+  return `${addr.slice(0, n)}...${addr.slice(-n)}`
+}
+
+export function timeAgo(unixSec: number | null | undefined): string {
+  if (!unixSec) return 'just now'
+  const diff = Math.max(0, Math.floor(Date.now() / 1000) - unixSec)
+  if (diff < 5) return 'JUST NOW'
+  if (diff < 60) return `${diff}s ago`
+  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`
+  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`
+  return `${Math.floor(diff / 86400)}d ago`
+}
+
+export function formatUsd(n: number | null | undefined, decimals = 2): string {
+  const v = Number.isFinite(Number(n)) ? Number(n) : 0
+  if (Math.abs(v) >= 1_000_000) return `$${(v / 1_000_000).toFixed(2)}M`
+  if (Math.abs(v) >= 10_000) return `$${(v / 1_000).toFixed(2)}k`
+  return `$${v.toLocaleString('en-US', { minimumFractionDigits: decimals, maximumFractionDigits: decimals })}`
+}

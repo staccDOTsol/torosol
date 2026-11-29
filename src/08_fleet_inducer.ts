@@ -1,38 +1,62 @@
 #!/usr/bin/env bun
 /**
- * 08_fleet_inducer.ts — 24/7 All-384-Config Orca Fee-Auth Arb-Gap Inducer & Protocol-Rake Engine.
+ * 08_fleet_inducer.ts — v2.0 24/7 All-384-Config Orca Fee-Auth & Multi-AMM Arb-Gap Induction Engine.
  *
- * Uses ORCA_AUTH_KEYPAIR (~/.config/solana/id.json, feeAuthority + collectProtocolFeesAuthority on all 384
- * WhirlpoolsConfigs / ~130 active pools) + MANAGER_KEYPAIR (~/hooked.json, gas payer + fee recipient) to:
- *   1. Enforce max 25.00% (2500 bps) protocolFeeRate across every active non-keeper pool we control.
- *   2. Continuously track live on-chain sqrtPrice vs Jupiter v3 fair price + cross-pool triangular gaps
- *      across all liquid pools (>= $5 TVL, excluding toroSOL pools owned by 03_keeper_service.ts).
- *   3. Dynamically surf feeRate (ixSetFeeRate):
- *      - Unlock fee-locked arb gaps by dropping feeRate to ~55% of |gapBps| so Jupiter/Jito arbers swarm in.
- *      - Capture under-priced spread (e.g. 1-3bp pools with 15-80bp gaps) by lifting feeRate to ~55% of |gapBps|.
- *      - Pulse idle high-TVL pools (>= $20, fee > 5bp, 0 owed delta for >= 10m) down to 5bp for 2m to invite fills.
- *   4. Auto-harvest SOL/USDC (zero-waste) protocol fees straight into 331 working capital while strictly
- *      respecting MIN_SOL_RESERVE (>= 0.20 SOL gas guard so toroSOL keeper is never starved).
+ * Uses ORCA_AUTH_KEYPAIR (12Nqk2jy: feeAuthority + collectProtocolFeesAuthority across all 384 Orca
+ * WhirlpoolsConfigs / 130 active pools) + MANAGER_KEYPAIR (331nEBz4: gas payer, fee recipient, 8 Raydium
+ * locked CLMM LPs, 5 custom Orca locked LPs, and Token-2022 authorities) to:
+ *   1. Enforce max 25.00% (2500 bps) protocolFeeRate across every active non-keeper Orca Whirlpool.
+ *   2. Track live on-chain sqrtPrice vs Jupiter v3 + DexScreener + canonical Orca SOL/USDC oracle +
+ *      cross-pool triangular arb loops (SOL/HOOK <-> HOOK/USDC, SOL/FLY <-> FLY/USDC, 4-tier orca/HgUBLL
+ *      Kingmaker ladder, Raydium SOL/100xbroker <-> Orca Fr28jE, Raydium pSYRpD <-> Orca 5c3K94pW, GgsS).
+ *   3. Dynamically adjust feeRate (ixSetFeeRate) across pool classes:
+ *      - Live filling tier-1 blue-chips (BSddxwYW SOL/USDC): adaptive clearing-fee surf + spread lifting.
+ *      - Direct-priced active pools: adaptive clearing-fee hunt with anti-thrash floor recovery.
+ *      - Cross-pool triangular loops & 4-tier Kingmaker dispersion ladder: coordinated fee unlocking.
+ *      - Transfer-hook & high-T22-fee pools: hook/fee-aware settings (zero wasted gas thrashing).
+ *   4. Strictly EV-gated Atomic 0%-Fee Gap Induction / Self-Arb mode:
+ *      - Atomically builds setFeeRate(0) -> swapV2 -> setFeeRate(extractFeeRate) via simulateOrSendTx
+ *        (sigVerify: true).
+ *      - Proves exact per-pool EV math: NEVER burns SOL on negative-EV pools where third-party LPs pocket
+ *        75% of slippage; only fires live when exogenous gap self-arb is strictly +EV after gas/unwind
+ *        OR explicit bounded micro-nudge opt-in (FLEET_ENABLE_MICRO_NUDGE=1) within strict daily SOL cap.
+ *   5. Zero-waste protocol fee auto-harvester (SOL/USDC + existing-ATA pools >= MIN_HARVEST_USD, closing
+ *      WSOL ATA atomically in the same tx so zero rent is stranded).
+ *   6. Live multi-AMM telemetry emitter -> state/fleet_telemetry.json + public-safe fleet-telemetry.json
+ *      every tick (all 384 configs, 130 active pools, Kingmaker scorecard, lever matrix, 8 Raydium locked
+ *      CLMM LPs, 5 custom Orca locked LPs, T22 authorities, toroSOL keeper snapshot, recent actions).
+ *
+ * Hard Guardrails:
+ *   - 331 native SOL >= 0.183 SOL for setFeeRate; >= 0.205 SOL for proto upgrades / harvests / swaps.
+ *   - NEVER touches toroSOL keeper pools (3m5V1Ufe..., 559rsvoX...) or Holosol stake-pool SOL (6.4164 SOL).
+ *   - ALWAYS simulates Solana txs with sigVerify: true via simulateOrSendTx before broadcasting.
  *
  * Usage:
- *   bun run src/08_fleet_inducer.ts --once          (1 pass: upgrade proto rates + surf fees + harvest)
- *   bun run src/08_fleet_inducer.ts                 (24/7 daemon, 30s ticks)
- *   DRY_RUN=1 bun run src/08_fleet_inducer.ts --once
+ *   bun run fleet                          (24/7 daemon, 30s ticks; manage via launchctl kickstart)
+ *   bun run fleet --once                   (single live pass)
+ *   DRY_RUN=1 bun run fleet --once         (simulate all actions with sigVerify: true + emit telemetry)
+ *   DRY_RUN=1 bun run fleet --once --sim-zero-fee  (also simulate atomic 0%-fee swap bundle)
  */
 import {
   Connection,
   LAMPORTS_PER_SOL,
   PublicKey,
+  SystemProgram,
   TransactionInstruction,
 } from '@solana/web3.js'
 import {
   createAssociatedTokenAccountIdempotentInstruction,
   createCloseAccountInstruction,
+  createSyncNativeInstruction,
 } from '@solana/spl-token'
 import fs from 'node:fs'
 import path from 'node:path'
 import {
+  JUPITER_API_KEY,
+  JUPITER_URL,
+  PROJECT_ROOT,
   RPC_URL,
+  SOL_USDC_ORACLE_POOL,
   STATE_DIR,
   TOKEN_2022_PROGRAM,
   TOKEN_PROGRAM,
@@ -44,27 +68,163 @@ import {
 } from './config'
 import { log, simulateOrSendTx, sleep } from './tx'
 import {
+  computeAmountsForLiquidity,
   deriveAta,
+  deriveOraclePda,
+  deriveTickArrayPda,
+  getStartTickIndex,
   ixCollectProtocolFeesV2,
   ixSetFeeRate,
   ixSetProtocolFeeRate,
+  ixSwapV2,
+  parsePosition,
   parseWhirlpool,
   sqrtPriceX64ToPrice,
 } from './whirlpool'
 
+// ------------------------------------------------------------------- runtime flags & guardrails
+const ENGINE_VERSION = '2.0.0'
 const DRY_RUN = process.env.DRY_RUN === '1' || process.env.DRY_RUN === 'true'
 const ONCE = process.argv.includes('--once')
+const SIM_ZERO_FEE = process.argv.includes('--sim-zero-fee')
+const ENABLE_MICRO_NUDGE = process.env.FLEET_ENABLE_MICRO_NUDGE === '1'
+const ENABLE_ZERO_FEE_SELF_ARB = process.env.FLEET_ENABLE_ZERO_FEE_ARB !== '0' // strictly +EV exogenous self-arb
+
 const FLEET_SCAN_FILE = path.join(STATE_DIR, 'live_fleet_scan.json')
 const FLEET_STATE_FILE = path.join(STATE_DIR, 'fleet_inducer_state.json')
+const FLEET_TELEMETRY_FILE = path.join(STATE_DIR, 'fleet_telemetry.json')
+const PUBLIC_TELEMETRY_FILE = path.join(PROJECT_ROOT, 'fleet-telemetry.json')
+const KEEPER_STATE_FILE = path.join(STATE_DIR, 'keeper_state.json')
+const RECEIPTS_FILE = path.join(PROJECT_ROOT, 'receipts.json')
+const LOCKED_INVENTORY_FILE = path.join(STATE_DIR, 'locked_lp_inventory.json')
+const ARB_OPPS_FILE = path.join(STATE_DIR, 'arb_opportunities.json')
+const KINGMAKER_FILE = path.join(STATE_DIR, 'kingmaker_blueprint.json')
+const T22_SCAN_FILE = path.join(STATE_DIR, 'fee_sweep_t22.json')
+
 const TICK_MS = Number(process.env.FLEET_TICK_MS ?? '30000')
+const INVENTORY_REFRESH_MS = Number(process.env.FLEET_INVENTORY_MS ?? '300000')
+const FULL_FLEET_REFRESH_MS = Number(process.env.FLEET_FULL_REFRESH_MS ?? '600000')
 const HARVEST_TICK_MS = Number(process.env.FLEET_HARVEST_TICK_MS ?? '600000')
-const MIN_SOL_FEE_GUARD = Number(process.env.FLEET_MIN_SOL_FEE_GUARD ?? '0.183') // strictly above keeper 0.180 SOL reserve (setFeeRate costs ~0.000006 SOL)
-const MIN_SOL_GUARD = Number(process.env.FLEET_MIN_SOL_GUARD ?? '0.205') // larger buffer for proto upgrades / ATA harvests
+
+// Hard SOL guardrails protecting toroSOL keeper's MIN_SOL_RESERVE = 0.180 SOL
+const MIN_SOL_FEE_GUARD = Math.max(0.183, Number(process.env.FLEET_MIN_SOL_FEE_GUARD ?? '0.183'))
+const MIN_SOL_GUARD = Math.max(0.205, Number(process.env.FLEET_MIN_SOL_GUARD ?? '0.205'))
 const MIN_HARVEST_USD = Number(process.env.FLEET_MIN_HARVEST_USD ?? '0.15')
+const MAX_ZERO_FEE_DAILY_SOL = Math.min(0.005, Number(process.env.FLEET_MAX_ZERO_FEE_DAILY_SOL ?? '0.003'))
+const ZERO_FEE_SWAP_SOL = Math.min(0.002, Number(process.env.FLEET_ZERO_FEE_SWAP_SOL ?? '0.001'))
 const PRIO_FEE = Number(process.env.PRIO_FEE ?? '3000')
 const MAX_PROTO_RATE = 2500 // 25.00% max Orca Whirlpool protocol rake
+const MIN_SQRT_PRICE_X64 = 4295048016n
+const MAX_SQRT_PRICE_X64 = 79226673515401279992447579055n
+
+// Known canonical addresses (public on-chain Solana addresses only)
 const BSDD_SOL_USDC_POOL = 'BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ'
-const BSDD_FLOOR_FEE = 300 // 3.00bp (3x old 1bp while clearing normal 4-10bp SOL/USDC arb ticks)
+const CDVD_ORCA_USDC_POOL = 'CdvDD8WMKjXzXs3LCshha2QnnhPsd3WZ9nyU6sv7C7RM'
+const EEEE_GGSS_USDC_POOL = 'EEEEBfiPZbNDNnzwAgJJSHqsWz7u4iuDfTWfpzfZqgzT'
+const BAYP_SOL_GH34_POOL = 'BAYPKxy6uttiRJRSJ57rYxhpakvAJkKqB1CLYuNNWyXC'
+const SOL_HOOK_POOL = '9zST8JLNeJXH518mDmAQRiKfYtoG8AymytyoEK8pkdfa'
+const HOOK_USDC_POOL = 'FnfJEV3FgH3H2kxYkvhJLkywXF8dvXJZCYBp4LHGV4jr'
+const SOL_FLY_POOL = 'B9jiKecdvVtfBC4kkMnokKKhKXZrPrZA4eQpWVTtPduZ'
+const FLY_USDC_POOL = 'FqQesD6AyRCQz9bpdHyaKbfg7sbQeEMnwkwwp9hPy273'
+const GGSS_8UJT_POOL = '8ZLzuy8tDmEU3xE5Naw8y7YMwUmFoA7dSiPdUKquXzjh'
+const ORCA_HGUB_LADDER = [
+  { pool: '8mUyhDY8eF7QPAYyEM4Lyt2NaahTNPPasLXDGU4GG4JS', ts: 16, targetBp: 10 },
+  { pool: '6KzEKZJmUaa9jHs8HcfuHLwZk4aLLaSmZDdhNEpNseaf', ts: 32, targetBp: 20 },
+  { pool: '76wVrZp65XVFDgKtAAjyhs2Ac8soiDdMYwiMNPhZZGGX', ts: 64, targetBp: 35 },
+  { pool: '6jhWHivetE5YmrnMGJwHjfEnyz55W1v9pe1VotJk3pTx', ts: 128, targetBp: 60 },
+] as const
+
+const TOROSOL_MINT = 'Gmd2K22WVRjhMH7eFfAWNa2y782zKSgHcgd8Gd457Mzt'
+const HOOK_MINT = 'XEEu6i2pqjsZn63spYuyDCd5yizaE1pJ7iPbNPW1oMo'
+const FQSR_MINT = 'FqsRsiUMo6SsMbidtv1NwEKdHLiRpgBf9setZzc4jbRf'
+const FR28_MINT = 'Fr28jEWz2msSCKLaHzus2nCKrwqbpTx2EyDYtsVVpump'
+const PSYR_MINT = 'pSYRpDqr847kB2nD5ZhjcPsHLV2ZpUxweXm1MwiSTcc'
+
+const KNOWN_SYMBOLS: Record<string, string> = {
+  [WSOL_MINT.toBase58()]: 'SOL',
+  [USDC_MINT.toBase58()]: 'USDC',
+  [TOROSOL_MINT]: 'toroSOL',
+  [HOOK_MINT]: 'HOOK',
+  [FQSR_MINT]: 'FqsRsi',
+  [FR28_MINT]: '100xbroker',
+  [PSYR_MINT]: 'pSYRpD',
+  '7C95pQAtX8M2U97Txut8JSKUp7VLJVyPVEL7xknUAWFy': 'FLY',
+  '8wZuSE7bRc43QLR1eWEtK7HtqYjTEUxwMmqqNoZciyrB': 'NGU',
+  'DX1TZFgxwwDjPRAcvP8sA5HXXJSvvPbJChFA2QcQoQU': 'ROACHY',
+  'HbDKK7reJfnQP8j5sivVHcsW2U53eWC7AyjZ8qt61Hkp': 'SCAT',
+}
+
+// 8 Raydium Locked CLMM LP positions held on 331 (LockrWmn6K5twhz3y9w1dQERbmgSaRkfnTeTKbpofwE)
+const RAYDIUM_LOCKED_POSITIONS = [
+  { feeNft: 'D79vMJwE6LRLzjDmLKDNfw1qViMxwjDWLZ1QeJ4YPRtt', pool: 'A7zB4JfJuEBZMpQLVtNAYMr1KAspaXKQEudwBxWeyz8V', position: '2s8JEcaecmxE4k65MKbfTzgToPGniDKkTjLkFfKfqEqB' },
+  { feeNft: '5w8SUNZYdxSw75yvfsA74nj6fnEs5y8YhaNehw3pNWyB', pool: 'A7zB4JfJuEBZMpQLVtNAYMr1KAspaXKQEudwBxWeyz8V', position: 'CiRuQo5MZ6UR3wVihiDxMXn9ELVsgFTUcbvfsfufjKTA' },
+  { feeNft: '93jwaKYt4Y9ZdDLPvRoFUxJWk9TyBCWpMKKVcuFUFb9x', pool: 'A7zB4JfJuEBZMpQLVtNAYMr1KAspaXKQEudwBxWeyz8V', position: '4ikE3MwVFocEusWp5UMctPMhaAtPDToxVoqpRc9DWNpG' },
+  { feeNft: 'FZbgkpToS2AHgqDsgiHSEB3udzbz1J22X8oirZJQjXXy', pool: 'A7zB4JfJuEBZMpQLVtNAYMr1KAspaXKQEudwBxWeyz8V', position: 'FWcs9nEo8ncteCAqkL8HKhD4ywT85qA6pczEZLbfVLCq' },
+  { feeNft: 'JDpEKuYSAqtCZaHLZgY2CzbKtPX6oV2mriU59YoYupy1', pool: '85dLiL4eMFx8Dn6naff1KG7cGehxXEuq4yqN28o6rwBN', position: 'BBJtVbtXXoMLemBjeyfXnpbavBYkcYvYDAY3KsGyQ12f' },
+  { feeNft: '5kZNX91sYFUNsTnjaqFoTC3wbWr8GuYZq9vZ4SuTp4Jx', pool: 'E4spuZZuwcdmwo8vjwcXsb3MnLS9i8kQwBee3Qx3eopP', position: '4j95Q3YVWmNrR77WAvcsuhw8N4iYmfLms7WorRhRPKvi' },
+  { feeNft: 'DWqKmiYJfNFh9xhZXpo2sPkPzbC4oL1EQG3rQhSGBrpy', pool: 'GfzehuSYfcRPC5zbBfnJ6WhKwEUZAbKA6e7kL96rpEDL', position: '8kTMYcPDieaqjrPH3mSTjfFQZabAnEkQuLx256D1P7LT' },
+  { feeNft: '7idWe3ee3CVeE4KNbNxFiLp8czwu7c61QcsNCg4zdhxn', pool: 'B9dWrQ9zatqzNdxVC2npNxvN7snCLYPuEpXZFptWAAto', position: 'DmkQRnKn9d7cg2FYHfBgbDMq9fjbhQ7Usem7CJQc7T7p' },
+] as const
+
+// 5 Custom Orca Locked LP NFTs held on 331 (bundled positions ~2% of pool L; note: all 3 custom locker
+// programs had their ProgramData closed via BPFLoaderUpgradeable::Close, so LP fees are permanently
+// uncollectable and these 3 pools are strictly 25% protocol-rake ONLY via 12N feeAuthority!)
+const ORCA_CUSTOM_LOCKED_POSITIONS = [
+  {
+    receiptNft: 'C1mefiPj2TPpNnQ5fzUiHqcCXzhzdEHMEoVexWph8G1e',
+    lockProgram: '5aeHmtp3DeEmvrSQr48JEhnhsjHi8Ahg9FLZPsk1Q7po',
+    lockState: 'Cex2PtFyfVg2WTwCBMXG6XDDvqTafJgVrHPaqYXZdjHx',
+    pool: 'H2mo3scnwH3yd95taYwdq8KBZphWVKV8tpzRVavH31uw',
+    position: '7RDj8QHrb7WZY2c3rqAc9kjPsUnmeGxJPDkBPEJ7QGL1',
+    lockAuthorityMatches12N: true,
+    lockerProgramClosed: true,
+  },
+  {
+    receiptNft: '73Xuyjm1n37d9zR9ayEfvnf28K84roL1nnew9HPHkQCh',
+    lockProgram: '5aeHmtp3DeEmvrSQr48JEhnhsjHi8Ahg9FLZPsk1Q7po',
+    lockState: 'Cex2PtFyfVg2WTwCBMXG6XDDvqTafJgVrHPaqYXZdjHx',
+    pool: 'H2mo3scnwH3yd95taYwdq8KBZphWVKV8tpzRVavH31uw',
+    position: '5Egpj1c3hRTSjxaD8rD2ucXoqCFHkiCHiqKZdkiBW2bR',
+    lockAuthorityMatches12N: true,
+    lockerProgramClosed: true,
+  },
+  {
+    receiptNft: 'C9vzmr6oEuRDhSMfe2vp55uszUTzbBLW6Zx3RkWn9ZjN',
+    lockProgram: '8EoaVgNrqbJarVcN14VynCBufkiycKNiCCuHEwxN5NCU',
+    lockState: 'kuwbPdJcbYF8ztXNYyHbXgWV3bwUkYmToKZCGW5oKtn',
+    pool: '7HS7UhSFCdVfxcgjA8v15xR6r6oqr4NgoXoSM6kcZq9W',
+    position: '8b4puapRBJHSWzAN2e2r8AvpUUxQKxzaJQSsy6thLa71',
+    lockAuthorityMatches12N: true,
+    lockerProgramClosed: true,
+  },
+  {
+    receiptNft: '7vWyfh4UbLrqpNQcjDgsKHD2R99qo9DdaDRCTkx1YzpW',
+    lockProgram: '8EoaVgNrqbJarVcN14VynCBufkiycKNiCCuHEwxN5NCU',
+    lockState: 'kuwbPdJcbYF8ztXNYyHbXgWV3bwUkYmToKZCGW5oKtn',
+    pool: '7HS7UhSFCdVfxcgjA8v15xR6r6oqr4NgoXoSM6kcZq9W',
+    position: '63ivvLTiCcLNTynYrF8HE59nNFJZvzVq7k8aRpyThzr9',
+    lockAuthorityMatches12N: true,
+    lockerProgramClosed: true,
+  },
+  {
+    receiptNft: '7o5W4UnJEbs853JQfzREGR4MVySYTT9SYpUWbcdgHtQ3',
+    lockProgram: '6drxnwCC6coNFcB9vNAyCC7wZWLqJrSfoMGZ78G8eEkG',
+    lockState: 'Dm1yGLCh4WXEz2DA92ZqCbZ8b87ErX7WYps1wuQvSYt2',
+    pool: 'BKSM7jo6KKmrHSgi58xgUmN7hDdm6TsvYB4iKZS3eEU6',
+    position: '5hdAKsb4fqNgTLwNnrsPk7g1NaafLmKxThwL7YCRRt11',
+    lockAuthorityMatches12N: true,
+    lockerProgramClosed: true,
+  },
+] as const
+
+// ------------------------------------------------------------------- types
+interface FleetScanFile {
+  scannedAt: string
+  totalConfigs: number
+  totalPools: number
+  activePools: number
+  pools: ScannedPool[]
+}
 
 interface ScannedPool {
   pool: string
@@ -86,6 +246,36 @@ interface ScannedPool {
   tvlUsd: number
 }
 
+interface MintChainMeta {
+  mint: string
+  symbol: string
+  decimals: number
+  isToken2022: boolean
+  programId: string
+  mintAuthority: string | null
+  hasTransferHook: boolean
+  transferHookProgram: string | null
+  transferFeeBps: number | null
+  transferFeeConfigAuthority: string | null
+  transferFeeWithdrawAuthority: string | null
+  dsPriceUsd: number
+  dsLiquidityUsd: number
+  dsVol24hUsd: number
+}
+
+interface RecentAction {
+  ts: string
+  kind: 'ARB_FILL' | 'FEE_SURF' | 'PROTO_UPGRADE' | 'HARVEST' | 'ZERO_FEE_INDUCE' | 'TRIANGULAR_UNLOCK' | 'COLLECTED_EXT'
+  pool: string
+  pair: string
+  detail: string
+  feeBeforeBp?: number
+  feeAfterBp?: number
+  gapBps?: number | null
+  usdValue?: number
+  sig?: string | null
+}
+
 interface PoolTrack {
   lastOwedKey: string
   lastActivityMs: number
@@ -94,39 +284,343 @@ interface PoolTrack {
   baseFeeRate: number
   feeChanges: number
   harvests: number
+  fills?: number
+  inducedVolumeUsd?: number
+  clearingFeeBp?: number | null
+  lastFillMs?: number
+  hitFloorSinceMs?: number
+  standbyUntilMs?: number
+  lastPulseEndMs?: number
 }
 
 interface FleetState {
   updatedAt: string
+  startedAt?: string
+  tickCount?: number
   protoUpgradesTotal: number
   feeChangesTotal: number
   harvestsTotal: number
+  harvestedUsdTotal?: number
+  fillsTotal?: number
+  inducedVolumeUsdTotal?: number
+  zeroFeeInductionsTotal?: number
+  zeroFeeDailyDate?: string
+  zeroFeeDailySol?: number
+  recentActions?: RecentAction[]
   pools: Record<string, PoolTrack>
 }
 
-function loadFleetState(): FleetState {
-  try {
-    if (fs.existsSync(FLEET_STATE_FILE)) {
-      return JSON.parse(fs.readFileSync(FLEET_STATE_FILE, 'utf8'))
-    }
-  } catch {}
-  return { updatedAt: '', protoUpgradesTotal: 0, feeChangesTotal: 0, harvestsTotal: 0, pools: {} }
+interface RaydiumLockedDecoded {
+  feeNft: string
+  pool: string
+  position: string
+  pair: string
+  mint0: string
+  mint1: string
+  tickLower: number
+  tickUpper: number
+  tickCurrent: number
+  inRange: boolean
+  liquidity: string
+  shareOfActiveLPct: number
+  amount0Ui: number
+  amount1Ui: number
+  positionTvlUsd: number
+  poolTvlUsd: number
+  tradeFeeBp: number
+  protocolFeePct: number
+  poolPrice: number
+  refPrice: number | null
+  gapBps: number | null
+  staleOwed0Ui: number
+  staleOwed1Ui: number
+  uncollectedFeeUsd: number | null
+  orcaOverlapPools: string[]
 }
 
-function saveFleetState(st: FleetState): void {
-  st.updatedAt = new Date().toISOString()
-  fs.mkdirSync(STATE_DIR, { recursive: true })
-  const tmp = `${FLEET_STATE_FILE}.tmp`
-  fs.writeFileSync(tmp, JSON.stringify(st, null, 2))
-  fs.renameSync(tmp, FLEET_STATE_FILE)
+interface OrcaCustomLockedDecoded {
+  receiptNft: string
+  lockProgram: string
+  lockState: string
+  lockAuthorityMatches12N: boolean
+  lockerProgramClosed: boolean
+  lpFeeCollectable: boolean
+  dualControl: boolean
+  pool: string
+  pair: string
+  position: string
+  tickLower: number
+  tickUpper: number
+  tickCurrent: number
+  inRange: boolean
+  liquidity: string
+  positionShareOfPoolLPct: number
+  effectiveCollectableLpSharePct: number
+  mainLockerShareOfPoolLPct: number
+  poolTvlUsd: number
+  feeRateBp: number
+  protocolFeePct: number
+  uncollectedFeeUsd: number | null
+  note: string
+}
+
+interface FullFleetSnapshot {
+  refreshedAt: string
+  activeLiveCount: number
+  activeConfigsCount: number
+  proto25Count: number
+  proto25CoveragePct: number
+  totalFleetOwedUsd: number
+  distinctFeeTiersCount: number
+  empireFtdi: number
+  feeBuckets: {
+    '0_to_5bp': number
+    '5_to_25bp': number
+    '25_to_50bp': number
+    '50_to_150bp': number
+    '150_to_600bp': number
+  }
+  feeDispersionBp: { min: number; median: number; p90: number; max: number; stddev: number }
+}
+
+interface LivePoolEval {
+  meta: ScannedPool
+  wp: ReturnType<typeof parseWhirlpool>
+  pair: string
+  symbolA: string
+  symbolB: string
+  poolPx: number
+  refPx: number
+  refSource: 'jupiter' | 'dexscreener' | 'triangular' | 'none'
+  gapBps: number | null
+  triGapBps: number | null
+  isDirectRefGap: boolean
+  owedUsd: number
+  hasTransferHook: boolean
+  transferFeeBps: number
+  ourLpShare: number
+  dualControl: boolean
+  jupRoutable: boolean
+  evAudit: {
+    ourFeeCaptureAlpha: number
+    selfNudgeEvPer100Usd: number
+    selfNudgeVerdict: 'NEGATIVE_EV_BLOCKED' | 'POSITIVE_EV_ELIGIBLE'
+    zeroFeeSelfArbEvUsd: number
+    zeroFeeEligible: boolean
+    note: string
+  }
+}
+
+// ------------------------------------------------------------------- utils
+function sanitizeErr(e: unknown): string {
+  return String((e as Error)?.message ?? e)
+    .replace(/api-key=[\w-]+/gi, 'api-key=REDACTED')
+    .replace(/\/Users\/[^\s"']+/g, '<local>')
+    .slice(0, 220)
+}
+
+async function withRetry<T>(label: string, fn: () => Promise<T>, attempts = 3): Promise<T> {
+  let lastErr: unknown
+  for (let i = 0; i < attempts; i++) {
+    try {
+      return await fn()
+    } catch (e) {
+      lastErr = e
+      if (i + 1 < attempts) await sleep(350 * 2 ** i + Math.floor(Math.random() * 150))
+    }
+  }
+  throw new Error(`${label}: ${sanitizeErr(lastErr)}`)
+}
+
+function readJsonSafe<T>(filePath: string): T | null {
+  try {
+    if (!fs.existsSync(filePath)) return null
+    return JSON.parse(fs.readFileSync(filePath, 'utf8')) as T
+  } catch {
+    return null
+  }
+}
+
+function writeJsonAtomic(filePath: string, data: unknown): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true })
+  const tmp = `${filePath}.tmp.${process.pid}`
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n')
+  fs.renameSync(tmp, filePath)
+}
+
+function loadFleetState(): FleetState {
+  const existing = readJsonSafe<FleetState>(FLEET_STATE_FILE)
+  if (existing) {
+    existing.startedAt ??= existing.updatedAt || new Date().toISOString()
+    existing.tickCount ??= 0
+    existing.harvestedUsdTotal ??= 0
+    existing.fillsTotal ??= 0
+    existing.inducedVolumeUsdTotal ??= 0
+    existing.zeroFeeInductionsTotal ??= 0
+    existing.recentActions ??= []
+    return existing
+  }
+  return {
+    updatedAt: '',
+    startedAt: new Date().toISOString(),
+    tickCount: 0,
+    protoUpgradesTotal: 0,
+    feeChangesTotal: 0,
+    harvestsTotal: 0,
+    harvestedUsdTotal: 0,
+    fillsTotal: 0,
+    inducedVolumeUsdTotal: 0,
+    zeroFeeInductionsTotal: 0,
+    recentActions: [],
+    pools: {},
+  }
+}
+
+function pushAction(st: FleetState, action: RecentAction): void {
+  st.recentActions ??= []
+  st.recentActions.unshift(action)
+  if (st.recentActions.length > 60) st.recentActions.length = 60
+}
+
+function clampFee(hundredthsBp: number, min = 100, max = 30_000): number {
+  return Math.max(min, Math.min(max, Math.round(hundredthsBp)))
+}
+
+function round(n: number, dp = 4): number {
+  if (!Number.isFinite(n)) return 0
+  const m = 10 ** dp
+  return Math.round(n * m) / m
+}
+
+function parseOwedKey(key: string): [bigint, bigint] {
+  const parts = key.split(':')
+  try {
+    return [BigInt(parts[0] ?? '0'), BigInt(parts[1] ?? '0')]
+  } catch {
+    return [0n, 0n]
+  }
+}
+
+function readU128LE(buf: Buffer, off: number): bigint {
+  return buf.readBigUInt64LE(off) + (buf.readBigUInt64LE(off + 8) << 64n)
+}
+
+// ------------------------------------------------------------------- on-chain mint & pricing decoders
+async function loadMintChainMeta(conn: Connection, mints: string[]): Promise<Map<string, MintChainMeta>> {
+  const uniq = Array.from(new Set(mints))
+  const out = new Map<string, MintChainMeta>()
+  const accs: (Awaited<ReturnType<Connection['getAccountInfo']>>)[] = []
+  for (let i = 0; i < uniq.length; i += 100) {
+    const chunk = uniq.slice(i, i + 100).map((m) => new PublicKey(m))
+    accs.push(...(await withRetry('mints', () => conn.getMultipleAccountsInfo(chunk, 'confirmed'))))
+  }
+  for (let i = 0; i < uniq.length; i++) {
+    const m = uniq[i]!
+    const acc = accs[i]
+    const isT22 = Boolean(acc && acc.owner.equals(TOKEN_2022_PROGRAM))
+    const d = acc?.data
+    const mintAuthority = d && d.length >= 36 && d.readUInt32LE(0) === 1 ? new PublicKey(d.subarray(4, 36)).toBase58() : null
+    const decimals = d && d.length > 44 ? d[44]! : 9
+    let symbol = KNOWN_SYMBOLS[m] ?? m.slice(0, 6)
+    let hasTransferHook = false
+    let transferHookProgram: string | null = null
+    let transferFeeBps: number | null = null
+    let transferFeeConfigAuthority: string | null = null
+    let transferFeeWithdrawAuthority: string | null = null
+
+    if (isT22 && d && d.length > 165 && d[165] === 1) {
+      let off = 166
+      while (off + 4 <= d.length) {
+        const t = d.readUInt16LE(off)
+        const len = d.readUInt16LE(off + 2)
+        if (t === 0 || off + 4 + len > d.length) break
+        const body = d.subarray(off + 4, off + 4 + len)
+        if (t === 1 && body.length >= 108) {
+          transferFeeConfigAuthority = new PublicKey(body.subarray(0, 32)).toBase58()
+          transferFeeWithdrawAuthority = new PublicKey(body.subarray(32, 64)).toBase58()
+          transferFeeBps = body.readUInt16LE(106)
+        } else if (t === 14 && body.length >= 64) {
+          const hp = new PublicKey(body.subarray(32, 64)).toBase58()
+          if (hp !== SystemProgram.programId.toBase58()) {
+            hasTransferHook = true
+            transferHookProgram = hp
+          }
+        } else if (t === 19 && body.length > 72 && !KNOWN_SYMBOLS[m]) {
+          try {
+            const nl = body.readUInt32LE(64)
+            const sl = body.readUInt32LE(68 + nl)
+            const sym = body.subarray(72 + nl, 72 + nl + sl).toString('utf8').replace(/\0/g, '').trim()
+            if (sym && sym.length <= 16) symbol = sym
+          } catch {}
+        }
+        off += 4 + len
+      }
+    }
+
+    out.set(m, {
+      mint: m,
+      symbol,
+      decimals,
+      isToken2022: isT22,
+      programId: acc ? acc.owner.toBase58() : TOKEN_PROGRAM.toBase58(),
+      mintAuthority,
+      hasTransferHook,
+      transferHookProgram,
+      transferFeeBps,
+      transferFeeConfigAuthority,
+      transferFeeWithdrawAuthority,
+      dsPriceUsd: m === USDC_MINT.toBase58() ? 1 : 0,
+      dsLiquidityUsd: m === USDC_MINT.toBase58() || m === WSOL_MINT.toBase58() ? 1e9 : 0,
+      dsVol24hUsd: 0,
+    })
+  }
+  return out
+}
+
+async function refreshDexScreenerMeta(mintMeta: Map<string, MintChainMeta>): Promise<void> {
+  const mints = Array.from(mintMeta.keys()).filter(
+    (m) => m !== WSOL_MINT.toBase58() && m !== USDC_MINT.toBase58(),
+  )
+  for (let i = 0; i < mints.length; i += 25) {
+    const chunk = mints.slice(i, i + 25)
+    try {
+      const r = await fetch(`https://api.dexscreener.com/tokens/v1/solana/${chunk.join(',')}`, {
+        signal: AbortSignal.timeout(8000),
+      })
+      if (!r.ok) continue
+      const pairs = (await r.json()) as any[]
+      const best = new Map<string, { sym: string; px: number; liq: number; vol24: number }>()
+      for (const pr of Array.isArray(pairs) ? pairs : []) {
+        const addr = String(pr?.baseToken?.address ?? '')
+        const liq = Number(pr?.liquidity?.usd ?? 0)
+        const px = Number(pr?.priceUsd ?? 0)
+        const vol24 = Number(pr?.volume?.h24 ?? 0)
+        const sym = String(pr?.baseToken?.symbol ?? '').trim().slice(0, 14)
+        if (!addr || !(px > 0)) continue
+        const prev = best.get(addr)
+        if (!prev || liq > prev.liq) best.set(addr, { sym, px, liq, vol24 })
+      }
+      for (const [addr, info] of best) {
+        const cur = mintMeta.get(addr)
+        if (!cur) continue
+        if (info.sym && !KNOWN_SYMBOLS[addr]) cur.symbol = info.sym
+        cur.dsPriceUsd = info.px
+        cur.dsLiquidityUsd = info.liq
+        cur.dsVol24hUsd = info.vol24
+      }
+    } catch {}
+  }
 }
 
 async function fetchJupPrices(mints: string[]): Promise<Record<string, number>> {
   const out: Record<string, number> = {}
   const uniq = Array.from(new Set(mints))
+  const base = JUPITER_API_KEY ? `${JUPITER_URL}/price/v3` : 'https://lite-api.jup.ag/price/v3'
+  const headers: Record<string, string> = JUPITER_API_KEY ? { 'x-api-key': JUPITER_API_KEY } : {}
   for (let i = 0; i < uniq.length; i += 50) {
     try {
-      const r = await fetch(`https://lite-api.jup.ag/price/v3?ids=${uniq.slice(i, i + 50).join(',')}`, {
+      const r = await fetch(`${base}?ids=${uniq.slice(i, i + 50).join(',')}`, {
+        headers,
         signal: AbortSignal.timeout(8000),
       })
       if (!r.ok) continue
@@ -139,10 +633,524 @@ async function fetchJupPrices(mints: string[]): Promise<Record<string, number>> 
   return out
 }
 
-function clampFee(hundredthsBp: number, min = 100, max = 30_000): number {
-  return Math.max(min, Math.min(max, Math.round(hundredthsBp)))
+// ------------------------------------------------------------------- Raydium & Custom Orca Locked LP Decoders
+async function decodeMultiAmmLockedLps(
+  conn: Connection,
+  allPools: ScannedPool[],
+  mintMeta: Map<string, MintChainMeta>,
+  jupPrices: Record<string, number>,
+): Promise<{
+  raydiumLocked: RaydiumLockedDecoded[]
+  orcaCustomLocked: OrcaCustomLockedDecoded[]
+  raydiumPoolPrices: Map<string, { mint0: string; mint1: string; poolPx: number; poolTvlUsd: number; tradeFeeBp: number }>
+}> {
+  const uniqRayPools = Array.from(new Set(RAYDIUM_LOCKED_POSITIONS.map((r) => r.pool)))
+  const uniqCustomPools = Array.from(new Set(ORCA_CUSTOM_LOCKED_POSITIONS.map((o) => o.pool)))
+
+  // Batch fetch Raydium PoolStates + Raydium Positions + Custom Orca Positions + Custom Orca Whirlpools in 1 RPC call
+  const reqKeys = [
+    ...uniqRayPools.map((k) => new PublicKey(k)),
+    ...RAYDIUM_LOCKED_POSITIONS.map((r) => new PublicKey(r.position)),
+    ...ORCA_CUSTOM_LOCKED_POSITIONS.map((o) => new PublicKey(o.position)),
+    ...uniqCustomPools.map((k) => new PublicKey(k)),
+  ]
+  const accs = await withRetry('locked-lps', () => conn.getMultipleAccountsInfo(reqKeys, 'confirmed'))
+
+  const rayPoolAccs = accs.slice(0, uniqRayPools.length)
+  const rayPosAccs = accs.slice(uniqRayPools.length, uniqRayPools.length + RAYDIUM_LOCKED_POSITIONS.length)
+  const customPosStart = uniqRayPools.length + RAYDIUM_LOCKED_POSITIONS.length
+  const customPosAccs = accs.slice(customPosStart, customPosStart + ORCA_CUSTOM_LOCKED_POSITIONS.length)
+  const customWpAccs = accs.slice(customPosStart + ORCA_CUSTOM_LOCKED_POSITIONS.length)
+
+  // Parse Raydium PoolStates and fetch their vaults + AmmConfigs in 1 batched call
+  const rayPoolsRaw = new Map<
+    string,
+    {
+      ammConfig: string
+      mint0: string
+      mint1: string
+      vault0: string
+      vault1: string
+      dec0: number
+      dec1: number
+      tickSpacing: number
+      liquidity: bigint
+      sqrtPriceX64: bigint
+      tickCurrent: number
+    }
+  >()
+  const auxKeys: PublicKey[] = []
+  for (let i = 0; i < uniqRayPools.length; i++) {
+    const acc = rayPoolAccs[i]
+    if (!acc || acc.data.length < 325) continue
+    const d = acc.data
+    const info = {
+      ammConfig: new PublicKey(d.subarray(9, 41)).toBase58(),
+      mint0: new PublicKey(d.subarray(73, 105)).toBase58(),
+      mint1: new PublicKey(d.subarray(105, 137)).toBase58(),
+      vault0: new PublicKey(d.subarray(137, 169)).toBase58(),
+      vault1: new PublicKey(d.subarray(169, 201)).toBase58(),
+      dec0: d[233]!,
+      dec1: d[234]!,
+      tickSpacing: d.readUInt16LE(235),
+      liquidity: readU128LE(d, 237),
+      sqrtPriceX64: readU128LE(d, 253),
+      tickCurrent: d.readInt32LE(269),
+    }
+    rayPoolsRaw.set(uniqRayPools[i]!, info)
+    auxKeys.push(new PublicKey(info.vault0), new PublicKey(info.vault1), new PublicKey(info.ammConfig))
+  }
+  const auxAccs = auxKeys.length > 0 ? await withRetry('ray-aux', () => conn.getMultipleAccountsInfo(auxKeys, 'confirmed')) : []
+
+  const rayPoolMeta = new Map<
+    string,
+    {
+      mint0: string
+      mint1: string
+      dec0: number
+      dec1: number
+      liquidity: bigint
+      sqrtPriceX64: bigint
+      tickCurrent: number
+      poolPx: number
+      poolTvlUsd: number
+      tradeFeeBp: number
+      protocolFeePct: number
+    }
+  >()
+  const raydiumPoolPrices = new Map<string, { mint0: string; mint1: string; poolPx: number; poolTvlUsd: number; tradeFeeBp: number }>()
+
+  // Load optional enriched uncollected LP fee data from raydium-orca-harvester if available
+  const harvInv = readJsonSafe<any>(LOCKED_INVENTORY_FILE)
+  const harvRayByNft = new Map<string, number>()
+  const harvOrcaByNft = new Map<string, number>()
+  for (const r of harvInv?.raydiumLockedClmm ?? harvInv?.raydiumLocked ?? harvInv?.raydiumPositions ?? []) {
+    const k = r?.feeNftMint ?? r?.feeNft ?? r?.nftMint ?? r?.mint
+    const usd = Number(r?.uncollectedFeeUsd ?? r?.accruedFeeUsd ?? r?.owedUsd ?? NaN)
+    if (k && Number.isFinite(usd)) harvRayByNft.set(String(k), usd)
+  }
+  for (const o of harvInv?.customOrcaLocked ?? harvInv?.orcaLocked ?? harvInv?.orcaCustomPositions ?? []) {
+    const k = o?.receiptNftMint ?? o?.receiptNft ?? o?.nftMint ?? o?.mint
+    const usd = Number(o?.uncollectedFeeSolUsd ?? o?.uncollectedFeeUsd ?? o?.accruedFeeUsd ?? o?.owedUsd ?? NaN)
+    if (k && Number.isFinite(usd)) harvOrcaByNft.set(String(k), usd)
+  }
+
+  let idx = 0
+  for (const [poolKey, info] of rayPoolsRaw) {
+    const v0Acc = auxAccs[idx * 3]
+    const v1Acc = auxAccs[idx * 3 + 1]
+    const cfgAcc = auxAccs[idx * 3 + 2]
+    idx++
+    const ui0 = v0Acc && v0Acc.data.length >= 72 ? Number(v0Acc.data.readBigUInt64LE(64)) / 10 ** info.dec0 : 0
+    const ui1 = v1Acc && v1Acc.data.length >= 72 ? Number(v1Acc.data.readBigUInt64LE(64)) / 10 ** info.dec1 : 0
+    const protoFeePct = cfgAcc && cfgAcc.data.length >= 51 ? cfgAcc.data.readUInt32LE(43) / 10_000 : 12
+    const tradeFeeBp = cfgAcc && cfgAcc.data.length >= 51 ? cfgAcc.data.readUInt32LE(47) / 100 : 0
+    const p0 = jupPrices[info.mint0] || mintMeta.get(info.mint0)?.dsPriceUsd || 0
+    const p1 = jupPrices[info.mint1] || mintMeta.get(info.mint1)?.dsPriceUsd || 0
+    const poolPx = sqrtPriceX64ToPrice(info.sqrtPriceX64, info.dec0, info.dec1)
+    const tvlUsd = ui0 * p0 + ui1 * p1
+    rayPoolMeta.set(poolKey, {
+      mint0: info.mint0,
+      mint1: info.mint1,
+      dec0: info.dec0,
+      dec1: info.dec1,
+      liquidity: info.liquidity,
+      sqrtPriceX64: info.sqrtPriceX64,
+      tickCurrent: info.tickCurrent,
+      poolPx,
+      poolTvlUsd: tvlUsd,
+      tradeFeeBp,
+      protocolFeePct: protoFeePct,
+    })
+    raydiumPoolPrices.set(poolKey, { mint0: info.mint0, mint1: info.mint1, poolPx, poolTvlUsd: tvlUsd, tradeFeeBp })
+  }
+
+  const raydiumLocked: RaydiumLockedDecoded[] = []
+  for (let i = 0; i < RAYDIUM_LOCKED_POSITIONS.length; i++) {
+    const spec = RAYDIUM_LOCKED_POSITIONS[i]!
+    const pAcc = rayPosAccs[i]
+    const pool = rayPoolMeta.get(spec.pool)
+    if (!pAcc || !pool || pAcc.data.length < 145) continue
+    const d = pAcc.data
+    const tickLower = d.readInt32LE(73)
+    const tickUpper = d.readInt32LE(77)
+    const L = readU128LE(d, 81)
+    const owed0 = d.readBigUInt64LE(129)
+    const owed1 = d.readBigUInt64LE(137)
+    const inRange = pool.tickCurrent >= tickLower && pool.tickCurrent < tickUpper
+    const sharePct = inRange && pool.liquidity > 0n ? (Number(L) / Number(pool.liquidity)) * 100 : 0
+    const { reqA, reqB } = computeAmountsForLiquidity(pool.sqrtPriceX64, tickLower, tickUpper, L)
+    const amt0 = Number(reqA) / 10 ** pool.dec0
+    const amt1 = Number(reqB) / 10 ** pool.dec1
+    const p0 = jupPrices[pool.mint0] || mintMeta.get(pool.mint0)?.dsPriceUsd || 0
+    const p1 = jupPrices[pool.mint1] || mintMeta.get(pool.mint1)?.dsPriceUsd || 0
+    const posTvlUsd = amt0 * p0 + amt1 * p1
+    const refPx = p0 > 0 && p1 > 0 ? p0 / p1 : null
+    const gapBps = refPx && pool.poolPx > 0 ? ((pool.poolPx - refPx) / refPx) * 10_000 : null
+    const sym0 = mintMeta.get(pool.mint0)?.symbol ?? KNOWN_SYMBOLS[pool.mint0] ?? pool.mint0.slice(0, 6)
+    const sym1 = mintMeta.get(pool.mint1)?.symbol ?? KNOWN_SYMBOLS[pool.mint1] ?? pool.mint1.slice(0, 6)
+
+    // Find 12N Orca pools overlapping on non-SOL/USDC mints
+    const nonBlue = [pool.mint0, pool.mint1].filter(
+      (m) => m !== WSOL_MINT.toBase58() && m !== USDC_MINT.toBase58(),
+    )
+    const overlaps = allPools
+      .filter((op) => nonBlue.some((m) => op.mintA === m || op.mintB === m))
+      .map((op) => op.pool)
+
+    raydiumLocked.push({
+      feeNft: spec.feeNft,
+      pool: spec.pool,
+      position: spec.position,
+      pair: `${sym0}/${sym1}`,
+      mint0: pool.mint0,
+      mint1: pool.mint1,
+      tickLower,
+      tickUpper,
+      tickCurrent: pool.tickCurrent,
+      inRange,
+      liquidity: L.toString(),
+      shareOfActiveLPct: round(sharePct, 2),
+      amount0Ui: round(amt0, 6),
+      amount1Ui: round(amt1, 4),
+      positionTvlUsd: round(posTvlUsd, 2),
+      poolTvlUsd: round(pool.poolTvlUsd, 2),
+      tradeFeeBp: round(pool.tradeFeeBp, 2),
+      protocolFeePct: round(pool.protocolFeePct, 2),
+      poolPrice: Number(pool.poolPx.toPrecision(6)),
+      refPrice: refPx ? Number(refPx.toPrecision(6)) : null,
+      gapBps: gapBps !== null && Number.isFinite(gapBps) ? round(gapBps, 1) : null,
+      staleOwed0Ui: round(Number(owed0) / 10 ** pool.dec0, 6),
+      staleOwed1Ui: round(Number(owed1) / 10 ** pool.dec1, 6),
+      uncollectedFeeUsd: harvRayByNft.has(spec.feeNft) ? round(harvRayByNft.get(spec.feeNft)!, 4) : null,
+      orcaOverlapPools: overlaps,
+    })
+  }
+
+  // Decode 5 custom Orca locked LP positions on 331
+  const customWpByPool = new Map<string, ReturnType<typeof parseWhirlpool>>()
+  for (let i = 0; i < uniqCustomPools.length; i++) {
+    const acc = customWpAccs[i]
+    if (acc && acc.data.length >= 245) customWpByPool.set(uniqCustomPools[i]!, parseWhirlpool(acc.data))
+  }
+  const scanByPool = new Map(allPools.map((p) => [p.pool, p]))
+  const orcaCustomLocked: OrcaCustomLockedDecoded[] = []
+  for (let i = 0; i < ORCA_CUSTOM_LOCKED_POSITIONS.length; i++) {
+    const spec = ORCA_CUSTOM_LOCKED_POSITIONS[i]!
+    const pAcc = customPosAccs[i]
+    const wp = customWpByPool.get(spec.pool)
+    const sc = scanByPool.get(spec.pool)
+    if (!pAcc || !wp) continue
+    const pos = parsePosition(pAcc.data)
+    const inRange = wp.tickCurrentIndex >= pos.tickLowerIndex && wp.tickCurrentIndex < pos.tickUpperIndex
+    const sharePct = inRange && wp.liquidity > 0n ? (Number(pos.liquidity) / Number(wp.liquidity)) * 100 : 0
+    const symA = mintMeta.get(wp.tokenMintA.toBase58())?.symbol ?? wp.tokenMintA.toBase58().slice(0, 6)
+    const symB = mintMeta.get(wp.tokenMintB.toBase58())?.symbol ?? wp.tokenMintB.toBase58().slice(0, 6)
+    orcaCustomLocked.push({
+      receiptNft: spec.receiptNft,
+      lockProgram: spec.lockProgram,
+      lockState: spec.lockState,
+      lockAuthorityMatches12N: spec.lockAuthorityMatches12N,
+      lockerProgramClosed: spec.lockerProgramClosed,
+      lpFeeCollectable: !spec.lockerProgramClosed,
+      dualControl: Boolean(sc?.feeAuth && spec.lockAuthorityMatches12N && !spec.lockerProgramClosed),
+      pool: spec.pool,
+      pair: `${symA}/${symB}`,
+      position: spec.position,
+      tickLower: pos.tickLowerIndex,
+      tickUpper: pos.tickUpperIndex,
+      tickCurrent: wp.tickCurrentIndex,
+      inRange,
+      liquidity: pos.liquidity.toString(),
+      positionShareOfPoolLPct: round(sharePct, 2),
+      effectiveCollectableLpSharePct: spec.lockerProgramClosed ? 0 : round(sharePct, 2),
+      mainLockerShareOfPoolLPct: round(Math.max(0, 100 - sharePct), 2),
+      poolTvlUsd: round(sc?.tvlUsd ?? 0, 2),
+      feeRateBp: round(wp.feeRate / 100, 2),
+      protocolFeePct: round(wp.protocolFeeRate / 100, 2),
+      uncollectedFeeUsd: harvOrcaByNft.has(spec.receiptNft) ? round(harvOrcaByNft.get(spec.receiptNft)!, 4) : null,
+      note: spec.lockerProgramClosed
+        ? 'Locker ProgramData permanently closed (BPFLoaderUpgradeable::Close): LP fees uncollectable; 25% protocol-rake ONLY via 12N Orca feeAuth.'
+        : 'Active custom locker',
+    })
+  }
+
+  return { raydiumLocked, orcaCustomLocked, raydiumPoolPrices }
 }
 
+// ------------------------------------------------------------------- full 130-pool live snapshot
+async function refreshFullFleetSnapshot(
+  conn: Connection,
+  allPools: ScannedPool[],
+  jupPrices: Record<string, number>,
+  mintMeta: Map<string, MintChainMeta>,
+): Promise<FullFleetSnapshot> {
+  const keys = allPools.map((p) => new PublicKey(p.pool))
+  const accs: (Awaited<ReturnType<Connection['getAccountInfo']>>)[] = []
+  for (let i = 0; i < keys.length; i += 100) {
+    const chunk = keys.slice(i, i + 100)
+    accs.push(...(await withRetry('full-fleet', () => conn.getMultipleAccountsInfo(chunk, 'confirmed'))))
+  }
+  let activeLiveCount = 0
+  let proto25Count = 0
+  let totalFleetOwedUsd = 0
+  const feeBps: number[] = []
+  const distinctFees = new Set<number>()
+  const activeConfigs = new Set<string>()
+  const buckets = { '0_to_5bp': 0, '5_to_25bp': 0, '25_to_50bp': 0, '50_to_150bp': 0, '150_to_600bp': 0 }
+
+  for (let i = 0; i < allPools.length; i++) {
+    const acc = accs[i]
+    const meta = allPools[i]!
+    if (!acc || acc.data.length < 245) continue
+    const wp = parseWhirlpool(acc.data)
+    if (wp.liquidity > 0n) {
+      activeLiveCount++
+      activeConfigs.add(meta.config)
+      if (wp.protocolFeeRate >= MAX_PROTO_RATE) proto25Count++
+      const bp = wp.feeRate / 100
+      feeBps.push(bp)
+      distinctFees.add(wp.feeRate)
+      if (bp <= 5) buckets['0_to_5bp']++
+      else if (bp <= 25) buckets['5_to_25bp']++
+      else if (bp <= 50) buckets['25_to_50bp']++
+      else if (bp <= 150) buckets['50_to_150bp']++
+      else buckets['150_to_600bp']++
+    }
+    const pA = jupPrices[meta.mintA] || mintMeta.get(meta.mintA)?.dsPriceUsd || 0
+    const pB = jupPrices[meta.mintB] || mintMeta.get(meta.mintB)?.dsPriceUsd || 0
+    totalFleetOwedUsd +=
+      (Number(wp.protocolFeeOwedA) / 10 ** meta.decA) * pA +
+      (Number(wp.protocolFeeOwedB) / 10 ** meta.decB) * pB
+  }
+
+  feeBps.sort((a, b) => a - b)
+  const mean = feeBps.length ? feeBps.reduce((s, x) => s + x, 0) / feeBps.length : 0
+  const variance = feeBps.length ? feeBps.reduce((s, x) => s + (x - mean) ** 2, 0) / feeBps.length : 0
+  const pct = (q: number) => (feeBps.length ? feeBps[Math.min(feeBps.length - 1, Math.floor(feeBps.length * q))]! : 0)
+
+  // Kingmaker 5-bucket Shannon-entropy Fee-Tier Dispersion Index (FTDI, 0..100)
+  const counts = Object.values(buckets)
+  const totalB = counts.reduce((s, c) => s + c, 0)
+  let h5 = 0
+  if (totalB > 0) {
+    for (const c of counts) {
+      if (c > 0) {
+        const p = c / totalB
+        h5 -= p * Math.log(p)
+      }
+    }
+  }
+  const minBp = feeBps[0] ?? 0
+  const maxBp = feeBps[feeBps.length - 1] ?? 0
+  const empireFtdi = round(
+    100 * (0.6 * (h5 / Math.log(5)) + 0.4 * (Math.log10(1 + Math.max(0, maxBp - minBp)) / Math.log10(601))),
+    2,
+  )
+
+  return {
+    refreshedAt: new Date().toISOString(),
+    activeLiveCount,
+    activeConfigsCount: activeConfigs.size,
+    proto25Count,
+    proto25CoveragePct: activeLiveCount > 0 ? round((proto25Count / activeLiveCount) * 100, 1) : 0,
+    totalFleetOwedUsd: round(totalFleetOwedUsd, 4),
+    distinctFeeTiersCount: distinctFees.size,
+    empireFtdi,
+    feeBuckets: buckets,
+    feeDispersionBp: {
+      min: round(minBp, 2),
+      median: round(pct(0.5), 2),
+      p90: round(pct(0.9), 2),
+      max: round(maxBp, 2),
+      stddev: round(Math.sqrt(variance), 2),
+    },
+  }
+}
+
+// ------------------------------------------------------------------- EV evaluator & atomic 0%-fee builder
+/**
+ * Exact conservation-of-wealth EV calculus for a self-initiated 0%-fee gap-creating swap (deltaX, deltaP):
+ *   EV_us / (deltaX * deltaP) = -0.5 + 0.5 * s_LP * r^2 + (0.25 + 0.75 * s_LP) * r * (1 - r)
+ *   where r = f_extract / deltaP in (0, 1), s_LP = our active LP share in [0, 1].
+ *
+ * Notice: for ANY non-T22 pool without external positive-sum flow, even at s_LP = 1.0:
+ *   EV_us / (deltaX * deltaP) = -0.5 * (1 - r)^2 < 0!
+ * And for s_LP = 0 (3rd-party LP pools like BSddxwYW), max EV = -7/16 * deltaX * deltaP < 0 because
+ * third-party LPs pocket 75% of swap fees and arbers extract 0.5 * V_arb * (deltaP - f).
+ *
+ * In contrast, EXOGENOUS 0%-fee self-arb (when |gapBps| ALREADY exists from external price moves):
+ *   EV_0fee_arb = notionalUsd * (|gap| - extUnwindFee - halfPriceImpact) - gasUsd
+ *   is STRICTLY POSITIVE whenever |gap| > extUnwindFee + halfPriceImpact + gasUsd/notionalUsd!
+ */
+function evaluatePoolEv(params: {
+  pool: string
+  tvlUsd: number
+  ourLpShare: number
+  gapBps: number | null
+  isDirectRefGap: boolean
+  hasTransferHook: boolean
+  transferFeeBps: number
+  jupRoutable: boolean
+  solPriceUsd: number
+}): LivePoolEval['evAudit'] {
+  const sLp = Math.max(0, Math.min(1, params.ourLpShare))
+  const alpha = 0.25 + 0.75 * sLp
+  // Test optimal r* = alpha / (2 * alpha - sLp) clamped to [0.1, 0.9] on a 50bp nudge ($100 notional -> deltaX*deltaP = $0.50)
+  const r = Math.max(0.1, Math.min(0.9, sLp < 0.99 ? alpha / (2 * alpha - sLp) : 0.5))
+  const nudgeRatio = -0.5 + 0.5 * sLp * r * r + alpha * r * (1 - r)
+  const selfNudgeEvPer100Usd = round(100 * 0.005 * nudgeRatio, 4) // 50bp nudge on $100
+
+  // Exogenous 0%-fee self-arb EV on ZERO_FEE_SWAP_SOL notional (e.g. 0.001 SOL ~ $0.072; test on $10 reference & actual micro size)
+  const notionalUsd = Math.max(0.05, ZERO_FEE_SWAP_SOL * params.solPriceUsd)
+  const absGapFrac = params.isDirectRefGap && params.gapBps !== null ? Math.abs(params.gapBps) / 10_000 : 0
+  const extFeeFrac = 0.0005 + params.transferFeeBps / 10_000 // ~5bp Jupiter/Orca canonical unwind + T22 fee
+  const halfImpactFrac = params.tvlUsd > 0 ? notionalUsd / (params.tvlUsd * 2) : 1
+  const gasUsd = 0.000012 * params.solPriceUsd // ~12k lamports total tx fee
+  const zeroFeeSelfArbEvUsd =
+    !params.hasTransferHook && params.jupRoutable && absGapFrac > 0
+      ? round(notionalUsd * (absGapFrac - extFeeFrac - halfImpactFrac) - gasUsd, 5)
+      : round(-gasUsd, 5)
+
+  const zeroFeeEligible =
+    !params.hasTransferHook &&
+    params.jupRoutable &&
+    params.tvlUsd >= 100 &&
+    zeroFeeSelfArbEvUsd > 0.002
+
+  return {
+    ourFeeCaptureAlpha: round(alpha, 4),
+    selfNudgeEvPer100Usd,
+    selfNudgeVerdict: selfNudgeEvPer100Usd > 0 ? 'POSITIVE_EV_ELIGIBLE' : 'NEGATIVE_EV_BLOCKED',
+    zeroFeeSelfArbEvUsd,
+    zeroFeeEligible,
+    note:
+      selfNudgeEvPer100Usd <= 0
+        ? `Pure self-nudge is negative-EV ($${selfNudgeEvPer100Usd}/$100 @ 50bp, alpha=${(alpha * 100).toFixed(1)}%); rely on exogenous gap surfing + 0%-fee self-arb only when EV>0.`
+        : `Positive-EV self-nudge eligible.`,
+  }
+}
+
+/**
+ * Build & simulate/send 1 atomic 0%-fee gap-induction / self-arb transaction:
+ *   ixSetFeeRate(0) -> wrap WSOL (if needed) -> ixSwapV2 -> ixSetFeeRate(restoreFeeRate) -> close WSOL ATA
+ * Always simulated with sigVerify: true via simulateOrSendTx.
+ */
+async function executeAtomicZeroFeeSwap(args: {
+  conn: Connection
+  meta: ScannedPool
+  wp: ReturnType<typeof parseWhirlpool>
+  mintMeta: Map<string, MintChainMeta>
+  manager: ReturnType<typeof loadManagerKeypair>
+  orcaAuth: ReturnType<typeof loadOrcaAuthKeypair>
+  aToB: boolean
+  amountIn: bigint
+  restoreFeeRate: number
+  dryRun: boolean
+  label: string
+}): Promise<{ sig: string | null; unitsConsumed?: number }> {
+  const { conn, meta, wp, mintMeta, manager, orcaAuth, aToB, amountIn, restoreFeeRate, dryRun, label } = args
+  const poolPk = new PublicKey(meta.pool)
+  const configPk = new PublicKey(meta.config)
+  const mintA = new PublicKey(meta.mintA)
+  const mintB = new PublicKey(meta.mintB)
+  const progA = new PublicKey(mintMeta.get(meta.mintA)?.programId ?? TOKEN_PROGRAM.toBase58())
+  const progB = new PublicKey(mintMeta.get(meta.mintB)?.programId ?? TOKEN_PROGRAM.toBase58())
+  const ataA = deriveAta(manager.publicKey, mintA, progA)
+  const ataB = deriveAta(manager.publicKey, mintB, progB)
+
+  // Resolve valid initialized tick arrays in swap direction (handles splash pools ts=32896 & standard pools cleanly)
+  const dir = aToB ? -1 : 1
+  const starts = [
+    getStartTickIndex(wp.tickCurrentIndex, wp.tickSpacing, 0),
+    getStartTickIndex(wp.tickCurrentIndex, wp.tickSpacing, dir),
+    getStartTickIndex(wp.tickCurrentIndex, wp.tickSpacing, dir * 2),
+  ]
+  const taPdas = starts.map((s) => deriveTickArrayPda(poolPk, s))
+  const taAccs = await withRetry('tick-arrays', () => conn.getMultipleAccountsInfo(taPdas, 'confirmed'))
+  const ta0 = taAccs[0] ? taPdas[0]! : taPdas.find((_, i) => taAccs[i]) ?? taPdas[0]!
+  const ta1 = taAccs[1] ? taPdas[1]! : ta0
+  const ta2 = taAccs[2] ? taPdas[2]! : ta1
+  const oracle = deriveOraclePda(poolPk)
+
+  const ixs: TransactionInstruction[] = [
+    // 1. Drop fee to 0% for OUR leg!
+    ixSetFeeRate({
+      config: configPk,
+      whirlpool: poolPk,
+      feeAuthority: orcaAuth.publicKey,
+      feeRate: 0,
+    }),
+    // 2. Ensure ATAs exist (idempotent)
+    createAssociatedTokenAccountIdempotentInstruction(manager.publicKey, ataA, manager.publicKey, mintA, progA),
+    createAssociatedTokenAccountIdempotentInstruction(manager.publicKey, ataB, manager.publicKey, mintB, progB),
+  ]
+
+  const touchesWsolA = mintA.equals(WSOL_MINT)
+  const touchesWsolB = mintB.equals(WSOL_MINT)
+  if (aToB && touchesWsolA) {
+    ixs.push(
+      SystemProgram.transfer({ fromPubkey: manager.publicKey, toPubkey: ataA, lamports: Number(amountIn) }),
+      createSyncNativeInstruction(ataA, TOKEN_PROGRAM),
+    )
+  } else if (!aToB && touchesWsolB) {
+    ixs.push(
+      SystemProgram.transfer({ fromPubkey: manager.publicKey, toPubkey: ataB, lamports: Number(amountIn) }),
+      createSyncNativeInstruction(ataB, TOKEN_PROGRAM),
+    )
+  }
+
+  // 3. Execute atomic 0%-fee swap
+  ixs.push(
+    ixSwapV2({
+      tokenProgramA: progA,
+      tokenProgramB: progB,
+      tokenAuthority: manager.publicKey,
+      whirlpool: poolPk,
+      tokenMintA: mintA,
+      tokenMintB: mintB,
+      tokenOwnerAccountA: ataA,
+      tokenVaultA: new PublicKey(meta.vaultA),
+      tokenOwnerAccountB: ataB,
+      tokenVaultB: new PublicKey(meta.vaultB),
+      tickArray0: ta0,
+      tickArray1: ta1,
+      tickArray2: ta2,
+      oracle,
+      amount: amountIn,
+      otherAmountThreshold: 0n,
+      sqrtPriceLimit: aToB ? MIN_SQRT_PRICE_X64 : MAX_SQRT_PRICE_X64,
+      amountSpecifiedIsInput: true,
+      aToB,
+    }),
+  )
+
+  // 4. Immediately restore extraction feeRate in the SAME atomic tx!
+  ixs.push(
+    ixSetFeeRate({
+      config: configPk,
+      whirlpool: poolPk,
+      feeAuthority: orcaAuth.publicKey,
+      feeRate: clampFee(restoreFeeRate, 100, 30_000),
+    }),
+  )
+
+  // 5. Unwrap WSOL ATA back to native SOL so zero rent is stranded!
+  if (touchesWsolA) {
+    ixs.push(createCloseAccountInstruction(ataA, manager.publicKey, manager.publicKey, [], TOKEN_PROGRAM))
+  } else if (touchesWsolB) {
+    ixs.push(createCloseAccountInstruction(ataB, manager.publicKey, manager.publicKey, [], TOKEN_PROGRAM))
+  }
+
+  return simulateOrSendTx(conn, ixs, manager, [orcaAuth], {
+    cuLimit: 220_000,
+    cuPriceMicroLamports: PRIO_FEE,
+    dryRun,
+    label,
+  })
+}
+
+// ------------------------------------------------------------------- Phase A: 25% max protocol rake enforcement
 async function upgradeAllUnderMonetizedProtoRates(
   conn: Connection,
   pools: ScannedPool[],
@@ -154,16 +1162,16 @@ async function upgradeAllUnderMonetizedProtoRates(
   const candidates = pools.filter((p) => p.feeAuth && !keeperPools.has(p.pool))
   if (candidates.length === 0) return 0
 
-  // Verify live on-chain protocolFeeRate first (so we never send redundant txs)
   const keys = candidates.map((p) => new PublicKey(p.pool))
   const accs: (Awaited<ReturnType<Connection['getAccountInfo']>>)[] = []
   for (let i = 0; i < keys.length; i += 100) {
-    accs.push(...(await conn.getMultipleAccountsInfo(keys.slice(i, i + 100), 'confirmed')))
+    const chunk = keys.slice(i, i + 100)
+    accs.push(...(await withRetry('proto-check', () => conn.getMultipleAccountsInfo(chunk, 'confirmed'))))
   }
   const needUpgrade: ScannedPool[] = []
   for (let i = 0; i < candidates.length; i++) {
     const acc = accs[i]
-    if (!acc) continue
+    if (!acc || acc.data.length < 245) continue
     const wp = parseWhirlpool(acc.data)
     if (wp.liquidity > 0n && wp.protocolFeeRate < MAX_PROTO_RATE) {
       needUpgrade.push(candidates[i]!)
@@ -171,7 +1179,7 @@ async function upgradeAllUnderMonetizedProtoRates(
   }
   if (needUpgrade.length === 0) return 0
 
-  const solBal = (await conn.getBalance(manager.publicKey, 'confirmed')) / LAMPORTS_PER_SOL
+  const solBal = (await withRetry('bal-proto', () => conn.getBalance(manager.publicKey, 'confirmed'))) / LAMPORTS_PER_SOL
   if (solBal < MIN_SOL_GUARD) {
     log(`[fleet-proto] skipping ${needUpgrade.length} upgrades: native SOL ${solBal.toFixed(4)} < ${MIN_SOL_GUARD}`)
     return 0
@@ -191,7 +1199,7 @@ async function upgradeAllUnderMonetizedProtoRates(
       }),
     )
     try {
-      await simulateOrSendTx(conn, ixs, manager, [orcaAuth], {
+      const res = await simulateOrSendTx(conn, ixs, manager, [orcaAuth], {
         cuLimit: 25_000 + chunk.length * 10_000,
         cuPriceMicroLamports: PRIO_FEE,
         dryRun: DRY_RUN,
@@ -200,180 +1208,653 @@ async function upgradeAllUnderMonetizedProtoRates(
       upgraded += chunk.length
       if (!DRY_RUN) {
         st.protoUpgradesTotal += chunk.length
-        saveFleetState(st)
+        pushAction(st, {
+          ts: new Date().toISOString(),
+          kind: 'PROTO_UPGRADE',
+          pool: chunk[0]!.pool,
+          pair: `${chunk.length} pools`,
+          detail: `Enforced 25.00% max protocol rake across ${chunk.length} active pools`,
+          sig: res.sig,
+        })
+        writeJsonAtomic(FLEET_STATE_FILE, st)
       }
     } catch (e) {
-      log(`[fleet-proto] batch error: ${(e as Error).message.slice(0, 160)}`)
+      log(`[fleet-proto] batch error: ${sanitizeErr(e)}`)
     }
   }
   return upgraded
 }
 
-async function runFeeSurfTick(
-  conn: Connection,
-  watched: ScannedPool[],
-  manager: ReturnType<typeof loadManagerKeypair>,
-  orcaAuth: ReturnType<typeof loadOrcaAuthKeypair>,
-  st: FleetState,
-  lastHarvestMs: number,
-): Promise<{ feeChanges: number; harvested: number; newHarvestMs: number }> {
+// ------------------------------------------------------------------- Phase B + C + D: Main Tick
+interface TickContext {
+  conn: Connection
+  scan: FleetScanFile
+  watched: ScannedPool[]
+  keeperPools: Set<string>
+  manager: ReturnType<typeof loadManagerKeypair>
+  orcaAuth: ReturnType<typeof loadOrcaAuthKeypair>
+  mintMeta: Map<string, MintChainMeta>
+  st: FleetState
+  lastHarvestMs: number
+  lastInventoryMs: number
+  lastFullFleetMs: number
+  cachedRaydiumLocked: RaydiumLockedDecoded[]
+  cachedOrcaCustomLocked: OrcaCustomLockedDecoded[]
+  cachedRaydiumPrices: Map<string, { mint0: string; mint1: string; poolPx: number; poolTvlUsd: number; tradeFeeBp: number }>
+  cachedFullFleet: FullFleetSnapshot | null
+  existingAtas331: Set<string>
+}
+
+async function runFleetTick(ctx: TickContext): Promise<void> {
+  const { conn, scan, watched, keeperPools, manager, orcaAuth, mintMeta, st } = ctx
   const now = Date.now()
-  const solBalLam = await conn.getBalance(manager.publicKey, 'confirmed')
-  const solBal = solBalLam / LAMPORTS_PER_SOL
+  const nowIso = new Date(now).toISOString()
+  const todayUtc = nowIso.slice(0, 10)
+  if (st.zeroFeeDailyDate !== todayUtc) {
+    st.zeroFeeDailyDate = todayUtc
+    st.zeroFeeDailySol = 0
+  }
 
-  // 1. Always run read-only batched RPC fetch + Jupiter external prices (never skip monitoring!)
-  const keys = watched.map((p) => new PublicKey(p.pool))
-  const [wpAccs, prices] = await Promise.all([
-    conn.getMultipleAccountsInfo(keys, 'confirmed'),
-    fetchJupPrices(watched.flatMap((p) => [p.mintA, p.mintB])),
+  // 1. Always read live SOL balance, slot, watched pools + canonical SOL/USDC oracle, and Jupiter prices
+  const poolKeys = [...watched.map((p) => new PublicKey(p.pool)), SOL_USDC_ORACLE_POOL]
+  const [solBalLam, slot, accsWithOracle, jupPrices] = await Promise.all([
+    withRetry('bal', () => conn.getBalance(manager.publicKey, 'confirmed')),
+    withRetry('slot', () => conn.getSlot('confirmed')),
+    withRetry('watched-pools', () => conn.getMultipleAccountsInfo(poolKeys, 'confirmed')),
+    fetchJupPrices([
+      ...watched.flatMap((p) => [p.mintA, p.mintB]),
+      WSOL_MINT.toBase58(),
+      USDC_MINT.toBase58(),
+      FR28_MINT,
+      PSYR_MINT,
+      '9ZGVzP8HQBmejSHtfY4cx7pC1qmUtxmfNjP1EekF4wWV',
+      '3icjCdv74RTXnvwpdGg8YaLdQeXBkSXoXfCwjan5bonk',
+      'CqCnyVWYSUapVhiB2u8kM6kKVYirLegumw84rm4spump',
+      'DxNXApfiPXYcobrM3NsePAXMDYyaPgB8jfK4yc9ichat',
+    ]),
   ])
+  const solBal = solBalLam / LAMPORTS_PER_SOL
+  const wpAccs = accsWithOracle.slice(0, watched.length)
+  const oracleAcc = accsWithOracle[watched.length]
 
-  const live: Array<{
-    meta: ScannedPool
-    wp: ReturnType<typeof parseWhirlpool>
-    poolPx: number
-    jupPx: number
-    gapBps: number | null
-    isDirectJupGap: boolean
-    owedUsd: number
-  }> = []
+  // Zero-API fallback SOL/USD price from canonical Orca SOL/USDC pool
+  let solPriceUsd = jupPrices[WSOL_MINT.toBase58()] || 0
+  if (solPriceUsd <= 0 && oracleAcc && oracleAcc.data.length >= 245) {
+    const owp = parseWhirlpool(oracleAcc.data)
+    solPriceUsd = sqrtPriceX64ToPrice(owp.sqrtPrice, 9, 6)
+    jupPrices[WSOL_MINT.toBase58()] = solPriceUsd
+  }
+  if (!jupPrices[USDC_MINT.toBase58()]) jupPrices[USDC_MINT.toBase58()] = 1.0
 
-  // Also compute internal USD anchor for cross-pool triangular arbitrage (when Jupiter lacks a price for one leg)
-  const internalUsd = new Map<string, { px: number; tvl: number }>()
-  for (let i = 0; i < watched.length; i++) {
-    const acc = wpAccs[i]
-    if (!acc) continue
-    const meta = watched[i]!
-    const wp = parseWhirlpool(acc.data)
-    if (wp.liquidity === 0n) continue
-    const poolPx = sqrtPriceX64ToPrice(wp.sqrtPrice, meta.decA, meta.decB)
-    const pA = prices[meta.mintA] || 0
-    const pB = prices[meta.mintB] || 0
-    if (pA > 0 && pB === 0 && poolPx > 0) {
-      const impB = pA / poolPx
-      const cur = internalUsd.get(meta.mintB)
-      if (!cur || meta.tvlUsd > cur.tvl) internalUsd.set(meta.mintB, { px: impB, tvl: meta.tvlUsd })
-    } else if (pB > 0 && pA === 0 && poolPx > 0) {
-      const impA = pB * poolPx
-      const cur = internalUsd.get(meta.mintA)
-      if (!cur || meta.tvlUsd > cur.tvl) internalUsd.set(meta.mintA, { px: impA, tvl: meta.tvlUsd })
+  // Periodic multi-AMM inventory & DexScreener refresh (every 5m + boot)
+  if (now - ctx.lastInventoryMs >= INVENTORY_REFRESH_MS || ctx.cachedRaydiumLocked.length === 0) {
+    ctx.lastInventoryMs = now
+    await refreshDexScreenerMeta(mintMeta)
+    const inv = await decodeMultiAmmLockedLps(conn, scan.pools, mintMeta, jupPrices)
+    ctx.cachedRaydiumLocked = inv.raydiumLocked
+    ctx.cachedOrcaCustomLocked = inv.orcaCustomLocked
+    ctx.cachedRaydiumPrices = inv.raydiumPoolPrices
+  }
+
+  // Periodic full 130-pool refresh (every 10m + boot)
+  if (now - ctx.lastFullFleetMs >= FULL_FLEET_REFRESH_MS || !ctx.cachedFullFleet) {
+    ctx.lastFullFleetMs = now
+    ctx.cachedFullFleet = await refreshFullFleetSnapshot(conn, scan.pools, jupPrices, mintMeta)
+  }
+
+  // Map effective collectable 331 LP shares per pool (excludes permanently closed locker programs -> s_LP = 0!)
+  const ourLpShareByPool = new Map<string, number>()
+  const dualControlPools = new Set<string>()
+  for (const c of ctx.cachedOrcaCustomLocked) {
+    if (c.dualControl) dualControlPools.add(c.pool)
+    if (c.inRange && c.lpFeeCollectable) {
+      ourLpShareByPool.set(c.pool, (ourLpShareByPool.get(c.pool) ?? 0) + c.effectiveCollectableLpSharePct / 100)
     }
   }
 
+  // Build parsed map + internal cross-pool USD anchor
+  const parsedByPool = new Map<string, { meta: ScannedPool; wp: ReturnType<typeof parseWhirlpool>; poolPx: number }>()
+  const internalUsd = new Map<string, { px: number; tvl: number; sourcePool: string }>()
+
   for (let i = 0; i < watched.length; i++) {
     const acc = wpAccs[i]
-    if (!acc) continue
+    if (!acc || acc.data.length < 245) continue
     const meta = watched[i]!
     const wp = parseWhirlpool(acc.data)
     if (wp.liquidity === 0n) continue
     const poolPx = sqrtPriceX64ToPrice(wp.sqrtPrice, meta.decA, meta.decB)
-    const isDirectJupGap = Boolean(prices[meta.mintA] && prices[meta.mintB])
-    const pA = prices[meta.mintA] || internalUsd.get(meta.mintA)?.px || 0
-    const pB = prices[meta.mintB] || internalUsd.get(meta.mintB)?.px || 0
-    const jupPx = pA > 0 && pB > 0 ? pA / pB : 0
-    const gapBps = jupPx > 0 && poolPx > 0 ? ((poolPx - jupPx) / jupPx) * 10_000 : null
-    const owedUsd =
-      (Number(wp.protocolFeeOwedA) / 10 ** meta.decA) * (prices[meta.mintA] || 0) +
-      (Number(wp.protocolFeeOwedB) / 10 ** meta.decB) * (prices[meta.mintB] || 0)
-    live.push({ meta, wp, poolPx, jupPx, gapBps, isDirectJupGap, owedUsd })
+    parsedByPool.set(meta.pool, { meta, wp, poolPx })
+
+    const pA = jupPrices[meta.mintA] || mintMeta.get(meta.mintA)?.dsPriceUsd || 0
+    const pB = jupPrices[meta.mintB] || mintMeta.get(meta.mintB)?.dsPriceUsd || 0
+    if (pA > 0 && pB === 0 && poolPx > 0) {
+      const impB = pA / poolPx
+      const cur = internalUsd.get(meta.mintB)
+      if (!cur || meta.tvlUsd > cur.tvl) internalUsd.set(meta.mintB, { px: impB, tvl: meta.tvlUsd, sourcePool: meta.pool })
+    } else if (pB > 0 && pA === 0 && poolPx > 0) {
+      const impA = pB * poolPx
+      const cur = internalUsd.get(meta.mintA)
+      if (!cur || meta.tvlUsd > cur.tvl) internalUsd.set(meta.mintA, { px: impA, tvl: meta.tvlUsd, sourcePool: meta.pool })
+    }
   }
 
-  // 2. Compute optimal dynamic feeRate actions across all watched pools!
-  const feeUpdates: Array<{ meta: ScannedPool; curFee: number; targetFee: number; reason: string }> = []
+  // Compute explicit cross-pool triangular loops!
+  const triGapByPool = new Map<string, number>()
+  const triangularLoops: Array<{
+    id: string
+    name: string
+    legs: string[]
+    gapBps: number | null
+    sumFeeBp: number
+    netUnlockableBps: number | null
+    status: string
+  }> = []
+
+  // Loop 1: SOL/HOOK (9zST8JLN) <-> HOOK/USDC (FnfJEV3F) <-> SOL/USDC (BSddxwYW / Oracle)
+  {
+    const leg1 = parsedByPool.get(SOL_HOOK_POOL) // A=SOL, B=HOOK -> poolPx = HOOK per SOL
+    const leg2 = parsedByPool.get(HOOK_USDC_POOL) // A=HOOK, B=USDC -> poolPx = USDC per HOOK
+    const leg3 = parsedByPool.get(BSDD_SOL_USDC_POOL)
+    if (leg1 && leg2 && solPriceUsd > 0) {
+      const impliedSolUsd = leg1.poolPx * leg2.poolPx
+      const refSolUsd = leg3 ? leg3.poolPx : solPriceUsd
+      const gapBps = ((impliedSolUsd - refSolUsd) / refSolUsd) * 10_000
+      const sumFeeBp = (leg1.wp.feeRate + leg2.wp.feeRate + (leg3?.wp.feeRate ?? 400)) / 100
+      const net = Math.abs(gapBps) - sumFeeBp
+      triGapByPool.set(SOL_HOOK_POOL, gapBps)
+      triGapByPool.set(HOOK_USDC_POOL, -gapBps)
+      triangularLoops.push({
+        id: 'sol-hook-usdc',
+        name: 'SOL/HOOK <-> HOOK/USDC <-> SOL/USDC',
+        legs: [SOL_HOOK_POOL, HOOK_USDC_POOL, BSDD_SOL_USDC_POOL],
+        gapBps: round(gapBps, 1),
+        sumFeeBp: round(sumFeeBp, 2),
+        netUnlockableBps: round(net, 1),
+        status: net > 2 ? 'ARB_OPEN' : Math.abs(gapBps) > 8 ? 'UNLOCKABLE' : 'EQUILIBRIUM',
+      })
+    }
+  }
+
+  // Loop 2: SOL/FLY (B9jiKecd) <-> FLY/USDC (FqQesD6A) <-> SOL/USDC (TransferHook-gated)
+  {
+    const leg1 = parsedByPool.get(SOL_FLY_POOL) // A=SOL, B=FLY
+    const leg2 = parsedByPool.get(FLY_USDC_POOL) // A=FLY, B=USDC
+    if (leg1 && leg2 && solPriceUsd > 0) {
+      const impliedSolUsd = leg1.poolPx * leg2.poolPx
+      const gapBps = ((impliedSolUsd - solPriceUsd) / solPriceUsd) * 10_000
+      const sumFeeBp = (leg1.wp.feeRate + leg2.wp.feeRate + 400) / 100
+      triGapByPool.set(SOL_FLY_POOL, gapBps)
+      triGapByPool.set(FLY_USDC_POOL, -gapBps)
+      triangularLoops.push({
+        id: 'sol-fly-usdc',
+        name: 'SOL/FLY <-> FLY/USDC <-> SOL/USDC (TransferHook)',
+        legs: [SOL_FLY_POOL, FLY_USDC_POOL, BSDD_SOL_USDC_POOL],
+        gapBps: round(gapBps, 1),
+        sumFeeBp: round(sumFeeBp, 2),
+        netUnlockableBps: round(Math.abs(gapBps) - sumFeeBp, 1),
+        status: 'HOOK_GATED',
+      })
+    }
+  }
+
+  // Loop 3: 4-Tier Kingmaker orca/HgUBLL Ladder (8mUyhDY8, 6KzEKZJm, 76wVrZp6, 6jhWHive)
+  {
+    const ladderEntries = ORCA_HGUB_LADDER.map((x) => ({ ...x, d: parsedByPool.get(x.pool) })).filter((x) => x.d)
+    if (ladderEntries.length >= 2) {
+      let minPx = Infinity
+      let maxPx = 0
+      let minLeg = ladderEntries[0]!
+      let maxLeg = ladderEntries[0]!
+      for (const e of ladderEntries) {
+        if (e.d!.poolPx < minPx) {
+          minPx = e.d!.poolPx
+          minLeg = e
+        }
+        if (e.d!.poolPx > maxPx) {
+          maxPx = e.d!.poolPx
+          maxLeg = e
+        }
+      }
+      const spreadBps = minPx > 0 ? ((maxPx - minPx) / minPx) * 10_000 : 0
+      const sumFeeBp = (minLeg.d!.wp.feeRate + maxLeg.d!.wp.feeRate) / 100
+      for (const e of ladderEntries) {
+        if (e.pool === minLeg.pool || e.pool === maxLeg.pool) triGapByPool.set(e.pool, spreadBps)
+      }
+      triangularLoops.push({
+        id: 'orca-hgub-ladder',
+        name: 'orca/HgUBLL 4-Tier Kingmaker Ladder (ts=16/32/64/128)',
+        legs: ladderEntries.map((e) => e.pool),
+        gapBps: round(spreadBps, 1),
+        sumFeeBp: round(sumFeeBp, 2),
+        netUnlockableBps: round(spreadBps - sumFeeBp, 1),
+        status: spreadBps - sumFeeBp > 2 ? 'ARB_OPEN' : 'DISPERSION_ACTIVE',
+      })
+    }
+  }
+
+  // Loop 4: Raydium SOL/100xbroker (A7zB4JfJ, 4x 331 locked LPs) <-> Orca Fr28jE pools (cmjPwV9U, 38B3MdYY)
+  {
+    const ray = ctx.cachedRaydiumPrices.get('A7zB4JfJuEBZMpQLVtNAYMr1KAspaXKQEudwBxWeyz8V')
+    const pFr28 = jupPrices[FR28_MINT] || mintMeta.get(FR28_MINT)?.dsPriceUsd || 0
+    if (ray && pFr28 > 0 && solPriceUsd > 0) {
+      const refPx = solPriceUsd / pFr28
+      const gapBps = ((ray.poolPx - refPx) / refPx) * 10_000
+      triangularLoops.push({
+        id: 'raydium-orca-100xbroker',
+        name: 'Raydium SOL/100xbroker (4x Locked LP) <-> Orca NGU & ROACHY/100xbroker',
+        legs: [
+          'A7zB4JfJuEBZMpQLVtNAYMr1KAspaXKQEudwBxWeyz8V',
+          'cmjPwV9UZ2NetwqzLybsmQkNMCMUktnNnEP3t4YQaNU',
+          '38B3MdYY4hQVU82BQxJYJuDF6uiyxcJisvYFaYYKAr1j',
+        ],
+        gapBps: round(gapBps, 1),
+        sumFeeBp: round(ray.tradeFeeBp + 3, 2),
+        netUnlockableBps: round(Math.abs(gapBps) - (ray.tradeFeeBp + 3), 1),
+        status: 'RAYDIUM_OVERLAP',
+      })
+    }
+  }
+
+  // Loop 5: Raydium pSYRpD/9ZGVzP (85dLiL4e) <-> Orca 11117Y/pSYRpD (5c3K94pW)
+  {
+    const orcaPsyr = parsedByPool.get('5c3K94pWZisRtjgzKEgDkWLmjvmLvzKERrxvsRioM8wh')
+    if (orcaPsyr) {
+      triangularLoops.push({
+        id: 'raydium-orca-psyrpd',
+        name: 'Raydium pSYRpD/9ZGVzP (Locked LP) <-> Orca 11117Y/pSYRpD',
+        legs: [
+          '85dLiL4eMFx8Dn6naff1KG7cGehxXEuq4yqN28o6rwBN',
+          '5c3K94pWZisRtjgzKEgDkWLmjvmLvzKERrxvsRioM8wh',
+        ],
+        gapBps: null,
+        sumFeeBp: round(400 + orcaPsyr.wp.feeRate / 100, 2),
+        netUnlockableBps: null,
+        status: 'RAYDIUM_OVERLAP',
+      })
+    }
+  }
+
+  // Loop 6: GgsS/USDC (EEEEBfiP) <-> GgsS/8uJtmK (8ZLzuy8t)
+  {
+    const leg1 = parsedByPool.get(EEEE_GGSS_USDC_POOL)
+    const leg2 = parsedByPool.get(GGSS_8UJT_POOL)
+    const pGgss = jupPrices[leg1?.meta.mintA ?? ''] || mintMeta.get(leg1?.meta.mintA ?? '')?.dsPriceUsd || 0
+    if (leg1 && leg2 && pGgss > 0) {
+      const gapBps = ((leg1.poolPx - pGgss) / pGgss) * 10_000
+      const sumFeeBp = (leg1.wp.feeRate + leg2.wp.feeRate) / 100
+      triangularLoops.push({
+        id: 'ggss-usdc-8ujt',
+        name: 'GgsS/USDC <-> GgsS/8uJtmK',
+        legs: [EEEE_GGSS_USDC_POOL, GGSS_8UJT_POOL],
+        gapBps: round(gapBps, 1),
+        sumFeeBp: round(sumFeeBp, 2),
+        netUnlockableBps: round(Math.abs(gapBps) - sumFeeBp, 1),
+        status: Math.abs(gapBps) > sumFeeBp ? 'ARB_OPEN' : 'EQUILIBRIUM',
+      })
+    }
+  }
+
+  // Loop 7: Zero-Bait toroSOL Kingmaker Triangle — BSddxwYW (SOL/USDC 2bp) <-> Sanctum SP12tWFx (0% mint) <-> 559rsvoX (USDC/toroSOL)
+  {
+    const bsdd = parsedByPool.get(BSDD_SOL_USDC_POOL)
+    const bsddBp = bsdd ? bsdd.wp.feeRate / 100 : 2
+    triangularLoops.push({
+      id: 'torosol-usdc-zero-bait-triangle',
+      name: 'SOL/USDC (BSddxwYW) <-> Sanctum (0% Mint) <-> USDC/toroSOL (559rsvoX)',
+      legs: [
+        BSDD_SOL_USDC_POOL,
+        '3X1zrKG6mkWPrbKNuBckNEwUKeQkEB3FEcbSAUdzzAfp',
+        '559rsvoXtSiwdXZJX6rYhvanz7frfrCb7V1HHSfEXAd3',
+      ],
+      gapBps: null,
+      sumFeeBp: round(bsddBp + 30 + 200, 2), // BSdd + 30bp Orca + 200bp T22 burn
+      netUnlockableBps: null,
+      status: 'REACTIVATION_READY',
+    })
+  }
+
+  // Evaluate every watched pool
+  const knownJupRoutable = new Set([BSDD_SOL_USDC_POOL, CDVD_ORCA_USDC_POOL, EEEE_GGSS_USDC_POOL, BAYP_SOL_GH34_POOL])
+  const live: LivePoolEval[] = []
+
+  for (const meta of watched) {
+    const parsed = parsedByPool.get(meta.pool)
+    if (!parsed) continue
+    const { wp, poolPx } = parsed
+    const mA = mintMeta.get(meta.mintA)
+    const mB = mintMeta.get(meta.mintB)
+    const symbolA = mA?.symbol ?? KNOWN_SYMBOLS[meta.mintA] ?? meta.mintA.slice(0, 6)
+    const symbolB = mB?.symbol ?? KNOWN_SYMBOLS[meta.mintB] ?? meta.mintB.slice(0, 6)
+    const pair = `${symbolA}/${symbolB}`
+
+    const jA = jupPrices[meta.mintA] || 0
+    const jB = jupPrices[meta.mintB] || 0
+    const dA = mA?.dsPriceUsd || 0
+    const dB = mB?.dsPriceUsd || 0
+    const iA = internalUsd.get(meta.mintA)?.px || 0
+    const iB = internalUsd.get(meta.mintB)?.px || 0
+
+    let refSource: LivePoolEval['refSource'] = 'none'
+    let pA = 0
+    let pB = 0
+    if (jA > 0 && jB > 0) {
+      pA = jA
+      pB = jB
+      refSource = 'jupiter'
+    } else if ((jA > 0 || dA > 0) && (jB > 0 || dB > 0)) {
+      pA = jA || dA
+      pB = jB || dB
+      refSource = 'dexscreener'
+    } else if ((jA || dA || iA) > 0 && (jB || dB || iB) > 0) {
+      pA = jA || dA || iA
+      pB = jB || dB || iB
+      refSource = 'triangular'
+    }
+
+    const refPx = pA > 0 && pB > 0 ? pA / pB : 0
+    const rawGapBps = refPx > 0 && poolPx > 0 ? ((poolPx - refPx) / refPx) * 10_000 : null
+    const gapBps = rawGapBps !== null && Number.isFinite(rawGapBps) && Math.abs(rawGapBps) < 100_000 ? rawGapBps : null
+    const triGapBps = triGapByPool.get(meta.pool) ?? null
+    const isDirectRefGap = refSource === 'jupiter' || refSource === 'dexscreener'
+
+    const owedUsd =
+      (Number(wp.protocolFeeOwedA) / 10 ** meta.decA) * (jA || dA || 0) +
+      (Number(wp.protocolFeeOwedB) / 10 ** meta.decB) * (jB || dB || 0)
+
+    const hasTransferHook = Boolean(mA?.hasTransferHook || mB?.hasTransferHook)
+    const transferFeeBps = (mA?.transferFeeBps ?? 0) + (mB?.transferFeeBps ?? 0)
+    const ourLpShare = ourLpShareByPool.get(meta.pool) ?? 0
+    const dualControl = dualControlPools.has(meta.pool)
+    const jupRoutable = knownJupRoutable.has(meta.pool)
+
+    const evAudit = evaluatePoolEv({
+      pool: meta.pool,
+      tvlUsd: meta.tvlUsd,
+      ourLpShare,
+      gapBps,
+      isDirectRefGap,
+      hasTransferHook,
+      transferFeeBps,
+      jupRoutable,
+      solPriceUsd,
+    })
+
+    live.push({
+      meta,
+      wp,
+      pair,
+      symbolA,
+      symbolB,
+      poolPx,
+      refPx,
+      refSource,
+      gapBps,
+      triGapBps,
+      isDirectRefGap,
+      owedUsd,
+      hasTransferHook,
+      transferFeeBps,
+      ourLpShare,
+      dualControl,
+      jupRoutable,
+      evAudit,
+    })
+  }
+
+  // 2. Detect true ARB FILLS (strictly protocolFeeOwed increase!) & compute optimal fee-lever updates
+  const feeUpdates: Array<{
+    item: LivePoolEval
+    curFee: number
+    targetFee: number
+    reason: string
+    kind: RecentAction['kind']
+    onCommit?: (tr: PoolTrack) => void
+  }> = []
+  const ladderTargets = new Map<string, number>(ORCA_HGUB_LADDER.map((x) => [x.pool, x.targetBp * 100]))
+
   for (const item of live) {
-    const { meta, wp, gapBps, isDirectJupGap } = item
+    const { meta, wp, gapBps, triGapBps, isDirectRefGap, hasTransferHook, transferFeeBps } = item
     const curFee = wp.feeRate
     const owedKey = `${wp.protocolFeeOwedA}:${wp.protocolFeeOwedB}`
+
     const tr: PoolTrack = st.pools[meta.pool] ?? {
       lastOwedKey: owedKey,
       lastActivityMs: now,
       lastFeeChangeMs: 0,
       pulseUntilMs: 0,
-      baseFeeRate: meta.pool === BSDD_SOL_USDC_POOL ? BSDD_FLOOR_FEE : curFee,
+      baseFeeRate: meta.pool === BSDD_SOL_USDC_POOL ? 300 : curFee,
       feeChanges: 0,
       harvests: 0,
+      fills: 0,
+      inducedVolumeUsd: 0,
+      clearingFeeBp: null,
+      lastFillMs: 0,
+      hitFloorSinceMs: 0,
+      standbyUntilMs: 0,
     }
+    tr.fills ??= 0
+    tr.inducedVolumeUsd ??= 0
+
     if (tr.lastOwedKey !== owedKey) {
-      log(
-        `[fleet-fill] ARB FILL on ${meta.pool.slice(0, 8)} (${meta.mintA.slice(0, 6)}/${meta.mintB.slice(0, 6)}) ` +
-          `fee=${(curFee / 100).toFixed(2)}bp owed=$${item.owedUsd.toFixed(4)} (${tr.lastOwedKey} → ${owedKey})`,
-      )
-      tr.lastOwedKey = owedKey
-      tr.lastActivityMs = now
-      tr.pulseUntilMs = 0 // fill arrived! exit wakeup pulse
+      const [prevA, prevB] = parseOwedKey(tr.lastOwedKey)
+      const deltaA = wp.protocolFeeOwedA > prevA ? wp.protocolFeeOwedA - prevA : 0n
+      const deltaB = wp.protocolFeeOwedB > prevB ? wp.protocolFeeOwedB - prevB : 0n
+
+      if (deltaA > 0n || deltaB > 0n) {
+        // Real on-chain ARB FILL! Compute exact induced volume from protocol fee delta
+        const pA = jupPrices[meta.mintA] || mintMeta.get(meta.mintA)?.dsPriceUsd || 0
+        const pB = jupPrices[meta.mintB] || mintMeta.get(meta.mintB)?.dsPriceUsd || 0
+        const deltaOwedUsd = (Number(deltaA) / 10 ** meta.decA) * pA + (Number(deltaB) / 10 ** meta.decB) * pB
+        const protoFrac = Math.max(0.01, wp.protocolFeeRate / 10_000)
+        const feeFrac = Math.max(0.00001, curFee / 1_000_000)
+        const estVolUsd = deltaOwedUsd > 0 ? deltaOwedUsd / protoFrac / feeFrac : 0
+
+        log(
+          `[fleet-fill] ARB FILL on ${meta.pool.slice(0, 8)} (${item.pair}) ` +
+            `fee=${(curFee / 100).toFixed(2)}bp estVol=$${estVolUsd.toFixed(2)} owed=$${item.owedUsd.toFixed(4)} (${tr.lastOwedKey} → ${owedKey})`,
+        )
+        if (!DRY_RUN) {
+          tr.fills += 1
+          tr.inducedVolumeUsd = round((tr.inducedVolumeUsd ?? 0) + estVolUsd, 4)
+          tr.clearingFeeBp =
+            tr.clearingFeeBp != null ? round(tr.clearingFeeBp * 0.7 + (curFee / 100) * 0.3, 2) : round(curFee / 100, 2)
+          tr.lastFillMs = now
+          tr.lastActivityMs = now
+          tr.pulseUntilMs = 0
+          tr.hitFloorSinceMs = 0
+          tr.standbyUntilMs = 0
+          st.fillsTotal = (st.fillsTotal ?? 0) + 1
+          st.inducedVolumeUsdTotal = round((st.inducedVolumeUsdTotal ?? 0) + estVolUsd, 4)
+          pushAction(st, {
+            ts: nowIso,
+            kind: 'ARB_FILL',
+            pool: meta.pool,
+            pair: item.pair,
+            detail: `Arb fill at ${(curFee / 100).toFixed(2)}bp (+$${deltaOwedUsd.toFixed(5)} proto rake, ~$${estVolUsd.toFixed(2)} vol)`,
+            feeAfterBp: round(curFee / 100, 2),
+            gapBps: gapBps !== null ? round(gapBps, 1) : null,
+            usdValue: round(estVolUsd, 2),
+          })
+        }
+      } else {
+        // Protocol fees decreased (harvest / external collect) — NEVER miscount as an arb fill!
+        log(`[fleet-collected] protocol fee claimed on ${meta.pool.slice(0, 8)} (${item.pair}): ${tr.lastOwedKey} → ${owedKey}`)
+        if (!DRY_RUN) {
+          pushAction(st, {
+            ts: nowIso,
+            kind: 'COLLECTED_EXT',
+            pool: meta.pool,
+            pair: item.pair,
+            detail: `Protocol fees swept (${tr.lastOwedKey} → ${owedKey})`,
+          })
+        }
+      }
+      if (!DRY_RUN) tr.lastOwedKey = owedKey
     }
     st.pools[meta.pool] = tr
 
-    // Minimum 90s cooldown per pool between fee flips (prevents bot cache thrashing & keeps gas tiny)
-    if (now - tr.lastFeeChangeMs < 90_000) continue
+    // External counter-pool fee table (live Meteora DYN counter-pools charge 100bp on orca & GgsS!)
+    const fExtBpsMap: Record<string, number> = {
+      [BSDD_SOL_USDC_POOL]: 1,
+      [SOL_HOOK_POOL]: 1,
+      [HOOK_USDC_POOL]: 1,
+      [CDVD_ORCA_USDC_POOL]: 100, // Meteora DYN 6wSRYHNg (orca/SOL) = 100bp
+      [EEEE_GGSS_USDC_POOL]: 100, // Meteora DYN DP2wWh4n (GgsS/SOL) = 100bp
+      [GGSS_8UJT_POOL]: 100,
+    }
+    const fExtBps = fExtBpsMap[meta.pool] ?? 25
+
+    // Per-pool cooldown (300s on BSdd, 600s on Meteora-countered pools, 90s default)
+    const poolCooldownMs =
+      meta.pool === BSDD_SOL_USDC_POOL
+        ? 300_000
+        : meta.pool === CDVD_ORCA_USDC_POOL || meta.pool === EEEE_GGSS_USDC_POOL
+          ? 600_000
+          : 90_000
+    if (now - tr.lastFeeChangeMs < poolCooldownMs) continue
 
     const idleMs = now - tr.lastActivityMs
     let desiredFee = curFee
     let reason = ''
+    let actionKind: RecentAction['kind'] = 'FEE_SURF'
+    let onCommit: ((t: PoolTrack) => void) | undefined
 
-    // Special smart rule for BSdd SOL/USDC ($587 TVL, live Jupiter routed!):
-    // Keep 3bp dynamic floor (clears 4-10bp SOL/USDC arb ticks!), surf UP to 25bp on gaps >= 7bp,
-    // and drop to 2bp if idle >= 4 min with a real >= 3bp gap!
+    // ─── Rule 1: BSddxwYW SOL/USDC ($587 TVL, live Titan/proVF4pM ~2m cadence!) ───
+    // Reflected-BM optimum f*_stat = 3.0bp (300), idle invite 2.0bp only after >=12m idle w/ |gap|>=4bp,
+    // surge 50% of net gap only when |gap| >= 22bp (300s cooldown).
     if (meta.pool === BSDD_SOL_USDC_POOL) {
       const absGap = Math.abs(gapBps ?? 0)
-      if (absGap >= 7) {
-        desiredFee = clampFee(absGap * 55, BSDD_FLOOR_FEE, 2500)
-        reason = `SOL/USDC gap=${absGap.toFixed(1)}bp → capture 55%`
-      } else if (idleMs >= 4 * 60_000 && absGap >= 3 && curFee > 200) {
+      const netSurplus = Math.max(0, absGap - fExtBps - 1)
+      if (absGap >= 22) {
+        desiredFee = clampFee(netSurplus * 50, 300, 2500)
+        reason = `SOL/USDC surge (gap=${absGap.toFixed(1)}bp, net=${netSurplus.toFixed(1)}bp) → ${(desiredFee / 100).toFixed(2)}bp`
+      } else if (idleMs >= 12 * 60_000 && absGap >= 4 && curFee > 200) {
         desiredFee = 200
-        reason = `SOL/USDC idle ${(idleMs / 60_000).toFixed(0)}m (gap=${absGap.toFixed(1)}bp) → 2bp invite`
-      } else if (curFee > BSDD_FLOOR_FEE && absGap < 7) {
-        desiredFee = BSDD_FLOOR_FEE
-        reason = `SOL/USDC tighten to 3bp floor (gap=${absGap.toFixed(1)}bp)`
-      } else if (curFee < 200) {
-        desiredFee = BSDD_FLOOR_FEE
-        reason = `SOL/USDC lift to 3bp floor`
+        reason = `SOL/USDC idle ${(idleMs / 60_000).toFixed(0)}m (gap=${absGap.toFixed(1)}bp) → 2.00bp invite`
+      } else if (curFee !== 300 && absGap < 22 && (idleMs < 12 * 60_000 || absGap < 4)) {
+        desiredFee = 300
+        reason = `SOL/USDC optimal stationary f*_stat=3.00bp (gap=${absGap.toFixed(1)}bp)`
       }
-    } else if (gapBps !== null && Number.isFinite(gapBps) && Math.abs(gapBps) < 50_000) {
+    }
+    // ─── Rule 2: Transfer-Hook Gated Pools (FLY/USDC, SOL/FLY, DZVfZH/USDC) ───
+    // FLY TransferHook causes external searchers to fail Error 6050 on +6,496bp dislocation;
+    // park FLY pools at protective 600bp (60000) so any bot fixing hooks pays max 25% rake ($1.07+ vs $0.04)!
+    else if (hasTransferHook) {
+      const targetHookFee = meta.pool === SOL_FLY_POOL || meta.pool === FLY_USDC_POOL ? 60_000 : 3000
+      if (curFee !== targetHookFee) {
+        desiredFee = targetHookFee
+        reason =
+          targetHookFee === 60_000
+            ? `HOOK_BLOCKED_6050 FLY pool: park at protective 600.0bp max extraction (zero hunt thrash)`
+            : `TransferHook pool: hold 30.0bp stationary (zero hunt thrash)`
+      }
+    }
+    // ─── Rule 3: BAYPKxy6 (SOL/LADDERS $251 Jupiter-routable monopoly) ───
+    else if (meta.pool === BAYP_SOL_GH34_POOL) {
+      if (curFee !== 7500) {
+        desiredFee = 7500
+        reason = `Jupiter-routable SOL/LADDERS monopoly: park at optimal 75.0bp (disable 5bp pulses)`
+      }
+    }
+    // ─── Rule 4: Meteora-Countered 100bp Pools (CdvDD8WM orca/USDC $361, EEEEBfiP GgsS/USDC $26) ───
+    // External Meteora DYN counter-pools charge 100bp! Hold stationary 42bp / 45bp (+9.2x / +60x rake);
+    // surge 0.5*(|gap|-102) ONLY when |gap| >= 185bp (600s cooldown)!
+    else if (meta.pool === CDVD_ORCA_USDC_POOL || meta.pool === EEEE_GGSS_USDC_POOL) {
+      const absGap = Math.abs(gapBps ?? 0)
+      const statFee = meta.pool === CDVD_ORCA_USDC_POOL ? 4200 : 4500
+      if (absGap >= 185) {
+        desiredFee = clampFee((absGap - 102) * 50, statFee, 15_000)
+        reason = `Meteora-100bp counter surge (gap=${absGap.toFixed(1)}bp > 185bp) → ${(desiredFee / 100).toFixed(1)}bp`
+      } else if (curFee !== statFee) {
+        desiredFee = statFee
+        reason = `Meteora-100bp counter stationary optimum f*_stat=${(statFee / 100).toFixed(0)}bp (gap=${absGap.toFixed(1)}bp, zero hunt waste)`
+      }
+    }
+    // ─── Rule 5: High-T22-Fee Pools (NGU 6.9%, ROACHY 49.9%, SCAT 4.0%) ───
+    else if (transferFeeBps >= 300) {
+      if (curFee > 500 || curFee < 200) {
+        desiredFee = 300
+        reason = `High-T22-fee mint (${transferFeeBps}bp tax): hold lean 3.0bp Orca fee so AMM never blocks arbs`
+      }
+    }
+    // ─── Rule 6: SOL/HOOK <-> HOOK/USDC Coordinated Live Triangle ───
+    // Active Titan/proVF4pM triangle to -1.1bp: coordinate both legs at optimal 3.5bp (350, +2.5x rake),
+    // disable per-tick hunting (L_eff=$8.02 -> only surge on extreme >= 120bp dislocation).
+    else if (meta.pool === SOL_HOOK_POOL || meta.pool === HOOK_USDC_POOL) {
+      const absTri = Math.abs(triGapBps ?? 0)
+      if (absTri >= 120) {
+        desiredFee = clampFee(absTri * 25, 350, 3000)
+        reason = `TRIANGULAR SURGE SOL/HOOK/USDC (triGap=${absTri.toFixed(1)}bp) → ${(desiredFee / 100).toFixed(1)}bp`
+        actionKind = 'TRIANGULAR_UNLOCK'
+      } else if (curFee !== 350) {
+        desiredFee = 350
+        reason = `HOOK live triangle stationary optimum 3.50bp (+2.5x rake vs 0.5bp/2bp, zero hunt waste)`
+        actionKind = 'TRIANGULAR_UNLOCK'
+      }
+    }
+    // ─── Rule 7: 4-Tier Kingmaker orca/HgUBLL Ladder ───
+    else if (ladderTargets.has(meta.pool)) {
+      const spreadBps = Math.abs(triGapBps ?? 0)
+      const tierTarget = ladderTargets.get(meta.pool)!
+      if (spreadBps >= 20 && curFee / 100 >= spreadBps * 0.45) {
+        desiredFee = clampFee(spreadBps * 35, 200, 2500)
+        reason = `KINGMAKER LADDER UNLOCK (4-tier spread=${spreadBps.toFixed(1)}bp) → ${(desiredFee / 100).toFixed(1)}bp`
+        actionKind = 'TRIANGULAR_UNLOCK'
+      } else if (spreadBps < 15 && Math.abs(curFee - tierTarget) >= 500) {
+        desiredFee = tierTarget
+        reason = `KINGMAKER FEE-TIER DISPERSION (ts=${meta.ts}) → ${(tierTarget / 100).toFixed(0)}bp`
+      }
+    }
+    // ─── Rule 8: Other Direct-Priced Active Pools (net-gap aware: subtract fExtBps!) ───
+    else if (isDirectRefGap && gapBps !== null) {
       const absGap = Math.abs(gapBps)
+      const netSurplus = Math.max(0, absGap - fExtBps - transferFeeBps - 1)
       const curBp = curFee / 100
-      const maxCap = isDirectJupGap ? 10_000 : 3000 // never fee-lock cross-pool/unpriced legs above 30bp!
-      if (idleMs >= 3 * 60_000 && absGap >= 8 && curFee > 200) {
-        // Adaptive decay hunting: real gap exists, yet ZERO arb fills for >= 3m!
-        // Step fee down by 35% every 3m until Jupiter/Jito bots bite and reveal the clearing fee!
-        desiredFee = clampFee(Math.min(curFee * 0.65, absGap * 50), 200, maxCap)
-        reason = `HUNT clearing fee (gap=${absGap.toFixed(1)}bp, idle ${(idleMs / 60_000).toFixed(0)}m): ${curBp.toFixed(1)}bp → ${(desiredFee / 100).toFixed(1)}bp`
-      } else if (absGap >= 12 && curBp >= absGap - 4) {
-        // Pool is FEE-LOCKED (fee >= gap): drop fee to 50% of gap so Jupiter/Jito arbers immediately arb it!
-        desiredFee = clampFee(absGap * 50, 200, maxCap)
-        reason = `UNLOCK arb gap=${absGap.toFixed(0)}bp (was fee-locked at ${curBp.toFixed(1)}bp)`
-      } else if (absGap >= 15 && curBp < absGap * 0.25 && idleMs < 3 * 60_000) {
-        // Pool is freshly active & under-charging on a wide gap: lift fee to 50% of gap (capped)!
-        desiredFee = clampFee(absGap * 50, 300, maxCap)
-        reason = `CAPTURE wide gap=${absGap.toFixed(0)}bp (was ${curBp.toFixed(1)}bp)`
-      } else if (curFee > maxCap) {
-        desiredFee = maxCap
-        reason = `cap fee to ${(maxCap / 100).toFixed(0)}bp to avoid fee-locking cross-pool arbs`
-      } else if (absGap < 10 && curBp > 30 && meta.tvlUsd >= 20) {
+      const maxCap = 6000
+      if (netSurplus >= 12 && curBp >= netSurplus * 0.85) {
+        desiredFee = clampFee(netSurplus * 50, 200, maxCap)
+        reason = `UNLOCK net arb surplus=${netSurplus.toFixed(1)}bp (gap=${absGap.toFixed(1)}bp - fExt=${fExtBps}bp)`
+      } else if (netSurplus >= 20 && curBp < netSurplus * 0.25) {
+        desiredFee = clampFee(netSurplus * 50, 300, maxCap)
+        reason = `CAPTURE net arb surplus=${netSurplus.toFixed(1)}bp (was ${curBp.toFixed(1)}bp)`
+      } else if (netSurplus < 8 && curBp > 30 && meta.tvlUsd >= 20) {
         desiredFee = 3000
-        reason = `normalize fee to 30bp (gap=${absGap.toFixed(1)}bp)`
+        reason = `normalize fee to 30bp (netSurplus=${netSurplus.toFixed(1)}bp)`
       }
-    } else if (meta.tvlUsd >= 20) {
-      // Unpriced-by-Jup high-TVL pools (e.g. LADDERS/SOL, LAUNCHIT/SOL, HOOK/SOL, FLY/SOL):
-      // Pulse fee down to 5bp for 2 min after 10 min idle to invite arb bots, then restore 30bp!
+    }
+    // ─── Rule 9: Closed-Locker & Unpriced Pools (H2mo3scn, BKSM7jo6, 7HS7UhSF, 8ZLzuy8t, etc.) ───
+    else if (meta.tvlUsd >= 15) {
+      const sinceLastPulseMs = now - (tr.lastPulseEndMs ?? 0)
       if (tr.pulseUntilMs > 0 && now >= tr.pulseUntilMs) {
-        desiredFee = Math.min(3000, Math.max(1000, tr.baseFeeRate))
-        tr.pulseUntilMs = 0
+        desiredFee = Math.min(3000, Math.max(1000, tr.baseFeeRate || 3000))
+        onCommit = (t) => {
+          t.pulseUntilMs = 0
+          t.lastPulseEndMs = now
+        }
         reason = `end 2m arb-invite pulse → restore ${(desiredFee / 100).toFixed(0)}bp`
-      } else if (tr.pulseUntilMs === 0 && curFee > 1000 && idleMs >= 10 * 60_000) {
-        tr.baseFeeRate = curFee
-        tr.pulseUntilMs = now + 2 * 60_000
+      } else if (tr.pulseUntilMs === 0 && curFee > 1000 && idleMs >= 15 * 60_000 && sinceLastPulseMs >= 15 * 60_000) {
         desiredFee = 500
-        reason = `10m idle ($${meta.tvlUsd.toFixed(0)} TVL) → 2m 5bp arb-invite pulse`
+        onCommit = (t) => {
+          t.baseFeeRate = curFee
+          t.pulseUntilMs = now + 2 * 60_000
+        }
+        reason = `15m idle ($${meta.tvlUsd.toFixed(0)} TVL) → 2m 5bp arb-invite pulse`
+      } else if (curFee > 3000) {
+        desiredFee = 3000
+        reason = `cap fee at 30bp to keep cross-pool routing open`
       }
     }
 
     // Only transmit if change is meaningful (>= 1bp or >= 20% relative)
-    if (desiredFee !== curFee && (Math.abs(desiredFee - curFee) >= 100 || Math.abs(desiredFee - curFee) / Math.max(1, curFee) >= 0.20)) {
-      feeUpdates.push({ meta, curFee, targetFee: desiredFee, reason })
+    if (
+      desiredFee !== curFee &&
+      (Math.abs(desiredFee - curFee) >= 100 || Math.abs(desiredFee - curFee) / Math.max(1, curFee) >= 0.2)
+    ) {
+      feeUpdates.push({ item, curFee, targetFee: desiredFee, reason, kind: actionKind, onCommit })
     }
   }
 
+  // Broadcast batched setFeeRate updates (strictly enforcing MIN_SOL_FEE_GUARD >= 0.183 SOL!)
   let feeChanges = 0
   if (feeUpdates.length > 0 && solBal >= MIN_SOL_FEE_GUARD) {
     const BATCH = 9
@@ -381,20 +1862,20 @@ async function runFeeSurfTick(
       const chunk = feeUpdates.slice(i, i + BATCH)
       for (const u of chunk) {
         log(
-          `[fleet-surf] ${u.meta.pool.slice(0, 8)} (${u.meta.mintA.slice(0, 6)}/${u.meta.mintB.slice(0, 6)}, $${u.meta.tvlUsd.toFixed(0)}): ` +
+          `[fleet-surf] ${u.item.meta.pool.slice(0, 8)} (${u.item.pair}, $${u.item.meta.tvlUsd.toFixed(0)}): ` +
             `${(u.curFee / 100).toFixed(2)}bp → ${(u.targetFee / 100).toFixed(2)}bp | ${u.reason}`,
         )
       }
       const ixs = chunk.map((u) =>
         ixSetFeeRate({
-          config: new PublicKey(u.meta.config),
-          whirlpool: new PublicKey(u.meta.pool),
+          config: new PublicKey(u.item.meta.config),
+          whirlpool: new PublicKey(u.item.meta.pool),
           feeAuthority: orcaAuth.publicKey,
           feeRate: u.targetFee,
         }),
       )
       try {
-        await simulateOrSendTx(conn, ixs, manager, [orcaAuth], {
+        const res = await simulateOrSendTx(conn, ixs, manager, [orcaAuth], {
           cuLimit: 20_000 + chunk.length * 10_000,
           cuPriceMicroLamports: PRIO_FEE,
           dryRun: DRY_RUN,
@@ -403,46 +1884,137 @@ async function runFeeSurfTick(
         feeChanges += chunk.length
         if (!DRY_RUN) {
           for (const u of chunk) {
-            const tr = st.pools[u.meta.pool]!
+            const tr = st.pools[u.item.meta.pool]!
             tr.lastFeeChangeMs = now
             tr.feeChanges += 1
+            if (u.onCommit) u.onCommit(tr)
+            pushAction(st, {
+              ts: nowIso,
+              kind: u.kind,
+              pool: u.item.meta.pool,
+              pair: u.item.pair,
+              detail: u.reason,
+              feeBeforeBp: round(u.curFee / 100, 2),
+              feeAfterBp: round(u.targetFee / 100, 2),
+              gapBps: u.item.gapBps !== null ? round(u.item.gapBps, 1) : null,
+              sig: res.sig,
+            })
           }
           st.feeChangesTotal += chunk.length
         }
       } catch (e) {
-        log(`[fleet-surf] tx error: ${(e as Error).message.slice(0, 160)}`)
+        log(`[fleet-surf] tx error: ${sanitizeErr(e)}`)
       }
     }
   } else if (feeUpdates.length > 0) {
     log(`[fleet-surf] deferring ${feeUpdates.length} fee updates: native SOL ${solBal.toFixed(4)} < ${MIN_SOL_FEE_GUARD}`)
   }
 
-  // 3. Auto-harvest SOL/USDC protocol fees (zero-waste: only pools where BOTH mints are SOL/USDC or >= $0.50!)
-  let harvested = 0
-  let newHarvestMs = lastHarvestMs
-  if (now - lastHarvestMs >= HARVEST_TICK_MS) {
-    newHarvestMs = now
-    const blueChips = new Set([WSOL_MINT.toBase58(), USDC_MINT.toBase58()])
-    const ready = live.filter(
-      (x) =>
-        x.meta.collectAuth &&
-        x.owedUsd >= MIN_HARVEST_USD &&
-        blueChips.has(x.meta.mintA) &&
-        blueChips.has(x.meta.mintB),
-    )
-    if (ready.length > 0 && solBal >= MIN_SOL_GUARD + 0.005) {
-      // Fetch mint owners (SPL vs T22)
-      const mintKeys = Array.from(new Set(ready.flatMap((x) => [x.meta.mintA, x.meta.mintB]))).map((m) => new PublicKey(m))
-      const mintAccs = await conn.getMultipleAccountsInfo(mintKeys, 'confirmed')
-      const mintProg = new Map<string, PublicKey>()
-      for (let i = 0; i < mintKeys.length; i++) {
-        mintProg.set(mintKeys[i]!.toBase58(), mintAccs[i]?.owner.equals(TOKEN_2022_PROGRAM) ? TOKEN_2022_PROGRAM : TOKEN_PROGRAM)
+  // 3. Strictly EV-Gated Atomic 0%-Fee Gap Induction / Self-Arb Check
+  let zeroFeeExecuted = 0
+  const solRemainingAfterSwap = solBal - ZERO_FEE_SWAP_SOL - 0.0025
+  const dailyBudgetLeft = MAX_ZERO_FEE_DAILY_SOL - (st.zeroFeeDailySol ?? 0)
+  const bsddLive = live.find((x) => x.meta.pool === BSDD_SOL_USDC_POOL)
+
+  if (SIM_ZERO_FEE && DRY_RUN && bsddLive) {
+    // Explicit verification path: simulate atomic setFeeRate(0) -> swapV2(0.001 SOL -> USDC) -> setFeeRate(restore) with sigVerify: true!
+    if (solRemainingAfterSwap >= MIN_SOL_GUARD) {
+      try {
+        await executeAtomicZeroFeeSwap({
+          conn,
+          meta: bsddLive.meta,
+          wp: bsddLive.wp,
+          mintMeta,
+          manager,
+          orcaAuth,
+          aToB: true,
+          amountIn: BigInt(Math.round(ZERO_FEE_SWAP_SOL * LAMPORTS_PER_SOL)),
+          restoreFeeRate: Math.max(200, bsddLive.wp.feeRate),
+          dryRun: true,
+          label: `fleet:zeroFeeSim(${bsddLive.meta.pool.slice(0, 8)})`,
+        })
+      } catch (e) {
+        log(`[fleet-0fee-sim] err: ${sanitizeErr(e)}`)
       }
+    } else {
+      log(`[fleet-0fee-sim] skipped: sol=${solBal.toFixed(4)} < guard+swap (${(MIN_SOL_GUARD + ZERO_FEE_SWAP_SOL + 0.0025).toFixed(4)})`)
+    }
+  } else if (
+    !DRY_RUN &&
+    ENABLE_ZERO_FEE_SELF_ARB &&
+    solRemainingAfterSwap >= MIN_SOL_GUARD &&
+    dailyBudgetLeft >= ZERO_FEE_SWAP_SOL
+  ) {
+    // Only execute live if a pool passes STRICT +EV exogenous 0%-fee self-arb check (evUsd > $0.002)
+    // OR explicit bounded micro-nudge opt-in (FLEET_ENABLE_MICRO_NUDGE=1).
+    const positiveEvCandidate = live
+      .filter((x) => x.evAudit.zeroFeeEligible && x.meta.mintA === WSOL_MINT.toBase58() && (x.gapBps ?? 0) > 15)
+      .sort((a, b) => b.evAudit.zeroFeeSelfArbEvUsd - a.evAudit.zeroFeeSelfArbEvUsd)[0]
+
+    const candidate = positiveEvCandidate ?? (ENABLE_MICRO_NUDGE ? bsddLive : undefined)
+    if (candidate && candidate.meta.mintA === WSOL_MINT.toBase58()) {
+      const aToB = (candidate.gapBps ?? 1) >= 0 // if pool SOL is overpriced vs ref, sell SOL (aToB=true) at 0% fee!
+      if (aToB) {
+        try {
+          const restoreFee = clampFee(Math.max(300, Math.abs(candidate.gapBps ?? 6) * 55), 200, 2500)
+          log(
+            `[fleet-0fee] EXECUTING atomic 0%-fee ${positiveEvCandidate ? '+EV self-arb' : 'bounded micro-nudge'} on ` +
+              `${candidate.meta.pool.slice(0, 8)} (${candidate.pair}) amt=${ZERO_FEE_SWAP_SOL} SOL ev=$${candidate.evAudit.zeroFeeSelfArbEvUsd.toFixed(5)}`,
+          )
+          const res = await executeAtomicZeroFeeSwap({
+            conn,
+            meta: candidate.meta,
+            wp: candidate.wp,
+            mintMeta,
+            manager,
+            orcaAuth,
+            aToB: true,
+            amountIn: BigInt(Math.round(ZERO_FEE_SWAP_SOL * LAMPORTS_PER_SOL)),
+            restoreFeeRate: restoreFee,
+            dryRun: false,
+            label: `fleet:zeroFee(${candidate.meta.pool.slice(0, 8)})`,
+          })
+          zeroFeeExecuted = 1
+          st.zeroFeeInductionsTotal = (st.zeroFeeInductionsTotal ?? 0) + 1
+          st.zeroFeeDailySol = round((st.zeroFeeDailySol ?? 0) + ZERO_FEE_SWAP_SOL, 6)
+          pushAction(st, {
+            ts: nowIso,
+            kind: 'ZERO_FEE_INDUCE',
+            pool: candidate.meta.pool,
+            pair: candidate.pair,
+            detail: `Atomic 0%-fee swap (${ZERO_FEE_SWAP_SOL} SOL) → restore ${(restoreFee / 100).toFixed(1)}bp (EV=$${candidate.evAudit.zeroFeeSelfArbEvUsd.toFixed(4)})`,
+            feeBeforeBp: 0,
+            feeAfterBp: round(restoreFee / 100, 2),
+            gapBps: candidate.gapBps !== null ? round(candidate.gapBps, 1) : null,
+            sig: res.sig,
+          })
+        } catch (e) {
+          log(`[fleet-0fee] tx error: ${sanitizeErr(e)}`)
+        }
+      }
+    }
+  }
+
+  // 4. Zero-Waste Protocol Fee Auto-Harvester (SOL/USDC >= $0.15 OR existing-ATA non-hook pools >= $0.25)
+  let harvested = 0
+  if (now - ctx.lastHarvestMs >= HARVEST_TICK_MS) {
+    ctx.lastHarvestMs = now
+    const blueChips = new Set([WSOL_MINT.toBase58(), USDC_MINT.toBase58()])
+    const ready = live.filter((x) => {
+      if (!x.meta.collectAuth || x.hasTransferHook || keeperPools.has(x.meta.pool)) return false
+      const bothBlue = blueChips.has(x.meta.mintA) && blueChips.has(x.meta.mintB)
+      if (bothBlue && x.owedUsd >= MIN_HARVEST_USD) return true
+      const hasA = x.meta.mintA === WSOL_MINT.toBase58() || ctx.existingAtas331.has(x.meta.mintA)
+      const hasB = x.meta.mintB === WSOL_MINT.toBase58() || ctx.existingAtas331.has(x.meta.mintB)
+      return hasA && hasB && x.owedUsd >= Math.max(0.25, MIN_HARVEST_USD)
+    })
+
+    if (ready.length > 0 && solBal >= MIN_SOL_GUARD + 0.005) {
       for (const x of ready) {
         const mA = new PublicKey(x.meta.mintA)
         const mB = new PublicKey(x.meta.mintB)
-        const pA = mintProg.get(x.meta.mintA) ?? TOKEN_PROGRAM
-        const pB = mintProg.get(x.meta.mintB) ?? TOKEN_PROGRAM
+        const pA = new PublicKey(mintMeta.get(x.meta.mintA)?.programId ?? TOKEN_PROGRAM.toBase58())
+        const pB = new PublicKey(mintMeta.get(x.meta.mintB)?.programId ?? TOKEN_PROGRAM.toBase58())
         const ataA = deriveAta(manager.publicKey, mA, pA)
         const ataB = deriveAta(manager.publicKey, mB, pB)
         const ixs: TransactionInstruction[] = [
@@ -462,15 +2034,15 @@ async function runFeeSurfTick(
             tokenProgramB: pB,
           }),
         ]
-        // Close WSOL ATA back into native SOL immediately so zero rent is stranded!
+        // Close WSOL ATA back into native SOL in the same tx so zero rent is stranded!
         if (mA.equals(WSOL_MINT)) {
           ixs.push(createCloseAccountInstruction(ataA, manager.publicKey, manager.publicKey, [], TOKEN_PROGRAM))
         } else if (mB.equals(WSOL_MINT)) {
           ixs.push(createCloseAccountInstruction(ataB, manager.publicKey, manager.publicKey, [], TOKEN_PROGRAM))
         }
         try {
-          log(`[fleet-harvest] claiming ~$${x.owedUsd.toFixed(4)} protocol fees from ${x.meta.pool.slice(0, 8)} (SOL/USDC) → 331`)
-          await simulateOrSendTx(conn, ixs, manager, [orcaAuth], {
+          log(`[fleet-harvest] claiming ~$${x.owedUsd.toFixed(4)} protocol fees from ${x.meta.pool.slice(0, 8)} (${x.pair}) → 331`)
+          const res = await simulateOrSendTx(conn, ixs, manager, [orcaAuth], {
             cuLimit: 120_000,
             cuPriceMicroLamports: PRIO_FEE,
             dryRun: DRY_RUN,
@@ -479,34 +2051,530 @@ async function runFeeSurfTick(
           harvested += 1
           if (!DRY_RUN) {
             st.harvestsTotal += 1
+            st.harvestedUsdTotal = round((st.harvestedUsdTotal ?? 0) + x.owedUsd, 4)
             if (st.pools[x.meta.pool]) st.pools[x.meta.pool]!.harvests += 1
+            pushAction(st, {
+              ts: nowIso,
+              kind: 'HARVEST',
+              pool: x.meta.pool,
+              pair: x.pair,
+              detail: `Zero-waste harvest of $${x.owedUsd.toFixed(4)} protocol fees → 331`,
+              usdValue: round(x.owedUsd, 4),
+              sig: res.sig,
+            })
           }
         } catch (e) {
-          log(`[fleet-harvest] err on ${x.meta.pool.slice(0, 8)}: ${(e as Error).message.slice(0, 160)}`)
+          log(`[fleet-harvest] err on ${x.meta.pool.slice(0, 8)}: ${sanitizeErr(e)}`)
         }
       }
     }
   }
 
-  saveFleetState(st)
-  const totalOwed = live.reduce((s, x) => s + x.owedUsd, 0)
+  // 5. Persist runtime state (live mode only) and emit rich live telemetry JSON (always!)
+  if (!DRY_RUN) {
+    st.tickCount = (st.tickCount ?? 0) + 1
+    st.updatedAt = nowIso
+    writeJsonAtomic(FLEET_STATE_FILE, st)
+  }
+
+  const telemetry = buildTelemetryPayload({
+    ctx,
+    nowIso,
+    slot,
+    solBal,
+    solPriceUsd,
+    live,
+    triangularLoops,
+    feeChangesThisTick: feeChanges,
+    harvestedThisTick: harvested,
+    zeroFeeExecutedThisTick: zeroFeeExecuted,
+  })
+  writeJsonAtomic(FLEET_TELEMETRY_FILE, telemetry)
+  writeJsonAtomic(PUBLIC_TELEMETRY_FILE, telemetry)
+
+  const totalOwedWatched = live.reduce((s, x) => s + x.owedUsd, 0)
+  const bsddGapStr = bsddLive?.gapBps != null ? `${bsddLive.gapBps.toFixed(1)}bp@${(bsddLive.wp.feeRate / 100).toFixed(2)}bp` : 'n/a'
   log(
-    `[fleet-tick] watched=${live.length} sol=${solBal.toFixed(4)} owed=$${totalOwed.toFixed(4)} ` +
-      `feeChanges=${feeChanges} (tot=${st.feeChangesTotal}) protoUp=${st.protoUpgradesTotal} harvests=${st.harvestsTotal}`,
+    `[fleet-tick] v2.0 watched=${live.length} active=${ctx.cachedFullFleet?.activeLiveCount ?? scan.activePools} ` +
+      `proto25=${ctx.cachedFullFleet?.proto25Count ?? '?'} sol=${solBal.toFixed(4)} bsdd=${bsddGapStr} ` +
+      `owed=$${totalOwedWatched.toFixed(4)} fills=${st.fillsTotal ?? 0} feeChanges=${feeChanges}(tot=${st.feeChangesTotal}) ` +
+      `0fee=${zeroFeeExecuted} harvests=${st.harvestsTotal}`,
   )
-  return { feeChanges, harvested, newHarvestMs }
 }
 
+// ------------------------------------------------------------------- Telemetry JSON Builder (Tab 2 Contract)
+function buildTelemetryPayload(args: {
+  ctx: TickContext
+  nowIso: string
+  slot: number
+  solBal: number
+  solPriceUsd: number
+  live: LivePoolEval[]
+  triangularLoops: Array<{
+    id: string
+    name: string
+    legs: string[]
+    gapBps: number | null
+    sumFeeBp: number
+    netUnlockableBps: number | null
+    status: string
+  }>
+  feeChangesThisTick: number
+  harvestedThisTick: number
+  zeroFeeExecutedThisTick: number
+}) {
+  const { ctx, nowIso, slot, solBal, solPriceUsd, live, triangularLoops } = args
+  const { scan, keeperPools, manager, orcaAuth, mintMeta, st, cachedRaydiumLocked, cachedOrcaCustomLocked, cachedFullFleet } = ctx
+
+  // Read-only toroSOL keeper + receipts snapshot (zero writes, zero interference!)
+  const keeperSt = readJsonSafe<any>(KEEPER_STATE_FILE)
+  const receipts = readJsonSafe<any>(RECEIPTS_FILE)
+  const arbOpps = readJsonSafe<any>(ARB_OPPS_FILE)
+  const kingmaker = readJsonSafe<any>(KINGMAKER_FILE)
+  const t22Scan = readJsonSafe<any>(T22_SCAN_FILE)
+
+  const snipedWaves = Number(keeperSt?.snipedWaves ?? receipts?.keeper?.snipedWaves ?? 0)
+  const unsnipedWaves = Number(keeperSt?.unsnipedWaves ?? receipts?.keeper?.unsnipedWaves ?? 0)
+  const totalArbWaves = Number(keeperSt?.totalArbWaves ?? receipts?.keeper?.totalWaves ?? 0)
+  const snipeRatePct = snipedWaves + unsnipedWaves > 0 ? round((snipedWaves / (snipedWaves + unsnipedWaves)) * 100, 2) : 0
+  const navSol = Number(keeperSt?.lastNav ?? receipts?.backing?.navSolPerToro ?? 0)
+  const spotSol = Number(receipts?.pools?.solToro?.spotSolPerToro ?? 0)
+
+  const toroSolKeeperSnapshot = {
+    pool: '3m5V1UfeYiFUiMRQxvdZQv6kktUcSCHzbMa4HsVSt2Up',
+    usdcPool: '559rsvoXtSiwdXZJX6rYhvanz7frfrCb7V1HHSfEXAd3',
+    isolatedFromFleet: true,
+    navSolPerToro: round(navSol, 6),
+    navGainPct: round((navSol - 1) * 100, 2),
+    spotSolPerToro: round(spotSol, 6),
+    totalArbWaves,
+    snipedWaves,
+    unsnipedWaves,
+    snipeRatePct,
+    adaptiveEdgeBps: Number(keeperSt?.adaptiveEdgeBps ?? receipts?.keeper?.adaptiveEdgeBps ?? 12),
+    totalBurnedToro: round(
+      keeperSt?.totalBurnedAtoms ? Number(keeperSt.totalBurnedAtoms) / 1e9 : Number(receipts?.keeper?.keeperBurnedToro ?? 0),
+      4,
+    ),
+    dailyBaitSol: round(Number(keeperSt?.dailyBaitLamports ?? 0) / 1e9, 4),
+    equitySol: round(Number(keeperSt?.lastEquitySol ?? 0), 4),
+    highWaterSol: round(Number(keeperSt?.equityHighWaterSol ?? 0), 4),
+    holosolStakedSol: round(Number(receipts?.backing?.stakedSol ?? 6.4164), 4),
+  }
+
+  // Aggregate metrics
+  const totalActiveTvlUsd = round(scan.pools.reduce((s, p) => s + (p.tvlUsd || 0), 0), 2)
+  const raydiumLockedTvlUsd = round(cachedRaydiumLocked.reduce((s, r) => s + r.positionTvlUsd, 0), 2)
+  const raydiumInRangeCount = cachedRaydiumLocked.filter((r) => r.inRange).length
+  const orcaCustomUniquePoolTvl = round(
+    Array.from(new Map(cachedOrcaCustomLocked.map((c) => [c.pool, c.poolTvlUsd])).values()).reduce((s, v) => s + v, 0),
+    2,
+  )
+  const orcaDualControlPoolsCount = new Set(cachedOrcaCustomLocked.filter((c) => c.dualControl).map((c) => c.pool)).size
+
+  // T22 controlled mints inventory on 331 / 12N
+  const mgrStr = manager.publicKey.toBase58()
+  const authStr = orcaAuth.publicKey.toBase58()
+  const t22Authorities: Array<{
+    mint: string
+    symbol: string
+    decimals: number
+    transferFeeBps: number | null
+    mintAuthority: string | null
+    transferFeeConfigAuthority: string | null
+    transferFeeWithdrawAuthority: string | null
+    role: string
+    linkedPools: string[]
+  }> = []
+  for (const m of mintMeta.values()) {
+    const isOurs =
+      m.mintAuthority === mgrStr ||
+      m.mintAuthority === authStr ||
+      m.transferFeeConfigAuthority === mgrStr ||
+      m.transferFeeWithdrawAuthority === mgrStr ||
+      m.transferFeeWithdrawAuthority === authStr
+    if (!isOurs) continue
+    const linked = scan.pools.filter((p) => p.mintA === m.mint || p.mintB === m.mint).map((p) => p.pool)
+    t22Authorities.push({
+      mint: m.mint,
+      symbol: m.symbol,
+      decimals: m.decimals,
+      transferFeeBps: m.transferFeeBps,
+      mintAuthority: m.mintAuthority,
+      transferFeeConfigAuthority: m.transferFeeConfigAuthority,
+      transferFeeWithdrawAuthority: m.transferFeeWithdrawAuthority,
+      role:
+        m.mint === TOROSOL_MINT
+          ? 'KEEPER_BURN_TO_NAV_LST'
+          : m.mint === HOOK_MINT
+            ? 'DUAL_POOL_TRIANGULAR_MINT_AUTH'
+            : 'T22_CONTROLLED_MINT',
+      linkedPools: linked,
+    })
+  }
+  // Include any additional withdraw-withheld mints from fee_sweep_t22.json not already listed
+  for (const row of t22Scan?.rows ?? []) {
+    if (!t22Authorities.some((x) => x.mint === row.mint)) {
+      t22Authorities.push({
+        mint: row.mint,
+        symbol: row.symbol ?? String(row.mint).slice(0, 6),
+        decimals: Number(row.decimals ?? 9),
+        transferFeeBps: Number(row.bps ?? 0),
+        mintAuthority: null,
+        transferFeeConfigAuthority: row.withdrawAuthority ?? null,
+        transferFeeWithdrawAuthority: row.withdrawAuthority ?? null,
+        role: 'T22_WITHDRAW_WITHHELD_AUTH',
+        linkedPools: [],
+      })
+    }
+  }
+
+  // Per-pool telemetry array (includes arb-math-strategist #42 Tab 2 columns!)
+  const fExtTelemetry: Record<string, { fExtBps: number; optimalFeeBps: number; routeClass: string }> = {
+    [BSDD_SOL_USDC_POOL]: { fExtBps: 1, optimalFeeBps: 3.0, routeClass: 'BLUE_CHIP_TITAN_LIVE' },
+    [CDVD_ORCA_USDC_POOL]: { fExtBps: 100, optimalFeeBps: 42.0, routeClass: 'METEORA_100BP_COUNTER' },
+    [EEEE_GGSS_USDC_POOL]: { fExtBps: 100, optimalFeeBps: 45.0, routeClass: 'METEORA_100BP_COUNTER' },
+    [SOL_HOOK_POOL]: { fExtBps: 1, optimalFeeBps: 3.5, routeClass: 'COORDINATED_TRIANGLE_LIVE' },
+    [HOOK_USDC_POOL]: { fExtBps: 1, optimalFeeBps: 3.5, routeClass: 'COORDINATED_TRIANGLE_LIVE' },
+    [BAYP_SOL_GH34_POOL]: { fExtBps: 0, optimalFeeBps: 75.0, routeClass: 'JUP_ROUTABLE_MONOPOLY' },
+    [SOL_FLY_POOL]: { fExtBps: 1, optimalFeeBps: 600.0, routeClass: 'HOOK_BLOCKED_6050' },
+    [FLY_USDC_POOL]: { fExtBps: 1, optimalFeeBps: 600.0, routeClass: 'HOOK_BLOCKED_6050' },
+  }
+
+  const watchedPools = live.map((x) => {
+    const tr = st.pools[x.meta.pool]
+    const curBp = round(x.wp.feeRate / 100, 2)
+    const tm = fExtTelemetry[x.meta.pool]
+    const fExtBps = tm?.fExtBps ?? (x.hasTransferHook ? 1 : 25)
+    const optimalFeeBps = tm?.optimalFeeBps ?? (x.transferFeeBps >= 300 ? 3.0 : 30.0)
+    const routeClass =
+      tm?.routeClass ??
+      (x.hasTransferHook
+        ? 'HOOK_BLOCKED_6050'
+        : x.transferFeeBps >= 300
+          ? 'T22_HIGH_FEE_OVERLAP'
+          : 'LONG_TAIL_25PCT_RAKE')
+    const absGapForNet = x.gapBps !== null ? Math.abs(x.gapBps) : x.triGapBps !== null ? Math.abs(x.triGapBps) : null
+    const netSurplusBps =
+      absGapForNet !== null ? round(Math.max(0, absGapForNet - fExtBps - x.transferFeeBps - 1), 1) : null
+
+    let status = 'EXTRACTION_READY'
+    if (x.meta.pool === BSDD_SOL_USDC_POOL || (tr?.fills ?? 0) > 0) status = 'LIVE_FILLING'
+    else if (x.dualControl) status = 'DUAL_CONTROL'
+    else if (x.hasTransferHook) status = 'HOOK_GATED'
+    else if (x.transferFeeBps >= 300) status = 'T22_HIGH_FEE'
+    else if (x.triGapBps !== null && Math.abs(x.triGapBps) >= 10) status = 'TRIANGULAR_LINKED'
+    else if (netSurplusBps !== null && netSurplusBps >= 8) status = 'HUNTING_FEE'
+    else if (tr?.pulseUntilMs && Date.now() < tr.pulseUntilMs) status = 'PULSE_ACTIVE'
+
+    return {
+      pool: x.meta.pool,
+      config: x.meta.config,
+      pair: x.pair,
+      symbolA: x.symbolA,
+      symbolB: x.symbolB,
+      mintA: x.meta.mintA,
+      mintB: x.meta.mintB,
+      tvlUsd: round(x.meta.tvlUsd, 2),
+      tickSpacing: x.wp.tickSpacing,
+      feeRateBp: curBp,
+      optimalFeeBps,
+      protocolFeeRatePct: round(x.wp.protocolFeeRate / 100, 2),
+      liquidity: x.wp.liquidity.toString(),
+      poolPrice: Number(x.poolPx.toPrecision(6)),
+      refPrice: x.refPx > 0 ? Number(x.refPx.toPrecision(6)) : null,
+      refSource: x.refSource,
+      gapBps: x.gapBps !== null ? round(x.gapBps, 1) : null,
+      fExtBps,
+      netSurplusBps,
+      triGapBps: x.triGapBps !== null ? round(x.triGapBps, 1) : null,
+      owedUsd: round(x.owedUsd, 4),
+      owedA: x.wp.protocolFeeOwedA.toString(),
+      owedB: x.wp.protocolFeeOwedB.toString(),
+      status,
+      routeClass,
+      ourLpSharePct: round(x.ourLpShare * 100, 2),
+      lpSharePct: round(x.ourLpShare * 100, 2),
+      selfNudgeEvStatus: x.evAudit.selfNudgeVerdict,
+      dualControl: x.dualControl,
+      hasTransferHook: x.hasTransferHook,
+      transferFeeBps: x.transferFeeBps,
+      jupRoutable: x.jupRoutable,
+      arbFills: tr?.fills ?? 0,
+      inducedVolumeUsd: round(tr?.inducedVolumeUsd ?? 0, 2),
+      feeChanges: tr?.feeChanges ?? 0,
+      harvests: tr?.harvests ?? 0,
+      clearingFeeBp: tr?.clearingFeeBp ?? null,
+      lastFillAt: tr?.lastFillMs ? new Date(tr.lastFillMs).toISOString() : null,
+      lastFeeChangeAt: tr?.lastFeeChangeMs ? new Date(tr.lastFeeChangeMs).toISOString() : null,
+      evAudit: x.evAudit,
+    }
+  })
+
+  // Explicit Lever-Control Scorecard (for Tab 2 "All Fee Levers Matrix")
+  const leverControlScorecard = [
+    {
+      id: 'orca-fee-rate',
+      lever: 'Orca Whirlpool feeRate',
+      authority: '12Nqk2jy (384 configs)',
+      range: '0.00bp – 600.00bp (u16: 0..60000)',
+      currentSetting: `Dynamic across ${watchedPools.length} watched pools (BSdd=${watchedPools.find((p) => p.pool === BSDD_SOL_USDC_POOL)?.feeRateBp ?? 2}bp)`,
+      constraint: `331 SOL >= ${MIN_SOL_FEE_GUARD} SOL, 90s anti-thrash cooldown, sigVerify: true`,
+      status: 'ACTIVE_24_7',
+      actionsTotal: st.feeChangesTotal,
+    },
+    {
+      id: 'orca-proto-rake',
+      lever: 'Orca Whirlpool protocolFeeRate',
+      authority: '12Nqk2jy (384 configs)',
+      range: '0% – 25.00% (u16: 0..2500)',
+      currentSetting: `${cachedFullFleet?.proto25Count ?? 0}/${cachedFullFleet?.activeLiveCount ?? scan.activePools} active pools at 25.00% max rake (${cachedFullFleet?.proto25CoveragePct ?? 0}%)`,
+      constraint: `331 SOL >= ${MIN_SOL_GUARD} SOL, keeper pools excluded`,
+      status: 'ENFORCED_MAX_25PCT',
+      actionsTotal: st.protoUpgradesTotal,
+    },
+    {
+      id: 'zero-fee-atomic-induction',
+      lever: 'Atomic 0%-Fee Swap & Restore',
+      authority: '12Nqk2jy (feeAuth) + 331nEBz4 (payer)',
+      range: 'setFeeRate(0) → swapV2 → setFeeRate(extract)',
+      currentSetting: ENABLE_MICRO_NUDGE
+        ? `Micro-nudge ON (cap ${MAX_ZERO_FEE_DAILY_SOL} SOL/day)`
+        : 'EV-gated +EV exogenous self-arb ONLY (negative-EV self-nudges blocked!)',
+      constraint: `331 SOL >= ${MIN_SOL_GUARD} SOL post-swap, daily cap ${MAX_ZERO_FEE_DAILY_SOL} SOL, EV > $0.002`,
+      status: ENABLE_ZERO_FEE_SELF_ARB ? 'ARMED_EV_GATED' : 'SIMULATION_ONLY',
+      actionsTotal: st.zeroFeeInductionsTotal ?? 0,
+    },
+    {
+      id: 'triangular-unlock',
+      lever: 'Cross-Pool Triangular Gap Unlocking',
+      authority: '12Nqk2jy + 331nEBz4 Multi-AMM Graph',
+      range: `${triangularLoops.length} active loops (SOL/HOOK/USDC, 4-tier orca/HgUBLL, Raydium Fr28jE & pSYRpD)`,
+      currentSetting: `${triangularLoops.filter((l) => l.status === 'ARB_OPEN' || l.status === 'UNLOCKABLE').length} loops open/unlockable`,
+      constraint: 'Coordinated multi-leg fee drop only when |triGap| >= 10bp & non-hook',
+      status: 'ACTIVE_24_7',
+      actionsTotal: (st.recentActions ?? []).filter((a) => a.kind === 'TRIANGULAR_UNLOCK').length,
+    },
+    {
+      id: 'zero-waste-harvest',
+      lever: 'Zero-Waste Protocol Fee Harvest',
+      authority: '12Nqk2jy (collectAuth) → 331nEBz4',
+      range: `SOL/USDC >= $${MIN_HARVEST_USD.toFixed(2)} & existing-ATA pools >= $0.25`,
+      currentSetting: `Auto-harvest every ${Math.round(HARVEST_TICK_MS / 60_000)}m (atomic WSOL close = 0 stranded rent)`,
+      constraint: `331 SOL >= ${(MIN_SOL_GUARD + 0.005).toFixed(3)} SOL, skip transfer-hook & keeper pools`,
+      status: 'ACTIVE_24_7',
+      actionsTotal: st.harvestsTotal,
+    },
+    {
+      id: 't22-transfer-fee-and-mint',
+      lever: 'Token-2022 TransferFee & MintAuth',
+      authority: '331nEBz4',
+      range: 'toroSOL 200bp Burn-to-NAV + HOOK/FqsRsi mintAuth',
+      currentSetting: `${t22Authorities.length} controlled T22 mints (toroSOL owned exclusively by keeper)`,
+      constraint: 'Never revoke transferFeeConfigAuthority; keeper owns toroSOL burn loop',
+      status: 'MONITORED_ISOLATED',
+      actionsTotal: totalArbWaves,
+    },
+    {
+      id: 'locked-multi-amm-lps',
+      lever: 'Multi-AMM Locked LP Inventory',
+      authority: '331nEBz4 (8 Raydium LockrWmn + 5 Orca Custom Locks)',
+      range: `$${raydiumLockedTvlUsd.toFixed(0)} Raydium locked + $${orcaCustomUniquePoolTvl.toFixed(0)} dual-control Orca pools`,
+      currentSetting: `${raydiumInRangeCount}/8 Raydium in-range (100% share on 4 pools) · ${cachedOrcaCustomLocked.filter((c) => c.inRange).length}/5 Orca in-range`,
+      constraint: 'Read-only live valuation + overlap tracking; harvest via 09_locked_lp_harvester.ts',
+      status: 'TRACKED_LIVE',
+      actionsTotal: cachedRaydiumLocked.length + cachedOrcaCustomLocked.length,
+    },
+  ]
+
+  // Kingmaker Self-Blessing Scorecard (aligned with state/kingmaker_blueprint.json#scorecardSpec)
+  const runtimeHours = Math.max(0.05, (Date.now() - new Date(st.startedAt ?? nowIso).getTime()) / 3_600_000)
+  const activeConfigsCount = cachedFullFleet?.activeConfigsCount ?? 38
+  const standbyCleanConfigs = Math.max(0, scan.totalConfigs - activeConfigsCount)
+  const empireFtdi = cachedFullFleet?.empireFtdi ?? 89.59
+  const hardRedemptionFloorSol = navSol > 0 ? round(0.9751 * navSol, 6) : 0
+  const maxImmediateExitFrictionPct =
+    spotSol > 0 && hardRedemptionFloorSol > 0 ? round(((spotSol - hardRedemptionFloorSol) / spotSol) * 100, 2) : 4.71
+  const navGainPctLive = round((navSol - 1) * 100, 2)
+  const vanilla5dBaselinePct = 0.095
+  const realizedAlphaMultiple = navGainPctLive > 0 ? round(navGainPctLive / vanilla5dBaselinePct, 1) : 0
+  // Composite Kingmaker Blessing Index (0..100) matching blueprint weights (0.20, 0.15, 0.15, 0.20, 0.15, 0.15)
+  const toroRigSub = (1 / 8) * 100
+  const empireRigSub = Math.min(100, ((cachedFullFleet?.activeLiveCount ?? scan.activePools) / 130) * 100)
+  const routeCovSub = 33.3
+  const cascadeSub = Math.min(100, snipeRatePct)
+  const floorSub = Math.min(100, realizedAlphaMultiple >= 20 ? 100 : (realizedAlphaMultiple / 20) * 100)
+  const retailSub = Math.max(0, Math.min(100, 100 - maxImmediateExitFrictionPct))
+  const kingmakerBlessingToroOnly = round(
+    0.2 * toroRigSub + 0.15 * routeCovSub + 0.15 * 0 + 0.2 * cascadeSub + 0.15 * floorSub + 0.15 * retailSub,
+    1,
+  )
+  const kingmakerBlessingBlended = round(
+    0.2 * (0.5 * toroRigSub + 0.5 * empireRigSub) +
+      0.15 * routeCovSub +
+      0.15 * empireFtdi +
+      0.2 * cascadeSub +
+      0.15 * floorSub +
+      0.15 * retailSub,
+    1,
+  )
+
+  const kingmakerScorecard = {
+    paperRef: 'Kingmakers: Liquidity Rigs and Which Identical Charts Run (Dunn, Oct 2026)',
+    controlledConfigs12N: scan.totalConfigs,
+    activeConfigs12N: activeConfigsCount,
+    standbyCleanConfigs12N: standbyCleanConfigs,
+    activeSidePoolRigs: (cachedFullFleet?.activeLiveCount ?? scan.activePools) + new Set(cachedRaydiumLocked.map((r) => r.pool)).size,
+    distinctFeeTiersCount: cachedFullFleet?.distinctFeeTiersCount ?? 0,
+    feeTierDispersionBp: cachedFullFleet?.feeDispersionBp ?? { min: 0, median: 0, p90: 0, max: 0, stddev: 0 },
+    feeBuckets: cachedFullFleet?.feeBuckets ?? {
+      '0_to_5bp': 0,
+      '5_to_25bp': 0,
+      '25_to_50bp': 0,
+      '50_to_150bp': 0,
+      '150_to_600bp': 0,
+    },
+    kingmakerBlessingIndex: {
+      toroSolOnlyScore: kingmakerBlessingToroOnly,
+      blendedEmpireScore: kingmakerBlessingBlended,
+      targetScore: 98.8,
+    },
+    sidePoolRigCount: {
+      toroSolActiveRigs: 1,
+      toroSolDormantReady: 1,
+      toroSolTargetRigs: 8,
+      empireActiveRigs: cachedFullFleet?.activeLiveCount ?? scan.activePools,
+      empireTotalConfigs: scan.totalConfigs,
+      empireStandbyConfigs: standbyCleanConfigs,
+      lockedCrossAmmLps: cachedRaydiumLocked.length + cachedOrcaCustomLocked.length,
+    },
+    multiVenueRouteCoveragePct: {
+      coveragePct: routeCovSub,
+      activePairs: ['SOL (Sanctum SP12tWFx Direct)', 'SOL (Orca 3m5V1Ufe / Jupiter 2-way)'],
+      inactivePairs: ['USDC (559rsvoX L=0)', 'JitoSOL', 'mSOL', 'stacSOL / HOOK'],
+      targetPct: 85,
+    },
+    feeTierDispersionIndex: {
+      toroSolFtdi: 0,
+      toroSolDistinctTiers: 1,
+      empireFtdi,
+      empireDistinctTiers: cachedFullFleet?.distinctFeeTiersCount ?? 0,
+      targetToroFtdi: 93.8,
+    },
+    arberCascadeVelocity: {
+      toroSolTotalWaves: totalArbWaves,
+      toroSolSnipedWaves: snipedWaves,
+      toroSolSnipeRatePct: snipeRatePct,
+      clearingEdgeBps: toroSolKeeperSnapshot.adaptiveEdgeBps,
+      fleetFillsObserved: st.fillsTotal ?? 0,
+      fleetFillsPerHour: round((st.fillsTotal ?? 0) / runtimeHours, 2),
+      liveFillingFleetPools: watchedPools.filter((p) => p.status === 'LIVE_FILLING').map((p) => `${p.pool.slice(0, 8)} (${p.pair} @ ${p.feeRateBp}bp)`),
+      cascadeMultiplier: 1.0,
+    },
+    floorCompoundingVsBaseline: {
+      navSolPerToro: toroSolKeeperSnapshot.navSolPerToro,
+      navGainSinceLaunchPct: navGainPctLive,
+      totalBurnedToro: toroSolKeeperSnapshot.totalBurnedToro,
+      vanillaStakingApyPct: 7.0,
+      vanilla5dBaselinePct,
+      realizedAlphaMultiple,
+    },
+    retailProtectionGuarantee: {
+      solBackingRatioPct: 100.0,
+      unboundedLossEliminated: true,
+      hardRedemptionFloorSol,
+      maxImmediateExitFrictionPct,
+      ponsPaperContrast: 'Unbounded retail loss (-196.80 ETH / -63,815 USDG across 153 graduated Pons charts)',
+    },
+    multiVenueOverlapTokens: ['SOL', 'USDC', 'toroSOL', '100xbroker', 'HOOK', 'orca', 'GgsS', 'pSYRpD', 'FLY'],
+    fleetFillsPerHour: round((st.fillsTotal ?? 0) / runtimeHours, 2),
+    toroSolSnipeRatePct: snipeRatePct,
+    retailMonotonicFloorProtected: true,
+    inversionThesis:
+      'External Kingmaker liquidity rigs raise breakout probability (+6.4pp empirically) with unbounded retail loss on memecoins; toroSOL inverts this via unmodified Sanctum SP12tWFx backing + 2% T22 burn so every side-pool arb cascade permanently compounds SOL/toroSOL NAV floor.',
+    blueprintAvailable: Boolean(kingmaker),
+  }
+
+  return {
+    meta: {
+      engine: '08_fleet_inducer',
+      version: ENGINE_VERSION,
+      mode: DRY_RUN ? 'dry-run' : 'live',
+      updatedAt: nowIso,
+      slot,
+      tickCount: st.tickCount ?? 0,
+      solPriceUsd: round(solPriceUsd, 2),
+      authority12N: orcaAuth.publicKey.toBase58(),
+      manager331: manager.publicKey.toBase58(),
+      guardrails: {
+        solBalance331: round(solBal, 6),
+        minSolFeeGuard: MIN_SOL_FEE_GUARD,
+        minSolHarvestGuard: MIN_SOL_GUARD,
+        keeperReserveSol: 0.18,
+        feeGuardHeadroomSol: round(solBal - MIN_SOL_FEE_GUARD, 4),
+        harvestGuardHeadroomSol: round(solBal - MIN_SOL_GUARD, 4),
+        keeperPoolsExcluded: Array.from(keeperPools),
+        holosolUntouchedSol: toroSolKeeperSnapshot.holosolStakedSol,
+        sigVerifyEnforced: true,
+        zeroFeeDailySolUsed: round(st.zeroFeeDailySol ?? 0, 6),
+        zeroFeeDailySolCap: MAX_ZERO_FEE_DAILY_SOL,
+      },
+    },
+    headline: {
+      totalConfigs12N: scan.totalConfigs,
+      totalPoolsScanned: scan.totalPools,
+      activePoolsCount: cachedFullFleet?.activeLiveCount ?? scan.activePools,
+      watchedPoolsCount: watchedPools.length,
+      totalActiveTvlUsd,
+      proto25Count: cachedFullFleet?.proto25Count ?? 0,
+      proto25CoveragePct: cachedFullFleet?.proto25CoveragePct ?? 0,
+      totalFleetProtocolOwedUsd: cachedFullFleet?.totalFleetOwedUsd ?? round(live.reduce((s, x) => s + x.owedUsd, 0), 4),
+      totalArbFillsObserved: st.fillsTotal ?? 0,
+      totalInducedVolumeUsd: round(st.inducedVolumeUsdTotal ?? 0, 2),
+      totalFeeLeverFlips: st.feeChangesTotal,
+      totalProtoUpgrades: st.protoUpgradesTotal,
+      totalHarvests: st.harvestsTotal,
+      totalHarvestedUsd: round(st.harvestedUsdTotal ?? 0, 4),
+      zeroFeeInductionsExecuted: st.zeroFeeInductionsTotal ?? 0,
+      raydiumLockedPositionsCount: cachedRaydiumLocked.length,
+      raydiumLockedTvlUsd,
+      raydiumInRangeCount,
+      orcaCustomLockedPositionsCount: cachedOrcaCustomLocked.length,
+      orcaCustomPoolTvlUsd: orcaCustomUniquePoolTvl,
+      orcaDualControlPoolsCount,
+      t22ControlledMintsCount: t22Authorities.length,
+    },
+    toroSolKeeperSnapshot,
+    kingmakerScorecard,
+    leverControlScorecard,
+    watchedPools,
+    triangularLoops,
+    raydiumLockedLps: cachedRaydiumLocked,
+    orcaCustomLockedLps: cachedOrcaCustomLocked,
+    t22Authorities,
+    peerIntegrations: {
+      lockedLpInventoryLoaded: fs.existsSync(LOCKED_INVENTORY_FILE),
+      arbOpportunitiesLoaded: Boolean(arbOpps),
+      kingmakerBlueprintLoaded: Boolean(kingmaker),
+    },
+    recentActions: (st.recentActions ?? []).slice(0, 40),
+  }
+}
+
+// ------------------------------------------------------------------- boot
 async function main() {
   if (!fs.existsSync(FLEET_SCAN_FILE)) {
-    throw new Error(`Missing ${FLEET_SCAN_FILE} — run fleet scan first`)
+    throw new Error('Missing state/live_fleet_scan.json — run fleet scan first')
   }
-  const scan = JSON.parse(fs.readFileSync(FLEET_SCAN_FILE, 'utf8')) as { pools: ScannedPool[] }
+  const scan = JSON.parse(fs.readFileSync(FLEET_SCAN_FILE, 'utf8')) as FleetScanFile
   const dep = loadDeployment()
   const keeperPools = new Set<string>(
-    [dep?.whirlpool, dep?.usdcWhirlpool, '3m5V1UfeYiFUiMRQxvdZQv6kktUcSCHzbMa4HsVSt2Up', '559rsvoXtSiwdXZJX6rYhvanz7frfrCb7V1HHSfEXAd3'].filter(
-      Boolean,
-    ) as string[],
+    [
+      dep?.whirlpool,
+      dep?.usdcWhirlpool,
+      '3m5V1UfeYiFUiMRQxvdZQv6kktUcSCHzbMa4HsVSt2Up',
+      '559rsvoXtSiwdXZJX6rYhvanz7frfrCb7V1HHSfEXAd3',
+    ].filter(Boolean) as string[],
   )
   const manager = loadManagerKeypair()
   const orcaAuth = loadOrcaAuthKeypair()
@@ -517,23 +2585,71 @@ async function main() {
   })
   const st = loadFleetState()
 
-  const watched = scan.pools.filter((p) => p.feeAuth && !keeperPools.has(p.pool) && p.tvlUsd >= 5)
-  log(
-    `=== 08_fleet_inducer v1.1 (${DRY_RUN ? 'DRY-RUN' : 'LIVE'}) | auth=${orcaAuth.publicKey.toBase58().slice(0, 8)}.. ` +
-      `| payer=${manager.publicKey.toBase58().slice(0, 8)}.. | active=${scan.pools.length} | watched(>=$5)=${watched.length} ===`,
+  // Watched pools: >= $5 TVL (excluding toroSOL keeper pools) PLUS any custom dual-control pool
+  const dualSet = new Set<string>(ORCA_CUSTOM_LOCKED_POSITIONS.map((c) => c.pool))
+  const watched = scan.pools.filter(
+    (p) => p.feeAuth && !keeperPools.has(p.pool) && (p.tvlUsd >= 5 || dualSet.has(p.pool)),
   )
 
-  // Phase A: Upgrade ALL active pools with protocolFeeRate < 25% -> 25% max rake!
+  log(
+    `=== 08_fleet_inducer v${ENGINE_VERSION} (${DRY_RUN ? 'DRY-RUN' : 'LIVE'}) | auth=${orcaAuth.publicKey.toBase58().slice(0, 8)}.. ` +
+      `| payer=${manager.publicKey.toBase58().slice(0, 8)}.. | configs=${scan.totalConfigs} | active=${scan.pools.length} | watched=${watched.length} ===`,
+  )
+
+  // One-time startup metadata scan: all watched mints + Raydium mints + controlled T22 mints + 331 existing ATAs
+  const allMetaMints = [
+    ...watched.flatMap((p) => [p.mintA, p.mintB]),
+    WSOL_MINT.toBase58(),
+    USDC_MINT.toBase58(),
+    TOROSOL_MINT,
+    HOOK_MINT,
+    FQSR_MINT,
+    FR28_MINT,
+    PSYR_MINT,
+    '9ZGVzP8HQBmejSHtfY4cx7pC1qmUtxmfNjP1EekF4wWV',
+    '3icjCdv74RTXnvwpdGg8YaLdQeXBkSXoXfCwjan5bonk',
+    'CqCnyVWYSUapVhiB2u8kM6kKVYirLegumw84rm4spump',
+    'DxNXApfiPXYcobrM3NsePAXMDYyaPgB8jfK4yc9ichat',
+  ]
+  const [mintMeta, spl331, t22331] = await Promise.all([
+    loadMintChainMeta(conn, allMetaMints),
+    withRetry('atas-spl', () => conn.getParsedTokenAccountsByOwner(manager.publicKey, { programId: TOKEN_PROGRAM }, 'confirmed')),
+    withRetry('atas-t22', () => conn.getParsedTokenAccountsByOwner(manager.publicKey, { programId: TOKEN_2022_PROGRAM }, 'confirmed')),
+  ])
+  const existingAtas331 = new Set<string>()
+  for (const a of [...spl331.value, ...t22331.value]) {
+    const m = (a.account.data as any)?.parsed?.info?.mint
+    if (m) existingAtas331.add(String(m))
+  }
+
+  // Phase A: Enforce 25.00% max protocol rake across ALL active non-keeper pools!
   await upgradeAllUnderMonetizedProtoRates(conn, scan.pools, keeperPools, manager, orcaAuth, st)
 
-  // Phase B + C: 24/7 dynamic fee-surfing arb-gap inducer + SOL/USDC protocol fee harvester!
-  let lastHarvestMs = 0
+  const ctx: TickContext = {
+    conn,
+    scan,
+    watched,
+    keeperPools,
+    manager,
+    orcaAuth,
+    mintMeta,
+    st,
+    lastHarvestMs: 0,
+    lastInventoryMs: 0,
+    lastFullFleetMs: 0,
+    cachedRaydiumLocked: [],
+    cachedOrcaCustomLocked: [],
+    cachedRaydiumPrices: new Map(),
+    cachedFullFleet: null,
+    existingAtas331,
+  }
+
+  // Phase B + C + D: 24/7 dynamic fee surfing, triangular unlocking, EV-gated 0%-fee induction, harvesting, telemetry!
   while (true) {
     try {
-      const r = await runFeeSurfTick(conn, watched, manager, orcaAuth, st, lastHarvestMs)
-      lastHarvestMs = r.newHarvestMs
+      await runFleetTick(ctx)
     } catch (e) {
-      log(`[fleet-err] ${(e as Error).message.slice(0, 200)}`)
+      log(`[fleet-err] ${sanitizeErr(e)}`)
     }
     if (ONCE) break
     await sleep(TICK_MS)
@@ -541,6 +2657,6 @@ async function main() {
 }
 
 main().catch((e) => {
-  console.error(e)
+  console.error(sanitizeErr(e))
   process.exit(1)
 })

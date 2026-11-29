@@ -1,0 +1,629 @@
+import {
+  PublicKey,
+  StakeProgram,
+  SystemProgram,
+  SYSVAR_CLOCK_PUBKEY,
+  SYSVAR_STAKE_HISTORY_PUBKEY,
+  TransactionInstruction,
+} from '@solana/web3.js'
+
+export interface WorkerEnv {
+  RPC_URL?: string
+  RPC_URL_FALLBACK?: string
+  WS_RPC_URL?: string
+  FLEET_JSON_URL?: string
+  TOROSOL_KV?: KVNamespace
+}
+
+export const ADDR = {
+  TORO_MINT: 'Gmd2K22WVRjhMH7eFfAWNa2y782zKSgHcgd8Gd457Mzt',
+  STAKE_POOL: '3X1zrKG6mkWPrbKNuBckNEwUKeQkEB3FEcbSAUdzzAfp',
+  STAKE_POOL_PROGRAM: 'SP12tWFxD9oJsVWNavTTBZvMbA6gkAmxtVgxdqvyvhY',
+  WITHDRAW_AUTH: 'yGRadR1WvSvozEPdJ318qvABDZ4nY1aAg1eovx6ia8k',
+  RESERVE_STAKE: 'FewUSFpSCUorumAgnUjTTSG1zaQXTnKwNQjFo2fSRhuS',
+  VALIDATOR_LIST: '9mzC5oFsYvDehZzJHVc39kZeGTekLXRrhP54R2UUUq5k',
+  HOLOSOL_VOTE: 'MJnfCZPZFDjKVMDSiNAug4gdeURDM1CpJQtFyL23NL9',
+  ORCA_SOL_POOL: '3m5V1UfeYiFUiMRQxvdZQv6kktUcSCHzbMa4HsVSt2Up',
+  ORCA_USDC_POOL: '559rsvoXtSiwdXZJX6rYhvanz7frfrCb7V1HHSfEXAd3',
+  ORCA_PROGRAM: 'whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc',
+  OPERATOR: '331nEBz4i3XjyaUHVyHnpw9xBoW7D6P1qMPnUPd76Mth',
+  MANAGER_FEE_ATA: 'DruV37zLUcsTdDmPzMWZSw2jXKBrogcTo9BYCc2TQgLj',
+  TOKEN_2022_PROGRAM: 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb',
+  TOKEN_PROGRAM: 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',
+  ATA_PROGRAM: 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL',
+  WSOL_MINT: 'So11111111111111111111111111111111111111112',
+  USDC_MINT: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
+} as const
+
+export const DEFAULT_RPC = 'https://api.mainnet-beta.solana.com'
+
+export function jsonResponse(data: unknown, status = 200, extraHeaders: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type',
+      ...extraHeaders,
+    },
+  })
+}
+
+export async function rpcCall<T = any>(env: WorkerEnv, method: string, params: unknown[] = []): Promise<T> {
+  const endpoints = [env.RPC_URL, env.RPC_URL_FALLBACK, DEFAULT_RPC].filter(Boolean) as string[]
+  let lastErr: Error | null = null
+  for (const url of endpoints) {
+    try {
+      const r = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+        signal: AbortSignal.timeout(12_000),
+      })
+      if (!r.ok) throw new Error(`RPC HTTP ${r.status}`)
+      const j = (await r.json()) as { result?: T; error?: { message?: string; code?: number } }
+      if (j.error) throw new Error(j.error.message || `RPC error ${j.error.code}`)
+      return j.result as T
+    } catch (e: any) {
+      lastErr = e instanceof Error ? e : new Error(String(e))
+    }
+  }
+  throw lastErr ?? new Error('All RPC endpoints failed')
+}
+
+export function base64ToBytes(b64: string): Uint8Array {
+  const bin = atob(b64)
+  const out = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i)
+  return out
+}
+
+export function bytesToBase64(bytes: Uint8Array): string {
+  let bin = ''
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]!)
+  return btoa(bin)
+}
+
+export function readU64LE(buf: Uint8Array, off: number): bigint {
+  let v = 0n
+  for (let i = 7; i >= 0; i--) v = (v << 8n) | BigInt(buf[off + i]!)
+  return v
+}
+
+export function readU32LE(buf: Uint8Array, off: number): number {
+  return (
+    (buf[off]! | (buf[off + 1]! << 8) | (buf[off + 2]! << 16) | (buf[off + 3]! << 24)) >>> 0
+  )
+}
+
+export function readI32LE(buf: Uint8Array, off: number): number {
+  return buf[off]! | (buf[off + 1]! << 8) | (buf[off + 2]! << 16) | (buf[off + 3]! << 24)
+}
+
+export function readU16LE(buf: Uint8Array, off: number): number {
+  return buf[off]! | (buf[off + 1]! << 8)
+}
+
+export function readU128LE(buf: Uint8Array, off: number): bigint {
+  const lo = readU64LE(buf, off)
+  const hi = readU64LE(buf, off + 8)
+  return (hi << 64n) | lo
+}
+
+export function writeU64LE(v: bigint): Uint8Array {
+  const out = new Uint8Array(8)
+  let x = v
+  for (let i = 0; i < 8; i++) {
+    out[i] = Number(x & 0xffn)
+    x >>= 8n
+  }
+  return out
+}
+
+export function writeU32LE(v: number): Uint8Array {
+  const out = new Uint8Array(4)
+  out[0] = v & 0xff
+  out[1] = (v >>> 8) & 0xff
+  out[2] = (v >>> 16) & 0xff
+  out[3] = (v >>> 24) & 0xff
+  return out
+}
+
+export function concatBytes(...arrs: Uint8Array[]): Uint8Array {
+  const total = arrs.reduce((s, a) => s + a.length, 0)
+  const out = new Uint8Array(total)
+  let off = 0
+  for (const a of arrs) {
+    out.set(a, off)
+    off += a.length
+  }
+  return out
+}
+
+export function deriveAta(owner: PublicKey, mint: PublicKey, tokenProgramId: PublicKey): PublicKey {
+  return PublicKey.findProgramAddressSync(
+    [owner.toBuffer(), tokenProgramId.toBuffer(), mint.toBuffer()],
+    new PublicKey(ADDR.ATA_PROGRAM),
+  )[0]
+}
+
+export function deriveWithdrawAuthority(stakePool: PublicKey): PublicKey {
+  return PublicKey.findProgramAddressSync(
+    [stakePool.toBuffer(), new TextEncoder().encode('withdraw')],
+    new PublicKey(ADDR.STAKE_POOL_PROGRAM),
+  )[0]
+}
+
+export function deriveValidatorStakeAccount(
+  voteAccount: PublicKey,
+  stakePool: PublicKey,
+  seed?: number,
+): PublicKey {
+  const seeds: Uint8Array[] = [voteAccount.toBuffer(), stakePool.toBuffer()]
+  if (seed && seed > 0) seeds.push(writeU32LE(seed))
+  return PublicKey.findProgramAddressSync(seeds, new PublicKey(ADDR.STAKE_POOL_PROGRAM))[0]
+}
+
+export function deriveTransientStakeAccount(
+  voteAccount: PublicKey,
+  stakePool: PublicKey,
+  transientSeedSuffix: bigint,
+): PublicKey {
+  return PublicKey.findProgramAddressSync(
+    [
+      new TextEncoder().encode('transient'),
+      voteAccount.toBuffer(),
+      stakePool.toBuffer(),
+      writeU64LE(transientSeedSuffix),
+    ],
+    new PublicKey(ADDR.STAKE_POOL_PROGRAM),
+  )[0]
+}
+
+export interface ParsedStakePool {
+  manager: PublicKey
+  staker: PublicKey
+  validatorList: PublicKey
+  reserveStake: PublicKey
+  poolMint: PublicKey
+  managerFeeAccount: PublicKey
+  totalLamports: bigint
+  poolTokenSupply: bigint
+  lastUpdateEpoch: number
+  navSol: number
+}
+
+export function parseStakePool(d: Uint8Array): ParsedStakePool {
+  const totalLamports = readU64LE(d, 258)
+  const poolTokenSupply = readU64LE(d, 266)
+  const lastUpdateEpoch = Number(readU64LE(d, 274))
+  return {
+    manager: new PublicKey(d.slice(1, 33)),
+    staker: new PublicKey(d.slice(33, 65)),
+    validatorList: new PublicKey(d.slice(98, 130)),
+    reserveStake: new PublicKey(d.slice(130, 162)),
+    poolMint: new PublicKey(d.slice(162, 194)),
+    managerFeeAccount: new PublicKey(d.slice(194, 226)),
+    totalLamports,
+    poolTokenSupply,
+    lastUpdateEpoch,
+    navSol: poolTokenSupply > 0n ? Number(totalLamports) / Number(poolTokenSupply) : 1.0,
+  }
+}
+
+export interface ParsedValidatorInfo {
+  activeStakeLamports: bigint
+  transientStakeLamports: bigint
+  lastUpdateEpoch: bigint
+  transientSeedSuffix: bigint
+  validatorSeedSuffix: number
+  status: number
+  voteAccount: PublicKey
+}
+
+export function parseValidatorList(d: Uint8Array): ParsedValidatorInfo[] {
+  if (d.length < 9) return []
+  const count = readU32LE(d, 5)
+  const out: ParsedValidatorInfo[] = []
+  for (let i = 0; i < count; i++) {
+    const off = 9 + i * 73
+    if (off + 73 > d.length) break
+    out.push({
+      activeStakeLamports: readU64LE(d, off),
+      transientStakeLamports: readU64LE(d, off + 8),
+      lastUpdateEpoch: readU64LE(d, off + 16),
+      transientSeedSuffix: readU64LE(d, off + 24),
+      validatorSeedSuffix: readU32LE(d, off + 36),
+      status: d[off + 40]!,
+      voteAccount: new PublicKey(d.slice(off + 41, off + 73)),
+    })
+  }
+  return out
+}
+
+export function parseWhirlpoolBasic(d: Uint8Array) {
+  const tickSpacing = readU16LE(d, 41)
+  const feeRate = readU16LE(d, 45)
+  const protocolFeeRate = readU16LE(d, 47)
+  const liquidity = readU128LE(d, 49)
+  const sqrtPrice = readU128LE(d, 65)
+  const tickCurrent = readI32LE(d, 81)
+  const mintA = new PublicKey(d.slice(101, 133))
+  const vaultA = new PublicKey(d.slice(133, 165))
+  const mintB = new PublicKey(d.slice(181, 213))
+  const vaultB = new PublicKey(d.slice(213, 245))
+  return {
+    tickSpacing,
+    feeRate,
+    protocolFeeRate,
+    liquidity,
+    sqrtPrice,
+    tickCurrent,
+    mintA,
+    vaultA,
+    mintB,
+    vaultB,
+  }
+}
+
+export function sqrtPriceX64ToPrice(sqrtPrice: bigint, decA: number, decB: number): number {
+  const ratio = Number(sqrtPrice) / 2 ** 64
+  return ratio * ratio * 10 ** (decA - decB)
+}
+
+export function parseMintT22(d: Uint8Array, curEpoch: number) {
+  const supply = readU64LE(d, 36)
+  const freezeAuthOpt = readU32LE(d, 46)
+  const freezeAuthority = freezeAuthOpt === 1 ? new PublicKey(d.slice(50, 82)).toBase58() : null
+  let transferFeeBps = 200
+  let withheldInMint = 0n
+  let transferFeeConfigAuthority: string = ADDR.OPERATOR
+  if (d.length > 165 && d[165] === 1) {
+    let off = 166
+    while (off + 4 <= d.length) {
+      const type = readU16LE(d, off)
+      const len = readU16LE(d, off + 2)
+      if (type === 0) break
+      if (type === 1 && off + 4 + 108 <= d.length) {
+        const base = off + 4
+        transferFeeConfigAuthority = new PublicKey(d.slice(base, base + 32)).toBase58()
+        withheldInMint = readU64LE(d, base + 64)
+        const newerEpoch = readU64LE(d, base + 90)
+        transferFeeBps = BigInt(curEpoch) >= newerEpoch ? readU16LE(d, base + 106) : readU16LE(d, base + 88)
+        break
+      }
+      off += 4 + len
+    }
+  }
+  return { supply, freezeAuthority, transferFeeBps, withheldInMint, transferFeeConfigAuthority }
+}
+
+// ---------------------------------------------------------------------------
+// Sanctum & Token-2022 Instructions
+// ---------------------------------------------------------------------------
+
+export function ixCreateAtaIdempotent(
+  payer: PublicKey,
+  ata: PublicKey,
+  owner: PublicKey,
+  mint: PublicKey,
+  tokenProgramId: PublicKey,
+): TransactionInstruction {
+  return new TransactionInstruction({
+    programId: new PublicKey(ADDR.ATA_PROGRAM),
+    keys: [
+      { pubkey: payer, isSigner: true, isWritable: true },
+      { pubkey: ata, isSigner: false, isWritable: true },
+      { pubkey: owner, isSigner: false, isWritable: false },
+      { pubkey: mint, isSigner: false, isWritable: false },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+      { pubkey: tokenProgramId, isSigner: false, isWritable: false },
+    ],
+    data: Buffer.from([1]),
+  })
+}
+
+export function ixDepositSol(args: {
+  stakePool: PublicKey
+  reserveStake: PublicKey
+  funder: PublicKey
+  destinationTokenAccount: PublicKey
+  managerFeeAccount: PublicKey
+  referrerTokenAccount: PublicKey
+  poolMint: PublicKey
+  lamports: bigint
+}): TransactionInstruction {
+  const withdrawAuth = deriveWithdrawAuthority(args.stakePool)
+  return new TransactionInstruction({
+    programId: new PublicKey(ADDR.STAKE_POOL_PROGRAM),
+    keys: [
+      { pubkey: args.stakePool, isSigner: false, isWritable: true },
+      { pubkey: withdrawAuth, isSigner: false, isWritable: false },
+      { pubkey: args.reserveStake, isSigner: false, isWritable: true },
+      { pubkey: args.funder, isSigner: true, isWritable: true },
+      { pubkey: args.destinationTokenAccount, isSigner: false, isWritable: true },
+      { pubkey: args.managerFeeAccount, isSigner: false, isWritable: true },
+      { pubkey: args.referrerTokenAccount, isSigner: false, isWritable: true },
+      { pubkey: args.poolMint, isSigner: false, isWritable: true },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+      { pubkey: new PublicKey(ADDR.TOKEN_2022_PROGRAM), isSigner: false, isWritable: false },
+    ],
+    data: Buffer.from(concatBytes(new Uint8Array([14]), writeU64LE(args.lamports))),
+  })
+}
+
+export function ixBurnChecked2022(args: {
+  account: PublicKey
+  mint: PublicKey
+  authority: PublicKey
+  amount: bigint
+  decimals?: number
+}): TransactionInstruction {
+  return new TransactionInstruction({
+    programId: new PublicKey(ADDR.TOKEN_2022_PROGRAM),
+    keys: [
+      { pubkey: args.account, isSigner: false, isWritable: true },
+      { pubkey: args.mint, isSigner: false, isWritable: true },
+      { pubkey: args.authority, isSigner: true, isWritable: false },
+    ],
+    data: Buffer.from(concatBytes(new Uint8Array([15]), writeU64LE(args.amount), new Uint8Array([args.decimals ?? 9]))),
+  })
+}
+
+export function ixUpdateValidatorListBalance(args: {
+  stakePool: PublicKey
+  validatorList: PublicKey
+  reserveStake: PublicKey
+  validatorPairs: { validatorStake: PublicKey; transientStake: PublicKey }[]
+}): TransactionInstruction {
+  const withdrawAuth = deriveWithdrawAuthority(args.stakePool)
+  const data = new Uint8Array(6)
+  data[0] = 6
+  data.set(writeU32LE(0), 1)
+  data[5] = 0
+  const extraKeys = args.validatorPairs.flatMap((p) => [
+    { pubkey: p.validatorStake, isSigner: false, isWritable: true },
+    { pubkey: p.transientStake, isSigner: false, isWritable: true },
+  ])
+  return new TransactionInstruction({
+    programId: new PublicKey(ADDR.STAKE_POOL_PROGRAM),
+    keys: [
+      { pubkey: args.stakePool, isSigner: false, isWritable: false },
+      { pubkey: withdrawAuth, isSigner: false, isWritable: false },
+      { pubkey: args.validatorList, isSigner: false, isWritable: true },
+      { pubkey: args.reserveStake, isSigner: false, isWritable: true },
+      { pubkey: SYSVAR_CLOCK_PUBKEY, isSigner: false, isWritable: false },
+      { pubkey: SYSVAR_STAKE_HISTORY_PUBKEY, isSigner: false, isWritable: false },
+      { pubkey: StakeProgram.programId, isSigner: false, isWritable: false },
+      ...extraKeys,
+    ],
+    data: Buffer.from(data),
+  })
+}
+
+export function ixUpdateStakePoolBalance(args: {
+  stakePool: PublicKey
+  validatorList: PublicKey
+  reserveStake: PublicKey
+  managerFeeAccount: PublicKey
+  poolMint: PublicKey
+}): TransactionInstruction {
+  const withdrawAuth = deriveWithdrawAuthority(args.stakePool)
+  return new TransactionInstruction({
+    programId: new PublicKey(ADDR.STAKE_POOL_PROGRAM),
+    keys: [
+      { pubkey: args.stakePool, isSigner: false, isWritable: true },
+      { pubkey: withdrawAuth, isSigner: false, isWritable: false },
+      { pubkey: args.validatorList, isSigner: false, isWritable: true },
+      { pubkey: args.reserveStake, isSigner: false, isWritable: false },
+      { pubkey: args.managerFeeAccount, isSigner: false, isWritable: true },
+      { pubkey: args.poolMint, isSigner: false, isWritable: true },
+      { pubkey: new PublicKey(ADDR.TOKEN_2022_PROGRAM), isSigner: false, isWritable: false },
+    ],
+    data: Buffer.from([7]),
+  })
+}
+
+// ---------------------------------------------------------------------------
+// DETERMINISTIC 24H DEX VOLUME (Fixes the $6k+ <-> $153 flip bug!)
+// ---------------------------------------------------------------------------
+// Root cause (proven across 36 live polls):
+//   1. Unthrottled WS updates + 2s /api/state TTL exhausted GeckoTerminal's 30 req/min shared CF PoP IP limit (429).
+//   2. On 429/error, the old Worker silently fell back to summing only the last 8-10 recentEvents (~2 min window = $85-$250).
+// Fix:
+//   1. Dedicated 90s edge cache (caches.default) + module-level lastGood retention (6h SWR).
+//   2. Single-call GeckoTerminal multi-pool fetch (+ /tokens fallback).
+//   3. NEVER overwrite vol24hUsd with a 10-tx recentEvents sum!
+
+export interface CachedVol24h {
+  vol24hUsd: number
+  solToroUsd: number
+  usdcToroUsd: number
+  source: 'geckoterminal-multi' | 'geckoterminal-token' | 'geckoterminal-cached' | 'stale-retained' | 'unavailable'
+  updatedAt: string
+  fetchedAtMs: number
+}
+
+const VOL_FRESH_MS = 90_000
+const VOL_STALE_MAX_MS = 6 * 60 * 60 * 1000
+const VOL_CACHE_KEY = 'https://torosol.fun/__internal_cache/vol24h_v2'
+
+let lastGoodVol: CachedVol24h | null = null
+
+export async function fetchDeterministicVol24h(env: WorkerEnv): Promise<CachedVol24h> {
+  const now = Date.now()
+
+  // 1. Fresh in-isolate memory hit (90s TTL -> at most 0.67 req/min per isolate)
+  if (lastGoodVol && now - lastGoodVol.fetchedAtMs < VOL_FRESH_MS && lastGoodVol.vol24hUsd > 0) {
+    return {
+      ...lastGoodVol,
+      source: 'geckoterminal-cached',
+    }
+  }
+
+  // 2. Cloudflare Cache API hit (shared across isolates in the same PoP!)
+  const cfCache = typeof caches !== 'undefined' ? (caches as any).default : null
+  if (cfCache) {
+    try {
+      const hit = await cfCache.match(VOL_CACHE_KEY)
+      if (hit) {
+        const parsed = (await hit.json()) as CachedVol24h
+        if (parsed && parsed.vol24hUsd > 0 && now - parsed.fetchedAtMs < VOL_FRESH_MS) {
+          lastGoodVol = parsed
+          return { ...parsed, source: 'geckoterminal-cached' }
+        }
+      }
+    } catch {
+      // ignore cache API errors in local Node/Vite runtime
+    }
+  }
+
+  // 3. KV warm backup (if configured)
+  if (env.TOROSOL_KV && !lastGoodVol) {
+    try {
+      const kvVal = (await env.TOROSOL_KV.get('vol24h_last_good', 'json')) as CachedVol24h | null
+      if (kvVal && kvVal.vol24hUsd > 0) lastGoodVol = kvVal
+    } catch {}
+  }
+
+  // 4. Primary fetch: GeckoTerminal multi-pool (1 HTTP request for both Orca pools!)
+  try {
+    const multiUrl = `https://api.geckoterminal.com/api/v2/networks/solana/pools/multi/${ADDR.ORCA_SOL_POOL},${ADDR.ORCA_USDC_POOL}`
+    const r = await fetch(multiUrl, {
+      headers: { Accept: 'application/json;version=20230302', 'User-Agent': 'torosol-arena/2.0' },
+      signal: AbortSignal.timeout(6000),
+    })
+    if (r.ok) {
+      const j = (await r.json()) as {
+        data?: Array<{ id?: string; attributes?: { address?: string; volume_usd?: { h24?: string | number } } }>
+      }
+      let solToroUsd = 0
+      let usdcToroUsd = 0
+      for (const item of j.data ?? []) {
+        const addr = item.attributes?.address || (item.id ?? '').replace('solana_', '')
+        const h24 = Number(item.attributes?.volume_usd?.h24 ?? 0)
+        if (!Number.isFinite(h24) || h24 < 0) continue
+        if (addr === ADDR.ORCA_SOL_POOL) solToroUsd = h24
+        else if (addr === ADDR.ORCA_USDC_POOL) usdcToroUsd = h24
+      }
+      const total = solToroUsd + usdcToroUsd
+      if (total > 0) {
+        const fresh: CachedVol24h = {
+          vol24hUsd: total,
+          solToroUsd,
+          usdcToroUsd,
+          source: 'geckoterminal-multi',
+          updatedAt: new Date(now).toISOString(),
+          fetchedAtMs: now,
+        }
+        lastGoodVol = fresh
+        await persistVolCache(cfCache, env, fresh)
+        return fresh
+      }
+    }
+  } catch {
+    // fall through to secondary GeckoTerminal token endpoint
+  }
+
+  // 5. Secondary fetch: GeckoTerminal token endpoint
+  try {
+    const tokUrl = `https://api.geckoterminal.com/api/v2/networks/solana/tokens/${ADDR.TORO_MINT}`
+    const r = await fetch(tokUrl, {
+      headers: { Accept: 'application/json;version=20230302', 'User-Agent': 'torosol-arena/2.0' },
+      signal: AbortSignal.timeout(6000),
+    })
+    if (r.ok) {
+      const j = (await r.json()) as { data?: { attributes?: { volume_usd?: { h24?: string | number } } } }
+      const h24 = Number(j.data?.attributes?.volume_usd?.h24 ?? 0)
+      if (Number.isFinite(h24) && h24 > 0) {
+        const fresh: CachedVol24h = {
+          vol24hUsd: h24,
+          solToroUsd: h24,
+          usdcToroUsd: 0,
+          source: 'geckoterminal-token',
+          updatedAt: new Date(now).toISOString(),
+          fetchedAtMs: now,
+        }
+        lastGoodVol = fresh
+        await persistVolCache(cfCache, env, fresh)
+        return fresh
+      }
+    }
+  } catch {
+    // fall through to last-good retention
+  }
+
+  // 6. Stale-while-revalidate retention (up to 6h): NEVER fall back to a 10-tx recentEvents sum!
+  if (lastGoodVol && now - lastGoodVol.fetchedAtMs < VOL_STALE_MAX_MS && lastGoodVol.vol24hUsd > 0) {
+    return {
+      ...lastGoodVol,
+      source: 'stale-retained',
+    }
+  }
+
+  return {
+    vol24hUsd: 0,
+    solToroUsd: 0,
+    usdcToroUsd: 0,
+    source: 'unavailable',
+    updatedAt: new Date(now).toISOString(),
+    fetchedAtMs: now,
+  }
+}
+
+async function persistVolCache(cfCache: any, env: WorkerEnv, fresh: CachedVol24h) {
+  if (cfCache) {
+    try {
+      await cfCache.put(
+        VOL_CACHE_KEY,
+        new Response(JSON.stringify(fresh), {
+          headers: {
+            'Content-Type': 'application/json',
+            'Cache-Control': 'public, max-age=90, stale-while-revalidate=21600',
+          },
+        }),
+      )
+    } catch {}
+  }
+  if (env.TOROSOL_KV) {
+    try {
+      await env.TOROSOL_KV.put('vol24h_last_good', JSON.stringify(fresh), { expirationTtl: 21600 })
+    } catch {}
+  }
+}
+
+let solUsdCache: { price: number; at: number } | null = null
+
+export async function fetchSolUsd(): Promise<number> {
+  const now = Date.now()
+  if (solUsdCache && now - solUsdCache.at < 30_000) return solUsdCache.price
+  try {
+    const r = await fetch(`https://lite-api.jup.ag/price/v3?ids=${ADDR.WSOL_MINT}`, {
+      signal: AbortSignal.timeout(5000),
+    })
+    if (r.ok) {
+      const j = (await r.json()) as Record<string, { usdPrice?: number }>
+      const p = Number(j[ADDR.WSOL_MINT]?.usdPrice ?? 0)
+      if (Number.isFinite(p) && p > 1) {
+        solUsdCache = { price: p, at: now }
+        return p
+      }
+    }
+  } catch {}
+  try {
+    const r = await fetch(
+      `https://api.geckoterminal.com/api/v2/simple/networks/solana/token_price/${ADDR.WSOL_MINT}`,
+      { signal: AbortSignal.timeout(5000) },
+    )
+    if (r.ok) {
+      const j = (await r.json()) as { data?: { attributes?: { token_prices?: Record<string, string> } } }
+      const p = Number(j.data?.attributes?.token_prices?.[ADDR.WSOL_MINT] ?? 0)
+      if (Number.isFinite(p) && p > 1) {
+        solUsdCache = { price: p, at: now }
+        return p
+      }
+    }
+  } catch {}
+  return solUsdCache?.price ?? 72.1
+}
