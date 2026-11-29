@@ -1,6 +1,6 @@
 # toroSOL On-Chain Receipts
 
-Independently verifiable Solana mainnet proof snapshot generated directly from live RPC state at **slot `475477540`** (`2026-11-29T19:34:02.373Z`).
+Independently verifiable Solana mainnet proof snapshot generated directly from live RPC state at **slot `475482112`** (`2026-11-29T19:50:20.143Z`).
 Machine-readable JSON: [`receipts.json`](./receipts.json).
 
 ---
@@ -23,13 +23,13 @@ Machine-readable JSON: [`receipts.json`](./receipts.json).
 
 | Metric | Live Mainnet Value |
 |---|---|
-| **On-Chain NAV Floor** | **`1.277005 SOL / toroSOL`** (**`+27.70%`** in SOL since `1.000000` launch) |
-| **Total SOL Backing (TVL)** | `6.966723 SOL` (`0.5520 SOL` gross reserve, `6.4164 SOL` in validator and transient stake accounts) |
-| **SOL available for immediate withdrawal** | `0.549708600 SOL` from the reserve after stake-account rent |
-| **Circulating Supply** | `5.455518 toroSOL` |
-| **Total Permanently Burned** | **`1.3562 toroSOL`** (`1.2692` keeper + `0.0870` init) |
-| **Epoch and next boundary** | Epoch `1100` (`64.2%`) · Epoch `1101` in `~17.2h` |
-| **Matador Arb Engine** | `1484 waves · 1457 sniped / 19 unsniped (98.7% all-time)` |
+| **On-Chain NAV Floor** | **`1.280320 SOL / toroSOL`** (**`+28.03%`** in SOL since `1.000000` launch) |
+| **Total SOL Backing (TVL)** | `7.337160 SOL` (`0.9224 SOL` gross reserve, `6.4164 SOL` in validator and transient stake accounts) |
+| **SOL available for immediate withdrawal** | `0.920145315 SOL` from the reserve after stake-account rent |
+| **Circulating Supply** | `5.730725 toroSOL` |
+| **Total Permanently Burned** | **`1.3706 toroSOL`** (`1.2836` keeper + `0.0870` init) |
+| **Epoch and next boundary** | Epoch `1100` (`65.3%`) · Epoch `1101` in `~16.7h` |
+| **Matador Arb Engine** | `1512 waves · 1484 sniped / 19 unsniped (98.7% all-time)` |
 
 ### Validator and transient stake accounts
 
@@ -43,7 +43,7 @@ Machine-readable JSON: [`receipts.json`](./receipts.json).
 
 | Pool | Address | Live Spot | Depth (Bid / Ask) | Liquidity (`L`) | Fees |
 |---|---|---|---|---|---|
-| **SOL / toroSOL** (`ts=8`) | [`3m5V1UfeYiFUiMRQxvdZQv6kktUcSCHzbMa4HsVSt2Up`](https://www.geckoterminal.com/solana/pools/3m5V1UfeYiFUiMRQxvdZQv6kktUcSCHzbMa4HsVSt2Up) | `1.306833 SOL` (`+2.34%` vs NAV) | `0.3006 SOL / 1.9605 toroSOL` | `1253.1B` | `0.30%` (`25%` proto rake) |
+| **SOL / toroSOL** (`ts=8`) | [`3m5V1UfeYiFUiMRQxvdZQv6kktUcSCHzbMa4HsVSt2Up`](https://www.geckoterminal.com/solana/pools/3m5V1UfeYiFUiMRQxvdZQv6kktUcSCHzbMa4HsVSt2Up) | `1.310378 SOL` (`+2.35%` vs NAV) | `0.2301 SOL / 2.1315 toroSOL` | `551.4B` | `0.30%` (`25%` proto rake) |
 | **USDC / toroSOL** (`ts=64`) | [`undefined`](https://www.geckoterminal.com/solana/pools/undefined) | `$n/a` (SOL `$n/a`) | `$n/a USDC / n/a toroSOL` | `n/a` | `0.30%` (`25%` proto rake) |
 
 ---
@@ -52,21 +52,21 @@ Machine-readable JSON: [`receipts.json`](./receipts.json).
 
 | UTC Timestamp | Action | On-Chain Result | Solscan Receipt |
 |---|---|---|---|
-| `2026-11-29 19:34:01 UTC` | `rebalance:withdraw-idle-toro` | redeemed 0.2293 idle toroSOL -> SOL | [`MQhwRLd7qcWVgv...`](https://solscan.io/tx/MQhwRLd7qcWVgvFBaJPTSo4UJ5MDUAcxwz1gYzvM7EpdHb37yNU7nuTzvTDJjZfPJwMZoQdJvicYn2eCD81C8sR) |
-| `2026-11-29 19:33:58 UTC` | `burn:atomic-sweep-recoup-burn-crank` | swept 0.01345 / burned 0.00067 toroSOL · NAV 1.276854 → 1.277005 | [`4T9WRnX2Je6nQu...`](https://solscan.io/tx/4T9WRnX2Je6nQugZ9aNV6ER3QX2BR11FJ1FRS8j5x6c3FKKrb8kfkXKaqznpEqyrwzpXeWyt93b3xVbQKuwo1V7b) |
-| `2026-11-29 19:33:22 UTC` | `muleta:1tx-walk+anchor[-2712,-2672]` | Wave #1484 · 1.30672 -> 1.30840 · L=1253B | [`34a6Da5eywNccW...`](https://solscan.io/tx/34a6Da5eywNccWFNeThd3pbhSgkgLFupxbxAe48mpr1uaBUbe9gcfhMBA7WmWM1iHnTi1YJ4g1FGHHstYcHqeVcf) |
-| `2026-11-29 19:32:54 UTC` | `rebalance:withdraw-idle-toro` | redeemed 0.4574 idle toroSOL -> SOL | [`3nd145VMirG26R...`](https://solscan.io/tx/3nd145VMirG26Rj44cVsgqXYAzxpY2YZdMdxwaFaLdVxccaSmuL6V9pJef8fV42wPMHb4wwSzAUb57vR9thLaVzS) |
-| `2026-11-29 19:32:51 UTC` | `burn:atomic-sweep-recoup-burn-crank` | swept 0.00933 / burned 0.00047 toroSOL · NAV 1.276745 → 1.276854 | [`3QL8XWs5f4ybMq...`](https://solscan.io/tx/3QL8XWs5f4ybMqSLsWUhLw93Bv96mDbCrHyo3Pvx2gFNAHnYMXFPih4kL2vmeS7ajmGgxjX74F8gxZ4EA7o4CFo4) |
-| `2026-11-29 19:32:46 UTC` | `muleta:1tx-walk+anchor[-2712,-2664]` | Wave #1483 · 1.30661 -> 1.30829 · L=870B | [`4s7ZekDSpN2cvo...`](https://solscan.io/tx/4s7ZekDSpN2cvocbWPcoAXERxFubyhZ7U6UuNtsi76oZKMhcCGfkzi1R9WRf4UdTQ3L2WeHLkJ9Zwht4AR7ACBzn) |
-| `2026-11-29 19:32:19 UTC` | `rebalance:atomic-lp-to-sol-boost` | L 860B→1923B · recycled 0.495 toroSOL -> +0.63 SOL | [`3kfH8mcDm96vj1...`](https://solscan.io/tx/3kfH8mcDm96vj11DwDC9S2RHE5ncUorRX9aV7JadWv71rpCp45TPWW8Jxz9Qp5yfygS3Z4WVdRXWeBgyhEAFjnBg) |
-| `2026-11-29 19:32:16 UTC` | `burn:atomic-sweep-recoup-burn-crank` | swept 0.00923 / burned 0.00046 toroSOL · NAV 1.276639 → 1.276745 | [`2BpRrMrRYk3ACT...`](https://solscan.io/tx/2BpRrMrRYk3ACTdjGzCTbvWN5dqcjUjZ9WZLQJfoDG7vW6qY4iefZGbZgSn4GqZvgzAXGi2dzoCCrhiky4bK3Nxq) |
-| `2026-11-29 19:32:11 UTC` | `muleta:1tx-walk+anchor[-2728,-2664]` | Wave #1482 · 1.30649 -> 1.30818 · L=860B | [`5uZUDznEof3tnt...`](https://solscan.io/tx/5uZUDznEof3tntQMDdP59fxJa5hCfbbJB4qY9cg24TN8QkFgA8vDqGb72LmiK23iTsdT4ZxFWKJmrvv6ayo8TCo) |
-| `2026-11-29 19:31:44 UTC` | `rebalance:withdraw-idle-toro` | redeemed 0.4526 idle toroSOL -> SOL | [`2c8yPZvwajHhyq...`](https://solscan.io/tx/2c8yPZvwajHhyqC6chndciuvA3BgC8F9sY4AP8K6gYpCrv9jfz5GVT2MgkP7pkdT4LUcWcTq57jgFps3R7zg6kh) |
-| `2026-11-29 19:31:41 UTC` | `burn:atomic-sweep-recoup-burn-crank` | swept 0.01010 / burned 0.00050 toroSOL · NAV 1.276522 → 1.276639 | [`2wSKpWEY4Twkt6...`](https://solscan.io/tx/2wSKpWEY4Twkt6h8xpQSw227JVchQHx8YsuPbBkNELy2ZoAzPZRhXHsw2tP8c5YLQsZAVpt7LkLex2ZZBMEjh7Py) |
-| `2026-11-29 19:31:37 UTC` | `muleta:1tx-walk+anchor[-2712,-2664]` | Wave #1481 · 1.30637 -> 1.30806 · L=941B | [`4M5rkd8rrzKwiH...`](https://solscan.io/tx/4M5rkd8rrzKwiHbUGzikBSenw8aNNoUy2vLshdM7WRMhsR2zLseVRJoLLnzQLZkYqPSmz3rqZdkeG9HBGfvMBUFg) |
-| `2026-11-29 19:31:10 UTC` | `rebalance:withdraw-idle-toro` | redeemed 0.5182 idle toroSOL -> SOL | [`2wzmMyMRwnFpgk...`](https://solscan.io/tx/2wzmMyMRwnFpgkVw9bMq4zkRFMCWediATNfYeEt6v3NzHANKN3YLcYfhFVFmi11P29mShnEbU1zRjFCRr5gjC3eb) |
-| `2026-11-29 19:31:06 UTC` | `burn:atomic-sweep-recoup-burn-crank` | swept 0.01057 / burned 0.00053 toroSOL · NAV 1.276400 → 1.276522 | [`5E1oJpTJmDpenm...`](https://solscan.io/tx/5E1oJpTJmDpenm99xad9xKNdKfMNBDGM7T2RSSsFBDe5NtuCyPvp6Cr9BtzpGVboWToRpmmdhiCGwQBhW9zyjiEY) |
-| `2026-11-29 19:31:02 UTC` | `muleta:1tx-walk+anchor[-2704,-2664]` | Wave #1480 · 1.30625 -> 1.30794 · L=985B | [`21j6kfxNrF2sPQ...`](https://solscan.io/tx/21j6kfxNrF2sPQ8Egn93fZuigtXfwsGF84Q2pYBTQ6DuH7wbT9AwxyuvZYcGL8ny1Nhc2wW3r99fEX1AbL9QJhob) |
+| `2026-11-29 19:50:18 UTC` | `muleta:1tx-walk+anchor[-2792,-2696]` | Wave #1512 · 1.31025 -> 1.31195 · L=551B | [`5HABBbazvo2Nkc...`](https://solscan.io/tx/5HABBbazvo2NkcA3r419Dsp6MPB7EXovWz1RcZZyHES7dUDdHyd8gvkCVCvKCHwAoan26GR1fMBwmjFZyXpzYqY2) |
+| `2026-11-29 19:50:15 UTC` | `rebalance:withdraw-idle-toro` | redeemed 0.1370 idle toroSOL -> SOL | [`4rRZUXvDsQptTN...`](https://solscan.io/tx/4rRZUXvDsQptTNNMeRi7sXtDBgbwcJMo66ZQ1DsbVvv63smLXgcNx9PsJuxznkt2hxpPqa8SuhBRsLM4uad824wB) |
+| `2026-11-29 19:49:48 UTC` | `burn:atomic-sweep-recoup-burn-crank` | swept 0.01141 / burned 0.00057 toroSOL · NAV 1.280189 → 1.280320 | [`3YeDMxViVN8VsT...`](https://solscan.io/tx/3YeDMxViVN8VsTehzhwhwRKEoiF4UPxUi2YwXikEzadNGgJuRmc3aaAD8jFLE8XJdzwzLrnAQUsg3gNqyewtuYFx) |
+| `2026-11-29 19:49:44 UTC` | `muleta:1tx-walk+anchor[-2744,-2696]` | Wave #1511 · 1.31010 -> 1.31182 · L=1065B | [`2JD5h7Uy6V3bME...`](https://solscan.io/tx/2JD5h7Uy6V3bMEvBEXfFQNgfPahqoWLJvcKRRCr686vfTXmppv1TcH51xLHctnmZz9525eK66qkKDtw4Vn2UTs2c) |
+| `2026-11-29 19:49:41 UTC` | `rebalance:withdraw-idle-toro` | redeemed 0.2136 idle toroSOL -> SOL | [`5Sn8ec1hhS9xcg...`](https://solscan.io/tx/5Sn8ec1hhS9xcg4zSb2APYoe8sx2kz9jFx4AsTw6oM2jjnuYpZcr37cwy6W88R8cNzLj4m2LeZz38dVuXkgjcr9V) |
+| `2026-11-29 19:49:38 UTC` | `rebalance:atomic-lp-to-sol-boost` | L 1139B→2930B · recycled 0.398 toroSOL -> +0.51 SOL | [`3wTSvGGTbr9gXe...`](https://solscan.io/tx/3wTSvGGTbr9gXesJfXQ84z7ncWRmXbaNLdQwwSSEjNi38bT5ztfver36z8bfSMNd47FRFTfxJ4Nrc5fX3CiTHJPh) |
+| `2026-11-29 19:49:10 UTC` | `burn:atomic-sweep-recoup-burn-crank` | swept 0.01220 / burned 0.00061 toroSOL · NAV 1.280050 → 1.280189 | [`4114HVPTz1UC7Q...`](https://solscan.io/tx/4114HVPTz1UC7QhnCB2jethzvmmpuQyTbZeVyoY9wA6pKBJ6RpiUHfrWW9MoRp6S3UdqrNTo3iUx53jFjHyw5cAJ) |
+| `2026-11-29 19:49:07 UTC` | `muleta:1tx-walk+anchor[-2744,-2696]` | Wave #1510 · 1.30995 -> 1.31168 · L=1139B | [`4qT7mjgX2iDCnr...`](https://solscan.io/tx/4qT7mjgX2iDCnrpW217Jr2Z4d3EQJrBUAV5aXULNvTWZSBcnjPwtyLkMkTrcJ1RZ7eco8YD74JfYVoV4ZM2hCXJb) |
+| `2026-11-29 19:48:48 UTC` | `rebalance:atomic-lp-to-sol-boost` | L 1255B→2926B · recycled 0.438 toroSOL -> +0.56 SOL | [`bNiVLYcDZxUJJ4...`](https://solscan.io/tx/bNiVLYcDZxUJJ45pZ7RZ5AH9dFoFmCqZBjrwp9FVH1KkW1JAERW4hpQU89XYZKznR9go4P5ZVu1uHcRD7QbnNEU) |
+| `2026-11-29 19:48:44 UTC` | `rebalance:withdraw-idle-toro` | redeemed 0.2088 idle toroSOL -> SOL | [`2vfcFhTkjfy51q...`](https://solscan.io/tx/2vfcFhTkjfy51q3TFRCzivuUxBua4GCmcsTMg7v6BSGCmoTVUpCxMAqFrojnVLZH9Acwq3LAyJxMADNnVARC9PMr) |
+| `2026-11-29 19:48:41 UTC` | `burn:atomic-sweep-recoup-burn-crank` | swept 0.01345 / burned 0.00067 toroSOL · NAV 1.279898 → 1.280050 | [`29F3hZfQdLqgfc...`](https://solscan.io/tx/29F3hZfQdLqgfc9PdLH8a6nv3DestepkQTbx5gYeNrT5X2qZTgt5AWxWrRRDuMWbuN3whRh57qz6sbUL6ioMU9TH) |
+| `2026-11-29 19:48:38 UTC` | `muleta:1tx-walk+anchor[-2736,-2696]` | Wave #1509 · 1.30984 -> 1.31152 · L=1255B | [`4u8hrz1eGEaXCa...`](https://solscan.io/tx/4u8hrz1eGEaXCadbkZw9MygRKFpKTFSRHFpXfBDdW77nYpAgNKrv87zWSzou9gkLnshwjL5cA7xorLCeCiW2xSup) |
+| `2026-11-29 19:48:10 UTC` | `rebalance:withdraw-idle-toro` | redeemed 0.4560 idle toroSOL -> SOL | [`3RULfoVSoVXGeS...`](https://solscan.io/tx/3RULfoVSoVXGeSVRgioh5miA5JKNkPXK9EQQjGZDPhtR3GwcVk44zgVNYpu9UpM5mxGcNmMSQV6yCGJjaHTmPPqU) |
+| `2026-11-29 19:48:06 UTC` | `burn:atomic-sweep-recoup-burn-crank` | swept 0.00930 / burned 0.00046 toroSOL · NAV 1.279789 → 1.279898 | [`2msoHgnkkkE18a...`](https://solscan.io/tx/2msoHgnkkkE18a5Kju8NYJ63LjHiDLD2iqW2siQW8uEqBS51zHntxN2v8qLyBDzYJsozmchp3HmSsvaQXiLLu6ki) |
+| `2026-11-29 19:48:03 UTC` | `muleta:1tx-walk+anchor[-2736,-2688]` | Wave #1508 · 1.30973 -> 1.31141 · L=868B | [`4BfxHfXbUUJKSQ...`](https://solscan.io/tx/4BfxHfXbUUJKSQJbiZhoZygqpWti9P43VhWUS7JQ8MGVz6pP6nMKVzbbBMG6akNzhzQm8LT4frDqNUxP9tjDD4kw) |
 
 ---
 

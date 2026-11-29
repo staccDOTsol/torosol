@@ -14,6 +14,7 @@
  *   collect-fees                           — Collect LP + 25% protocol fees → 331
  *   mint-lst <sol>                         — Net-0% SP12tWFx DepositSol
  *   burn-lst <toro>                        — Net-0% SP12tWFx WithdrawSol
+ *   burn-to-nav <toro>                     — Atomic T22 burnChecked + Sanctum NAV crank (--dry-run)
  *   jup-check                              — Probe Jupiter /swap/v1/quote both directions
  */
 
@@ -34,6 +35,7 @@ import {
   MAX_TRANSFER_FEE_ATOMS,
   SOL_USDC_ORACLE_POOL,
   TOKEN_2022_PROGRAM,
+  TOKEN_DECIMALS,
   TOKEN_PROGRAM,
   USDC_MINT,
   WSOL_MINT,
@@ -70,6 +72,22 @@ import {
   parseWhirlpool,
   sqrtPriceX64ToPrice,
 } from './whirlpool'
+
+function parseTokenAmountToAtoms(raw: string | undefined, decimals = TOKEN_DECIMALS): bigint {
+  const s = (raw ?? '').trim()
+  if (!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(s)) {
+    throw new Error(`Invalid token amount "${raw ?? ''}" — expected a positive decimal number`)
+  }
+  const [whole = '0', frac = ''] = s.split('.')
+  if (frac.length > decimals) {
+    throw new Error(`Amount "${s}" has > ${decimals} decimal places`)
+  }
+  const atoms = BigInt(whole || '0') * 10n ** BigInt(decimals) + BigInt(frac.padEnd(decimals, '0'))
+  if (atoms <= 0n) {
+    throw new Error('Burn amount must be > 0')
+  }
+  return atoms
+}
 
 async function main() {
   const [cmd, ...rest] = process.argv.slice(2)
@@ -477,6 +495,99 @@ async function main() {
       break
     }
 
+    case 'burn-to-nav': {
+      const burnAtoms = parseTokenAmountToAtoms(args[0], TOKEN_DECIMALS)
+      const [pool, mintInfo, toroBal] = await Promise.all([
+        fetchStakePoolState(conn, stakePool),
+        fetchMintTransferFeeBps(conn, mint),
+        getTokenBalanceAndWithheld(conn, toroAta),
+      ])
+      const vlAcc = await conn.getAccountInfo(pool.validatorList, 'confirmed')
+      if (!vlAcc) throw new Error(`validatorList account not found: ${pool.validatorList.toBase58()}`)
+      if (pool.totalLamports <= 0n || pool.poolTokenSupply <= 0n || mintInfo.supply <= 0n) {
+        throw new Error('Stake pool has zero backing or supply')
+      }
+      if (!toroBal.exists || toroBal.spendable < burnAtoms) {
+        throw new Error(
+          `Insufficient spendable ${dep.tokenSymbol}: have ${(Number(toroBal.spendable) / 1e9).toFixed(6)}, need ${(Number(burnAtoms) / 1e9).toFixed(6)}`,
+        )
+      }
+      if (burnAtoms >= mintInfo.supply) {
+        throw new Error(
+          `Cannot burn entire circulating supply (${(Number(mintInfo.supply) / 1e9).toFixed(6)} ${dep.tokenSymbol})`,
+        )
+      }
+
+      const burnToro = Number(burnAtoms) / 1e9
+      const supplyBefore = pool.poolTokenSupply
+      const supplyAfter = mintInfo.supply - burnAtoms
+      const navBefore = Number(pool.totalLamports) / Number(supplyBefore)
+      const navAfter = Number(pool.totalLamports) / Number(supplyAfter)
+      const navJumpSol = navAfter - navBefore
+      const navJumpPct = (navAfter / navBefore - 1) * 100
+      const navJumpBps = navJumpPct * 100
+      const floorBeforePct = (navBefore - 1) * 100
+      const floorAfterPct = (navAfter - 1) * 100
+      const floorDeltaPp = floorAfterPct - floorBeforePct
+      const supplyCutPct = (Number(burnAtoms) / Number(mintInfo.supply)) * 100
+
+      console.log(`\n=== ${dep.tokenSymbol} ATOMIC BURN-TO-NAV ${dryRun ? '(DRY-RUN)' : '(LIVE)'} ===`)
+      console.log(`Burn Amount: ${burnToro.toFixed(6)} ${dep.tokenSymbol} (${burnAtoms} atoms · -${supplyCutPct.toFixed(4)}% supply)`)
+      console.log(`331 Balance: ${(Number(toroBal.spendable) / 1e9).toFixed(6)} → ${(Number(toroBal.spendable - burnAtoms) / 1e9).toFixed(6)} ${dep.tokenSymbol}`)
+      console.log(`TVL Backing: ${(Number(pool.totalLamports) / 1e9).toFixed(6)} SOL (unchanged)`)
+      console.log(`Supply:      ${(Number(supplyBefore) / 1e9).toFixed(6)} → ${(Number(supplyAfter) / 1e9).toFixed(6)} ${dep.tokenSymbol}`)
+      console.log(`NAV Before:  ${navBefore.toFixed(6)} SOL/${dep.tokenSymbol} (+${floorBeforePct.toFixed(4)}% vs 1.000000)`)
+      console.log(`NAV After:   ${navAfter.toFixed(6)} SOL/${dep.tokenSymbol} (+${floorAfterPct.toFixed(4)}% vs 1.000000)`)
+      console.log(
+        `NAV Jump:    +${navJumpSol.toFixed(6)} SOL/${dep.tokenSymbol} (+${navJumpPct.toFixed(4)}% / +${navJumpBps.toFixed(2)} bps · floor +${floorDeltaPp.toFixed(4)} pp)`,
+      )
+
+      const valPairs = validatorStakePairs(stakePool, parseValidatorListData(vlAcc.data))
+      await simulateOrSendTx(
+        conn,
+        [
+          ixBurnChecked2022({
+            account: toroAta,
+            mint,
+            authority: manager.publicKey,
+            amount: burnAtoms,
+            decimals: TOKEN_DECIMALS,
+          }),
+          ixUpdateValidatorListBalance({
+            stakePool,
+            validatorList: pool.validatorList,
+            reserveStake: pool.reserveStake,
+            validatorPairs: valPairs,
+          }),
+          ixUpdateStakePoolBalance({
+            stakePool,
+            validatorList: pool.validatorList,
+            reserveStake: pool.reserveStake,
+            managerFeeAccount: pool.managerFeeAccount,
+            poolMint: mint,
+          }),
+        ],
+        manager,
+        [],
+        {
+          cuLimit: 200_000,
+          cuPriceMicroLamports: 4_000,
+          dryRun,
+          label: `burn-to-nav:${burnToro.toFixed(6)}`,
+        },
+      )
+
+      if (!dryRun) {
+        const afterPool = await fetchStakePoolState(conn, stakePool)
+        const actualJumpSol = afterPool.navSolPerToken - navBefore
+        const actualJumpPct = (afterPool.navSolPerToken / navBefore - 1) * 100
+        log(
+          `[burn-to-nav] ON-CHAIN CONFIRMED: NAV ${navBefore.toFixed(6)} → ${afterPool.navSolPerToken.toFixed(6)} SOL/${dep.tokenSymbol} (+${actualJumpSol.toFixed(6)} SOL / +${actualJumpPct.toFixed(4)}%)`,
+        )
+      }
+      break
+    }
+
     case 'jup-check': {
       for (const [label, inp, out] of [
         ['SOL → toroSOL', WSOL_MINT.toBase58(), dep.mint],
@@ -494,7 +605,7 @@ async function main() {
 
     default:
       console.log(
-        `Usage: bun run knobs <status|set-orca-fee|set-proto-fee|set-deposit-fee|set-withdraw-fee|set-t22-fee|set-uri|harvest-burn|collect-fees|mint-lst|burn-lst|jup-check> [args] [--dry-run]`,
+        `Usage: bun run knobs <status|set-orca-fee|set-proto-fee|set-deposit-fee|set-withdraw-fee|set-t22-fee|set-uri|harvest-burn|collect-fees|mint-lst|burn-lst|burn-to-nav|jup-check> [args] [--dry-run]`,
       )
   }
 }
