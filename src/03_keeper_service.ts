@@ -119,6 +119,7 @@ const FEE_SWEEP_TICK_MS = Number(process.env.FEE_SWEEP_TICK_MS ?? '0')
 const FEE_SWEEP_MIN_USD = process.env.FEE_SWEEP_MIN_USD ?? '0.05'
 const FEE_SWEEP_PAYER = process.env.FEE_SWEEP_PAYER ?? '' // keypair path; default = manager (the sweep refuses to dip MIN_SOL_RESERVE)
 const FEE_SWEEP_MARKER = `${STATE_DIR}/fee_sweep_last_run`
+const KINGMAKER_RIGS_FILE = `${STATE_DIR}/kingmaker_rigs.json`
 
 // Orca dynamic fee surfing ladder (hundredths of a bp: 3000=0.30%, 10000=1.00%, 30000=3.00%)
 // Keep 0.30% constant during normal + Muleta (eliminates stale bot fee-cache misses, lifts spot +29bps,
@@ -350,7 +351,7 @@ async function main() {
   let lastFullGpaBurnMs = 0
   let lastGasRefillMs = 0
 
-  log(`=== 03_keeper_service v2.49 — SELF-TUNING MATADOR (${DRY_RUN ? 'DRY-RUN' : 'LIVE'}) ===`)
+  log(`=== 03_keeper_service v2.50 — SELF-TUNING MATADOR (${DRY_RUN ? 'DRY-RUN' : 'LIVE'}) ===`)
   log(`pool=${whirlpoolPk.toBase58()} | pos=${positionPk.toBase58()} | mint=${mint.toBase58()}`)
   log(
     `band=[${BAND_LOW_MULT}x,${BAND_HIGH_MULT}x] | idle=${MULETA_IDLE_MS / 1000}s | ` +
@@ -1939,6 +1940,70 @@ async function main() {
     return true
   }
 
+  // Optional Kingmaker side-pool LP equity tracker (0 extra RPCs — batched into main getMultipleAccountsInfo!)
+  let kingmakerRigsMtimeMs = -1
+  let kingmakerRigRefs: { label: string; whirlpool: PublicKey; position: PublicKey }[] = []
+  function refreshKingmakerRigRefs(): { label: string; whirlpool: PublicKey; position: PublicKey }[] {
+    try {
+      if (!fs.existsSync(KINGMAKER_RIGS_FILE)) {
+        if (kingmakerRigRefs.length > 0) kingmakerRigRefs = []
+        kingmakerRigsMtimeMs = -1
+        return kingmakerRigRefs
+      }
+      const stat = fs.statSync(KINGMAKER_RIGS_FILE)
+      if (stat.mtimeMs === kingmakerRigsMtimeMs) return kingmakerRigRefs
+      const parsed = JSON.parse(fs.readFileSync(KINGMAKER_RIGS_FILE, 'utf-8')) as Record<string, unknown>
+      const rawEntries: unknown[] = Array.isArray(parsed)
+        ? parsed
+        : Array.isArray(parsed.rigs)
+          ? parsed.rigs
+          : parsed.rigs && typeof parsed.rigs === 'object'
+            ? Object.values(parsed.rigs as Record<string, unknown>)
+            : Object.values(parsed)
+      const excludedPositions = new Set<string>([
+        positionPk.toBase58(),
+        ...(usdcPositionPk ? [usdcPositionPk.toBase58()] : []),
+      ])
+      const next: { label: string; whirlpool: PublicKey; position: PublicKey }[] = []
+      const seenPos = new Set<string>()
+      for (const item of rawEntries) {
+        if (!item || typeof item !== 'object') continue
+        const rec = item as Record<string, unknown>
+        const wpStr = (rec.whirlpool ?? rec.pool ?? rec.poolAddress) as string | undefined
+        const posStr = (rec.position ?? rec.positionAddress ?? rec.positionPda) as string | undefined
+        if (typeof wpStr !== 'string' || typeof posStr !== 'string') continue
+        if (excludedPositions.has(posStr) || seenPos.has(posStr)) continue
+        try {
+          next.push({
+            label: String(rec.id ?? rec.name ?? rec.label ?? wpStr.slice(0, 8)),
+            whirlpool: new PublicKey(wpStr),
+            position: new PublicKey(posStr),
+          })
+          seenPos.add(posStr)
+          if (next.length >= 12) break
+        } catch {
+          /* skip invalid pubkey */
+        }
+      }
+      kingmakerRigsMtimeMs = stat.mtimeMs
+      kingmakerRigRefs = next
+      if (next.length > 0) {
+        log(`[kingmaker-equity] tracking ${next.length} side-pool LP positions in 331 equity (${next.map((r) => r.label).join(', ')})`)
+      }
+    } catch {
+      /* ignore transient/partial write */
+    }
+    return kingmakerRigRefs
+  }
+
+  function tokenAtomsToSol(tokenMint: PublicKey, atoms: bigint, navSolPerToken: number, solUsdPrice: number): number {
+    if (atoms <= 0n) return 0
+    if (tokenMint.equals(WSOL_MINT)) return Number(atoms) / 1e9
+    if (tokenMint.equals(mint)) return (Number(atoms) / 1e9) * navSolPerToken
+    if (tokenMint.equals(USDC_MINT)) return solUsdPrice > 0 ? Number(atoms) / 1e6 / solUsdPrice : 0
+    return 0
+  }
+
   // ----------------------------------------------------------------- Main 24/7 self-tuning loop
   while (true) {
     try {
@@ -1951,9 +2016,10 @@ async function main() {
         saveKeeperState(ks)
       }
 
-      // Atomic 2-RPC tick snapshot (12–15 accounts in 1 batch + epochInfo → ZERO torn reads, zero-lag vault withholding!)
+      // Atomic 2-RPC tick snapshot (12–15 core accounts + optional Kingmaker rigs in 1 batch + epochInfo → ZERO torn reads!)
       const hasUsdcPool = Boolean(usdcWhirlpoolPk && usdcPositionPk)
-      const batchKeys = [
+      const rigRefs = refreshKingmakerRigRefs()
+      const coreBatchKeys = [
         whirlpoolPk,
         positionPk,
         stakePool,
@@ -1969,10 +2035,16 @@ async function main() {
         ...(hasUsdcPool ? [usdcWhirlpoolPk!, usdcPositionPk!] : []),
         ...(hasUsdcPool && usdcToroVaultPk ? [usdcToroVaultPk] : []),
       ]
+      const batchKeys = [
+        ...coreBatchKeys,
+        ...rigRefs.flatMap((r) => [r.whirlpool, r.position]),
+      ]
       const [accs, { epoch: curEpoch }] = await Promise.all([
         conn.getMultipleAccountsInfo(batchKeys, 'confirmed'),
         conn.getEpochInfo('confirmed'),
       ])
+      const coreAccs = accs.slice(0, coreBatchKeys.length)
+      const rigAccs = accs.slice(coreBatchKeys.length)
       const [
         wpAcc,
         posAcc,
@@ -1989,7 +2061,7 @@ async function main() {
         usdcWpAcc,
         usdcPosAcc,
         usdcToroVaultAcc,
-      ] = accs
+      ] = coreAccs
       if (!wpAcc || !posAcc || !spAcc || !mintAcc) throw new Error('missing core pool/mint account')
       const wp = parseWhirlpool(wpAcc.data)
       const pos = parsePosition(posAcc.data)
@@ -2046,18 +2118,37 @@ async function main() {
         const uncollUsdcToro = Number(usdcWp.protocolFeeOwedB * 4n) / 1e9
         usdcPoolEquitySol += (lpUsdc + uncollUsdc) / solUsd + (lpUsdcToro + uncollUsdcToro) * poolState.navSolPerToken
       }
+      let kingmakerRigEquitySol = 0
+      for (let i = 0; i < rigRefs.length; i++) {
+        const rWpAcc = rigAccs[i * 2]
+        const rPosAcc = rigAccs[i * 2 + 1]
+        if (!rWpAcc || !rPosAcc) continue
+        try {
+          const rWp = parseWhirlpool(rWpAcc.data)
+          const rPos = parsePosition(rPosAcc.data)
+          if (rPos.liquidity > 0n) {
+            const rAmts = computeAmountsForLiquidity(rWp.sqrtPrice, rPos.tickLowerIndex, rPos.tickUpperIndex, rPos.liquidity)
+            kingmakerRigEquitySol +=
+              tokenAtomsToSol(rWp.tokenMintA, rAmts.reqA + rPos.feeOwedA, poolState.navSolPerToken, solUsd) +
+              tokenAtomsToSol(rWp.tokenMintB, rAmts.reqB + rPos.feeOwedB, poolState.navSolPerToken, solUsd)
+          }
+        } catch {
+          /* ignore malformed rig account */
+        }
+      }
       const equitySol =
         nativeSol +
         wsolBal +
         lpSol +
         uncollectedFeeSol +
         (toroBal + lpToro + uncollectedFeeToro) * poolState.navSolPerToken +
-        usdcPoolEquitySol
+        usdcPoolEquitySol +
+        kingmakerRigEquitySol
       const prevEquitySol = ks.lastEquitySol
       ks.lastEquitySol = equitySol
-      // Auto-rebase highWater on owner wallet outflows (e.g. Titan swaps/transfers from 331 with ZERO pool trade)
-      // so manual wallet usage NEVER stalls Muleta, while real trade/exploit drawdowns still trip the guard!
-      if (!priceMoved && !usdcPriceMoved && !ks.pendingWaveCheck && prevEquitySol > 0 && prevEquitySol - equitySol > 0.08) {
+      // Auto-rebase highWater on owner wallet outflows (e.g. Kingmaker rig init/seeding or Titan swaps with ZERO pool trade)
+      // so manual wallet usage / multi-tx rig deploys NEVER stall Muleta, while real trade/exploit drawdowns still trip the guard!
+      if (!priceMoved && !usdcPriceMoved && !ks.pendingWaveCheck && prevEquitySol > 0 && prevEquitySol - equitySol > 0.025) {
         const drop = prevEquitySol - equitySol
         const oldHw = ks.equityHighWaterSol
         ks.equityHighWaterSol = Math.max(equitySol, oldHw - drop)
