@@ -350,7 +350,7 @@ async function main() {
   let lastFullGpaBurnMs = 0
   let lastGasRefillMs = 0
 
-  log(`=== 03_keeper_service v2.44 — SELF-TUNING MATADOR (${DRY_RUN ? 'DRY-RUN' : 'LIVE'}) ===`)
+  log(`=== 03_keeper_service v2.45 — SELF-TUNING MATADOR (${DRY_RUN ? 'DRY-RUN' : 'LIVE'}) ===`)
   log(`pool=${whirlpoolPk.toBase58()} | pos=${positionPk.toBase58()} | mint=${mint.toBase58()}`)
   log(
     `band=[${BAND_LOW_MULT}x,${BAND_HIGH_MULT}x] | idle=${MULETA_IDLE_MS / 1000}s | ` +
@@ -1706,8 +1706,8 @@ async function main() {
 
     if (solIsA) {
       anchorHigh = alignTickCeil(priceToTickIndex(1.0 / (nav * BAND_LOW_MULT), 9, 9), tickSpacing)
-      if (anchorHigh <= alignedBase + tickSpacing * 6) {
-        anchorHigh = alignTickCeil(alignedBase + tickSpacing * 12, tickSpacing)
+      if (anchorHigh <= alignedBase + tickSpacing * 3) {
+        anchorHigh = alignTickCeil(alignedBase + tickSpacing * 5, tickSpacing)
       }
       const sqrtB = tickIndexToSqrtPriceX64(anchorHigh)
       const lBid = (((totalSolAvail * sqrtPriceLimit) / Q64) * sqrtB) / (sqrtB - sqrtPriceLimit)
