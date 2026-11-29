@@ -8,7 +8,8 @@
     "deploy:usdc": "bun run src/05_deploy_usdc_pool.ts",
     "keeper": "bun run src/03_keeper_service.ts",
     "knobs": "bun run src/04_knobs.ts",
-    "receipts": "bun run src/06_receipts.ts"
+    "receipts": "bun run src/06_receipts.ts",
+    "sweep": "bun run src/07_fee_sweep.ts"
   },
   "dependencies": {
     "@solana/spl-token": "^0.4.14",

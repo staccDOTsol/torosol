@@ -112,6 +112,13 @@ const BAND_LOW_MULT = Number(process.env.BAND_LOW_MULT ?? '1.018') // 70-tick bi
 const BAND_HIGH_MULT = Number(process.env.BAND_HIGH_MULT ?? '1.030')
 const DUST_MOVE_FILTER_BPS = Number(process.env.DUST_MOVE_FILTER_BPS ?? '8')
 const MIN_CLAIM_ATOMS = BigInt(process.env.MIN_CLAIM_ATOMS ?? '500000')
+// Config-wide Orca protocol-fee sweep (src/07_fee_sweep.ts): every pool under EVERY WhirlpoolsConfig we are the
+// collect authority on, not just the two toroSOL pools collected in step 6. OFF unless FEE_SWEEP_TICK_MS is set
+// (86400000 = daily). Runs as a detached child process so it can never stall the tick loop.
+const FEE_SWEEP_TICK_MS = Number(process.env.FEE_SWEEP_TICK_MS ?? '0')
+const FEE_SWEEP_MIN_USD = process.env.FEE_SWEEP_MIN_USD ?? '0.05'
+const FEE_SWEEP_PAYER = process.env.FEE_SWEEP_PAYER ?? '' // keypair path; default = manager (the sweep refuses to dip MIN_SOL_RESERVE)
+const FEE_SWEEP_MARKER = `${STATE_DIR}/fee_sweep_last_run`
 
 // Orca dynamic fee surfing ladder (hundredths of a bp: 3000=0.30%, 10000=1.00%, 30000=3.00%)
 // Keep 0.30% constant during normal + Muleta (eliminates stale bot fee-cache misses, lifts spot +29bps,
@@ -265,6 +272,36 @@ async function ensureTickArrays(
     }
   }
   return ixs
+}
+
+let feeSweepRunning = false
+/** Kick off the config-wide protocol-fee sweep at most once per FEE_SWEEP_TICK_MS (survives restarts via marker mtime). */
+function maybeSpawnFeeSweep() {
+  if (FEE_SWEEP_TICK_MS <= 0 || DRY_RUN || feeSweepRunning) return
+  try {
+    let last = 0
+    try {
+      last = fs.statSync(FEE_SWEEP_MARKER).mtimeMs
+    } catch {
+      /* never ran */
+    }
+    if (Date.now() - last < FEE_SWEEP_TICK_MS) return
+    fs.writeFileSync(FEE_SWEEP_MARKER, new Date().toISOString())
+    const args = ['run', `${import.meta.dir}/07_fee_sweep.ts`, 'claim', '--execute', '--min-usd', FEE_SWEEP_MIN_USD, '--conc', '1']
+    if (FEE_SWEEP_PAYER) args.push('--payer', FEE_SWEEP_PAYER)
+    feeSweepRunning = true
+    log(`[fee-sweep] spawning config-wide protocol-fee sweep (pools >= $${FEE_SWEEP_MIN_USD})`)
+    const child = Bun.spawn([process.execPath, ...args], { cwd: `${import.meta.dir}/..`, stdout: 'inherit', stderr: 'inherit' })
+    child.exited
+      .then((code) => log(`[fee-sweep] finished (exit ${code})`))
+      .catch((e) => log(`[fee-sweep] error: ${(e as Error)?.message ?? e}`))
+      .finally(() => {
+        feeSweepRunning = false
+      })
+  } catch (e) {
+    feeSweepRunning = false
+    log(`[fee-sweep] not started: ${(e as Error)?.message ?? e}`)
+  }
 }
 
 async function main() {
@@ -2180,6 +2217,9 @@ async function main() {
           await maybeCollectUsdcFees(usdcWp, usdcPos, solUsd, poolState.navSolPerToken)
         }
       }
+
+      // 6b. Config-wide protocol-fee sweep across all our WhirlpoolsConfigs (opt-in, detached, outside snipe window)
+      if (!ks.pendingWaveCheck) maybeSpawnFeeSweep()
 
       // 7. Passive OOR auto-recenter for USDC/toroSOL cross-arb pool (0% churn while in range!)
       if (usdcWp && usdcPos && (await maybeRepositionUsdcPool(usdcWp, usdcPos, t22Bps))) {
