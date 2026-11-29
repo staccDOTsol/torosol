@@ -159,9 +159,14 @@ export async function handlePrepareLp(env: WorkerEnv, body: PrepareLpBody) {
       ixs.push(ixCreateAtaIdempotent(payer, userAtaB, payer, wp.tokenMintB, mintB.tokenProgram))
     }
 
-    // Optional 1-click Sanctum 0%-fee DepositSol to mint exact toroSOL leg atomically!
+    // Optional 1-click Sanctum 0%-fee DepositSol to mint exact toroSOL leg atomically (supports toroSOL as mintA OR mintB)!
     const autoMintLam = BigInt(body.autoMintSolLamports || '0')
-    if (autoMintLam > 0n && wp.tokenMintB.equals(TORO_MINT_PK)) {
+    const toroAtaTarget = wp.tokenMintA.equals(TORO_MINT_PK)
+      ? userAtaA
+      : wp.tokenMintB.equals(TORO_MINT_PK)
+        ? userAtaB
+        : null
+    if (autoMintLam > 0n && toroAtaTarget) {
       const spRes = await rpcCall<{ value: RpcAccountInfo }>(env, 'getAccountInfo', [
         ADDR.STAKE_POOL,
         { encoding: 'base64', commitment: 'confirmed' },
@@ -173,9 +178,9 @@ export async function handlePrepareLp(env: WorkerEnv, body: PrepareLpBody) {
           stakePool: STAKE_POOL_PK,
           reserveStake: sp.reserveStake,
           funder: payer,
-          destinationTokenAccount: userAtaB,
+          destinationTokenAccount: toroAtaTarget,
           managerFeeAccount: sp.managerFeeAccount,
-          referrerTokenAccount: userAtaB,
+          referrerTokenAccount: toroAtaTarget,
           poolMint: TORO_MINT_PK,
           lamports: autoMintLam,
         }),

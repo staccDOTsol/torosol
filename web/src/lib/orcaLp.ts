@@ -812,6 +812,9 @@ export const TORO_KINGMAKER_POOLS = {
   TIER2_CONFIG: '5gBdTqeTTZQ6TfjZPbugptaJay5sWgy5d6ywNs8da775',
   TIER3_USDC_TORO: CHAIN.ORCA_USDC_POOL,
   TIER3_CONFIG: CHAIN.ORCA_CONFIG,
+  TIER4_JITOSOL_TORO: '8zudQbYNr1vbVVcGNxTNUQFiH9rRTMXvJWeVVC8gJib1',
+  TIER4_CONFIG: 'BwfsBwGmTXWng9kwf4bvWVuKRjcwyHtEWtKrmvhPzTo',
+  JITOSOL_MINT: 'J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn',
 } as const
 
 export interface OrcaLpPoolMeta {
@@ -837,7 +840,7 @@ export interface OrcaLpPoolMeta {
   tvlUsd: number
   gapBps: number | null
   tier: 'FLAGSHIP_SOL_TORO' | 'FLAGSHIP_USDC_TORO' | 'FLEET'
-  rigTier?: 0 | 1 | 2 | 3
+  rigTier?: 0 | 1 | 2 | 3 | 4
   ilRisk: IlRiskTag
   dualControl: boolean
   hookBricked?: boolean
@@ -849,6 +852,7 @@ export const KNOWN_MINT_SYMBOLS: Record<string, { symbol: string; decimals: numb
   [CHAIN.WSOL_MINT]: { symbol: 'SOL', decimals: 9, t22: false, feeBps: 0 },
   [CHAIN.USDC_MINT]: { symbol: 'USDC', decimals: 6, t22: false, feeBps: 0 },
   [CHAIN.TORO_MINT]: { symbol: 'toroSOL', decimals: 9, t22: true, feeBps: 200 },
+  'J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn': { symbol: 'JitoSOL', decimals: 9, t22: false, feeBps: 0 },
   '7C95pQAtX8M2U97Txut8JSKUp7VLJVyPVEL7xknUAWFy': { symbol: 'FLY', decimals: 6, t22: true, feeBps: 0 },
   'CaLyryATQhnVZaau425zAJ9fNf4uNWVa1GKD6JN94AX9': { symbol: 'orca', decimals: 9, t22: false, feeBps: 0 },
   'Gh34uRdnNKPDxFDkZCzaNVKTHsdk6Rjm26Kxwt5s1vQd': { symbol: 'LADDERS', decimals: 6, t22: true, feeBps: 0 },
@@ -982,6 +986,35 @@ export const CURATED_ORCA_POOLS: OrcaLpPoolMeta[] = [
     dualControl: true,
     kingmakerRole: 'Tier 3 Live USD Bridge — Direct Jupiter USDC↔toroSOL routing + zero-bait BSddxwYW triangle (+236.8bp)',
     highlightBadge: 'LIVE TIER 3 // DIRECT JUPITER USDC ROUTING + ZERO-BAIT TRIANGLE',
+  },
+  {
+    address: '8zudQbYNr1vbVVcGNxTNUQFiH9rRTMXvJWeVVC8gJib1',
+    config: 'BwfsBwGmTXWng9kwf4bvWVuKRjcwyHtEWtKrmvhPzTo',
+    pair: 'toroSOL / JitoSOL',
+    symbolA: 'toroSOL',
+    symbolB: 'JitoSOL',
+    mintA: CHAIN.TORO_MINT,
+    mintB: 'J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn',
+    decimalsA: 9,
+    decimalsB: 9,
+    isToken2022A: true,
+    isToken2022B: false,
+    t22FeeBpsA: 200,
+    t22FeeBpsB: 0,
+    tickSpacing: 8,
+    feeRate: 1000,
+    protocolFeeRate: 2500,
+    liquidity: '600404159',
+    sqrtPrice: '18423700000000000000',
+    tickCurrent: -25,
+    tvlUsd: 2.8,
+    gapBps: 215.0,
+    tier: 'FLEET',
+    rigTier: 4,
+    ilRisk: 'IL-FREE LST',
+    dualControl: true,
+    kingmakerRole: 'Tier 4A LIVE Correlated-LST Rig (ts=8, 10bp, cfg BwfsBwGm, LIVE on Jupiter SOL→JitoSOL→toroSOL!)',
+    highlightBadge: 'LIVE TIER 4A // VIRTUALLY IL-FREE CORRELATED LST BRIDGE',
   },
   {
     address: 'BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ',
@@ -1635,9 +1668,11 @@ export function quoteOrcaDeposit(args: {
   const tokenMaxA = grossA > 0n ? (grossA * slipMult) / 10_000n + 1_000n : 0n
   const tokenMaxB = grossB > 0n ? (grossB * slipMult) / 10_000n + 1_000n : 0n
 
+  const toroGrossLeg =
+    pool.mintA === CHAIN.TORO_MINT ? grossA : pool.mintB === CHAIN.TORO_MINT ? grossB : 0n
   const autoMintSolLamports =
-    autoMintToroSol && (isSolToro || isUsdcToro) && grossB > 0n
-      ? BigInt(Math.ceil((Number(grossB) / 1e9) * navSol * 1.005 * 1e9))
+    autoMintToroSol && toroGrossLeg > 0n
+      ? BigInt(Math.ceil((Number(toroGrossLeg) / 1e9) * navSol * 1.005 * 1e9))
       : 0n
 
   const uiNetA = Number(reqNetA) / scaleA
@@ -1668,6 +1703,12 @@ export function quoteOrcaDeposit(args: {
   } else if (pool.mintB === CHAIN.WSOL_MINT) {
     priceUsdB = solUsd
     priceUsdA = spotBPerA * solUsd
+  } else if (pool.mintA === CHAIN.TORO_MINT) {
+    priceUsdA = solUsd * navSol
+    priceUsdB = spotBPerA > 0 ? priceUsdA / spotBPerA : priceUsdA
+  } else if (pool.mintB === CHAIN.TORO_MINT) {
+    priceUsdB = solUsd * navSol
+    priceUsdA = spotBPerA * priceUsdB
   }
   const depositUsd = uiGrossA * priceUsdA + uiGrossB * priceUsdB
 
@@ -1862,9 +1903,14 @@ export async function buildLpTxOnChain(
       ixs.push(ixCreateAtaIdempotent({ payer, ata: userAtaB, owner: payer, mint: wp.tokenMintB, tokenProgram: mintB.tokenProgram }))
     }
 
-    // Optional 1-click Sanctum 0%-fee DepositSol to mint exact toroSOL leg atomically!
+    // Optional 1-click Sanctum 0%-fee DepositSol to mint exact toroSOL leg atomically (mintA OR mintB)!
     const autoMintLam = BigInt(req.autoMintSolLamports ?? '0')
-    if (autoMintLam > 0n && wp.tokenMintB.equals(TORO_MINT_PK)) {
+    const toroAtaTarget = wp.tokenMintA.equals(TORO_MINT_PK)
+      ? userAtaA
+      : wp.tokenMintB.equals(TORO_MINT_PK)
+        ? userAtaB
+        : null
+    if (autoMintLam > 0n && toroAtaTarget) {
       const spAcc = await conn.getAccountInfo(STAKE_POOL_PK, 'confirmed')
       if (!spAcc) throw new Error('Sanctum stake pool not found')
       const sp = parseStakePoolQuick(spAcc.data)
@@ -1873,9 +1919,9 @@ export async function buildLpTxOnChain(
           stakePool: STAKE_POOL_PK,
           reserveStake: sp.reserveStake,
           funder: payer,
-          destinationTokenAccount: userAtaB,
+          destinationTokenAccount: toroAtaTarget,
           managerFeeAccount: sp.managerFeeAccount,
-          referrerTokenAccount: userAtaB,
+          referrerTokenAccount: toroAtaTarget,
           poolMint: TORO_MINT_PK,
           lamports: autoMintLam,
         }),
@@ -2317,14 +2363,14 @@ export const KINGMAKER_SIDE_POOL_ROADMAP = [
   },
   {
     tier: 'TIER 4',
-    pair: 'JitoSOL / mSOL / stacSOL / HOOK × toroSOL',
-    poolAddress: null as string | null,
-    rigTier: null as 0 | 1 | 2 | 3 | null,
-    spec: '344 standby 12N configs · 10–200bp',
-    status: 'NEXT WAVE',
-    clearBps: '+215–412bp',
-    il: 'IL-FREE LST*',
-    role: 'Correlated LST 1-hop bridges (JitoSOL, mSOL, stacSOL) + 4-pool Sovereign HOOK mesh with 25% proto rake on every hop.',
+    pair: 'toroSOL / JitoSOL (LST Bridge)',
+    poolAddress: '8zudQbYNr1vbVVcGNxTNUQFiH9rRTMXvJWeVVC8gJib1',
+    rigTier: 4 as const,
+    spec: '8zudQbYN · ts=8 · 10bp · JUP LIVE',
+    status: 'LIVE ON-CHAIN',
+    clearBps: '+215.0bp',
+    il: 'IL-FREE LST',
+    role: 'LIVE on standby 12N config BwfsBwGm! Virtually IL-free correlated LST bridge ALREADY routing SOL→JitoSOL→toroSOL on Jupiter (343 standby configs left for mSOL/stacSOL/HOOK).',
   },
 ] as const
 

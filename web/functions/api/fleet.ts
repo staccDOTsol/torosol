@@ -1,4 +1,14 @@
-import { ADDR, base64ToBytes, jsonResponse, parseStakePool, parseWhirlpoolBasic, rpcCall, type WorkerEnv } from './_shared'
+import {
+  ADDR,
+  base64ToBytes,
+  jsonResponse,
+  parseStakePool,
+  parseValidatorList,
+  parseWhirlpoolBasic,
+  rpcCall,
+  sqrtPriceX64ToPrice,
+  type WorkerEnv,
+} from './_shared'
 import { adaptFleetTelemetry } from './fleetAdapter'
 
 // Canonical fleet snapshot & fallback pools (12Nqk2jy 384 configs + 331nEBz4 LPs)
@@ -24,6 +34,7 @@ const MONITORED_FLEET_POOLS = [
   { pool: '559rsvoXtSiwdXZJX6rYhvanz7frfrCb7V1HHSfEXAd3', config: '2JFwRaPCGHEaMKBqHWzAx4bZS8ZRQ9GohUzG3fKYB52Z', pair: 'USDC / toroSOL', mintA: ADDR.USDC_MINT, mintB: ADDR.TORO_MINT, tvlUsd: 3.55, dualControl: true, isKeeperPool: false, gapBps: 158.0, fills: 1, note: 'Rig A (Tier 3) LIVE L>0 · Direct Jupiter USDC route' },
   { pool: 'ENoKoKnK5rooSn7Xu4vqdaJF2q3DxT3AfawLsFRfBy8A', config: '7f194XfjynGkn3ayWmfzBqBssBFyUep31We6GtXfFVC', pair: 'SOL / toroSOL (2bp)', mintA: ADDR.WSOL_MINT, mintB: ADDR.TORO_MINT, tvlUsd: 2.15, dualControl: true, isKeeperPool: false, gapBps: 206.1, fills: 0, note: 'Rig B (Tier 0) LIVE 2bp Arber Funnel (standby 12N config)' },
   { pool: '6hJBEo9zAQTa9pxJXQrpaH9qPjgWWmT4ZrJwTduq1rEi', config: '5gBdTqeTTZQ6TfjZPbugptaJay5sWgy5d6ywNs8da775', pair: 'SOL / toroSOL (300bp)', mintA: ADDR.WSOL_MINT, mintB: ADDR.TORO_MINT, tvlUsd: 1.80, dualControl: true, isKeeperPool: false, gapBps: 300.0, fills: 0, note: 'Rig C (Tier 2) LIVE 300bp FOMO Shield + 5bp Cascade Detonator' },
+  { pool: '8zudQbYNr1vbVVcGNxTNUQFiH9rRTMXvJWeVVC8gJib1', config: 'BwfsBwGmTXWng9kwf4bvWVuKRjcwyHtEWtKrmvhPzTo', pair: 'JitoSOL / toroSOL (10bp)', mintA: ADDR.TORO_MINT, mintB: ADDR.JITO_SOL_MINT, tvlUsd: 2.75, dualControl: true, isKeeperPool: false, gapBps: 100.0, fills: 0, note: 'Rig D (Tier 4A) LIVE 10bp Correlated LST Bridge · Jupiter routing LIVE' },
 ]
 
 export const DEFAULT_LOCKED_LPS = [
@@ -264,33 +275,351 @@ export async function buildLiveFleetFallback(env: WorkerEnv) {
   }
 }
 
+const FLEET_LIVE_TTL_MS = 15_000
+const FLEET_BASE_TTL_MS = 60_000
+const FLEET_CACHE_KEY = 'https://torosol.fun/__internal_cache/fleet_live_v3'
+const KNOWN_DECIMALS: Record<string, number> = {
+  [ADDR.WSOL_MINT]: 9,
+  [ADDR.TORO_MINT]: 9,
+  [ADDR.USDC_MINT]: 6,
+  Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB: 6,
+  [ADDR.JITO_SOL_MINT]: 9,
+  mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So: 9,
+}
+
+let fleetBaseCache: { raw: any; at: number } | null = null
+let fleetLiveCache: { data: any; at: number } | null = null
+
+const isPubkey = (s: unknown): s is string => typeof s === 'string' && s.length >= 32 && s.length <= 44
+const rNum = (n: number, dec = 2) => (Number.isFinite(n) ? Number(n.toFixed(dec)) : 0)
+
+async function loadFleetBaseline(env: WorkerEnv): Promise<{ raw: any | null; adapted: any }> {
+  const now = Date.now()
+  if (fleetBaseCache && now - fleetBaseCache.at < FLEET_BASE_TTL_MS) {
+    const raw = fleetBaseCache.raw
+    const adapted = raw?.headline && !raw?.summary ? adaptFleetTelemetry(raw, null, null, null) : structuredClone(raw)
+    return { raw, adapted }
+  }
+  const remoteUrl = env.FLEET_JSON_URL || 'https://raw.githubusercontent.com/staccDOTsol/torosol/main/fleet-telemetry.json'
+  if (remoteUrl) {
+    try {
+      const r = await fetch(remoteUrl, { signal: AbortSignal.timeout(4500) })
+      if (r.ok) {
+        const raw = (await r.json()) as any
+        fleetBaseCache = { raw, at: now }
+        const adapted = raw?.headline && !raw?.summary ? adaptFleetTelemetry(raw, null, null, null) : structuredClone(raw)
+        return { raw, adapted }
+      }
+    } catch {}
+  }
+  if (env.TOROSOL_KV) {
+    try {
+      const kv = (await env.TOROSOL_KV.get('fleet_telemetry_v2', 'json')) as any
+      if (kv) {
+        fleetBaseCache = { raw: kv, at: now }
+        const adapted = kv?.headline && !kv?.summary ? adaptFleetTelemetry(kv, null, null, null) : structuredClone(kv)
+        return { raw: kv, adapted }
+      }
+    } catch {}
+  }
+  return { raw: null, adapted: await buildLiveFleetFallback(env) }
+}
+
+export async function hydrateFleetOnChain(env: WorkerEnv, base: any, rawFleet: any | null) {
+  const rigPoolSet = new Set<string>([
+    ADDR.ORCA_SOL_POOL,
+    ADDR.ORCA_USDC_POOL,
+    ADDR.ORCA_TIER0_POOL,
+    ADDR.ORCA_TIER2_POOL,
+    ADDR.ORCA_TIER4_POOL,
+  ])
+  for (const t of base?.kingmaker?.sidePoolTiers ?? []) {
+    if (isPubkey(t?.poolAddress)) rigPoolSet.add(t.poolAddress)
+  }
+  for (const r of rawFleet?.kingmakerRigs ?? []) {
+    if (isPubkey(r?.pool)) rigPoolSet.add(r.pool)
+    else if (isPubkey(r?.whirlpool)) rigPoolSet.add(r.whirlpool)
+  }
+
+  const watchedPools: any[] = Array.isArray(base?.pools) ? base.pools.slice(0, 22) : []
+  const poolKeys: string[] = Array.from(
+    new Set([
+      ...rigPoolSet,
+      ...watchedPools.map((p) => p?.pool).filter(isPubkey),
+    ]),
+  )
+
+  const mintSet = new Set<string>([ADDR.WSOL_MINT, ADDR.USDC_MINT, ADDR.JITO_SOL_MINT])
+  const extraMintKeys: string[] = []
+  for (const p of watchedPools) {
+    for (const m of [p?.mintA, p?.mintB]) {
+      if (isPubkey(m)) {
+        mintSet.add(m)
+        if (KNOWN_DECIMALS[m] == null && !extraMintKeys.includes(m) && extraMintKeys.length < 32) {
+          extraMintKeys.push(m)
+        }
+      }
+    }
+  }
+
+  const rpcKeys = [
+    ADDR.STAKE_POOL,
+    ADDR.VALIDATOR_LIST,
+    ADDR.RESERVE_STAKE,
+    ADDR.OPERATOR,
+    ...poolKeys,
+    ...extraMintKeys,
+  ]
+  const jupMintIds = Array.from(mintSet).filter((m) => m !== ADDR.TORO_MINT).slice(0, 40)
+
+  const [multiRes, jupRes] = await Promise.all([
+    rpcCall<{ value: Array<{ data?: [string, string]; lamports?: number } | null> }>(
+      env,
+      'getMultipleAccounts',
+      [rpcKeys, { encoding: 'base64', commitment: 'confirmed' }],
+    ).catch(() => null),
+    fetch(`https://lite-api.jup.ag/price/v3?ids=${jupMintIds.join(',')}`, {
+      signal: AbortSignal.timeout(3500),
+    })
+      .then((r) => (r.ok ? (r.json() as Promise<Record<string, { usdPrice?: number; decimals?: number }>>) : {}))
+      .catch(() => ({} as Record<string, { usdPrice?: number; decimals?: number }>)),
+  ])
+
+  const accs = multiRes?.value
+  if (!Array.isArray(accs) || accs.length < 4 || !accs[0]?.data?.[0]) {
+    return base
+  }
+
+  const sp = parseStakePool(base64ToBytes(accs[0].data[0]))
+  const validators = accs[1]?.data?.[0] ? parseValidatorList(base64ToBytes(accs[1].data[0])) : []
+  const holoEntry = validators.find((v) => v.voteAccount.toBase58() === ADDR.HOLOSOL_VOTE)
+  const holosolStakedSol = holoEntry
+    ? Number(holoEntry.activeStakeLamports + holoEntry.transientStakeLamports) / 1e9
+    : validators.reduce((s, v) => s + Number(v.activeStakeLamports + v.transientStakeLamports) / 1e9, 0) ||
+      Number(base?.summary?.holosolStakedSol ?? 7.4181)
+  const reserveSol = Number(accs[2]?.lamports ?? 0) / 1e9
+  const operatorSol = Number(accs[3]?.lamports ?? 0) / 1e9
+  const navSol = sp.navSol > 0 ? sp.navSol : Number(base?.summary?.navSol ?? 1.296)
+  const navGainPct = (navSol - 1) * 100
+
+  const jupPrices: Record<string, number> = { [ADDR.USDC_MINT]: 1 }
+  const mintDecs: Record<string, number> = { ...KNOWN_DECIMALS }
+  for (const [m, info] of Object.entries(jupRes ?? {})) {
+    const px = Number(info?.usdPrice ?? 0)
+    if (Number.isFinite(px) && px > 0) jupPrices[m] = px
+    if (typeof info?.decimals === 'number' && Number.isFinite(info.decimals)) mintDecs[m] = info.decimals
+  }
+  const mintOffset = 4 + poolKeys.length
+  for (let i = 0; i < extraMintKeys.length; i++) {
+    const raw = accs[mintOffset + i]?.data?.[0]
+    if (raw) {
+      const b = base64ToBytes(raw)
+      if (b.length > 44) mintDecs[extraMintKeys[i]!] = b[44]!
+    }
+  }
+
+  const solUsd = jupPrices[ADDR.WSOL_MINT] || 71.5
+  const toroUsd = navSol * solUsd
+  jupPrices[ADDR.TORO_MINT] = toroUsd
+
+  const wpMap = new Map<string, ReturnType<typeof parseWhirlpoolBasic>>()
+  for (let i = 0; i < poolKeys.length; i++) {
+    const raw = accs[4 + i]?.data?.[0]
+    if (raw) {
+      try {
+        wpMap.set(poolKeys[i]!, parseWhirlpoolBasic(base64ToBytes(raw)))
+      } catch {}
+    }
+  }
+
+  const evalPool = (wp: ReturnType<typeof parseWhirlpoolBasic>) => {
+    const mA = wp.mintA.toBase58()
+    const mB = wp.mintB.toBase58()
+    const decA = mintDecs[mA] ?? 9
+    const decB = mintDecs[mB] ?? 9
+    const pA = jupPrices[mA] ?? 0
+    const pB = jupPrices[mB] ?? 0
+    const rawRatio = sqrtPriceX64ToPrice(wp.sqrtPrice, decA, decB)
+    const hasUsd = pA > 0 || pB > 0
+    const owedUsd = hasUsd
+      ? (Number(wp.protocolFeeOwedA) / 10 ** decA) * pA + (Number(wp.protocolFeeOwedB) / 10 ** decB) * pB
+      : null
+    let gapBps: number | null = null
+    let spotSolPerToro: number | null = null
+    if (mA === ADDR.TORO_MINT || mB === ADDR.TORO_MINT) {
+      const spotUsd =
+        mA === ADDR.TORO_MINT
+          ? rawRatio * pB
+          : rawRatio > 0
+            ? pA / rawRatio
+            : toroUsd
+      if (Number.isFinite(spotUsd) && spotUsd > 0 && solUsd > 0) {
+        spotSolPerToro = spotUsd / solUsd
+        gapBps = rNum((spotSolPerToro / navSol - 1) * 10000, 1)
+      }
+    } else if (pA > 0 && pB > 0 && rawRatio > 0) {
+      const refRatio = pA / pB
+      const g = (rawRatio / refRatio - 1) * 10000
+      if (Number.isFinite(g) && Math.abs(g) < 500_000) gapBps = rNum(g, 1)
+    }
+    return {
+      feeRate: wp.feeRate,
+      feeBps: rNum(wp.feeRate / 100, 2),
+      protoRate: wp.protocolFeeRate,
+      protoPct: rNum(wp.protocolFeeRate / 100, 2),
+      tickSpacing: wp.tickSpacing,
+      tickCurrent: wp.tickCurrent,
+      liquidity: wp.liquidity.toString(),
+      active: wp.liquidity > 0n,
+      owedA: wp.protocolFeeOwedA.toString(),
+      owedB: wp.protocolFeeOwedB.toString(),
+      owedUsd: owedUsd !== null && Number.isFinite(owedUsd) ? rNum(owedUsd, 4) : null,
+      gapBps,
+      spotSolPerToro: spotSolPerToro !== null ? rNum(spotSolPerToro, 6) : null,
+    }
+  }
+
+  let liveOwedSum = 0
+  if (Array.isArray(base.pools)) {
+    base.pools = base.pools.map((row: any) => {
+      const wp = wpMap.get(row.pool)
+      if (!wp) return row
+      const m = evalPool(wp)
+      if (m.owedUsd !== null) liveOwedSum += m.owedUsd
+      return {
+        ...row,
+        feeRate: m.feeRate,
+        feeBps: m.feeBps,
+        protoRate: m.protoRate,
+        protoPct: m.protoPct,
+        tickSpacing: m.tickSpacing,
+        tickCurrent: m.tickCurrent,
+        liquidity: m.liquidity,
+        owedA: m.owedA,
+        owedB: m.owedB,
+        owedUsd: m.owedUsd !== null ? m.owedUsd : row.owedUsd,
+        gapBps: m.gapBps !== null ? m.gapBps : row.gapBps,
+      }
+    })
+  }
+
+  const liveKingmakerRigs: any[] = []
+  for (const rigAddr of rigPoolSet) {
+    const wp = wpMap.get(rigAddr)
+    if (!wp) continue
+    const m = evalPool(wp)
+    liveKingmakerRigs.push({
+      pool: rigAddr,
+      mintA: wp.mintA.toBase58(),
+      mintB: wp.mintB.toBase58(),
+      ...m,
+    })
+  }
+
+  if (Array.isArray(base?.kingmaker?.sidePoolTiers)) {
+    base.kingmaker.sidePoolTiers = base.kingmaker.sidePoolTiers.map((tier: any) => {
+      const wp = tier?.poolAddress ? wpMap.get(tier.poolAddress) : undefined
+      if (!wp) return tier
+      const m = evalPool(wp)
+      return {
+        ...tier,
+        feeBps: m.feeBps,
+        tickSpacing: m.tickSpacing,
+        liquidity: m.liquidity,
+        spotSolPerToro: m.spotSolPerToro,
+        spreadVsNavBps: m.gapBps,
+        status: m.active ? 'LIVE FILLING' : tier.status,
+      }
+    })
+  }
+
+  if (Array.isArray(base?.kingmaker?.scorecard)) {
+    base.kingmaker.scorecard = base.kingmaker.scorecard.map((card: any) => {
+      if (card.id === 'floorCompoundingVsBaseline') {
+        const alpha = Math.round((navGainPct / 0.095))
+        return { ...card, value: `+${navGainPct.toFixed(2)}% (${alpha}x Staking)` }
+      }
+      if (card.id === 'retailProtectionGuarantee' && typeof card.value === 'string' && card.value.includes('Floor')) {
+        return { ...card, value: `100% SOL · +${navGainPct.toFixed(2)}% Floor` }
+      }
+      return card
+    })
+  }
+
+  if (Array.isArray(base?.levers)) {
+    base.levers = base.levers.map((lv: any) =>
+      lv.id === 'sanctum-nav-burn'
+        ? {
+            ...lv,
+            currentLabel: `0% Mint @ ${navSol.toFixed(6)} SOL NAV (floor +${navGainPct.toFixed(2)}%)`,
+            activeScope: `Unmodified Sanctum StakePool (${holosolStakedSol.toFixed(4)} SOL Holosol)`,
+          }
+        : lv,
+    )
+  }
+
+  const nowIso = new Date().toISOString()
+  base.updatedAt = nowIso
+  base.onChainHydratedAt = nowIso
+  base.source = 'onchain-live'
+  base.kingmakerRigs = liveKingmakerRigs
+  if (base.summary) {
+    base.summary.navSol = rNum(navSol, 6)
+    base.summary.navGainPct = rNum(navGainPct, 2)
+    base.summary.navVelocityBpsPerDay = Math.round((navGainPct / 5) * 100)
+    base.summary.holosolStakedSol = rNum(holosolStakedSol, 4)
+    base.summary.reserveSol = rNum(reserveSol, 4)
+    base.summary.operatorSol = rNum(operatorSol, 4)
+    if (liveOwedSum > 0) base.summary.pendingOwedUsd = Math.max(rNum(liveOwedSum, 4), Number(base.summary.pendingOwedUsd ?? 0))
+  }
+  return base
+}
+
 export const onRequestGet: PagesFunction<WorkerEnv> = async ({ env }) => {
   try {
-    // 1. If FLEET_JSON_URL is configured (or default raw GitHub fleet-telemetry.json), fetch live telemetry
-    const remoteUrl = env.FLEET_JSON_URL || 'https://raw.githubusercontent.com/staccDOTsol/torosol/main/fleet-telemetry.json'
-    if (remoteUrl) {
+    const now = Date.now()
+    if (fleetLiveCache && now - fleetLiveCache.at < FLEET_LIVE_TTL_MS) {
+      return jsonResponse(fleetLiveCache.data, 200, {
+        'Cache-Control': 'public, max-age=15, stale-while-revalidate=45',
+      })
+    }
+
+    const cfCache = typeof caches !== 'undefined' ? (caches as any).default : null
+    if (cfCache) {
       try {
-        const r = await fetch(remoteUrl, { signal: AbortSignal.timeout(4500) })
-        if (r.ok) {
-          const data = (await r.json()) as any
-          const normalized = data?.headline && !data?.summary ? adaptFleetTelemetry(data, null, null, null) : data
-          return jsonResponse(normalized, 200, { 'Cache-Control': 'public, max-age=15, stale-while-revalidate=60' })
+        const hit = await cfCache.match(FLEET_CACHE_KEY)
+        if (hit) {
+          const parsed = (await hit.json()) as any
+          const ageMs = parsed?.updatedAt ? now - Date.parse(parsed.updatedAt) : FLEET_LIVE_TTL_MS
+          if (parsed && ageMs >= 0 && ageMs < FLEET_LIVE_TTL_MS) {
+            fleetLiveCache = { data: parsed, at: now - ageMs }
+            return jsonResponse(parsed, 200, {
+              'Cache-Control': 'public, max-age=15, stale-while-revalidate=45',
+            })
+          }
         }
       } catch {}
     }
-    // 2. If KV has pushed telemetry
-    if (env.TOROSOL_KV) {
+
+    const { raw, adapted } = await loadFleetBaseline(env)
+    const hydrated = await hydrateFleetOnChain(env, adapted, raw)
+    fleetLiveCache = { data: hydrated, at: now }
+    if (cfCache) {
       try {
-        const kv = (await env.TOROSOL_KV.get('fleet_telemetry_v2', 'json')) as any
-        if (kv) {
-          const normalized = kv?.headline && !kv?.summary ? adaptFleetTelemetry(kv, null, null, null) : kv
-          return jsonResponse(normalized, 200, { 'Cache-Control': 'public, max-age=15' })
-        }
+        await cfCache.put(
+          FLEET_CACHE_KEY,
+          new Response(JSON.stringify(hydrated), {
+            headers: {
+              'Content-Type': 'application/json; charset=utf-8',
+              'Cache-Control': 'public, max-age=15, stale-while-revalidate=45',
+            },
+          }),
+        )
       } catch {}
     }
-    // 3. Live on-chain RPC hydration fallback
-    const data = await buildLiveFleetFallback(env)
-    return jsonResponse(data, 200, { 'Cache-Control': 'public, max-age=15, stale-while-revalidate=60' })
+    return jsonResponse(hydrated, 200, {
+      'Cache-Control': 'public, max-age=15, stale-while-revalidate=45',
+    })
   } catch (e: any) {
     return jsonResponse({ error: e?.message || 'Fleet telemetry error' }, 502)
   }

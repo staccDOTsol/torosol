@@ -109,10 +109,12 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
 
   const allPools = useMemo(() => {
     const merged = mergeFleetIntoCatalog(livePools, fleetPools)
-    // Keep toroSOL transfer fee synced with live state if provided
-    return merged.map((p) =>
-      p.mintB === CHAIN.TORO_MINT ? { ...p, t22FeeBpsB: toroTransferFeeBps } : p,
-    )
+    // Keep toroSOL transfer fee synced with live state whether toroSOL is mintA (JitoSOL/toroSOL) or mintB (SOL/toroSOL, USDC/toroSOL)
+    return merged.map((p) => ({
+      ...p,
+      t22FeeBpsA: p.mintA === CHAIN.TORO_MINT ? toroTransferFeeBps : p.t22FeeBpsA,
+      t22FeeBpsB: p.mintB === CHAIN.TORO_MINT ? toroTransferFeeBps : p.t22FeeBpsB,
+    }))
   }, [livePools, fleetPools, toroTransferFeeBps])
 
   // Selected live SOL / toroSOL Kingmaker tier (Tier 1 30bp Flagship | Tier 0 2bp Funnel | Tier 2 300bp FOMO Shield)
@@ -130,8 +132,15 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
     () => allPools.find((p) => p.address === TORO_KINGMAKER_POOLS.TIER3_USDC_TORO) ?? CURATED_ORCA_POOLS[3],
     [allPools],
   )
+  const jitoToroPool = useMemo(
+    () => allPools.find((p) => p.address === TORO_KINGMAKER_POOLS.TIER4_JITOSOL_TORO) ?? CURATED_ORCA_POOLS[4],
+    [allPools],
+  )
   const fleetOnlyPools = useMemo(
-    () => allPools.filter((p) => p.tier === 'FLEET'),
+    () =>
+      allPools
+        .filter((p) => p.tier === 'FLEET')
+        .sort((a, b) => Number(b.rigTier === 4) - Number(a.rigTier === 4) || b.tvlUsd - a.tvlUsd),
     [allPools],
   )
 
@@ -264,6 +273,7 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
   const [fleetSearch, setFleetSearch] = useState<string>('')
   const [modalPool, setModalPool] = useState<OrcaLpPoolMeta | null>(null)
   const [modalPresetId, setModalPresetId] = useState<string>('mid-25')
+  const [modalAutoMint, setModalAutoMint] = useState<boolean>(false)
   const [modalInputA, setModalInputA] = useState<string>('0.2')
   const [modalInputB, setModalInputB] = useState<string>('10')
   const [modalAnchor, setModalAnchor] = useState<'A' | 'B'>('A')
@@ -305,6 +315,7 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
 
   const modalQuote = useMemo(() => {
     if (!modalPool) return null
+    const hasToro = modalPool.mintA === CHAIN.TORO_MINT || modalPool.mintB === CHAIN.TORO_MINT
     return quoteOrcaDeposit({
       pool: modalPool,
       tickLower: modalTicks.tickLower,
@@ -313,12 +324,12 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
       inputAmountB: Math.max(0, Number(modalInputB) || 0),
       inputAnchor: modalAnchor,
       slippageBps: 200,
-      autoMintToroSol: false,
+      autoMintToroSol: hasToro && modalAutoMint,
       navSol,
       solUsd,
       vol24hUsd,
     })
-  }, [modalPool, modalTicks, modalInputA, modalInputB, modalAnchor, navSol, solUsd, vol24hUsd])
+  }, [modalPool, modalTicks, modalInputA, modalInputB, modalAnchor, modalAutoMint, navSol, solUsd, vol24hUsd])
 
   // ============================================================================
   // Shared Browser-Wallet Execution Engine
@@ -474,9 +485,11 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
 
   const openFleetModal = (pool: OrcaLpPoolMeta) => {
     setModalPool(pool)
-    setModalPresetId(isSplashPool(pool.tickSpacing) ? 'full-range' : 'mid-25')
-    setModalInputA(pool.symbolA === 'USDC' ? '10' : '0.15')
-    setModalInputB(pool.symbolB === 'USDC' ? '10' : '100')
+    const isTier4 = pool.rigTier === 4
+    setModalPresetId(isSplashPool(pool.tickSpacing) ? 'full-range' : isTier4 ? 'tight-10' : 'mid-25')
+    setModalAutoMint(false)
+    setModalInputA(pool.symbolA === 'USDC' ? '10' : isTier4 ? '0.1' : '0.15')
+    setModalInputB(pool.symbolB === 'USDC' ? '10' : isTier4 ? '0.1' : '100')
     setModalAnchor('A')
     setModalBanner(null)
   }
@@ -1181,7 +1194,9 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
               <span className="lp-quote-v gold">{usdcQuote.lpSharePct.toFixed(1)}% OF ALL LP FEES</span>
             </div>
             <div className="lp-quote-row">
-              <span className="lp-quote-k">Est. Reactivated Yield</span>
+              <span className="lp-quote-k">
+                {BigInt(usdcToroPool.liquidity || '0') > 0n ? 'Est. Daily LP Yield' : 'Est. Reactivated Yield'}
+              </span>
               <span className="lp-quote-v emerald">
                 {formatUsd(usdcQuote.estDailyFeesUsd, 2)}/day · {usdcQuote.estAprPct.toFixed(0)}% APR
               </span>
@@ -1219,7 +1234,10 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
               </>
             ) : !wallet.connected ? (
               <>
-                <Wallet size={17} /> CONNECT WALLET TO REACTIVATE USDC / toroSOL
+                <Wallet size={17} />{' '}
+                {BigInt(usdcToroPool.liquidity || '0') > 0n
+                  ? 'CONNECT WALLET TO LP USDC / toroSOL'
+                  : 'CONNECT WALLET TO REACTIVATE USDC / toroSOL'}
               </>
             ) : (
               <>
@@ -1231,15 +1249,15 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
       </div>
 
       {/* =====================================================================
-          5-TIER KINGMAKER MULTI-CONFIG SIDE-POOL CONSTELLATION (4/5 LIVE!)
+          5-TIER KINGMAKER MULTI-CONFIG SIDE-POOL CONSTELLATION (5/5 LIVE!)
          ===================================================================== */}
       <div className="lp-card">
         <div className="lp-section-head">
           <div className="lp-section-title">
             <Layers size={16} color="var(--gold)" />
-            SELF-KINGMAKING 5-TIER SIDE-POOL CONSTELLATION (4 LIVE RIGS · 344 STANDBY CONFIGS)
+            SELF-KINGMAKING 5-TIER SIDE-POOL CONSTELLATION (5 LIVE RIGS · 343 STANDBY CONFIGS)
           </div>
-          <span className="lp-badge emerald">4 / 5 TIERS LIVE ON MAINNET</span>
+          <span className="lp-badge emerald">5 / 5 TIERS LIVE ON MAINNET</span>
         </div>
         <div className="lp-tiers-grid">
           {KINGMAKER_SIDE_POOL_ROADMAP.map((t) => {
@@ -1258,26 +1276,25 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
                   {t.spec} · Clear {t.clearBps}
                 </div>
                 <div style={{ fontSize: 11.5, color: 'var(--muted)', lineHeight: 1.4, flex: 1 }}>{t.role}</div>
-                {t.rigTier !== null && (
-                  <button
-                    type="button"
-                    className="lp-btn-sm emerald"
-                    style={{ marginTop: 4, justifyContent: 'center' }}
-                    onClick={() => {
-                      const rt = t.rigTier
-                      if (rt === null) return
-                      if (rt === 3) {
-                        document.getElementById('lp-usdc-toro-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-                      } else {
-                        setSelectedSolTier(rt)
-                        setSolPresetId(rt === 2 ? 'fomo-shield' : 'arber-snipe')
-                        document.getElementById('lp-sol-toro-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-                      }
-                    }}
-                  >
-                    <Zap size={11} /> SELECT &amp; LP {t.tier}
-                  </button>
-                )}
+                <button
+                  type="button"
+                  className="lp-btn-sm emerald"
+                  style={{ marginTop: 4, justifyContent: 'center' }}
+                  onClick={() => {
+                    const rt = t.rigTier
+                    if (rt === 3) {
+                      document.getElementById('lp-usdc-toro-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+                    } else if (rt === 4) {
+                      openFleetModal(jitoToroPool)
+                    } else {
+                      setSelectedSolTier(rt)
+                      setSolPresetId(rt === 2 ? 'fomo-shield' : 'arber-snipe')
+                      document.getElementById('lp-sol-toro-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+                    }
+                  }}
+                >
+                  <Zap size={11} /> SELECT &amp; LP {t.tier}
+                </button>
               </div>
             )
           })}
@@ -1357,6 +1374,7 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
                       <div className="lp-pair-cell">
                         <div className="lp-pair-main">
                           {p.pair}
+                          {p.rigTier === 4 && <span className="lp-badge cyan">TIER 4 LIVE</span>}
                           {p.dualControl && <span className="lp-badge emerald">DUAL-CONTROL</span>}
                           {p.hookBricked && <span className="lp-badge crimson">HOOK BRICKED</span>}
                           {t22Fee > 0 && (
@@ -1503,6 +1521,20 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
               </div>
             )}
 
+            {(modalPool.mintA === CHAIN.TORO_MINT || modalPool.mintB === CHAIN.TORO_MINT) && (
+              <div className="lp-label" style={{ marginBottom: 0 }}>
+                <span>DEPOSIT MODE</span>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, cursor: 'pointer', color: 'var(--cyan)' }}>
+                  <input
+                    type="checkbox"
+                    checked={modalAutoMint}
+                    onChange={(e) => setModalAutoMint(e.target.checked)}
+                  />
+                  AUTO-MINT toroSOL LEG FROM SOL (0% FEE)
+                </label>
+              </div>
+            )}
+
             <div className="lp-inputs-row">
               <div className="lp-input-wrap">
                 <div className="lp-input-head">
@@ -1591,7 +1623,8 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
                 void executeOpenPosition({
                   pool: modalPool,
                   quote: modalQuote,
-                  autoMintToroSol: false,
+                  autoMintToroSol:
+                    (modalPool.mintA === CHAIN.TORO_MINT || modalPool.mintB === CHAIN.TORO_MINT) && modalAutoMint,
                   setBusy: setModalBusy,
                   setBanner: setModalBanner,
                 })

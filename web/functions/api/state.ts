@@ -6,6 +6,7 @@ import {
   deriveValidatorStakeAccount,
   fetchDeterministicVol24h,
   fetchSolUsd,
+  getCachedJitoPerSol,
   jsonResponse,
   parseMintT22,
   parseStakePool,
@@ -158,6 +159,7 @@ export async function buildArenaState(env: WorkerEnv) {
           ADDR.ORCA_USDC_POOL,
           ADDR.ORCA_TIER0_POOL,
           ADDR.ORCA_TIER2_POOL,
+          ADDR.ORCA_TIER4_POOL,
         ],
         { encoding: 'base64', commitment: 'confirmed' },
       ],
@@ -179,6 +181,7 @@ export async function buildArenaState(env: WorkerEnv) {
   const usdcPoolBytes = accs[6]?.data?.[0] ? base64ToBytes(accs[6].data[0]) : null
   const tier0PoolBytes = accs[7]?.data?.[0] ? base64ToBytes(accs[7].data[0]) : null
   const tier2PoolBytes = accs[8]?.data?.[0] ? base64ToBytes(accs[8].data[0]) : null
+  const tier4PoolBytes = accs[9]?.data?.[0] ? base64ToBytes(accs[9].data[0]) : null
 
   const sp = spBytes ? parseStakePool(spBytes) : null
   const mint = mintBytes ? parseMintT22(mintBytes, epochInfo.epoch) : null
@@ -187,6 +190,7 @@ export async function buildArenaState(env: WorkerEnv) {
   const usdcWp = usdcPoolBytes ? parseWhirlpoolBasic(usdcPoolBytes) : null
   const tier0Wp = tier0PoolBytes ? parseWhirlpoolBasic(tier0PoolBytes) : null
   const tier2Wp = tier2PoolBytes ? parseWhirlpoolBasic(tier2PoolBytes) : null
+  const tier4Wp = tier4PoolBytes ? parseWhirlpoolBasic(tier4PoolBytes) : null
 
   // Fetch pool vaults + T22 holders + recent txs in parallel
   const vaultKeys = [
@@ -351,6 +355,16 @@ export async function buildArenaState(env: WorkerEnv) {
   }
   const tier0Spot = calcSolPerToro(tier0Wp)
   const tier2Spot = calcSolPerToro(tier2Wp)
+  const jitoPerSol = getCachedJitoPerSol()
+  const tier4Raw = tier4Wp ? sqrtPriceX64ToPrice(tier4Wp.sqrtPrice, 9, 9) : navSol / jitoPerSol
+  const tier4SpotJito = tier4Wp
+    ? tier4Wp.mintA.toBase58() === ADDR.TORO_MINT
+      ? tier4Raw
+      : tier4Raw > 0
+        ? 1 / tier4Raw
+        : navSol / jitoPerSol
+    : navSol / jitoPerSol
+  const tier4SpotSol = tier4SpotJito * jitoPerSol
 
   const recentEvents = recentTxResults.filter((x): x is ParsedEvent => x !== null)
   const recentWindowUsd = recentEvents
@@ -459,6 +473,18 @@ export async function buildArenaState(env: WorkerEnv) {
         protocolRakePct: (tier2Wp?.protocolFeeRate ?? 2500) / 100,
         spotSolPerToro: tier2Spot,
         spreadVsNavPct: navSol > 0 ? (tier2Spot / navSol - 1) * 100 : 0,
+      },
+      tier4Jito: {
+        address: ADDR.ORCA_TIER4_POOL,
+        config: ADDR.ORCA_TIER4_CONFIG,
+        liquidity: (tier4Wp?.liquidity ?? 0n).toString(),
+        active: (tier4Wp?.liquidity ?? 0n) > 0n,
+        tickCurrent: tier4Wp?.tickCurrent ?? 0,
+        feePct: (tier4Wp?.feeRate ?? 1000) / 10_000,
+        protocolRakePct: (tier4Wp?.protocolFeeRate ?? 2500) / 100,
+        spotJitoPerToro: tier4SpotJito,
+        spotSolPerToro: tier4SpotSol,
+        spreadVsNavPct: navSol > 0 ? (tier4SpotSol / navSol - 1) * 100 : 0,
       },
     },
     holders,

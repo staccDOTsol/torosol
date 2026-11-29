@@ -1,4 +1,4 @@
-import { ADDR, base64ToBytes, jsonResponse, readU64LE, rpcCall, type WorkerEnv } from './_shared'
+import { ADDR, base64ToBytes, jsonResponse, parseStakePool, readU64LE, rpcCall, type WorkerEnv } from './_shared'
 import { KNOWN_MINTS_EDGE, parseMintEdge, parseWhirlpoolEdge, sqrtPriceX64ToPrice } from './_orca'
 
 type RpcAccountInfo = { data: [string, string]; owner: string } | null
@@ -6,7 +6,7 @@ type RpcAccountInfo = { data: [string, string]; owner: string } | null
 interface SeedSpec {
   address: string
   tier: 'FLAGSHIP_SOL_TORO' | 'FLAGSHIP_USDC_TORO' | 'FLEET'
-  rigTier?: 0 | 1 | 2 | 3
+  rigTier?: 0 | 1 | 2 | 3 | 4
   ilRisk: 'IL-FREE LST' | 'SOL/USD MODERATE' | 'CORRELATED' | 'HIGH VOL'
   dualControl: boolean
   hookBricked?: boolean
@@ -55,6 +55,16 @@ const SEED_POOLS: SeedSpec[] = [
     kingmakerRole: 'Tier 3 Live USD Bridge — Direct Jupiter USDC↔toroSOL routing + zero-bait BSddxwYW triangle (+236.8bp)',
     highlightBadge: 'LIVE TIER 3 // DIRECT JUPITER USDC ROUTING + ZERO-BAIT TRIANGLE',
     gapBps: 236.8,
+  },
+  {
+    address: '8zudQbYNr1vbVVcGNxTNUQFiH9rRTMXvJWeVVC8gJib1',
+    tier: 'FLEET',
+    rigTier: 4,
+    ilRisk: 'IL-FREE LST',
+    dualControl: true,
+    kingmakerRole: 'Tier 4A LIVE Correlated-LST Rig (toroSOL/JitoSOL, ts=8, 10bp, cfg BwfsBwGm, LIVE on Jupiter!)',
+    highlightBadge: 'LIVE TIER 4A // VIRTUALLY IL-FREE CORRELATED LST BRIDGE',
+    gapBps: 215.0,
   },
   {
     address: 'BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ',
@@ -164,7 +174,7 @@ export async function handleLpPools(env: WorkerEnv) {
   }
 
   const SOL_USDC_ORACLE = 'Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE'
-  const addrs = [SOL_USDC_ORACLE, ...SEED_POOLS.map((s) => s.address)]
+  const addrs = [SOL_USDC_ORACLE, ADDR.STAKE_POOL, ...SEED_POOLS.map((s) => s.address)]
   const [poolRes, epochInfo] = await Promise.all([
     rpcCall<{ value: RpcAccountInfo[] }>(env, 'getMultipleAccounts', [
       addrs,
@@ -175,9 +185,11 @@ export async function handleLpPools(env: WorkerEnv) {
 
   const oracleRaw = poolRes?.value?.[0]?.data?.[0]
   const solUsd = oracleRaw ? sqrtPriceX64ToPrice(parseWhirlpoolEdge(base64ToBytes(oracleRaw)).sqrtPrice, 9, 6) : 72.5
+  const spRaw = poolRes?.value?.[1]?.data?.[0]
+  const toroNavSol = spRaw ? parseStakePool(base64ToBytes(spRaw)).navSol : 1.297
 
   const parsedPools = SEED_POOLS.map((spec, idx) => {
-    const raw = poolRes?.value?.[idx + 1]?.data?.[0]
+    const raw = poolRes?.value?.[idx + 2]?.data?.[0]
     if (!raw) return null
     return { spec, wp: parseWhirlpoolEdge(base64ToBytes(raw)) }
   }).filter((x): x is NonNullable<typeof x> => x !== null)
@@ -235,6 +247,13 @@ export async function handleLpPools(env: WorkerEnv) {
       tvlUsd = balB + balA * pBPerA
     } else if (mB === ADDR.WSOL_MINT) {
       tvlUsd = balB * solUsd + balA * pBPerA * solUsd
+    } else if (mA === ADDR.TORO_MINT) {
+      const toroUsd = toroNavSol * solUsd
+      const pB = pBPerA > 0 ? toroUsd / pBPerA : toroUsd
+      tvlUsd = balA * toroUsd + balB * pB
+    } else if (mB === ADDR.TORO_MINT) {
+      const toroUsd = toroNavSol * solUsd
+      tvlUsd = balB * toroUsd + balA * pBPerA * toroUsd
     }
 
     return {

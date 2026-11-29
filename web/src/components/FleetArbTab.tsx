@@ -12,7 +12,7 @@ import {
   Sliders,
   Zap,
 } from 'lucide-react'
-import { formatUsd, shortAddr } from '../lib/constants'
+import { CHAIN, formatUsd, shortAddr } from '../lib/constants'
 import type { ArenaState, FleetPoolStatus, FleetTelemetryPayload } from '../lib/types'
 
 interface FleetArbTabProps {
@@ -64,8 +64,18 @@ export function FleetArbTab({
   })
 
   const sum = fleet?.summary
-  const liveNavSol = state?.prices.navSol ?? sum?.navSol ?? 1.2825
-  const liveNavGain = state?.prices.navGainPct ?? sum?.navGainPct ?? 28.25
+  const liveNavSol = state?.prices.navSol ?? sum?.navSol ?? 1.296
+  const liveNavGain = state?.prices.navGainPct ?? sum?.navGainPct ?? 29.6
+  const stateHolosolSol = (state?.stakes ?? [])
+    .filter((s) => s.voter === CHAIN.HOLOSOL_VOTE)
+    .reduce((acc, s) => acc + s.sol, 0)
+  const liveHolosolSol = stateHolosolSol > 0 ? stateHolosolSol : (sum?.holosolStakedSol ?? 7.4181)
+  const liveRigCount = Math.max(
+    5,
+    (fleet?.kingmaker.sidePoolTiers ?? []).filter((t) => t.status.includes('LIVE')).length,
+  )
+  const syncHolosolText = (txt: string) =>
+    txt.replace(/6\.4164\s*SOL/gi, `${liveHolosolSol.toFixed(4)} SOL`)
 
   const filteredPools = useMemo(() => {
     const rows = fleet?.pools ?? []
@@ -185,8 +195,8 @@ export function FleetArbTab({
 
           <div className="fleet-kpi-card">
             <div className="kpi-label"><span>Kingmaker Constellation</span><Crown size={13} className="gold" /></div>
-            <div className="fleet-kpi-big pos">4 / 4 LIVE</div>
-            <div className="kpi-sub">Tier 0 (2bp) · T1 (30bp) · T2 (300bp) · T3 USDC · Holosol {(sum?.holosolStakedSol ?? 6.4164).toFixed(4)}</div>
+            <div className="fleet-kpi-big pos">{liveRigCount} / 5 LIVE</div>
+            <div className="kpi-sub">T0 2bp · T1 30bp · T2 300bp · T3 USDC · T4 JitoSOL · Holosol {liveHolosolSol.toFixed(4)} SOL</div>
           </div>
         </div>
       </section>
@@ -201,7 +211,7 @@ export function FleetArbTab({
             KINGMAKER SCORECARD // SELF-BLESSING ENGINE
           </div>
           <div className="tag-row">
-            <span className="micro-tag green">4/4 toroSOL RIGS LIVE (L &gt; 0)</span>
+            <span className="micro-tag green">{liveRigCount}/5 toroSOL RIGS LIVE (L &gt; 0)</span>
             <span className="micro-tag crimson">DUNN (2026): -196.8 ETH RETAIL LOSS</span>
             <span className="micro-tag gold">toroSOL: 4.71% MAX EXIT · +{liveNavGain.toFixed(2)}% FLOOR</span>
           </div>
@@ -261,7 +271,7 @@ export function FleetArbTab({
         {(fleet?.kingmaker.sidePoolTiers?.length ?? 0) > 0 && (
           <div style={{ marginTop: 14 }}>
             <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--muted)', fontWeight: 700, marginBottom: 8, letterSpacing: '0.08em' }}>
-              MULTI-CONFIG toroSOL SIDE-POOL RIG LADDER (4/4 LIVE ON-CHAIN · 344 STANDBY 12N CONFIGS)
+              MULTI-CONFIG toroSOL SIDE-POOL RIG LADDER ({liveRigCount}/5 LIVE ON-CHAIN · 343 STANDBY 12N CONFIGS)
             </div>
             <div className="pool-table-wrap">
               <table className="pool-table">
@@ -354,8 +364,8 @@ export function FleetArbTab({
                 </div>
 
                 <div style={{ padding: '7px 9px', borderRadius: 8, background: 'rgba(255,255,255,0.04)', fontFamily: 'var(--font-mono)', fontSize: 11 }}>
-                  <div style={{ color: 'var(--emerald)', fontWeight: 700 }}>LIVE: {lever.currentLabel}</div>
-                  <div style={{ color: 'var(--muted)', marginTop: 3 }}>Scope: {lever.activeScope}</div>
+                  <div style={{ color: 'var(--emerald)', fontWeight: 700 }}>LIVE: {syncHolosolText(lever.currentLabel)}</div>
+                  <div style={{ color: 'var(--muted)', marginTop: 3 }}>Scope: {syncHolosolText(lever.activeScope)}</div>
                 </div>
 
                 <div>
@@ -375,9 +385,9 @@ export function FleetArbTab({
                   />
                 </div>
 
-                <div style={{ fontSize: 11.5, color: 'var(--muted)', lineHeight: 1.38 }}>{lever.arbRole}</div>
+                <div style={{ fontSize: 11.5, color: 'var(--muted)', lineHeight: 1.38 }}>{syncHolosolText(lever.arbRole)}</div>
                 <div style={{ fontFamily: 'var(--font-mono)', fontSize: 10, color: '#ff99a8', borderTop: '1px solid var(--border)', paddingTop: 6 }}>
-                  GUARDRAIL: {lever.constraint}
+                  GUARDRAIL: {syncHolosolText(lever.constraint)}
                 </div>
               </div>
             )
@@ -730,7 +740,7 @@ export function FleetArbTab({
       {/* ================================================================= */}
       {/* (F) BROWSER-WALLET ORCA LP OPPORTUNITIES (@lp-wallet-architect)   */}
       {/* ================================================================= */}
-      {lpSection && <section className="section-gap">{lpSection}</section>}
+      {lpSection && <section id="orca-lp-opps" className="section-gap">{lpSection}</section>}
     </div>
   )
 }

@@ -30,17 +30,31 @@ import type { ArenaEvent, PrepareMintResponse } from './lib/types'
 type PageTab = 'arena' | 'fleet'
 type ActionTab = 'mint' | 'burn' | 'swap'
 
-function getInitialPageTab(): PageTab {
-  if (typeof window === 'undefined') return 'arena'
+function parsePageTabFromLocation(): { tab: PageTab; scrollToLp: boolean } {
+  if (typeof window === 'undefined') return { tab: 'arena', scrollToLp: false }
   const params = new URLSearchParams(window.location.search)
-  const q = (params.get('tab') || window.location.hash.replace('#', '')).toLowerCase()
-  return q === 'fleet' || q === 'lp' ? 'fleet' : 'arena'
+  const tabParam = (params.get('tab') || '').trim().toLowerCase()
+  const hash = window.location.hash.replace(/^#/, '').trim().toLowerCase()
+  const pathname = window.location.pathname.replace(/^\/+|\/+$/g, '').toLowerCase()
+
+  const isLp =
+    tabParam === 'lp' ||
+    hash === 'lp' ||
+    hash === 'orca-lp-opps' ||
+    pathname === 'lp'
+  const isFleet =
+    isLp ||
+    tabParam === 'fleet' ||
+    hash === 'fleet' ||
+    pathname === 'fleet'
+
+  return { tab: isFleet ? 'fleet' : 'arena', scrollToLp: isLp }
 }
 
 function getInitialActionTab(): ActionTab {
   if (typeof window === 'undefined') return 'mint'
   const params = new URLSearchParams(window.location.search)
-  const q = (params.get('action') || '').toLowerCase()
+  const q = (params.get('action') || '').trim().toLowerCase()
   if (q === 'burn') return 'burn'
   if (q === 'swap') return 'swap'
   return 'mint'
@@ -48,7 +62,9 @@ function getInitialActionTab(): ActionTab {
 
 export function App() {
   const canvasRef = useRef<DopamineCanvasHandle | null>(null)
-  const [pageTab, setPageTab] = useState<PageTab>(getInitialPageTab)
+  const initialRoute = parsePageTabFromLocation()
+  const [pageTab, setPageTab] = useState<PageTab>(initialRoute.tab)
+  const [pendingScrollToLp, setPendingScrollToLp] = useState<boolean>(initialRoute.scrollToLp)
   const [actionTab, setActionTab] = useState<ActionTab>(getInitialActionTab)
 
   const [audioOn, setAudioOn] = useState(false)
@@ -117,11 +133,41 @@ export function App() {
     setMintTx(null)
   }, [solInput, wallet.connected?.address])
 
-  const switchPageTab = (next: PageTab) => {
+  useEffect(() => {
+    const syncFromUrl = () => {
+      const next = parsePageTabFromLocation()
+      setPageTab(next.tab)
+      if (next.scrollToLp) setPendingScrollToLp(true)
+    }
+    window.addEventListener('popstate', syncFromUrl)
+    window.addEventListener('hashchange', syncFromUrl)
+    return () => {
+      window.removeEventListener('popstate', syncFromUrl)
+      window.removeEventListener('hashchange', syncFromUrl)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!pendingScrollToLp || pageTab !== 'fleet') return
+    const timer = window.setTimeout(() => {
+      const el = document.getElementById('orca-lp-opps') || document.querySelector('.lp-root')
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      setPendingScrollToLp(false)
+    }, 280)
+    return () => window.clearTimeout(timer)
+  }, [pendingScrollToLp, pageTab])
+
+  const switchPageTab = (next: PageTab, scrollToLp = false) => {
     setPageTab(next)
+    if (scrollToLp) setPendingScrollToLp(true)
     if (typeof window !== 'undefined') {
       const url = new URL(window.location.href)
-      if (next === 'fleet') url.searchParams.set('tab', 'fleet')
+      // Normalize /fleet or /lp pathname back to root while preserving clean ?tab= query param
+      if (url.pathname.toLowerCase() === '/fleet' || url.pathname.toLowerCase() === '/lp') {
+        url.pathname = '/'
+      }
+      url.hash = ''
+      if (next === 'fleet') url.searchParams.set('tab', scrollToLp ? 'lp' : 'fleet')
       else url.searchParams.delete('tab')
       window.history.replaceState({}, '', url.toString())
     }
@@ -508,10 +554,10 @@ export function App() {
                       <div className="kpi-sub">
                         {volBreakdown && vol24hUsd > 0 ? (
                           <>
-                            4-Rig CLMM · SOL {formatUsd(volBreakdown.solToroUsd + (volBreakdown.tier0Usd ?? 0) + (volBreakdown.tier2Usd ?? 0), 0)} · USDC {formatUsd(volBreakdown.usdcToroUsd, 0)}
+                            {volBreakdown.trackedPoolCount ?? 5}-Rig CLMM · SOL {formatUsd(volBreakdown.solToroUsd + (volBreakdown.tier0Usd ?? 0) + (volBreakdown.tier2Usd ?? 0), 0)} · USDC {formatUsd(volBreakdown.usdcToroUsd, 0)}
                           </>
                         ) : (
-                          '4-Rig Orca CLMM (locked)'
+                          '5-Rig Orca CLMM (locked)'
                         )}
                       </div>
                     </div>
@@ -768,7 +814,7 @@ export function App() {
                       <button
                         type="button"
                         className="cta-primary"
-                        onClick={() => switchPageTab('fleet')}
+                        onClick={() => switchPageTab('fleet', true)}
                       >
                         <Layers size={16} /> LP VIRTUALLY IL-FREE (75% FEES) → FLEET TAB
                       </button>
@@ -915,6 +961,7 @@ export function App() {
                         ['Tier 3 Bridge USDC/toro (30bp)', CHAIN.ORCA_USDC_POOL],
                         ['Tier 0 Funnel SOL/toro (2bp)', CHAIN.ORCA_TIER0_POOL],
                         ['Tier 2 FOMO Rig SOL/toro (300bp)', CHAIN.ORCA_TIER2_POOL],
+                        ['Tier 4A LST JitoSOL/toro (10bp)', CHAIN.ORCA_TIER4_JITOSOL_POOL],
                       ] as const
                     ).map(([label, addr]) => (
                       <div key={addr} className="data-row" style={{ padding: '7px 10px' }}>
