@@ -110,9 +110,10 @@ const MIN_COLLECT_LAMPORTS = BigInt(process.env.MIN_COLLECT_LAMPORTS ?? '1000000
 const MAX_DAILY_BAIT_SOL = Number(process.env.MAX_DAILY_BAIT_SOL ?? '1000000') // Uncapped by default ("nocaps"); still honors env override & logs dailyBait telemetry
 const MAX_EQUITY_DRAWDOWN_SOL = Number(process.env.MAX_EQUITY_DRAWDOWN_SOL ?? '1000000') // Uncapped by default ("nocaps"); still honors env override & logs eq/highWater telemetry
 const MIN_SOL_RESERVE = Number(process.env.MIN_SOL_RESERVE ?? '0.18')
-const RESERVE_CUSHION_SOL = Number(process.env.RESERVE_CUSHION_SOL ?? '0.15') // Liquid cushion kept in ReserveStake (~65x above rent floor)
-const AUTO_DELEGATE_TRIGGER_SOL = Number(process.env.AUTO_DELEGATE_TRIGGER_SOL ?? '1.65') // Auto-delegate 1.0 SOL -> Holosol once ReserveStake >= 1.65 SOL (leaving >= 0.65 SOL liquid)
+const RESERVE_CUSHION_SOL = Number(process.env.RESERVE_CUSHION_SOL ?? '0.025') // Liquid cushion kept in ReserveStake (~11x above 0.00228 rent floor)
+const AUTO_DELEGATE_TRIGGER_SOL = Number(process.env.AUTO_DELEGATE_TRIGGER_SOL ?? '1.85') // Auto-delegate 1.0 SOL -> Holosol at >= 1.85 SOL (leaving >= 0.85 SOL liquid for 2T+ L!)
 const AUTO_DELEGATE_AMOUNT_SOL = Number(process.env.AUTO_DELEGATE_AMOUNT_SOL ?? '1.0')
+const REDEEM_CEILING_SOL = Number(process.env.REDEEM_CEILING_SOL ?? '1.95') // Allow LP->SOL->BOOST smoothly across 0.025..1.95 SOL while auto-delegating at >= 1.85 SOL
 const BAND_LOW_MULT = Number(process.env.BAND_LOW_MULT ?? '1.0231') // ~4-11 tick cushion below arbLine (~1.0T steady L / 1.8T+ boost!)
 const BAND_HIGH_MULT = Number(process.env.BAND_HIGH_MULT ?? '1.030')
 const DUST_MOVE_FILTER_BPS = Number(process.env.DUST_MOVE_FILTER_BPS ?? '8')
@@ -357,7 +358,7 @@ async function main() {
   let lastGasRefillMs = 0
   let lastAutoDelegateMs = 0
 
-  log(`=== 03_keeper_service v2.53 — SELF-TUNING MATADOR (${DRY_RUN ? 'DRY-RUN' : 'LIVE'}) ===`)
+  log(`=== 03_keeper_service v2.54 — SELF-TUNING MATADOR (${DRY_RUN ? 'DRY-RUN' : 'LIVE'}) ===`)
   log(`pool=${whirlpoolPk.toBase58()} | pos=${positionPk.toBase58()} | mint=${mint.toBase58()}`)
   log(
     `band=[${BAND_LOW_MULT}x,${BAND_HIGH_MULT}x] | idle=${MULETA_IDLE_MS / 1000}s | ` +
@@ -380,15 +381,16 @@ async function main() {
   let minimumIncreaseCost = 0n
   let reserveFloor = 0n
   const RESERVE_CUSHION_LAM = BigInt(Math.floor(RESERVE_CUSHION_SOL * LAMPORTS_PER_SOL))
+  const REDEEM_CEILING_LAM = BigInt(Math.floor(REDEEM_CEILING_SOL * LAMPORTS_PER_SOL))
 
   function maxRedeemableTokens(
     reserveLamports: bigint,
     poolState: Awaited<ReturnType<typeof fetchStakePoolState>>,
   ): bigint {
     const available = reserveLamports > reserveFloor ? reserveLamports - reserveFloor : 0n
-    // Leave an eligible increase (>= minimumIncreaseCost) to auto-delegation -> Holosol;
-    // against sub-minimum balances, keep RESERVE_CUSHION_SOL (0.15 SOL) liquid and recycle excess into L!
-    if (poolState.totalLamports <= 0n || available <= RESERVE_CUSHION_LAM || available >= minimumIncreaseCost) return 0n
+    // Operate smoothly across 0.025..1.95 SOL for continuous 2T+ L recycling, while auto-delegating
+    // every surplus 1.00 SOL onto Holosol at >= 1.85 SOL (leaving >= 0.85 SOL liquid!).
+    if (poolState.totalLamports <= 0n || available <= RESERVE_CUSHION_LAM || available >= REDEEM_CEILING_LAM) return 0n
     const redeemableLam = available - RESERVE_CUSHION_LAM
     return (redeemableLam * poolState.poolTokenSupply) / poolState.totalLamports
   }
@@ -397,7 +399,6 @@ async function main() {
     poolState: Awaited<ReturnType<typeof fetchStakePoolState>>,
     validators: ReturnType<typeof parseValidatorListData>,
     reserveLamports: bigint,
-    lpSolLamports: bigint,
   ): Promise<boolean> {
     if (ks.pendingWaveCheck && Date.now() - ks.pendingWaveSentMs < 90_000) return false
     if (Date.now() - lastAutoDelegateMs < 120_000) return false
@@ -408,19 +409,14 @@ async function main() {
     if (available < delegateLam + BigInt(currentStakeRent)) return false
     if (delegateLam < minRequiredLam - BigInt(currentStakeRent)) return false
     const normalTriggerLam = BigInt(Math.floor(AUTO_DELEGATE_TRIGGER_SOL * LAMPORTS_PER_SOL))
-    // Normal: delegate 1.0 SOL once ReserveStake >= 1.65 SOL (leaving >= 0.65 SOL liquid for LP->SOL->BOOST).
-    // Anti-starvation: if LP bid SOL gets thin (< 0.25 SOL) & ReserveStake >= minInc + 0.30 SOL (~1.302 SOL),
-    // delegate 1.0 SOL early (still leaving >= 0.30 SOL liquid!) so L never stays stalled below 1T!
-    const earlyThinTriggerLam = minRequiredLam + 300_000_000n
-    const shouldDelegate =
-      available >= normalTriggerLam || (lpSolLamports < 250_000_000n && available >= earlyThinTriggerLam)
-    if (!shouldDelegate) return false
+    // Delegate +1.00 SOL -> Holosol once ReserveStake >= 1.85 SOL (leaving >= 0.85 SOL liquid for deep 2T+ L!)
+    if (available < normalTriggerLam) return false
 
     const v = validators[0]
     const useAdditional = v.transientStakeLamports > 0n
     const transientSeed = useAdditional ? v.transientSeedSuffix : v.transientSeedSuffix + 1n
     log(
-      `[auto-delegate] ReserveStake ${(Number(reserveLamports) / 1e9).toFixed(4)} SOL (avail=${(Number(available) / 1e9).toFixed(4)}, lpSOL=${(Number(lpSolLamports) / 1e9).toFixed(2)}) ` +
+      `[auto-delegate] ReserveStake ${(Number(reserveLamports) / 1e9).toFixed(4)} SOL (avail=${(Number(available) / 1e9).toFixed(4)}) ` +
         `→ delegating +${(Number(delegateLam) / 1e9).toFixed(2)} SOL to ${v.voteAccount.toBase58().slice(0, 8)} (${useAdditional ? 'v19 additional' : 'v4 increase'})`,
     )
     const ix = useAdditional
@@ -1126,7 +1122,7 @@ async function main() {
         : lpToro < 1_000_000_000n
           ? 1_000_000_000n - lpToro
           : 20_000_000n
-      const minRedeem = lowNativeReserve ? 60_000_000n : 120_000_000n
+      const minRedeem = lowNativeReserve ? 60_000_000n : 70_000_000n
       const emergTargetLam = resLam + 80_000_000n - nativeNow
       const emergTokensNeed =
         lowNativeReserve && poolState.totalLamports > 0n
@@ -2355,9 +2351,8 @@ async function main() {
       // 2. Dynamic fee surf (only sends standalone tx if no burn-loop ran this tick!)
       await maybeSurfFee(wp, poolState.navSolPerToken)
 
-      // 2b. Auto-delegate excess ReserveStake (>= 1.65 SOL, or >= 1.30 SOL if LP bid < 0.25 SOL) -> Holosol!
-      const lpSolLamNow = solIsA ? posAmts.reqA : posAmts.reqB
-      if (await maybeAutoDelegateHolosol(poolState, parsedValidators, reserveLamports, lpSolLamNow)) {
+      // 2b. Auto-delegate excess ReserveStake (>= 1.85 SOL, leaving >= 0.85 SOL liquid for deep 2T+ L) -> Holosol!
+      if (await maybeAutoDelegateHolosol(poolState, parsedValidators, reserveLamports)) {
         await sleep(2000)
         continue
       }
