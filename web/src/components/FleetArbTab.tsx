@@ -8,7 +8,6 @@ import {
   Layers,
   Lock,
   RefreshCw,
-  ShieldAlert,
   ShieldCheck,
   Sliders,
   Zap,
@@ -185,9 +184,9 @@ export function FleetArbTab({
           </div>
 
           <div className="fleet-kpi-card">
-            <div className="kpi-label"><span>Uncontested FLY Gap &amp; Guard</span><ShieldAlert size={13} style={{ color: 'var(--amber)' }} /></div>
-            <div className="fleet-kpi-big gold">+6,496 bp</div>
-            <div className="kpi-sub">$767 FLY TVL (Hook 6050) · Holosol {(sum?.holosolStakedSol ?? 6.4164).toFixed(4)} SOL locked</div>
+            <div className="kpi-label"><span>Kingmaker Constellation</span><Crown size={13} className="gold" /></div>
+            <div className="fleet-kpi-big pos">4 / 4 LIVE</div>
+            <div className="kpi-sub">Tier 0 (2bp) · T1 (30bp) · T2 (300bp) · T3 USDC · Holosol {(sum?.holosolStakedSol ?? 6.4164).toFixed(4)}</div>
           </div>
         </div>
       </section>
@@ -202,8 +201,9 @@ export function FleetArbTab({
             KINGMAKER SCORECARD // SELF-BLESSING ENGINE
           </div>
           <div className="tag-row">
-            <span className="micro-tag crimson">DUNN (2026) PAPER: -196.8 ETH UNBOUNDED RETAIL LOSS</span>
-            <span className="micro-tag green">toroSOL INVERSION: 4.71% MAX EXIT · +28.2% FLOOR</span>
+            <span className="micro-tag green">4/4 toroSOL RIGS LIVE (L &gt; 0)</span>
+            <span className="micro-tag crimson">DUNN (2026): -196.8 ETH RETAIL LOSS</span>
+            <span className="micro-tag gold">toroSOL: 4.71% MAX EXIT · +{liveNavGain.toFixed(2)}% FLOOR</span>
           </div>
         </div>
 
@@ -261,13 +261,13 @@ export function FleetArbTab({
         {(fleet?.kingmaker.sidePoolTiers?.length ?? 0) > 0 && (
           <div style={{ marginTop: 14 }}>
             <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--muted)', fontWeight: 700, marginBottom: 8, letterSpacing: '0.08em' }}>
-              MULTI-CONFIG toroSOL SIDE-POOL RIG LADDER (346 STANDBY 12N CONFIGS READY)
+              MULTI-CONFIG toroSOL SIDE-POOL RIG LADDER (4/4 LIVE ON-CHAIN · 344 STANDBY 12N CONFIGS)
             </div>
             <div className="pool-table-wrap">
               <table className="pool-table">
                 <thead>
                   <tr>
-                    <th>Tier</th>
+                    <th>Tier &amp; Pool</th>
                     <th>Pair</th>
                     <th>Base Fee</th>
                     <th>Tick Spacing</th>
@@ -278,7 +278,24 @@ export function FleetArbTab({
                 <tbody>
                   {fleet!.kingmaker.sidePoolTiers.map((t, i) => (
                     <tr key={i}>
-                      <td style={{ fontWeight: 700, color: '#fff', whiteSpace: 'nowrap' }}>{t.tier}</td>
+                      <td style={{ fontWeight: 700, color: '#fff', whiteSpace: 'nowrap' }}>
+                        <div>{t.tier}</div>
+                        {t.poolAddress && (
+                          <div style={{ fontSize: 10.5, fontWeight: 500, marginTop: 2 }}>
+                            <a
+                              href={`https://solscan.io/account/${t.poolAddress}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              style={{ color: 'var(--cyan)', textDecoration: 'none' }}
+                            >
+                              {shortAddr(t.poolAddress, 5)} <ExternalLink size={10} style={{ display: 'inline' }} />
+                            </a>
+                            {t.configAddress && (
+                              <span style={{ color: 'var(--muted)' }}> · cfg {shortAddr(t.configAddress, 4)}</span>
+                            )}
+                          </div>
+                        )}
+                      </td>
                       <td className="gold" style={{ fontWeight: 700, whiteSpace: 'nowrap' }}>{t.pair}</td>
                       <td>{t.feeBps.toFixed(0)} bp</td>
                       <td>ts={t.tickSpacing}</td>

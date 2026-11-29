@@ -508,10 +508,10 @@ export function App() {
                       <div className="kpi-sub">
                         {volBreakdown && vol24hUsd > 0 ? (
                           <>
-                            SOL/toro {formatUsd(volBreakdown.solToroUsd, 0)} · USDC {formatUsd(volBreakdown.usdcToroUsd, 0)}
+                            4-Rig CLMM · SOL {formatUsd(volBreakdown.solToroUsd + (volBreakdown.tier0Usd ?? 0) + (volBreakdown.tier2Usd ?? 0), 0)} · USDC {formatUsd(volBreakdown.usdcToroUsd, 0)}
                           </>
                         ) : (
-                          'Orca dual CLMM (locked)'
+                          '4-Rig Orca CLMM (locked)'
                         )}
                       </div>
                     </div>
@@ -911,8 +911,10 @@ export function App() {
                         ['toroSOL Mint (T22)', CHAIN.TORO_MINT],
                         ['Sanctum StakePool', CHAIN.STAKE_POOL],
                         ['Holosol Vote', CHAIN.HOLOSOL_VOTE],
-                        ['Orca SOL/toroSOL', CHAIN.ORCA_SOL_POOL],
-                        ['Orca USDC/toroSOL', CHAIN.ORCA_USDC_POOL],
+                        ['Tier 1 Flagship SOL/toro (30bp)', CHAIN.ORCA_SOL_POOL],
+                        ['Tier 3 Bridge USDC/toro (30bp)', CHAIN.ORCA_USDC_POOL],
+                        ['Tier 0 Funnel SOL/toro (2bp)', CHAIN.ORCA_TIER0_POOL],
+                        ['Tier 2 FOMO Rig SOL/toro (300bp)', CHAIN.ORCA_TIER2_POOL],
                       ] as const
                     ).map(([label, addr]) => (
                       <div key={addr} className="data-row" style={{ padding: '7px 10px' }}>

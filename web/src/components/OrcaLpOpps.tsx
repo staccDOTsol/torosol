@@ -33,6 +33,7 @@ import {
   quoteOrcaDeposit,
   signAndBroadcastOrcaTx,
   SOL_TORO_PRESETS,
+  TORO_KINGMAKER_POOLS,
   USDC_TORO_PRESETS,
   type OrcaLpPoolMeta,
   type WalletOrcaPosition,
@@ -114,12 +115,19 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
     )
   }, [livePools, fleetPools, toroTransferFeeBps])
 
-  const solToroPool = useMemo(
-    () => allPools.find((p) => p.address === CHAIN.ORCA_SOL_POOL) ?? CURATED_ORCA_POOLS[0],
-    [allPools],
-  )
+  // Selected live SOL / toroSOL Kingmaker tier (Tier 1 30bp Flagship | Tier 0 2bp Funnel | Tier 2 300bp FOMO Shield)
+  const [selectedSolTier, setSelectedSolTier] = useState<0 | 1 | 2>(1)
+
+  const solToroTiers = useMemo(() => {
+    const t1 = allPools.find((p) => p.address === TORO_KINGMAKER_POOLS.TIER1_SOL_TORO) ?? CURATED_ORCA_POOLS[0]
+    const t0 = allPools.find((p) => p.address === TORO_KINGMAKER_POOLS.TIER0_SOL_TORO) ?? CURATED_ORCA_POOLS[1]
+    const t2 = allPools.find((p) => p.address === TORO_KINGMAKER_POOLS.TIER2_SOL_TORO) ?? CURATED_ORCA_POOLS[2]
+    return { 0: t0, 1: t1, 2: t2 } as const
+  }, [allPools])
+
+  const solToroPool = solToroTiers[selectedSolTier]
   const usdcToroPool = useMemo(
-    () => allPools.find((p) => p.address === CHAIN.ORCA_USDC_POOL) ?? CURATED_ORCA_POOLS[1],
+    () => allPools.find((p) => p.address === TORO_KINGMAKER_POOLS.TIER3_USDC_TORO) ?? CURATED_ORCA_POOLS[3],
     [allPools],
   )
   const fleetOnlyPools = useMemo(
@@ -633,14 +641,58 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
           FLAGSHIP DUO: #1 SOL/toroSOL (IL-FREE) + #2 USDC/toroSOL (WIDE OPEN L=0)
          ===================================================================== */}
       <div className="lp-flagship-grid">
-        {/* FLAGSHIP #1: SOL / toroSOL */}
-        <div className="lp-card flagship-emerald">
+        {/* FLAGSHIP #1: LIVE 3-TIER SOL / toroSOL CONSTELLATION */}
+        <div className="lp-card flagship-emerald" id="lp-sol-toro-card">
           <div className="lp-badge-row">
             <span className="lp-badge emerald">
               <ShieldCheck size={12} /> VIRTUALLY IL-FREE (100% SOL-BACKED MONOTONIC LST)
             </span>
-            <span className="lp-badge cyan">TIER 1 FLAGSHIP · ts=8 · 0.30% FEE</span>
+            <span className="lp-badge cyan">
+              TIER {selectedSolTier} LIVE · ts={solToroPool.tickSpacing} · {(solToroPool.feeRate / 100).toFixed(solToroPool.feeRate % 100 === 0 ? 0 : 1)}bp FEE
+            </span>
             <span className="lp-badge muted">25% PROTO → 75% TO LPs</span>
+          </div>
+
+          {/* Live Multi-Tier Rig Selector (Tier 1 Flagship | Tier 0 2bp Funnel | Tier 2 300bp FOMO Shield) */}
+          <div className="lp-tier-switcher" role="tablist" aria-label="Select SOL/toroSOL Kingmaker tier">
+            {(
+              [
+                {
+                  t: 1 as const,
+                  title: 'TIER 1 · 30bp MULETA',
+                  sub: `3m5V · ts=8 · ${formatUsd(solToroTiers[1].tvlUsd, 0)} TVL`,
+                  preset: 'arber-snipe',
+                },
+                {
+                  t: 0 as const,
+                  title: 'TIER 0 · 2bp FUNNEL',
+                  sub: `ENoK · ts=4 · LIVE L>0`,
+                  preset: 'arber-snipe',
+                },
+                {
+                  t: 2 as const,
+                  title: 'TIER 2 · 300bp SHIELD',
+                  sub: `6hJB · ts=64 · FOMO FLIP`,
+                  preset: 'fomo-shield',
+                },
+              ]
+            ).map((opt) => (
+              <button
+                key={opt.t}
+                type="button"
+                role="tab"
+                aria-selected={selectedSolTier === opt.t}
+                className={`lp-tier-switch-btn ${selectedSolTier === opt.t ? 'active' : ''}`}
+                onClick={() => {
+                  setSelectedSolTier(opt.t)
+                  setSolPresetId(opt.preset)
+                  setSolBanner(null)
+                }}
+              >
+                <strong>{opt.title}</strong>
+                <span>{opt.sub}</span>
+              </button>
+            ))}
           </div>
 
           <div className="lp-pool-header">
@@ -960,21 +1012,30 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
           </button>
         </div>
 
-        {/* FLAGSHIP #2: USDC / toroSOL (WIDE OPEN L=0) */}
-        <div className="lp-card flagship-gold">
+        {/* FLAGSHIP #2: USDC / toroSOL (TIER 3 LIVE BRIDGE) */}
+        <div className="lp-card flagship-gold" id="lp-usdc-toro-card">
           <div className="lp-badge-row">
-            <span className="lp-badge gold">
-              <Zap size={12} /> WIDE OPEN (L={BigInt(usdcToroPool.liquidity || '0') === 0n ? '0' : 'ACTIVE'}) // EARN{' '}
-              {BigInt(usdcToroPool.liquidity || '0') === 0n ? '100%' : '75%'} OF LP FEES
-            </span>
-            <span className="lp-badge cyan">TIER 3 SIDE-POOL RIG · ts=64 · 0.30%</span>
+            {BigInt(usdcToroPool.liquidity || '0') === 0n ? (
+              <span className="lp-badge gold">
+                <Zap size={12} /> WIDE OPEN (L=0) // EARN 100% OF LP FEES
+              </span>
+            ) : (
+              <span className="lp-badge emerald">
+                <CheckCircle2 size={12} /> LIVE TIER 3 ACTIVE // JUPITER DIRECT USDC ROUTING
+              </span>
+            )}
+            <span className="lp-badge cyan">TIER 3 SIDE-POOL RIG · ts=64 · {(usdcToroPool.feeRate / 100).toFixed(0)}bp</span>
           </div>
 
           <div className="lp-pool-header">
             <div>
               <div className="lp-pool-name">
                 USDC / toroSOL
-                <span className="lp-badge gold">RESTORE USDC ROUTING</span>
+                <span className={`lp-badge ${BigInt(usdcToroPool.liquidity || '0') > 0n ? 'emerald' : 'gold'}`}>
+                  {BigInt(usdcToroPool.liquidity || '0') > 0n
+                    ? `CLMM ACTIVE · ${formatUsd(usdcToroPool.tvlUsd, 2)}`
+                    : 'RESTORE USDC ROUTING'}
+                </span>
               </div>
               <div className="lp-pool-addr">
                 <span>Pool {shortAddr(usdcToroPool.address, 5)} · Config {shortAddr(usdcToroPool.config, 5)}</span>
@@ -995,11 +1056,11 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
           </div>
 
           <div className="lp-why-tile gold" style={{ fontSize: 12.5 }}>
-            <strong>ZERO-BAIT MACRO TRIANGLE // +236.8bp CLEAR</strong>
-            Reactivating <code>559rsvoX</code> completes a zero-bait 3-venue loop:{' '}
-            <strong>BSddxwYW SOL/USDC (2bp) ↔ Sanctum SP12tWFx (0bp) ↔ USDC/toroSOL (30bp)</strong>. Every ±2.5%
-            SOL/USD move triggers natural Jupiter arbs — and with <strong>L=0</strong> right now, the first LP captures{' '}
-            <strong>100% of the LP fee share</strong>!
+            <strong>ZERO-BAIT MACRO TRIANGLE // +236.8bp CLEAR · JUPITER LIVE</strong>
+            <code>559rsvoX</code> is LIVE on mainnet completing our zero-bait 3-venue loop:{' '}
+            <strong>BSddxwYW SOL/USDC (3bp) ↔ Sanctum SP12tWFx (0bp) ↔ USDC/toroSOL (30bp)</strong>. Every ±2.5%
+            SOL/USD swing triggers natural Jupiter arbs — deposit now while pool depth is thin to capture a massive
+            share of <strong>75% LP swap fees</strong>!
           </div>
 
           {/* Range Presets */}
@@ -1162,7 +1223,7 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
               </>
             ) : (
               <>
-                <Zap size={17} /> REACTIVATE USDC / toroSOL POOL ({formatUsd(usdcQuote.depositUsd, 0)})
+                <Zap size={17} /> DEPOSIT INTO USDC / toroSOL TIER 3 ({formatUsd(usdcQuote.depositUsd, 0)})
               </>
             )}
           </button>
@@ -1170,39 +1231,56 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
       </div>
 
       {/* =====================================================================
-          5-TIER KINGMAKER MULTI-CONFIG SIDE-POOL CONSTELLATION
+          5-TIER KINGMAKER MULTI-CONFIG SIDE-POOL CONSTELLATION (4/5 LIVE!)
          ===================================================================== */}
       <div className="lp-card">
         <div className="lp-section-head">
           <div className="lp-section-title">
             <Layers size={16} color="var(--gold)" />
-            SELF-KINGMAKING 5-TIER SIDE-POOL CONSTELLATION (346 STANDBY 12Nqk2jy CONFIGS)
+            SELF-KINGMAKING 5-TIER SIDE-POOL CONSTELLATION (4 LIVE RIGS · 344 STANDBY CONFIGS)
           </div>
-          <span className="lp-badge gold">MULTI-CONFIG FEE DISPERSION</span>
+          <span className="lp-badge emerald">4 / 5 TIERS LIVE ON MAINNET</span>
         </div>
         <div className="lp-tiers-grid">
-          {KINGMAKER_SIDE_POOL_ROADMAP.map((t) => (
-            <div
-              key={t.tier}
-              className={`lp-tier-tile ${t.status === 'LIVE FLAGSHIP' ? 'live' : t.status.includes('WIDE OPEN') ? 'open' : ''}`}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-                <span className="lp-badge muted">{t.tier}</span>
-                <span
-                  className={`lp-badge ${
-                    t.status === 'LIVE FLAGSHIP' ? 'emerald' : t.status.includes('WIDE OPEN') ? 'gold' : 'cyan'
-                  }`}
-                >
-                  {t.status}
-                </span>
+          {KINGMAKER_SIDE_POOL_ROADMAP.map((t) => {
+            const isLive = t.status.startsWith('LIVE')
+            return (
+              <div
+                key={t.tier}
+                className={`lp-tier-tile ${isLive ? 'live' : ''}`}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                  <span className="lp-badge muted">{t.tier}</span>
+                  <span className={`lp-badge ${isLive ? 'emerald' : 'cyan'}`}>{t.status}</span>
+                </div>
+                <div style={{ fontFamily: 'var(--font-display)', fontWeight: 700, fontSize: 15 }}>{t.pair}</div>
+                <div style={{ fontFamily: 'var(--font-mono)', fontSize: 10.5, color: 'var(--cyan)' }}>
+                  {t.spec} · Clear {t.clearBps}
+                </div>
+                <div style={{ fontSize: 11.5, color: 'var(--muted)', lineHeight: 1.4, flex: 1 }}>{t.role}</div>
+                {t.rigTier !== null && (
+                  <button
+                    type="button"
+                    className="lp-btn-sm emerald"
+                    style={{ marginTop: 4, justifyContent: 'center' }}
+                    onClick={() => {
+                      const rt = t.rigTier
+                      if (rt === null) return
+                      if (rt === 3) {
+                        document.getElementById('lp-usdc-toro-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+                      } else {
+                        setSelectedSolTier(rt)
+                        setSolPresetId(rt === 2 ? 'fomo-shield' : 'arber-snipe')
+                        document.getElementById('lp-sol-toro-card')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+                      }
+                    }}
+                  >
+                    <Zap size={11} /> SELECT &amp; LP {t.tier}
+                  </button>
+                )}
               </div>
-              <div style={{ fontFamily: 'var(--font-display)', fontWeight: 700, fontSize: 15 }}>{t.pair}</div>
-              <div style={{ fontFamily: 'var(--font-mono)', fontSize: 10.5, color: 'var(--cyan)' }}>
-                {t.spec} · Clear {t.clearBps}
-              </div>
-              <div style={{ fontSize: 11.5, color: 'var(--muted)', lineHeight: 1.4 }}>{t.role}</div>
-            </div>
-          ))}
+            )
+          })}
         </div>
       </div>
 
@@ -1280,6 +1358,7 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
                         <div className="lp-pair-main">
                           {p.pair}
                           {p.dualControl && <span className="lp-badge emerald">DUAL-CONTROL</span>}
+                          {p.hookBricked && <span className="lp-badge crimson">HOOK BRICKED</span>}
                           {t22Fee > 0 && (
                             <span className="lp-badge gold">T22 {(t22Fee / 100).toFixed(1)}%</span>
                           )}
@@ -1331,13 +1410,24 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
                     </td>
                     <td>
                       <div style={{ display: 'flex', gap: 6 }}>
-                        <button
-                          type="button"
-                          className="lp-btn-sm emerald"
-                          onClick={() => openFleetModal(p)}
-                        >
-                          <Zap size={11} /> DEPOSIT LP
-                        </button>
+                        {p.hookBricked ? (
+                          <button
+                            type="button"
+                            className="lp-btn-sm crimson"
+                            disabled
+                            title="TransferHook program 8h5bqpsB ProgramData is permanently closed on mainnet"
+                          >
+                            HOOK CLOSED
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="lp-btn-sm emerald"
+                            onClick={() => openFleetModal(p)}
+                          >
+                            <Zap size={11} /> DEPOSIT LP
+                          </button>
+                        )}
                         <a
                           className="lp-btn-sm"
                           href={orcaPoolDeepLink(p)}

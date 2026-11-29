@@ -178,8 +178,10 @@ export function useArenaLive(args: {
           { jsonrpc: '2.0', id: 3, method: 'logsSubscribe', params: [{ mentions: [CHAIN.TORO_MINT] }, { commitment: 'confirmed' }] },
           { jsonrpc: '2.0', id: 4, method: 'logsSubscribe', params: [{ mentions: [CHAIN.ORCA_SOL_POOL] }, { commitment: 'confirmed' }] },
           { jsonrpc: '2.0', id: 5, method: 'logsSubscribe', params: [{ mentions: [CHAIN.ORCA_USDC_POOL] }, { commitment: 'confirmed' }] },
-          { jsonrpc: '2.0', id: 6, method: 'accountSubscribe', params: [CHAIN.STAKE_POOL, { encoding: 'base64', commitment: 'confirmed' }] },
-          { jsonrpc: '2.0', id: 7, method: 'accountSubscribe', params: [CHAIN.ORCA_SOL_POOL, { encoding: 'base64', commitment: 'confirmed' }] },
+          { jsonrpc: '2.0', id: 6, method: 'logsSubscribe', params: [{ mentions: [CHAIN.ORCA_TIER0_POOL] }, { commitment: 'confirmed' }] },
+          { jsonrpc: '2.0', id: 7, method: 'logsSubscribe', params: [{ mentions: [CHAIN.ORCA_TIER2_POOL] }, { commitment: 'confirmed' }] },
+          { jsonrpc: '2.0', id: 8, method: 'accountSubscribe', params: [CHAIN.STAKE_POOL, { encoding: 'base64', commitment: 'confirmed' }] },
+          { jsonrpc: '2.0', id: 9, method: 'accountSubscribe', params: [CHAIN.ORCA_SOL_POOL, { encoding: 'base64', commitment: 'confirmed' }] },
         ]
         for (const msg of subs) ws?.send(JSON.stringify(msg))
       }

@@ -156,6 +156,8 @@ export async function buildArenaState(env: WorkerEnv) {
           ADDR.OPERATOR,
           ADDR.ORCA_SOL_POOL,
           ADDR.ORCA_USDC_POOL,
+          ADDR.ORCA_TIER0_POOL,
+          ADDR.ORCA_TIER2_POOL,
         ],
         { encoding: 'base64', commitment: 'confirmed' },
       ],
@@ -175,12 +177,16 @@ export async function buildArenaState(env: WorkerEnv) {
   const operatorLamports = Number(accs[4]?.lamports ?? 0)
   const solPoolBytes = accs[5]?.data?.[0] ? base64ToBytes(accs[5].data[0]) : null
   const usdcPoolBytes = accs[6]?.data?.[0] ? base64ToBytes(accs[6].data[0]) : null
+  const tier0PoolBytes = accs[7]?.data?.[0] ? base64ToBytes(accs[7].data[0]) : null
+  const tier2PoolBytes = accs[8]?.data?.[0] ? base64ToBytes(accs[8].data[0]) : null
 
   const sp = spBytes ? parseStakePool(spBytes) : null
   const mint = mintBytes ? parseMintT22(mintBytes, epochInfo.epoch) : null
   const validators = vlBytes ? parseValidatorList(vlBytes) : []
   const solWp = solPoolBytes ? parseWhirlpoolBasic(solPoolBytes) : null
   const usdcWp = usdcPoolBytes ? parseWhirlpoolBasic(usdcPoolBytes) : null
+  const tier0Wp = tier0PoolBytes ? parseWhirlpoolBasic(tier0PoolBytes) : null
+  const tier2Wp = tier2PoolBytes ? parseWhirlpoolBasic(tier2PoolBytes) : null
 
   // Fetch pool vaults + T22 holders + recent txs in parallel
   const vaultKeys = [
@@ -338,6 +344,14 @@ export async function buildArenaState(env: WorkerEnv) {
   const vaultUsdc = readTokenBal(2, usdcIsA ? 6 : 9)
   const vaultToroUsdcPool = readTokenBal(3, usdcIsA ? 9 : 6)
 
+  const calcSolPerToro = (wp: ReturnType<typeof parseWhirlpoolBasic> | null) => {
+    if (!wp) return navSol
+    const raw = sqrtPriceX64ToPrice(wp.sqrtPrice, 9, 9)
+    return wp.mintA.toBase58() === ADDR.WSOL_MINT ? (raw > 0 ? 1 / raw : navSol) : raw
+  }
+  const tier0Spot = calcSolPerToro(tier0Wp)
+  const tier2Spot = calcSolPerToro(tier2Wp)
+
   const recentEvents = recentTxResults.filter((x): x is ParsedEvent => x !== null)
   const recentWindowUsd = recentEvents
     .filter((e) => ['ORCA_BUY', 'ORCA_SELL', 'MINT_NAV', 'REDEEM_NAV'].includes(e.kind))
@@ -368,6 +382,9 @@ export async function buildArenaState(env: WorkerEnv) {
       vol24hBreakdown: {
         solToroUsd: volInfo.solToroUsd,
         usdcToroUsd: volInfo.usdcToroUsd,
+        tier0Usd: volInfo.tier0Usd,
+        tier2Usd: volInfo.tier2Usd,
+        trackedPoolCount: volInfo.trackedPoolCount,
         source: volInfo.source,
         cachedAgeSec,
         updatedAt: volInfo.updatedAt,
@@ -420,6 +437,28 @@ export async function buildArenaState(env: WorkerEnv) {
         vaultUsdc,
         vaultToro: vaultToroUsdcPool,
         tvlUsd: vaultUsdc + vaultToroUsdcPool * navUsd,
+      },
+      tier0Funnel: {
+        address: ADDR.ORCA_TIER0_POOL,
+        config: ADDR.ORCA_TIER0_CONFIG,
+        liquidity: (tier0Wp?.liquidity ?? 0n).toString(),
+        active: (tier0Wp?.liquidity ?? 0n) > 0n,
+        tickCurrent: tier0Wp?.tickCurrent ?? 0,
+        feePct: (tier0Wp?.feeRate ?? 200) / 10_000,
+        protocolRakePct: (tier0Wp?.protocolFeeRate ?? 2500) / 100,
+        spotSolPerToro: tier0Spot,
+        spreadVsNavPct: navSol > 0 ? (tier0Spot / navSol - 1) * 100 : 0,
+      },
+      tier2Fomo: {
+        address: ADDR.ORCA_TIER2_POOL,
+        config: ADDR.ORCA_TIER2_CONFIG,
+        liquidity: (tier2Wp?.liquidity ?? 0n).toString(),
+        active: (tier2Wp?.liquidity ?? 0n) > 0n,
+        tickCurrent: tier2Wp?.tickCurrent ?? 0,
+        feePct: (tier2Wp?.feeRate ?? 30000) / 10_000,
+        protocolRakePct: (tier2Wp?.protocolFeeRate ?? 2500) / 100,
+        spotSolPerToro: tier2Spot,
+        spreadVsNavPct: navSol > 0 ? (tier2Spot / navSol - 1) * 100 : 0,
       },
     },
     holders,

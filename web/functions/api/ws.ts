@@ -1,4 +1,4 @@
-import { type WorkerEnv } from './_shared'
+import { resolveWsEndpoint, type WorkerEnv } from './_shared'
 
 export const onRequestGet: PagesFunction<WorkerEnv> = async ({ request, env }) => {
   const upgrade = request.headers.get('Upgrade')
@@ -6,9 +6,7 @@ export const onRequestGet: PagesFunction<WorkerEnv> = async ({ request, env }) =
     return new Response('Expected WebSocket upgrade', { status: 426 })
   }
 
-  const wsUrl =
-    env.WS_RPC_URL ||
-    (env.RPC_URL ? env.RPC_URL.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:') : 'wss://api.mainnet-beta.solana.com')
+  const wsUrl = resolveWsEndpoint(env)
 
   const upstreamRes = await fetch(wsUrl.replace(/^wss:/, 'https:').replace(/^ws:/, 'http:'), {
     headers: { Upgrade: 'websocket' },

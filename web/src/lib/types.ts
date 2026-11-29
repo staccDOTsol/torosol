@@ -47,6 +47,9 @@ export interface HolderEntry {
 export interface Vol24hBreakdown {
   solToroUsd: number
   usdcToroUsd: number
+  tier0Usd?: number
+  tier2Usd?: number
+  trackedPoolCount?: number
   source: 'geckoterminal-multi' | 'geckoterminal-token' | 'geckoterminal-cached' | 'stale-retained' | 'unavailable'
   cachedAgeSec: number
   updatedAt: string
@@ -120,6 +123,28 @@ export interface ArenaState {
       vaultUsdc: number
       vaultToro: number
       tvlUsd: number
+    }
+    tier0Funnel?: {
+      address: string
+      config: string
+      liquidity: string
+      active: boolean
+      tickCurrent: number
+      feePct: number
+      protocolRakePct: number
+      spotSolPerToro: number
+      spreadVsNavPct: number
+    }
+    tier2Fomo?: {
+      address: string
+      config: string
+      liquidity: string
+      active: boolean
+      tickCurrent: number
+      feePct: number
+      protocolRakePct: number
+      spotSolPerToro: number
+      spreadVsNavPct: number
     }
   }
   holders: HolderEntry[]
@@ -304,6 +329,8 @@ export interface FleetTelemetryPayload {
       tickSpacing: number
       role: string
       status: string
+      poolAddress?: string
+      configAddress?: string
     }>
   }
   recentActions: Array<{

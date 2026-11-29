@@ -131,10 +131,11 @@ function torosolLocalApiPlugin(): Plugin {
             readJsonSafe(path.resolve(__dirname, '../fleet-telemetry.json'))
           const rawKm = readJsonSafe(path.join(stateDir, 'kingmaker_blueprint.json'))
           const rawLocked = readJsonSafe(path.join(stateDir, 'locked_lp_inventory.json'))
+          const rawRigs = readJsonSafe(path.join(stateDir, 'kingmaker_rigs.json'))
           const rawReceipts = readJsonSafe(receiptsPath)
-          if (rawFleet || rawKm) {
+          if (rawFleet || rawKm || rawRigs) {
             const { adaptFleetTelemetry } = await loadMod('/functions/api/fleetAdapter.ts')
-            const adapted = adaptFleetTelemetry(rawFleet, rawKm, rawLocked, rawReceipts)
+            const adapted = adaptFleetTelemetry(rawFleet, rawKm, rawLocked, rawReceipts, rawRigs)
             if (adapted) return sendJson(res, 200, adapted)
           }
           const { buildLiveFleetFallback } = await loadMod('/functions/api/fleet.ts')

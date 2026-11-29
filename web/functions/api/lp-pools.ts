@@ -6,8 +6,10 @@ type RpcAccountInfo = { data: [string, string]; owner: string } | null
 interface SeedSpec {
   address: string
   tier: 'FLAGSHIP_SOL_TORO' | 'FLAGSHIP_USDC_TORO' | 'FLEET'
+  rigTier?: 0 | 1 | 2 | 3
   ilRisk: 'IL-FREE LST' | 'SOL/USD MODERATE' | 'CORRELATED' | 'HIGH VOL'
   dualControl: boolean
+  hookBricked?: boolean
   kingmakerRole: string
   highlightBadge?: string
   gapBps: number | null
@@ -17,27 +19,49 @@ const SEED_POOLS: SeedSpec[] = [
   {
     address: ADDR.ORCA_SOL_POOL,
     tier: 'FLAGSHIP_SOL_TORO',
+    rigTier: 1,
     ilRisk: 'IL-FREE LST',
     dualControl: true,
-    kingmakerRole: 'Primary Community Liquidity Rig — 24/7 Muleta arber-induction flow + monotonic Sanctum floor',
+    kingmakerRole: 'Tier 1 Flagship Community Rig — 24/7 Muleta arber-induction flow + monotonic Sanctum floor (ts=8, 30bp)',
     highlightBadge: 'VIRTUALLY IL-FREE (100% SOL-BACKED MONOTONIC LST)',
     gapBps: 235,
   },
   {
+    address: 'ENoKoKnK5rooSn7Xu4vqdaJF2q3DxT3AfawLsFRfBy8A',
+    tier: 'FLAGSHIP_SOL_TORO',
+    rigTier: 0,
+    ilRisk: 'IL-FREE LST',
+    dualControl: true,
+    kingmakerRole: 'Tier 0 Ultra-Tight 2bp Arber Funnel (ts=4, standby 12N config 7f194Xfj, +206.1bp clear)',
+    highlightBadge: 'LIVE TIER 0 // 2.00bp ULTRA-TIGHT IL-FREE ARBER FUNNEL',
+    gapBps: 206.1,
+  },
+  {
+    address: '6hJBEo9zAQTa9pxJXQrpaH9qPjgWWmT4ZrJwTduq1rEi',
+    tier: 'FLAGSHIP_SOL_TORO',
+    rigTier: 2,
+    ilRisk: 'IL-FREE LST',
+    dualControl: true,
+    kingmakerRole: 'Tier 2 FOMO Capture & 300bp→5bp Cascade Detonator (ts=64, standby 12N config 5gBdTqeT)',
+    highlightBadge: 'LIVE TIER 2 // 300bp FOMO SHIELD & FEE-FLIP DETONATOR',
+    gapBps: 209.2,
+  },
+  {
     address: ADDR.ORCA_USDC_POOL,
     tier: 'FLAGSHIP_USDC_TORO',
+    rigTier: 3,
     ilRisk: 'SOL/USD MODERATE',
     dualControl: true,
-    kingmakerRole: 'Side-Pool Rig #2 — Restores direct USDC ↔ toroSOL Jupiter routing & zero-bait triangle w/ BSddxwYW',
-    highlightBadge: 'WIDE OPEN (L=0) // EARN 100% OF LP FEES + RESTORE USDC ROUTING',
-    gapBps: -172,
+    kingmakerRole: 'Tier 3 Live USD Bridge — Direct Jupiter USDC↔toroSOL routing + zero-bait BSddxwYW triangle (+236.8bp)',
+    highlightBadge: 'LIVE TIER 3 // DIRECT JUPITER USDC ROUTING + ZERO-BAIT TRIANGLE',
+    gapBps: 236.8,
   },
   {
     address: 'BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ',
     tier: 'FLEET',
     ilRisk: 'SOL/USD MODERATE',
     dualControl: false,
-    kingmakerRole: 'Live-filling clearing-fee flagship (2bp dynamic lever, 25% proto rake, Splash Pool full-range)',
+    kingmakerRole: 'Live-filling clearing-fee flagship (3.0bp stationary lever, 25% proto rake, Splash Pool full-range)',
     gapBps: -1.7,
   },
   {
@@ -45,7 +69,8 @@ const SEED_POOLS: SeedSpec[] = [
     tier: 'FLEET',
     ilRisk: 'HIGH VOL',
     dualControl: false,
-    kingmakerRole: 'Triangular leg paired with SOL/FLY (B9jiKecd) — Splash Pool full-range',
+    hookBricked: true,
+    kingmakerRole: 'FLY TransferHook (8h5bqpsB) ProgramData permanently closed — parked at 600bp, non-transferable',
     gapBps: null,
   },
   {
@@ -53,7 +78,7 @@ const SEED_POOLS: SeedSpec[] = [
     tier: 'FLEET',
     ilRisk: 'HIGH VOL',
     dualControl: false,
-    kingmakerRole: 'Active fee-hunt pool (+67.5bp gap) linked to 4-tier orca/Supasexi cluster',
+    kingmakerRole: 'Meteora-calibrated 42bp extraction Splash Pool (+67.5bp gap) linked to 4-tier orca/Supasexi cluster',
     gapBps: 67.5,
   },
   {
@@ -61,7 +86,8 @@ const SEED_POOLS: SeedSpec[] = [
     tier: 'FLEET',
     ilRisk: 'HIGH VOL',
     dualControl: false,
-    kingmakerRole: 'Triangular leg paired with FLY/USDC (FqQesD6A) — Splash Pool full-range',
+    hookBricked: true,
+    kingmakerRole: 'FLY TransferHook (8h5bqpsB) ProgramData permanently closed — parked at 600bp, non-transferable',
     gapBps: null,
   },
   {
@@ -234,8 +260,10 @@ export async function handleLpPools(env: WorkerEnv) {
       tvlUsd: Number.isFinite(tvlUsd) ? tvlUsd : 0,
       gapBps: spec.gapBps,
       tier: spec.tier,
+      rigTier: spec.rigTier,
       ilRisk: spec.ilRisk,
       dualControl: spec.dualControl,
+      hookBricked: spec.hookBricked ?? false,
       kingmakerRole: spec.kingmakerRole,
       highlightBadge: spec.highlightBadge,
     }

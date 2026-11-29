@@ -15,6 +15,7 @@
  *   mint-lst <sol>                         — Net-0% SP12tWFx DepositSol
  *   burn-lst <toro>                        — Net-0% SP12tWFx WithdrawSol
  *   burn-to-nav <toro>                     — Atomic T22 burnChecked + Sanctum NAV crank (--dry-run)
+ *   delegate-stake <sol> [vote]            — Delegate reserve SOL -> validator (Holosol default, --dry-run)
  *   jup-check                              — Probe Jupiter /swap/v1/quote both directions
  */
 
@@ -47,6 +48,8 @@ import {
   ixBurnChecked2022,
   ixCleanupRemovedValidatorEntries,
   ixDepositSol,
+  ixIncreaseAdditionalValidatorStake,
+  ixIncreaseValidatorStake,
   ixSetStakePoolFee,
   ixSetTransferFee,
   ixUpdateStakePoolBalance,
@@ -55,6 +58,8 @@ import {
   ixWithdrawWithheldFromAccounts,
   ixWithdrawWithheldFromMint,
   parseValidatorListData,
+  reserveRentFloor,
+  STAKE_ACCOUNT_SIZE,
   validatorStakePairs,
 } from './sanctum'
 import { createConnection, getTokenBalanceAndWithheld, log, simulateOrSendTx } from './tx'
@@ -588,6 +593,102 @@ async function main() {
       break
     }
 
+    case 'delegate-stake': {
+      const lamports = parseTokenAmountToAtoms(args[0], 9)
+      const [pool, currentRent, minDel] = await Promise.all([
+        fetchStakePoolState(conn, stakePool),
+        conn.getMinimumBalanceForRentExemption(STAKE_ACCOUNT_SIZE, 'confirmed'),
+        conn.getStakeMinimumDelegation({ commitment: 'confirmed' }),
+      ])
+      if (!pool.staker.equals(manager.publicKey)) {
+        throw new Error(`Manager ${manager.publicKey.toBase58()} is not StakePool staker (${pool.staker.toBase58()})`)
+      }
+      const [vlAcc, resAcc] = await conn.getMultipleAccountsInfo([pool.validatorList, pool.reserveStake], 'confirmed')
+      if (!vlAcc || !resAcc) throw new Error('Missing validatorList or reserveStake account')
+      const validators = parseValidatorListData(vlAcc.data)
+      if (validators.length === 0) throw new Error('No validators in stake pool validatorList')
+      const targetVal = args[1]
+        ? validators.find((v) => v.voteAccount.toBase58() === args[1])
+        : validators[0]
+      if (!targetVal) throw new Error(`Validator ${args[1]} not found in stake pool validatorList`)
+
+      const minDelegationLam = BigInt(Math.max(minDel.value, 1_000_000))
+      if (lamports < minDelegationLam) {
+        throw new Error(
+          `Delegation ${(Number(lamports) / 1e9).toFixed(6)} SOL < minimum delegation ${(Number(minDelegationLam) / 1e9).toFixed(6)} SOL`,
+        )
+      }
+      const rentFloor = reserveRentFloor(resAcc, currentRent)
+      const reserveGross = BigInt(resAcc.lamports)
+      const reserveAvail = reserveGross > rentFloor ? reserveGross - rentFloor : 0n
+      // Require ReserveStake >= 0.30 SOL cushion after delegation (and enough for temporary ephemeral stake rent)
+      const MIN_POST_RESERVE_GROSS = 300_000_000n
+      const neededFromReserve = lamports + BigInt(currentRent)
+      if (reserveAvail < neededFromReserve) {
+        throw new Error(
+          `Insufficient reserve SOL: avail=${(Number(reserveAvail) / 1e9).toFixed(6)} SOL, need ${(Number(neededFromReserve) / 1e9).toFixed(6)} SOL (incl. stake rent)`,
+        )
+      }
+      const reserveAfterEst = reserveGross - lamports
+      if (reserveAfterEst < MIN_POST_RESERVE_GROSS) {
+        throw new Error(
+          `Post-delegation ReserveStake ${(Number(reserveAfterEst) / 1e9).toFixed(4)} SOL would breach 0.30 SOL cushion`,
+        )
+      }
+
+      const useAdditional = targetVal.transientStakeLamports > 0n
+      const stakedBefore = Number(targetVal.activeStakeLamports + targetVal.transientStakeLamports) / 1e9
+      const stakedAfter = stakedBefore + Number(lamports) / 1e9
+      const transientSeed = useAdditional ? targetVal.transientSeedSuffix : targetVal.transientSeedSuffix + 1n
+      const ephemeralSeed = 0n
+
+      console.log(`\n=== ${dep.tokenSymbol} DELEGATE RESERVE STAKE ${dryRun ? '(DRY-RUN)' : '(LIVE)'} ===`)
+      console.log(`Validator:   ${targetVal.voteAccount.toBase58()} (${useAdditional ? 'IncreaseAdditionalValidatorStake v19' : 'IncreaseValidatorStake v4'})`)
+      console.log(`Delegate:    +${(Number(lamports) / 1e9).toFixed(6)} SOL (transientSeed=${transientSeed}${useAdditional ? `, ephemeralSeed=${ephemeralSeed}` : ''})`)
+      console.log(`Staked:      ${stakedBefore.toFixed(4)} → ${stakedAfter.toFixed(4)} SOL (active=${(Number(targetVal.activeStakeLamports) / 1e9).toFixed(4)}, transient=${(Number(targetVal.transientStakeLamports) / 1e9).toFixed(4)} → ${(Number(targetVal.transientStakeLamports + lamports) / 1e9).toFixed(4)})`)
+      console.log(`Reserve:     ${(Number(reserveGross) / 1e9).toFixed(4)} → ${(Number(reserveAfterEst) / 1e9).toFixed(4)} SOL (>= 0.3000 SOL cushion)`)
+
+      const ix = useAdditional
+        ? ixIncreaseAdditionalValidatorStake({
+            stakePool,
+            staker: manager.publicKey,
+            validatorList: pool.validatorList,
+            reserveStake: pool.reserveStake,
+            voteAccount: targetVal.voteAccount,
+            lamports,
+            transientStakeSeed: transientSeed,
+            ephemeralStakeSeed: ephemeralSeed,
+            validatorSeed: targetVal.validatorSeedSuffix,
+          })
+        : ixIncreaseValidatorStake({
+            stakePool,
+            staker: manager.publicKey,
+            validatorList: pool.validatorList,
+            reserveStake: pool.reserveStake,
+            voteAccount: targetVal.voteAccount,
+            lamports,
+            transientStakeSeed: transientSeed,
+            validatorSeed: targetVal.validatorSeedSuffix,
+          })
+
+      await simulateOrSendTx(conn, [ix], manager, [], {
+        cuLimit: 200_000,
+        cuPriceMicroLamports: 4_000,
+        dryRun,
+        label: `delegate-stake:${(Number(lamports) / 1e9).toFixed(4)}SOL`,
+      })
+
+      if (!dryRun) {
+        const [vl2, res2] = await conn.getMultipleAccountsInfo([pool.validatorList, pool.reserveStake], 'confirmed')
+        const v2 = vl2 ? parseValidatorListData(vl2.data).find((v) => v.voteAccount.equals(targetVal.voteAccount)) : null
+        const s2 = v2 ? Number(v2.activeStakeLamports + v2.transientStakeLamports) / 1e9 : stakedAfter
+        log(
+          `[delegate-stake] ON-CHAIN CONFIRMED: ${targetVal.voteAccount.toBase58().slice(0, 8)} staked ${stakedBefore.toFixed(4)} → ${s2.toFixed(4)} SOL | reserve=${((res2?.lamports ?? 0) / 1e9).toFixed(4)} SOL`,
+        )
+      }
+      break
+    }
+
     case 'jup-check': {
       for (const [label, inp, out] of [
         ['SOL → toroSOL', WSOL_MINT.toBase58(), dep.mint],
@@ -605,7 +706,7 @@ async function main() {
 
     default:
       console.log(
-        `Usage: bun run knobs <status|set-orca-fee|set-proto-fee|set-deposit-fee|set-withdraw-fee|set-t22-fee|set-uri|harvest-burn|collect-fees|mint-lst|burn-lst|burn-to-nav|jup-check> [args] [--dry-run]`,
+        `Usage: bun run knobs <status|set-orca-fee|set-proto-fee|set-deposit-fee|set-withdraw-fee|set-t22-fee|set-uri|harvest-burn|collect-fees|mint-lst|burn-lst|burn-to-nav|delegate-stake|jup-check> [args] [--dry-run]`,
       )
   }
 }

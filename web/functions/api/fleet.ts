@@ -21,7 +21,9 @@ const MONITORED_FLEET_POOLS = [
   { pool: '7HS7UhSFCdVfxcgjA8v15xR6r6oqr4NgoXoSM6kcZq9W', config: '12yTE48QR6bGK4EMcyY8XsARbX1TRTEbwHYSuuxR1Hp8', pair: 'SOL / 8N4QZK', mintA: ADDR.WSOL_MINT, mintB: '8N4QZK', tvlUsd: 15.48, dualControl: true, isKeeperPool: false, gapBps: 51.0, fills: 1, note: 'Dual-Control: 12N feeAuth + 331 Locked LP (x2)' },
   { pool: '9zST8JLNeJXH518mDmAQRiKfYtoG8AymytyoEK8pkdfa', config: 'HDE78Mg7ukJht34qd9yifnDGkdZoAFu5K5dSGQiHDDRq', pair: 'SOL / HOOK', mintA: ADDR.WSOL_MINT, mintB: 'XEEu6i2pqjsZn63spYuyDCd5yizaE1pJ7iPbNPW1oMo', tvlUsd: 12.98, dualControl: true, isKeeperPool: false, gapBps: 29.2, fills: 4, note: 'HOOK triangle leg + T22 auth' },
   { pool: '5c3K94pWZisRtjgzKEgDkWLmjvmLvzKERrxvsRioM8wh', config: '12yTE48QR6bGK4EMcyY8XsARbX1TRTEbwHYSuuxR1Hp8', pair: '11117Y / pSYRpD', mintA: '11117Y', mintB: 'pSYRpD', tvlUsd: 11.26, dualControl: false, isKeeperPool: false, gapBps: 74.0, fills: 0, note: 'Overlaps Raydium 85dLiL4e pSYRpD LP' },
-  { pool: '559rsvoXtSiwdXZJX6rYhvanz7frfrCb7V1HHSfEXAd3', config: '2JFwRaPCGHEaMKBqHWzAx4bZS8ZRQ9GohUzG3fKYB52Z', pair: 'USDC / toroSOL', mintA: ADDR.USDC_MINT, mintB: ADDR.TORO_MINT, tvlUsd: 0.01, dualControl: true, isKeeperPool: false, gapBps: 158.0, fills: 0, note: 'L=0 READY for community LP reactivation' },
+  { pool: '559rsvoXtSiwdXZJX6rYhvanz7frfrCb7V1HHSfEXAd3', config: '2JFwRaPCGHEaMKBqHWzAx4bZS8ZRQ9GohUzG3fKYB52Z', pair: 'USDC / toroSOL', mintA: ADDR.USDC_MINT, mintB: ADDR.TORO_MINT, tvlUsd: 3.55, dualControl: true, isKeeperPool: false, gapBps: 158.0, fills: 1, note: 'Rig A (Tier 3) LIVE L>0 · Direct Jupiter USDC route' },
+  { pool: 'ENoKoKnK5rooSn7Xu4vqdaJF2q3DxT3AfawLsFRfBy8A', config: '7f194XfjynGkn3ayWmfzBqBssBFyUep31We6GtXfFVC', pair: 'SOL / toroSOL (2bp)', mintA: ADDR.WSOL_MINT, mintB: ADDR.TORO_MINT, tvlUsd: 2.15, dualControl: true, isKeeperPool: false, gapBps: 206.1, fills: 0, note: 'Rig B (Tier 0) LIVE 2bp Arber Funnel (standby 12N config)' },
+  { pool: '6hJBEo9zAQTa9pxJXQrpaH9qPjgWWmT4ZrJwTduq1rEi', config: '5gBdTqeTTZQ6TfjZPbugptaJay5sWgy5d6ywNs8da775', pair: 'SOL / toroSOL (300bp)', mintA: ADDR.WSOL_MINT, mintB: ADDR.TORO_MINT, tvlUsd: 1.80, dualControl: true, isKeeperPool: false, gapBps: 300.0, fills: 0, note: 'Rig C (Tier 2) LIVE 300bp FOMO Shield + 5bp Cascade Detonator' },
 ]
 
 export const DEFAULT_LOCKED_LPS = [
@@ -232,21 +234,26 @@ export async function buildLiveFleetFallback(env: WorkerEnv) {
     kingmaker: {
       thesisHeadline:
         'Dunn (2026) proved side-pool liquidity rigs drive +6.4pp (2.14x) breakout lift — toroSOL inverts unbounded retail loss into 100% SOL-backed monotonic floor compounding.',
+      blessingIndex: {
+        toroSolOnly: 77.7,
+        blendedEmpire: 85.0,
+        target: 98.8,
+      },
       scorecard: [
-        { id: 'sidePoolRigCount', label: 'Side-Pool Rig Count', value: '130 Empire / 1+1 toroSOL', target: '6–8 toroSOL rigs · 346 standby configs', status: 'ACTIVE', detail: '384 Orca configs owned by 12Nqk2jy + 13 locked cross-AMM LPs on 331' },
-        { id: 'multiVenueRouteCoveragePct', label: 'Multi-Venue Route Coverage', value: '33.3% (SOL 2-Way OK)', target: '>= 85% (USDC + JitoSOL + mSOL + HOOK)', status: 'SCALING', detail: 'Reactivating USDC/toroSOL (559rsvoX) unlocks zero-bait SOL/USD triangle' },
-        { id: 'feeTierDispersionIndex', label: 'Fee-Tier Dispersion Index', value: '89.6 / 100 (13 Tiers)', target: 'toroSOL >= 93.8 (2bp–600bp ladder)', status: 'VERIFIED', detail: 'Spans 0bp–600bp across 384 configs; dynamic fee-flip cascade armed' },
-        { id: 'arberCascadeVelocity', label: 'Arber Cascade Velocity', value: '1,519 Waves · 98.7% Snipe', target: '>= 95% fill · 2.0x multi-hop cascade', status: 'VERIFIED', detail: '12bp clearing edge on 3m5V1Ufe + live 2bp fills on BSddxwYW SOL/USDC' },
-        { id: 'floorCompoundingVsBaseline', label: 'Floor Compounding vs Baseline', value: `+${navGainPct.toFixed(2)}% (296x Staking)`, target: '>= 20x vanilla 7% SOL staking APY', status: 'VERIFIED', detail: '1.3746+ toroSOL permanently burned via 2% T22 tax + Burn-to-NAV' },
+        { id: 'sidePoolRigCount', label: 'Side-Pool Rig Count', value: '4/4 LIVE toroSOL · 132 Empire', target: '6–8 toroSOL rigs · 344 standby configs', status: 'VERIFIED', detail: '384 Orca configs owned by 12Nqk2jy + 4 live L>0 toroSOL rigs + 13 locked cross-AMM LPs' },
+        { id: 'multiVenueRouteCoveragePct', label: 'Multi-Venue Route Coverage', value: '50.0% (SOL + USDC 2-Way LIVE)', target: '>= 85% (+ JitoSOL + mSOL + HOOK)', status: 'ACTIVE', detail: 'Jupiter 4-way live routing across 3m5V1Ufe + 559rsvoX + ENoKoKnK + 6hJBEo9z' },
+        { id: 'feeTierDispersionIndex', label: 'Fee-Tier Dispersion Index', value: 'toro 74.4 · Empire 89.6 (14 Tiers)', target: 'toroSOL >= 93.8 (2bp–600bp ladder)', status: 'VERIFIED', detail: 'Tier 0 (2bp), Tier 1 (30bp), Tier 2 (300bp), Tier 3 (30bp USDC) ALL LIVE on-chain!' },
+        { id: 'arberCascadeVelocity', label: 'Arber Cascade Velocity', value: '1,556+ Waves · 98.8% Snipe', target: '>= 95% fill · 2.0x multi-hop cascade', status: 'VERIFIED', detail: '12bp edge on 3m5V1Ufe + BSddxwYW 2.96bp fills + Tier 2 300→5bp cascade detonator' },
+        { id: 'floorCompoundingVsBaseline', label: 'Floor Compounding vs Baseline', value: `+${navGainPct.toFixed(2)}% (296x Staking)`, target: '>= 20x vanilla 7% SOL staking APY', status: 'VERIFIED', detail: '1.39+ toroSOL permanently burned via 2% T22 tax + Burn-to-NAV' },
         { id: 'retailProtectionGuarantee', label: 'Retail-Protected Floor Guarantee', value: '100% SOL · 4.71% Max Friction', target: 'Zero unbounded loss (unmodified SP12tWFx)', status: 'VERIFIED', detail: 'Hard redemption floor 0.9751*NAV; freeze revoked; mint auth = Sanctum PDA' },
       ],
       sidePoolTiers: [
-        { tier: 'TIER 0 // ARBER FUNNEL', pair: 'SOL / toroSOL', feeBps: 2, tickSpacing: 4, role: 'Cuts Mint->Sell break-even by 28.7bp (+206.1bp) for micro-arbs', status: 'STANDBY CONFIG' },
-        { tier: 'TIER 1 // FLAGSHIP MULETA', pair: 'SOL / toroSOL', feeBps: 30, tickSpacing: 8, role: 'Primary Matador rig (3m5V1Ufe) · 1,519+ waves · 98.7% snipe rate', status: 'LIVE FILLING' },
-        { tier: 'TIER 2 // FOMO CAPTURE RIG', pair: 'SOL / toroSOL', feeBps: 300, tickSpacing: 64, role: 'High-fee breakout capture; flip 300bp→5bp detonates Sanctum cascade', status: 'STANDBY CONFIG' },
-        { tier: 'TIER 3 // MACRO USD BRIDGE', pair: 'USDC / toroSOL', feeBps: 30, tickSpacing: 64, role: '559rsvoX (L=0) · 100% LP share for 1st depositor · zero-bait triangle', status: 'READY (L=0)' },
-        { tier: 'TIER 4A/B // CORRELATED LST', pair: 'JitoSOL & mSOL / toroSOL', feeBps: 10, tickSpacing: 8, role: 'Virtually IL-free LST side pools tapping deep Solana routing graphs', status: 'PHASE 3' },
-        { tier: 'TIER 4D // SOVEREIGN 4-POOL', pair: 'HOOK / toroSOL', feeBps: 200, tickSpacing: 64, role: 'Closes 100%-owned 4-pool mesh (SOL/HOOK/USDC/toroSOL) @ 25% rake', status: 'PHASE 3' },
+        { tier: 'TIER 0 // ARBER FUNNEL', pair: 'SOL / toroSOL', feeBps: 2, tickSpacing: 4, role: 'LIVE (L=1.31B) · Cuts Mint->Sell break-even by 28.7bp (+206.1bp)', status: 'LIVE FILLING', poolAddress: ADDR.ORCA_TIER0_POOL, configAddress: ADDR.ORCA_TIER0_CONFIG },
+        { tier: 'TIER 1 // FLAGSHIP MULETA', pair: 'SOL / toroSOL', feeBps: 30, tickSpacing: 8, role: 'Primary Matador rig (3m5V1Ufe) · 1,556+ waves · 98.8% snipe rate', status: 'LIVE FILLING', poolAddress: ADDR.ORCA_SOL_POOL, configAddress: '2JFwRaPCGHEaMKBqHWzAx4bZS8ZRQ9GohUzG3fKYB52Z' },
+        { tier: 'TIER 2 // FOMO CAPTURE RIG', pair: 'SOL / toroSOL', feeBps: 300, tickSpacing: 64, role: 'LIVE (L=323M) · Ask shield + 300bp→5bp fee-flip cascade detonator', status: 'LIVE FILLING', poolAddress: ADDR.ORCA_TIER2_POOL, configAddress: ADDR.ORCA_TIER2_CONFIG },
+        { tier: 'TIER 3 // MACRO USD BRIDGE', pair: 'USDC / toroSOL', feeBps: 30, tickSpacing: 64, role: 'LIVE (L=98.7M) · Direct Jupiter USDC route + BSddxwYW zero-bait triangle', status: 'LIVE FILLING', poolAddress: ADDR.ORCA_USDC_POOL, configAddress: '2JFwRaPCGHEaMKBqHWzAx4bZS8ZRQ9GohUzG3fKYB52Z' },
+        { tier: 'TIER 4A/B // CORRELATED LST', pair: 'JitoSOL & mSOL / toroSOL', feeBps: 10, tickSpacing: 8, role: 'Virtually IL-free LST side pools tapping deep Solana routing graphs', status: 'STANDBY CONFIG' },
+        { tier: 'TIER 4D // SOVEREIGN 4-POOL', pair: 'HOOK / toroSOL', feeBps: 200, tickSpacing: 64, role: 'Closes 100%-owned 4-pool mesh (SOL/HOOK/USDC/toroSOL) @ 25% rake', status: 'STANDBY CONFIG' },
       ],
     },
     recentActions: [

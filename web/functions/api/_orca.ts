@@ -486,6 +486,8 @@ export const KNOWN_MINTS_EDGE: Record<string, string> = {
 
 export const OUR_CONFIG_SET_EDGE = new Set<string>([
   '2JFwRaPCGHEaMKBqHWzAx4bZS8ZRQ9GohUzG3fKYB52Z',
+  '7f194XfjynGkn3ayWmfzBqBssBFyUep31We6GtXfFVC',
+  '5gBdTqeTTZQ6TfjZPbugptaJay5sWgy5d6ywNs8da775',
   'CuRxokDVEuCjovsSNkvUbkpTW3fCTYMbuFqPf3kpZgEz',
   '8hdTW4eVCHC2hJ29kf1HkU6MiBR6XsZ1ryi4VrjGg32F',
   '2LDbdSNMyuRQ9gCgUKjWm4Znq1US1X2R9aoSenuwkTqP',

@@ -65,6 +65,16 @@ export function deriveTransientStakeAccount(
   )[0]
 }
 
+export function deriveEphemeralStakeAccount(
+  stakePool: PublicKey,
+  ephemeralSeed: bigint,
+): PublicKey {
+  return PublicKey.findProgramAddressSync(
+    [Buffer.from('ephemeral'), stakePool.toBuffer(), u64le(ephemeralSeed)],
+    SANCTUM_STAKE_POOL_PROGRAM,
+  )[0]
+}
+
 export interface ParsedValidatorInfo {
   activeStakeLamports: bigint
   transientStakeLamports: bigint
@@ -360,6 +370,53 @@ export function ixIncreaseValidatorStake(args: {
       { pubkey: StakeProgram.programId, isSigner: false, isWritable: false },
     ],
     data: Buffer.concat([Buffer.from([4]), u64le(args.lamports), u64le(args.transientStakeSeed)]),
+  })
+}
+
+/**
+ * StakePoolInstruction::IncreaseAdditionalValidatorStake (variant 19)
+ * Works when a validator already has an activating transient stake account in the same epoch.
+ * Data: [19, u64le(lamports), u64le(transientStakeSeed), u64le(ephemeralStakeSeed)]
+ */
+export function ixIncreaseAdditionalValidatorStake(args: {
+  stakePool: PublicKey
+  staker: PublicKey
+  validatorList: PublicKey
+  reserveStake: PublicKey
+  voteAccount: PublicKey
+  lamports: bigint
+  transientStakeSeed: bigint
+  ephemeralStakeSeed: bigint
+  validatorSeed?: number
+}): TransactionInstruction {
+  const withdrawAuth = deriveWithdrawAuthority(args.stakePool)
+  const validatorStake = deriveValidatorStakeAccount(args.voteAccount, args.stakePool, args.validatorSeed)
+  const transientStake = deriveTransientStakeAccount(args.voteAccount, args.stakePool, args.transientStakeSeed)
+  const ephemeralStake = deriveEphemeralStakeAccount(args.stakePool, args.ephemeralStakeSeed)
+  return new TransactionInstruction({
+    programId: SANCTUM_STAKE_POOL_PROGRAM,
+    keys: [
+      { pubkey: args.stakePool, isSigner: false, isWritable: false },
+      { pubkey: args.staker, isSigner: true, isWritable: false },
+      { pubkey: withdrawAuth, isSigner: false, isWritable: false },
+      { pubkey: args.validatorList, isSigner: false, isWritable: true },
+      { pubkey: args.reserveStake, isSigner: false, isWritable: true },
+      { pubkey: ephemeralStake, isSigner: false, isWritable: true },
+      { pubkey: transientStake, isSigner: false, isWritable: true },
+      { pubkey: validatorStake, isSigner: false, isWritable: false },
+      { pubkey: args.voteAccount, isSigner: false, isWritable: false },
+      { pubkey: SYSVAR_CLOCK_PUBKEY, isSigner: false, isWritable: false },
+      { pubkey: SYSVAR_STAKE_HISTORY_PUBKEY, isSigner: false, isWritable: false },
+      { pubkey: STAKE_CONFIG_ID, isSigner: false, isWritable: false },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+      { pubkey: StakeProgram.programId, isSigner: false, isWritable: false },
+    ],
+    data: Buffer.concat([
+      Buffer.from([19]),
+      u64le(args.lamports),
+      u64le(args.transientStakeSeed),
+      u64le(args.ephemeralStakeSeed),
+    ]),
   })
 }
 

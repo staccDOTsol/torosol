@@ -10,9 +10,46 @@ import {
 export interface WorkerEnv {
   RPC_URL?: string
   RPC_URL_FALLBACK?: string
+  HELIUS_RPC_URL?: string
+  SOLANA_RPC_URL?: string
+  RPC_ENDPOINT?: string
+  HELIUS_API_KEY?: string
   WS_RPC_URL?: string
+  HELIUS_WS_URL?: string
+  SOLANA_WS_URL?: string
   FLEET_JSON_URL?: string
   TOROSOL_KV?: KVNamespace
+}
+
+export function resolveRpcEndpoints(env: WorkerEnv): string[] {
+  const heliusFromKey = env.HELIUS_API_KEY
+    ? `https://mainnet.helius-rpc.com/?api-key=${env.HELIUS_API_KEY}`
+    : undefined
+  const raw = [
+    env.RPC_URL,
+    env.HELIUS_RPC_URL,
+    env.SOLANA_RPC_URL,
+    env.RPC_ENDPOINT,
+    heliusFromKey,
+    env.RPC_URL_FALLBACK,
+    DEFAULT_RPC,
+  ].filter(Boolean) as string[]
+  return Array.from(new Set(raw))
+}
+
+export function resolveWsEndpoint(env: WorkerEnv): string {
+  if (env.WS_RPC_URL) return env.WS_RPC_URL
+  if (env.HELIUS_WS_URL) return env.HELIUS_WS_URL
+  if (env.SOLANA_WS_URL) return env.SOLANA_WS_URL
+  const primaryHttp =
+    env.RPC_URL ||
+    env.HELIUS_RPC_URL ||
+    env.SOLANA_RPC_URL ||
+    env.RPC_ENDPOINT ||
+    (env.HELIUS_API_KEY ? `https://mainnet.helius-rpc.com/?api-key=${env.HELIUS_API_KEY}` : undefined)
+  return primaryHttp
+    ? primaryHttp.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:')
+    : 'wss://api.mainnet-beta.solana.com'
 }
 
 export const ADDR = {
@@ -25,6 +62,10 @@ export const ADDR = {
   HOLOSOL_VOTE: 'MJnfCZPZFDjKVMDSiNAug4gdeURDM1CpJQtFyL23NL9',
   ORCA_SOL_POOL: '3m5V1UfeYiFUiMRQxvdZQv6kktUcSCHzbMa4HsVSt2Up',
   ORCA_USDC_POOL: '559rsvoXtSiwdXZJX6rYhvanz7frfrCb7V1HHSfEXAd3',
+  ORCA_TIER0_POOL: 'ENoKoKnK5rooSn7Xu4vqdaJF2q3DxT3AfawLsFRfBy8A',
+  ORCA_TIER0_CONFIG: '7f194XfjynGkn3ayWmfzBqBssBFyUep31We6GtXfFVC',
+  ORCA_TIER2_POOL: '6hJBEo9zAQTa9pxJXQrpaH9qPjgWWmT4ZrJwTduq1rEi',
+  ORCA_TIER2_CONFIG: '5gBdTqeTTZQ6TfjZPbugptaJay5sWgy5d6ywNs8da775',
   ORCA_PROGRAM: 'whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc',
   OPERATOR: '331nEBz4i3XjyaUHVyHnpw9xBoW7D6P1qMPnUPd76Mth',
   MANAGER_FEE_ATA: 'DruV37zLUcsTdDmPzMWZSw2jXKBrogcTo9BYCc2TQgLj',
@@ -51,7 +92,7 @@ export function jsonResponse(data: unknown, status = 200, extraHeaders: Record<s
 }
 
 export async function rpcCall<T = any>(env: WorkerEnv, method: string, params: unknown[] = []): Promise<T> {
-  const endpoints = [env.RPC_URL, env.RPC_URL_FALLBACK, DEFAULT_RPC].filter(Boolean) as string[]
+  const endpoints = resolveRpcEndpoints(env)
   let lastErr: Error | null = null
   for (const url of endpoints) {
     try {
@@ -440,6 +481,9 @@ export interface CachedVol24h {
   vol24hUsd: number
   solToroUsd: number
   usdcToroUsd: number
+  tier0Usd: number
+  tier2Usd: number
+  trackedPoolCount: number
   source: 'geckoterminal-multi' | 'geckoterminal-token' | 'geckoterminal-cached' | 'stale-retained' | 'unavailable'
   updatedAt: string
   fetchedAtMs: number
@@ -447,7 +491,7 @@ export interface CachedVol24h {
 
 const VOL_FRESH_MS = 90_000
 const VOL_STALE_MAX_MS = 6 * 60 * 60 * 1000
-const VOL_CACHE_KEY = 'https://torosol.fun/__internal_cache/vol24h_v2'
+const VOL_CACHE_KEY = 'https://torosol.fun/__internal_cache/vol24h_v3_4rig'
 
 let lastGoodVol: CachedVol24h | null = null
 
@@ -487,11 +531,17 @@ export async function fetchDeterministicVol24h(env: WorkerEnv): Promise<CachedVo
     } catch {}
   }
 
-  // 4. Primary fetch: GeckoTerminal multi-pool (1 HTTP request for both Orca pools!)
+  // 4. Primary fetch: GeckoTerminal multi-pool across ALL 4 LIVE toroSOL Kingmaker pools in 1 HTTP call!
+  const allToroPools = [
+    ADDR.ORCA_SOL_POOL,
+    ADDR.ORCA_USDC_POOL,
+    ADDR.ORCA_TIER0_POOL,
+    ADDR.ORCA_TIER2_POOL,
+  ]
   try {
-    const multiUrl = `https://api.geckoterminal.com/api/v2/networks/solana/pools/multi/${ADDR.ORCA_SOL_POOL},${ADDR.ORCA_USDC_POOL}`
+    const multiUrl = `https://api.geckoterminal.com/api/v2/networks/solana/pools/multi/${allToroPools.join(',')}`
     const r = await fetch(multiUrl, {
-      headers: { Accept: 'application/json;version=20230302', 'User-Agent': 'torosol-arena/2.0' },
+      headers: { Accept: 'application/json;version=20230302', 'User-Agent': 'torosol-arena/2.1' },
       signal: AbortSignal.timeout(6000),
     })
     if (r.ok) {
@@ -500,19 +550,26 @@ export async function fetchDeterministicVol24h(env: WorkerEnv): Promise<CachedVo
       }
       let solToroUsd = 0
       let usdcToroUsd = 0
+      let tier0Usd = 0
+      let tier2Usd = 0
       for (const item of j.data ?? []) {
         const addr = item.attributes?.address || (item.id ?? '').replace('solana_', '')
         const h24 = Number(item.attributes?.volume_usd?.h24 ?? 0)
         if (!Number.isFinite(h24) || h24 < 0) continue
         if (addr === ADDR.ORCA_SOL_POOL) solToroUsd = h24
         else if (addr === ADDR.ORCA_USDC_POOL) usdcToroUsd = h24
+        else if (addr === ADDR.ORCA_TIER0_POOL) tier0Usd = h24
+        else if (addr === ADDR.ORCA_TIER2_POOL) tier2Usd = h24
       }
-      const total = solToroUsd + usdcToroUsd
+      const total = solToroUsd + usdcToroUsd + tier0Usd + tier2Usd
       if (total > 0) {
         const fresh: CachedVol24h = {
           vol24hUsd: total,
           solToroUsd,
           usdcToroUsd,
+          tier0Usd,
+          tier2Usd,
+          trackedPoolCount: allToroPools.length,
           source: 'geckoterminal-multi',
           updatedAt: new Date(now).toISOString(),
           fetchedAtMs: now,
@@ -530,7 +587,7 @@ export async function fetchDeterministicVol24h(env: WorkerEnv): Promise<CachedVo
   try {
     const tokUrl = `https://api.geckoterminal.com/api/v2/networks/solana/tokens/${ADDR.TORO_MINT}`
     const r = await fetch(tokUrl, {
-      headers: { Accept: 'application/json;version=20230302', 'User-Agent': 'torosol-arena/2.0' },
+      headers: { Accept: 'application/json;version=20230302', 'User-Agent': 'torosol-arena/2.1' },
       signal: AbortSignal.timeout(6000),
     })
     if (r.ok) {
@@ -541,6 +598,9 @@ export async function fetchDeterministicVol24h(env: WorkerEnv): Promise<CachedVo
           vol24hUsd: h24,
           solToroUsd: h24,
           usdcToroUsd: 0,
+          tier0Usd: 0,
+          tier2Usd: 0,
+          trackedPoolCount: allToroPools.length,
           source: 'geckoterminal-token',
           updatedAt: new Date(now).toISOString(),
           fetchedAtMs: now,
@@ -566,6 +626,9 @@ export async function fetchDeterministicVol24h(env: WorkerEnv): Promise<CachedVo
     vol24hUsd: 0,
     solToroUsd: 0,
     usdcToroUsd: 0,
+    tier0Usd: 0,
+    tier2Usd: 0,
+    trackedPoolCount: allToroPools.length,
     source: 'unavailable',
     updatedAt: new Date(now).toISOString(),
     fetchedAtMs: now,

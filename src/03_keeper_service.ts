@@ -55,6 +55,8 @@ import {
   ixBurnChecked2022,
   ixCleanupRemovedValidatorEntries,
   ixDepositSol,
+  ixIncreaseAdditionalValidatorStake,
+  ixIncreaseValidatorStake,
   ixUpdateStakePoolBalance,
   ixUpdateValidatorListBalance,
   ixWithdrawSol,
@@ -108,6 +110,9 @@ const MIN_COLLECT_LAMPORTS = BigInt(process.env.MIN_COLLECT_LAMPORTS ?? '1000000
 const MAX_DAILY_BAIT_SOL = Number(process.env.MAX_DAILY_BAIT_SOL ?? '1000000') // Uncapped by default ("nocaps"); still honors env override & logs dailyBait telemetry
 const MAX_EQUITY_DRAWDOWN_SOL = Number(process.env.MAX_EQUITY_DRAWDOWN_SOL ?? '1000000') // Uncapped by default ("nocaps"); still honors env override & logs eq/highWater telemetry
 const MIN_SOL_RESERVE = Number(process.env.MIN_SOL_RESERVE ?? '0.18')
+const RESERVE_CUSHION_SOL = Number(process.env.RESERVE_CUSHION_SOL ?? '0.15') // Liquid cushion kept in ReserveStake (~65x above rent floor)
+const AUTO_DELEGATE_TRIGGER_SOL = Number(process.env.AUTO_DELEGATE_TRIGGER_SOL ?? '1.65') // Auto-delegate 1.0 SOL -> Holosol once ReserveStake >= 1.65 SOL (leaving >= 0.65 SOL liquid)
+const AUTO_DELEGATE_AMOUNT_SOL = Number(process.env.AUTO_DELEGATE_AMOUNT_SOL ?? '1.0')
 const BAND_LOW_MULT = Number(process.env.BAND_LOW_MULT ?? '1.0231') // ~4-11 tick cushion below arbLine (~1.0T steady L / 1.8T+ boost!)
 const BAND_HIGH_MULT = Number(process.env.BAND_HIGH_MULT ?? '1.030')
 const DUST_MOVE_FILTER_BPS = Number(process.env.DUST_MOVE_FILTER_BPS ?? '8')
@@ -350,8 +355,9 @@ async function main() {
   let lastIdleRedeemMs = 0
   let lastFullGpaBurnMs = 0
   let lastGasRefillMs = 0
+  let lastAutoDelegateMs = 0
 
-  log(`=== 03_keeper_service v2.52 — SELF-TUNING MATADOR (${DRY_RUN ? 'DRY-RUN' : 'LIVE'}) ===`)
+  log(`=== 03_keeper_service v2.53 — SELF-TUNING MATADOR (${DRY_RUN ? 'DRY-RUN' : 'LIVE'}) ===`)
   log(`pool=${whirlpoolPk.toBase58()} | pos=${positionPk.toBase58()} | mint=${mint.toBase58()}`)
   log(
     `band=[${BAND_LOW_MULT}x,${BAND_HIGH_MULT}x] | idle=${MULETA_IDLE_MS / 1000}s | ` +
@@ -373,16 +379,80 @@ async function main() {
   let currentStakeRent = 0
   let minimumIncreaseCost = 0n
   let reserveFloor = 0n
+  const RESERVE_CUSHION_LAM = BigInt(Math.floor(RESERVE_CUSHION_SOL * LAMPORTS_PER_SOL))
 
   function maxRedeemableTokens(
     reserveLamports: bigint,
     poolState: Awaited<ReturnType<typeof fetchStakePoolState>>,
   ): bigint {
-    const available = reserveLamports - reserveFloor
-    // Leave an eligible increase, including rent for its transient stake account,
-    // to the staker. The keeper can recycle its own tokens against smaller balances.
-    if (poolState.totalLamports <= 0n || available <= 0n || available >= minimumIncreaseCost) return 0n
-    return (available * poolState.poolTokenSupply) / poolState.totalLamports
+    const available = reserveLamports > reserveFloor ? reserveLamports - reserveFloor : 0n
+    // Leave an eligible increase (>= minimumIncreaseCost) to auto-delegation -> Holosol;
+    // against sub-minimum balances, keep RESERVE_CUSHION_SOL (0.15 SOL) liquid and recycle excess into L!
+    if (poolState.totalLamports <= 0n || available <= RESERVE_CUSHION_LAM || available >= minimumIncreaseCost) return 0n
+    const redeemableLam = available - RESERVE_CUSHION_LAM
+    return (redeemableLam * poolState.poolTokenSupply) / poolState.totalLamports
+  }
+
+  async function maybeAutoDelegateHolosol(
+    poolState: Awaited<ReturnType<typeof fetchStakePoolState>>,
+    validators: ReturnType<typeof parseValidatorListData>,
+    reserveLamports: bigint,
+    lpSolLamports: bigint,
+  ): Promise<boolean> {
+    if (ks.pendingWaveCheck && Date.now() - ks.pendingWaveSentMs < 90_000) return false
+    if (Date.now() - lastAutoDelegateMs < 120_000) return false
+    if (!poolState.staker.equals(manager.publicKey) || validators.length === 0) return false
+    const delegateLam = BigInt(Math.floor(AUTO_DELEGATE_AMOUNT_SOL * LAMPORTS_PER_SOL))
+    const minRequiredLam = minimumIncreaseCost > 0n ? minimumIncreaseCost : 1_003_000_000n
+    const available = reserveLamports > reserveFloor ? reserveLamports - reserveFloor : 0n
+    if (available < delegateLam + BigInt(currentStakeRent)) return false
+    if (delegateLam < minRequiredLam - BigInt(currentStakeRent)) return false
+    const normalTriggerLam = BigInt(Math.floor(AUTO_DELEGATE_TRIGGER_SOL * LAMPORTS_PER_SOL))
+    // Normal: delegate 1.0 SOL once ReserveStake >= 1.65 SOL (leaving >= 0.65 SOL liquid for LP->SOL->BOOST).
+    // Anti-starvation: if LP bid SOL gets thin (< 0.25 SOL) & ReserveStake >= minInc + 0.30 SOL (~1.302 SOL),
+    // delegate 1.0 SOL early (still leaving >= 0.30 SOL liquid!) so L never stays stalled below 1T!
+    const earlyThinTriggerLam = minRequiredLam + 300_000_000n
+    const shouldDelegate =
+      available >= normalTriggerLam || (lpSolLamports < 250_000_000n && available >= earlyThinTriggerLam)
+    if (!shouldDelegate) return false
+
+    const v = validators[0]
+    const useAdditional = v.transientStakeLamports > 0n
+    const transientSeed = useAdditional ? v.transientSeedSuffix : v.transientSeedSuffix + 1n
+    log(
+      `[auto-delegate] ReserveStake ${(Number(reserveLamports) / 1e9).toFixed(4)} SOL (avail=${(Number(available) / 1e9).toFixed(4)}, lpSOL=${(Number(lpSolLamports) / 1e9).toFixed(2)}) ` +
+        `→ delegating +${(Number(delegateLam) / 1e9).toFixed(2)} SOL to ${v.voteAccount.toBase58().slice(0, 8)} (${useAdditional ? 'v19 additional' : 'v4 increase'})`,
+    )
+    const ix = useAdditional
+      ? ixIncreaseAdditionalValidatorStake({
+          stakePool,
+          staker: manager.publicKey,
+          validatorList: poolState.validatorList,
+          reserveStake: poolState.reserveStake,
+          voteAccount: v.voteAccount,
+          lamports: delegateLam,
+          transientStakeSeed: transientSeed,
+          ephemeralStakeSeed: 0n,
+          validatorSeed: v.validatorSeedSuffix,
+        })
+      : ixIncreaseValidatorStake({
+          stakePool,
+          staker: manager.publicKey,
+          validatorList: poolState.validatorList,
+          reserveStake: poolState.reserveStake,
+          voteAccount: v.voteAccount,
+          lamports: delegateLam,
+          transientStakeSeed: transientSeed,
+          validatorSeed: v.validatorSeedSuffix,
+        })
+    await simulateOrSendTx(conn, [ix], manager, [], {
+      cuLimit: 200_000,
+      cuPriceMicroLamports: PRIO_FEE,
+      dryRun: DRY_RUN,
+      label: `auto-delegate:${(Number(delegateLam) / 1e9).toFixed(2)}SOL`,
+    })
+    lastAutoDelegateMs = Date.now()
+    return true
   }
 
   // ----------------------------------------------------------------- Atomic 1-tx Burn-Loop + NAV crank + Fee Snap
@@ -2284,6 +2354,13 @@ async function main() {
 
       // 2. Dynamic fee surf (only sends standalone tx if no burn-loop ran this tick!)
       await maybeSurfFee(wp, poolState.navSolPerToken)
+
+      // 2b. Auto-delegate excess ReserveStake (>= 1.65 SOL, or >= 1.30 SOL if LP bid < 0.25 SOL) -> Holosol!
+      const lpSolLamNow = solIsA ? posAmts.reqA : posAmts.reqB
+      if (await maybeAutoDelegateHolosol(poolState, parsedValidators, reserveLamports, lpSolLamNow)) {
+        await sleep(2000)
+        continue
+      }
 
       // 3. Zero-ping-pong ratio-aware rebalancer (uses atomic batch snapshot → ZERO extra RPCs!)
       if (await maybeRebalance(wp, pos, poolState, t22Bps, walletSnap)) {

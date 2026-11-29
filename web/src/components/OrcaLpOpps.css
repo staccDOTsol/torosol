@@ -464,6 +464,60 @@
   box-shadow: inset 0 0 0 1px rgba(0, 255, 148, 0.38);
 }
 
+.lp-tier-switcher {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  background: rgba(5, 5, 8, 0.8);
+  border: 1px solid rgba(0, 255, 148, 0.22);
+  border-radius: 11px;
+  padding: 5px;
+}
+
+@media (max-width: 640px) {
+  .lp-tier-switcher {
+    grid-template-columns: 1fr;
+  }
+}
+
+.lp-tier-switch-btn {
+  border: 1px solid transparent;
+  border-radius: 8px;
+  padding: 8px 9px;
+  background: transparent;
+  color: var(--muted, #8b93a7);
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  transition: all 0.15s ease;
+}
+
+.lp-tier-switch-btn:hover {
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text, #f4f6fb);
+}
+
+.lp-tier-switch-btn.active {
+  background: rgba(0, 255, 148, 0.13);
+  border-color: rgba(0, 255, 148, 0.45);
+  color: var(--text, #f4f6fb);
+  box-shadow: 0 0 16px rgba(0, 255, 148, 0.12);
+}
+
+.lp-tier-switch-btn strong {
+  font-size: 11.5px;
+  color: var(--emerald, #00ff94);
+}
+
+.lp-tier-switch-btn span {
+  font-size: 10px;
+  color: var(--muted, #8b93a7);
+}
+
 /* Inputs & Quick Chips */
 .lp-inputs-row {
   display: grid;
