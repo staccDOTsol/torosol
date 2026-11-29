@@ -86,6 +86,9 @@ function parseArgs(argv: string[]): ParsedArgs {
 async function fetchAndValidateUri(uri: string): Promise<{
   finalUrl: string
   status: number
+  cacheStatus: string
+  sourceAge: string
+  servedBy: string
   json: Record<string, unknown>
 }> {
   const res = await fetch(uri, { redirect: 'follow' })
@@ -105,8 +108,16 @@ async function fetchAndValidateUri(uri: string): Promise<{
   return {
     finalUrl: res.url,
     status: res.status,
+    cacheStatus: res.headers.get('x-cache') ?? '',
+    sourceAge: res.headers.get('source-age') ?? '',
+    servedBy: res.headers.get('x-served-by') ?? '',
     json: parsed as Record<string, unknown>,
   }
+}
+
+function hasWebsite(json: Record<string, unknown>, website: string): boolean {
+  const ext = (json.extensions ?? {}) as Record<string, unknown>
+  return json.website === website || json.external_url === website || ext.website === website
 }
 
 function applyPlannedUpdates(
@@ -205,13 +216,13 @@ async function main() {
   if (!fetched.json.name || !fetched.json.symbol || !fetched.json.image) {
     throw new Error('Target URI JSON is missing required name/symbol/image fields')
   }
-  const websitePresent =
-    fetched.json.website === DEFAULT_WEBSITE ||
-    fetched.json.external_url === DEFAULT_WEBSITE ||
-    ext.website === DEFAULT_WEBSITE
+  const websitePresent = hasWebsite(fetched.json, DEFAULT_WEBSITE)
   if (!websitePresent) {
+    const cdnHint = fetched.servedBy
+      ? ` (edge=${fetched.servedBy} x-cache=${fetched.cacheStatus} age=${fetched.sourceAge}s)`
+      : ''
     throw new Error(
-      `Target URI (${targetUri}) does not yet serve ${DEFAULT_WEBSITE} — push/update hosted JSON and wait for CDN first!`,
+      `Target URI (${targetUri}) does not yet serve ${DEFAULT_WEBSITE}${cdnHint} — push hosted JSON and wait for CDN TTL!`,
     )
   }
 
