@@ -5,7 +5,7 @@ import {
   SYSVAR_CLOCK_PUBKEY,
   SYSVAR_STAKE_HISTORY_PUBKEY,
   TransactionInstruction,
-} from '@solana/web3.js'
+} from './_sol'
 
 export interface WorkerEnv {
   RPC_URL?: string
@@ -362,7 +362,7 @@ export function ixCreateAtaIdempotent(
       { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
       { pubkey: tokenProgramId, isSigner: false, isWritable: false },
     ],
-    data: Buffer.from([1]),
+    data: Uint8Array.from([1]),
   })
 }
 
@@ -391,7 +391,7 @@ export function ixDepositSol(args: {
       { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
       { pubkey: new PublicKey(ADDR.TOKEN_2022_PROGRAM), isSigner: false, isWritable: false },
     ],
-    data: Buffer.from(concatBytes(new Uint8Array([14]), writeU64LE(args.lamports))),
+    data: concatBytes(new Uint8Array([14]), writeU64LE(args.lamports)),
   })
 }
 
@@ -409,7 +409,7 @@ export function ixBurnChecked2022(args: {
       { pubkey: args.mint, isSigner: false, isWritable: true },
       { pubkey: args.authority, isSigner: true, isWritable: false },
     ],
-    data: Buffer.from(concatBytes(new Uint8Array([15]), writeU64LE(args.amount), new Uint8Array([args.decimals ?? 9]))),
+    data: concatBytes(new Uint8Array([15]), writeU64LE(args.amount), new Uint8Array([args.decimals ?? 9])),
   })
 }
 
@@ -440,7 +440,7 @@ export function ixUpdateValidatorListBalance(args: {
       { pubkey: StakeProgram.programId, isSigner: false, isWritable: false },
       ...extraKeys,
     ],
-    data: Buffer.from(data),
+    data,
   })
 }
 
@@ -463,7 +463,7 @@ export function ixUpdateStakePoolBalance(args: {
       { pubkey: args.poolMint, isSigner: false, isWritable: true },
       { pubkey: new PublicKey(ADDR.TOKEN_2022_PROGRAM), isSigner: false, isWritable: false },
     ],
-    data: Buffer.from([7]),
+    data: Uint8Array.from([7]),
   })
 }
 
@@ -485,16 +485,28 @@ export interface CachedVol24h {
   tier0Usd: number
   tier2Usd: number
   trackedPoolCount: number
-  source: 'geckoterminal-multi' | 'geckoterminal-token' | 'geckoterminal-cached' | 'stale-retained' | 'unavailable'
+  source:
+    | 'geckoterminal-multi'
+    | 'geckoterminal-token'
+    | 'geckoterminal-cached'
+    | 'jupiter-pools'
+    | 'jupiter-token'
+    | 'jupiter-cached'
+    | 'stale-retained'
+    | 'unavailable'
   updatedAt: string
   fetchedAtMs: number
 }
 
 const VOL_FRESH_MS = 90_000
 const VOL_STALE_MAX_MS = 6 * 60 * 60 * 1000
-const VOL_CACHE_KEY = 'https://torosol.fun/__internal_cache/vol24h_v3_4rig'
+const VOL_CACHE_KEY = 'https://torosol.fun/__internal_cache/vol24h_v4_4rig'
 
 let lastGoodVol: CachedVol24h | null = null
+
+function cachedSourceFor(src: CachedVol24h['source']): CachedVol24h['source'] {
+  return src.startsWith('jupiter') ? 'jupiter-cached' : 'geckoterminal-cached'
+}
 
 export async function fetchDeterministicVol24h(env: WorkerEnv): Promise<CachedVol24h> {
   const now = Date.now()
@@ -503,7 +515,7 @@ export async function fetchDeterministicVol24h(env: WorkerEnv): Promise<CachedVo
   if (lastGoodVol && now - lastGoodVol.fetchedAtMs < VOL_FRESH_MS && lastGoodVol.vol24hUsd > 0) {
     return {
       ...lastGoodVol,
-      source: 'geckoterminal-cached',
+      source: cachedSourceFor(lastGoodVol.source),
     }
   }
 
@@ -516,7 +528,7 @@ export async function fetchDeterministicVol24h(env: WorkerEnv): Promise<CachedVo
         const parsed = (await hit.json()) as CachedVol24h
         if (parsed && parsed.vol24hUsd > 0 && now - parsed.fetchedAtMs < VOL_FRESH_MS) {
           lastGoodVol = parsed
-          return { ...parsed, source: 'geckoterminal-cached' }
+          return { ...parsed, source: cachedSourceFor(parsed.source) }
         }
       }
     } catch {
@@ -532,7 +544,7 @@ export async function fetchDeterministicVol24h(env: WorkerEnv): Promise<CachedVo
     } catch {}
   }
 
-  // 4. Primary fetch: GeckoTerminal multi-pool across ALL 4 LIVE toroSOL Kingmaker pools in 1 HTTP call!
+  // 4. Primary fetch: GeckoTerminal multi-pool across ALL 4 LIVE toroSOL Kingmaker pools in 1 HTTP call
   const allToroPools = [
     ADDR.ORCA_SOL_POOL,
     ADDR.ORCA_USDC_POOL,
@@ -542,8 +554,8 @@ export async function fetchDeterministicVol24h(env: WorkerEnv): Promise<CachedVo
   try {
     const multiUrl = `https://api.geckoterminal.com/api/v2/networks/solana/pools/multi/${allToroPools.join(',')}`
     const r = await fetch(multiUrl, {
-      headers: { Accept: 'application/json;version=20230302', 'User-Agent': 'torosol-arena/2.1' },
-      signal: AbortSignal.timeout(6000),
+      headers: { Accept: 'application/json;version=20230302' },
+      signal: AbortSignal.timeout(4500),
     })
     if (r.ok) {
       const j = (await r.json()) as {
@@ -581,15 +593,96 @@ export async function fetchDeterministicVol24h(env: WorkerEnv): Promise<CachedVo
       }
     }
   } catch {
-    // fall through to secondary GeckoTerminal token endpoint
+    // fall through to Jupiter Data API
   }
 
-  // 5. Secondary fetch: GeckoTerminal token endpoint
+  // 5. Edge-reliable fallback #1: Jupiter Data API pools (never CF-PoP rate-limited like GeckoTerminal)
+  try {
+    const jupPoolsUrl = `https://datapi.jup.ag/v1/pools?assetIds=${ADDR.TORO_MINT}`
+    const r = await fetch(jupPoolsUrl, {
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(4500),
+    })
+    if (r.ok) {
+      const j = (await r.json()) as { pools?: Array<{ id?: string; volume24h?: number }> }
+      let solToroUsd = 0
+      let usdcToroUsd = 0
+      let tier0Usd = 0
+      let tier2Usd = 0
+      let otherUsd = 0
+      for (const item of j.pools ?? []) {
+        const addr = item.id ?? ''
+        const h24 = Number(item.volume24h ?? 0)
+        if (!Number.isFinite(h24) || h24 < 0) continue
+        if (addr === ADDR.ORCA_SOL_POOL) solToroUsd += h24
+        else if (addr === ADDR.ORCA_USDC_POOL) usdcToroUsd += h24
+        else if (addr === ADDR.ORCA_TIER0_POOL) tier0Usd += h24
+        else if (addr === ADDR.ORCA_TIER2_POOL) tier2Usd += h24
+        else otherUsd += h24
+      }
+      const total = solToroUsd + usdcToroUsd + tier0Usd + tier2Usd + otherUsd
+      if (total > 0) {
+        const fresh: CachedVol24h = {
+          vol24hUsd: total,
+          solToroUsd,
+          usdcToroUsd,
+          tier0Usd,
+          tier2Usd,
+          trackedPoolCount: allToroPools.length,
+          source: 'jupiter-pools',
+          updatedAt: new Date(now).toISOString(),
+          fetchedAtMs: now,
+        }
+        lastGoodVol = fresh
+        await persistVolCache(cfCache, env, fresh)
+        return fresh
+      }
+    }
+  } catch {
+    // fall through to Jupiter Tokens v2
+  }
+
+  // 6. Edge-reliable fallback #2: Jupiter Tokens v2 24h buy+sell aggregate
+  try {
+    const jupTokUrl = `https://lite-api.jup.ag/tokens/v2/search?query=${ADDR.TORO_MINT}`
+    const r = await fetch(jupTokUrl, {
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(4500),
+    })
+    if (r.ok) {
+      const arr = (await r.json()) as Array<{
+        id?: string
+        stats24h?: { buyVolume?: number; sellVolume?: number }
+      }>
+      const match = arr.find((t) => t.id === ADDR.TORO_MINT) ?? arr[0]
+      const h24 = Number(match?.stats24h?.buyVolume ?? 0) + Number(match?.stats24h?.sellVolume ?? 0)
+      if (Number.isFinite(h24) && h24 > 0) {
+        const fresh: CachedVol24h = {
+          vol24hUsd: h24,
+          solToroUsd: h24,
+          usdcToroUsd: 0,
+          tier0Usd: 0,
+          tier2Usd: 0,
+          trackedPoolCount: allToroPools.length,
+          source: 'jupiter-token',
+          updatedAt: new Date(now).toISOString(),
+          fetchedAtMs: now,
+        }
+        lastGoodVol = fresh
+        await persistVolCache(cfCache, env, fresh)
+        return fresh
+      }
+    }
+  } catch {
+    // fall through to GeckoTerminal token endpoint
+  }
+
+  // 7. Secondary fetch: GeckoTerminal token endpoint
   try {
     const tokUrl = `https://api.geckoterminal.com/api/v2/networks/solana/tokens/${ADDR.TORO_MINT}`
     const r = await fetch(tokUrl, {
-      headers: { Accept: 'application/json;version=20230302', 'User-Agent': 'torosol-arena/2.1' },
-      signal: AbortSignal.timeout(6000),
+      headers: { Accept: 'application/json;version=20230302' },
+      signal: AbortSignal.timeout(4500),
     })
     if (r.ok) {
       const j = (await r.json()) as { data?: { attributes?: { volume_usd?: { h24?: string | number } } } }
@@ -615,7 +708,7 @@ export async function fetchDeterministicVol24h(env: WorkerEnv): Promise<CachedVo
     // fall through to last-good retention
   }
 
-  // 6. Stale-while-revalidate retention (up to 6h): NEVER fall back to a 10-tx recentEvents sum!
+  // 8. Stale-while-revalidate retention (up to 6h): NEVER fall back to a 10-tx recentEvents sum!
   if (lastGoodVol && now - lastGoodVol.fetchedAtMs < VOL_STALE_MAX_MS && lastGoodVol.vol24hUsd > 0) {
     return {
       ...lastGoodVol,

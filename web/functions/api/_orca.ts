@@ -2,7 +2,7 @@ import {
   PublicKey,
   SystemProgram,
   TransactionInstruction,
-} from '@solana/web3.js'
+} from './_sol'
 import {
   ADDR,
   readI32LE,

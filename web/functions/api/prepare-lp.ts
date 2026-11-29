@@ -5,7 +5,7 @@ import {
   TransactionInstruction,
   TransactionMessage,
   VersionedTransaction,
-} from '@solana/web3.js'
+} from './_sol'
 import {
   ADDR,
   base64ToBytes,

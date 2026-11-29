@@ -1,4 +1,4 @@
-import { PublicKey } from '@solana/web3.js'
+import { PublicKey } from './_sol'
 import { ADDR, base64ToBytes, deriveAta, jsonResponse, readU64LE, rpcCall, type WorkerEnv } from './_shared'
 
 export async function handleWalletBalance(env: WorkerEnv, ownerStr: string) {

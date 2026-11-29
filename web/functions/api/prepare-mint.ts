@@ -1,4 +1,4 @@
-import { PublicKey, Transaction } from '@solana/web3.js'
+import { PublicKey, Transaction } from './_sol'
 import {
   ADDR,
   base64ToBytes,
