@@ -298,6 +298,33 @@ async function main() {
     )
     .join('\n')
 
+  const poolRows: string[] = []
+  if (dep.whirlpool) {
+    const pFee = primaryPool ? (primaryPool.feePct as number).toFixed(2) : '0.30'
+    const pRake = primaryPool ? primaryPool.protocolRakePct : 25
+    const pTs = primaryPool ? primaryPool.tickSpacing : (dep.tickSpacing ?? 8)
+    poolRows.push(
+      `| **SOL / toroSOL** (\`ts=${pTs}\`) | [\`${dep.whirlpool}\`](https://www.geckoterminal.com/solana/pools/${dep.whirlpool}) | \`${primaryPool ? primaryPool.spotSolPerToro : 'n/a'} SOL\` (\`+${primaryPool ? primaryPool.premiumVsNavPct : 'n/a'}%\` vs NAV) | \`${primaryPool ? `${primaryPool.bidSol} SOL / ${primaryPool.askToro} toroSOL` : 'n/a'}\` | \`${primaryPool ? (Number(primaryPool.liquidity) / 1e9).toFixed(1) + 'B' : 'n/a'}\` | \`${pFee}%\` (\`${pRake}%\` proto rake) |`,
+    )
+  }
+  if (dep.usdcWhirlpool && usdcPool) {
+    const uFee = (usdcPool.feePct as number).toFixed(2)
+    poolRows.push(
+      `| **USDC / toroSOL** (\`ts=${usdcPool.tickSpacing}\`) | [\`${dep.usdcWhirlpool}\`](https://www.geckoterminal.com/solana/pools/${dep.usdcWhirlpool}) | \`$${usdcPool.spotUsdPerToro}\` (SOL \`$${usdcPool.solUsdOracle}\`) | \`$${usdcPool.bidUsdc} USDC / ${usdcPool.askToro} toroSOL\` | \`${usdcPool.liquidity}\` | \`${uFee}%\` (\`${usdcPool.protocolRakePct}%\` proto rake) |`,
+    )
+  } else if (dep.usdcWhirlpool) {
+    poolRows.push(
+      `| **USDC / toroSOL** (\`ts=${dep.usdcTickSpacing ?? 64}\`) | [\`${dep.usdcWhirlpool}\`](https://www.geckoterminal.com/solana/pools/${dep.usdcWhirlpool}) | \`inactive\` | \`0 USDC / 0 toroSOL\` | \`0\` | \`0.30%\` (\`25%\` proto rake) |`,
+    )
+  }
+  const poolHeading = poolRows.length > 1 ? '## 3. Dual Concentrated Orca Whirlpools' : '## 3. Concentrated Orca Whirlpool'
+  const stakeVerifyCmds = validatorDetails
+    .flatMap((v) => [
+      `solana stake-account ${v.validatorStakeAccount}`,
+      ...(v.transientStakeSol > 0 ? [`solana stake-account ${v.transientStakeAccount}`] : []),
+    ])
+    .join('\n')
+
   const md = `# toroSOL On-Chain Receipts
 
 Independently verifiable Solana mainnet proof snapshot generated directly from live RPC state at **slot \`${slot}\`** (\`${generatedAtUtc}\`).
@@ -339,12 +366,11 @@ ${valRows || '| none | - | - | - | - |'}
 
 ---
 
-## 3. Dual Concentrated Orca Whirlpools
+${poolHeading}
 
 | Pool | Address | Live Spot | Depth (Bid / Ask) | Liquidity (\`L\`) | Fees |
 |---|---|---|---|---|---|
-| **SOL / toroSOL** (\`ts=8\`) | [\`${dep.whirlpool}\`](https://www.geckoterminal.com/solana/pools/${dep.whirlpool}) | \`${primaryPool ? primaryPool.spotSolPerToro : 'n/a'} SOL\` (\`+${primaryPool ? primaryPool.premiumVsNavPct : 'n/a'}%\` vs NAV) | \`${primaryPool ? `${primaryPool.bidSol} SOL / ${primaryPool.askToro} toroSOL` : 'n/a'}\` | \`${primaryPool ? (Number(primaryPool.liquidity) / 1e9).toFixed(1) + 'B' : 'n/a'}\` | \`0.30%\` (\`25%\` proto rake) |
-| **USDC / toroSOL** (\`ts=64\`) | [\`${dep.usdcWhirlpool}\`](https://www.geckoterminal.com/solana/pools/${dep.usdcWhirlpool}) | \`$${usdcPool ? usdcPool.spotUsdPerToro : 'n/a'}\` (SOL \`$${usdcPool ? usdcPool.solUsdOracle : 'n/a'}\`) | \`$${usdcPool ? usdcPool.bidUsdc : 'n/a'} USDC / ${usdcPool ? usdcPool.askToro : 'n/a'} toroSOL\` | \`${usdcPool ? usdcPool.liquidity : 'n/a'}\` | \`0.30%\` (\`25%\` proto rake) |
+${poolRows.join('\n') || '| none | - | - | - | - | - |'}
 
 ---
 
@@ -360,14 +386,13 @@ ${txRows || '| - | - | - | - |'}
 
 \`\`\`bash
 # 1. Verify Stake Pool is owned by unmodified Sanctum SP12tWFx program
-solana account 3X1zrKG6mkWPrbKNuBckNEwUKeQkEB3FEcbSAUdzzAfp
+solana account ${dep.stakePool}
 
 # 2. Verify Token-2022 Mint has freezeAuthority = None and mintAuthority = Sanctum PDA
-spl-token display Gmd2K22WVRjhMH7eFfAWNa2y782zKSgHcgd8Gd457Mzt --program-2022
+spl-token display ${dep.mint} --program-2022
 
 # 3. Verify the listed validator stake accounts directly on-chain
-solana stake-account J7AQFxiEN6nhxTuNxhk5TywUtjakt3DkGGsRG2Bg4ZMa
-solana stake-account EJM8gotcWQGMtgycfec1fEc2HY5zBQui2MZD9fiMEqhS
+${stakeVerifyCmds || '# (no delegated validator stake accounts)'}
 
 # 4. Re-generate this exact receipt file against your own Solana RPC
 bun run receipts
