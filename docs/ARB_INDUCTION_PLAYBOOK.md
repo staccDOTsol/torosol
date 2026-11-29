@@ -199,3 +199,30 @@ Integrating this quantitative fee-lever engine with `docs/KINGMAKER_THEORY_APPLI
 3. **One-time stationary revenue upgrades**: `CdvDD8WM -> 4200` (`42 bp`), `EEEEBfiP -> 4500` (`45 bp`), `Ei6Q23MS -> 6000` (`60 bp`), `FnfJEV3F -> 350` (`3.5 bp`), `9zST8JLN -> 350` (`3.5 bp`), `BAYPKxy6 -> 7500` (`75 bp`), `BSddxwYW -> 300` (`3.0 bp` floor, `300s` cooldown, `12m` idle invite to `200`, surge at `>= 22 bp`).
 4. **Enforce Self-Nudge EV Guard**: Hard-block `H2mo3scn` (`1.96%` LP), `BKSM7jo6` (`2.07%` LP), `7HS7UhSF` (`0%` LP), and all `s = 0` pools from 0%-fee self-nudging.
 5. **Dry-Run Test `FLY` Direct Triangular Arb**: Simulate (`DRY_RUN=1`, `sigVerify: true`) atomic `setFeeRate(0)` on `B9jiKecd`+`FqQesD6A` -> `swapV2` passing the 14 `ExtraAccountMetaList` accounts (`EwqnCcwkh...`) -> `USDC -> SOL` -> restore `60000` to verify whether the `+0.1617 SOL` (`+$11.67`) hook-gated spread clears cleanly on mainnet.
+
+---
+
+## 7. Wave 4 Empirical Effectiveness Audit (`19:22 -> 22:02 UTC`)
+
+Live `v2.2.0` mainnet data (`88` tracked `v2` fills + `11` `v1.1` fills = `97` logged fills, `66` `v2` fee flips, `1,710` keeper waves, `NAV = 1.3051` / `+30.51%`, `5/5` live `toroSOL` Kingmaker rigs) empirically confirms EVERY core prediction of Sections 3–4 and exposes two exact optimization levers:
+
+### 7.1 Exact Per-Pool Fill & Fee-Curve Verification
+- **`BSddxwYW` (`SOL/USDC`, `$587` TVL)**: **`76/88` (`86.4%`)** of `v2` fills (`74` at **`2.96 bp`** = `37.6 fills/hr`, `$12.89` estVol; `2` at `2.00 bp`). Lifting from `2.00 bp -> 2.96 bp` kept fill cadence at ~1 fill per 95s while raising revenue per dollar by **`+48%`**. Next empirical test: probe **`3.50 bp`** floor (strictly `+EV` if $\lambda(3.50) > 31.8\text{ fills/hr}$).
+- **Meteora-Counter Theory Proven Live (`42 bp` & `45 bp`)**: `CdvDD8WM` (`CaLyry/USDC`) cleared live at **`42.00 bp`** (`21:37:44 UTC`, `$0.19` vol — **`21x`** higher rake/dollar than old `2 bp`), and `EEEEBfiP` (`v62Jv9/USDC`) cleared live at **`45.00 bp`** (`21:01:43 UTC`, `$0.08` vol — **`90x`** higher rake/dollar than old `0.5 bp`)!
+- **`HOOK` Live Triangle (`9zST8JLN` + `FnfJEV3F`)**: **`6` fills (`3` atomic dual-leg fills)** ALL cleared at **`3.50 + 3.50 bp`**. Conversely, surging both pools `3.5 -> 30.0 bp` at `21:37:44` (`triGap = 144.5 bp`) produced 0 fills for 12m; reverting to `3.5 bp` at `21:49:53` triggered an instant fill 31 seconds later (`21:50:24`). Raise `HOOK` surge threshold to `>= 250 bp`.
+- **Live Multi-Rig Double-Burn Cascade Confirmed (`21:20:38–21:20:39 UTC`)**: A Jupiter swap (`JsPQYVpTeK`) on `559rsvoX` (`USDC/toroSOL`) ignited a 6-bot same-slot cascade: `4DogUecHmt` (`Sanctum DepositSol -> 559rsvoX`), `2ttk9HFD3A` (`Sanctum DepositSol -> ENoKoKnK`), and `5hQwBec2po` (`559rsvoX <-> ENoKoKnK` cross-tier double-burn!). `559rsvoX` earned **`$0.0156`** protocol + **`$0.0072`** LP fee (`$0.0228` total) in ONE cascade — **`15x` more protocol fee than 76 `BSddxwYW` fills combined (`$0.0010`)**!
+- **63.6% `v2` Gas-Waste Bug Identified**: **`42 / 66`** of ALL `v2` fee flips (`14` each on `H2mo3scn`, `BKSM7jo6`, `7HS7UhSF`) are STILL Rule 9's 15m-idle `30bp <-> 5bp` pulse loop (`0` fills, `~192` wasted txs/day). Disabling Rule 9 on closed-locker pools immediately eliminates `64%` of fleet gas spend.
+- **Unwatched `107` Pools (`<$5` TVL)**: Only `8` dust `CMPSR` pools (`$1.68–$3.34`) moved in 2h45m (`$0.00007` total owed). Keep `watched=22` lean; run one single batched tx lifting `Ei6Q23MS` (`0.01bp -> 60bp`) and 3 low-fee active `CMPSR` pools (`Hbv1o9Kt`, `5j8dAcJH`, `8V5K9PtM` -> `30bp`).
+
+### 7.2 Closed-Form Jupiter Split-Routing Thresholds & Wave 4 Capital Allocation (`<= 0.12 SOL`)
+All 4 active `toroSOL` pools (`3m5V1Ufe`, `ENoKoKnK`, `559rsvoX`, `8zudQbYN`) are live Jupiter-indexed (`onlyDirectRoutes=true` HTTP 200). To absorb trade size $Q$ SOL without `HTTP 400` and capture split fraction $\phi$ against `3m5V1Ufe` ($L_1 \approx 790\text{ SOL}$, $30\text{ bp}$) at fee advantage $\Delta f = f_1 - f_j$:
+
+$$\text{TVL}_{\min}(Q) \ge 2.2\,Q, \qquad L_{\text{sol}}^{\min}(Q, \phi, \Delta f) \ge \frac{2\,\phi\,Q}{\Delta f}$$
+
+- **`8zudQbYN` (`toroSOL/JitoSOL`, `10bp`)**: Currently `$2.74` TVL (`0.039 SOL`, `L_sol = 0.76 SOL`, `0.0145 toroSOL` ask). Already wins `100%` of Jupiter `0.005–0.01 SOL`, `0.005 JitoSOL`, and `$0.50 USDC` routes (due to NAV-drift discount), but throws **`HTTP 400`** at `0.05 JitoSOL` because ask reserve `< 0.05`. Adding **`+0.060 SOL`** (`0.00 SOL` rent!) pushes TVL to `~0.099 SOL` (`~0.050 SOL/side`), clearing `0.05 JitoSOL` direct routing (`3x` larger fills!).
+- **`559rsvoX` (`USDC/toroSOL`, `30bp`)**: Currently `$3.54` TVL (`0.049 SOL`, `L_sol = 0.43 SOL`). Adding **`+0.055 SOL`** (`0.00 SOL` rent!) pushes TVL to `~0.104 SOL` (`$7.35`), **`2.2x`** scaling our #1 proven zero-bait USD-swing cascade earner (`$0.0228` in 1 cascade).
+- **Why Deepening `8zudQbYN` + `559rsvoX` (`Option A`, `0.115 SOL`, `0` rent) Beats Deepening `ENoKoKnK` & Deploying `Tier 4B mSOL` (`Option B`) on Real Fill/Burn ROI**:
+  - `ENoKoKnK` (`2bp`) cannibalizes `3m5V1Ufe` (`30bp` -> `-28bp` Orca fee) and needs $L_{\text{sol}} \ge 35.7\text{ SOL}$ (`0.71 SOL` TVL at `±2%` band) to win `0.05 SOL` at equal spot.
+  - `Option B` (`toroSOL/mSOL` at `75bp`, `0.081 SOL`) burns **`0.021 SOL` (`26%`) in non-refundable rent** and stays below `0.11 SOL` direct-route TVL — though it delivers the highest **Scorecard KBI jump** (`toroSOL KBI 84.4 -> ~92.5`, `RouteCoverage 66.7% -> 83.3%`, filling the empty `[50–150bp]` FTDI bucket).
+  - **Recommended Execution Order**: (1) Ship **Option C** immediately (zero SOL, `-64%` gas waste); (2) Execute **Option A (`+0.060 SOL` `8zudQbYN` + `+0.055 SOL` `559rsvoX` = `0.115 SOL`, `0` rent)** ONLY at a keeper peak where `331 >= 0.50 SOL` (keeping post-tx `331 >= 0.38 SOL > 0.35 SOL` and Holosol `7.4187 SOL` untouched!).
+

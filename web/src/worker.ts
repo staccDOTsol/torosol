@@ -1,5 +1,6 @@
 import { jsonResponse, type WorkerEnv } from '../functions/api/_shared'
 import * as fleet from '../functions/api/fleet'
+import * as fleetIngest from '../functions/api/fleet-ingest'
 import * as lpPools from '../functions/api/lp-pools'
 import * as lpPositions from '../functions/api/lp-positions'
 import * as prepareBurn from '../functions/api/prepare-burn'
@@ -32,6 +33,7 @@ const API_ROUTES: Record<string, RouteEntry> = {
   '/api/prepare-burn': { POST: prepareBurn.onRequestPost, OPTIONS: prepareBurn.onRequestOptions },
   '/api/wallet-balance': { GET: walletBalance.onRequestGet },
   '/api/fleet': { GET: fleet.onRequestGet, OPTIONS: fleet.onRequestOptions },
+  '/api/fleet-ingest': { POST: fleetIngest.onRequestPost, OPTIONS: fleetIngest.onRequestOptions },
   '/api/lp-pools': { GET: lpPools.onRequestGet, OPTIONS: lpPools.onRequestOptions },
   '/api/prepare-lp': { POST: prepareLp.onRequestPost, OPTIONS: prepareLp.onRequestOptions },
   '/api/lp-positions': { GET: lpPositions.onRequestGet, OPTIONS: lpPositions.onRequestOptions },

@@ -9,8 +9,13 @@ binding = "ASSETS"
 not_found_handling = "single-page-application"
 run_worker_first = ["/api/*"]
 
+[[kv_namespaces]]
+binding = "TOROSOL_KV"
+id = "d5f32eb393e54c80a03b806e836ee4a3"
+
 # Live Cloudflare Worker secrets (preserved via keep_bindings = ["secret_text"]):
-# HELIUS_RPC_URL   = "https://mainnet.helius-rpc.com/?api-key=..."
-# RPC_URL          = optional alias (also supports SOLANA_RPC_URL, RPC_URL_FALLBACK)
-# WS_RPC_URL       = optional WebSocket override (auto-derived from HELIUS_RPC_URL / RPC_URL)
-# FLEET_JSON_URL   = optional raw URL (defaults to https://raw.githubusercontent.com/staccDOTsol/torosol/main/fleet-telemetry.json)
+# HELIUS_RPC_URL     = "https://mainnet.helius-rpc.com/?api-key=..."
+# FLEET_INGEST_TOKEN = Bearer secret for POST /api/fleet-ingest (fail-closed 503 if unset)
+# RPC_URL            = optional alias (also supports SOLANA_RPC_URL, RPC_URL_FALLBACK)
+# WS_RPC_URL         = optional WebSocket override (auto-derived from HELIUS_RPC_URL / RPC_URL)
+# FLEET_JSON_URL     = optional raw URL (defaults to https://raw.githubusercontent.com/staccDOTsol/torosol/main/fleet-telemetry.json)

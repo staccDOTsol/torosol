@@ -287,18 +287,67 @@ const KNOWN_DECIMALS: Record<string, number> = {
   mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So: 9,
 }
 
-let fleetBaseCache: { raw: any; at: number } | null = null
+let fleetGhCache: { raw: any; at: number } | null = null
 let fleetLiveCache: { data: any; at: number } | null = null
+
+export async function invalidateFleetCaches() {
+  fleetLiveCache = null
+  const cfCache = typeof caches !== 'undefined' ? (caches as any).default : null
+  if (cfCache) {
+    try {
+      await cfCache.delete(FLEET_CACHE_KEY)
+    } catch {}
+  }
+}
 
 const isPubkey = (s: unknown): s is string => typeof s === 'string' && s.length >= 32 && s.length <= 44
 const rNum = (n: number, dec = 2) => (Number.isFinite(n) ? Number(n.toFixed(dec)) : 0)
+const parseDocTs = (doc: any): number => {
+  const iso = doc?.meta?.updatedAt ?? doc?.updatedAt
+  if (typeof iso !== 'string') return 0
+  const ts = Date.parse(iso)
+  return Number.isFinite(ts) ? ts : 0
+}
 
-async function loadFleetBaseline(env: WorkerEnv): Promise<{ raw: any | null; adapted: any }> {
+function normalizeBaselineDoc(doc: any, fallbackAdapted?: any): any {
+  if (doc?.headline && !doc?.summary) {
+    return adaptFleetTelemetry(doc, null, null, null)
+  }
+  if (doc?.summary && Array.isArray(doc?.pools)) {
+    return structuredClone(doc)
+  }
+  // Compact flat ingest schema ({ updatedAt, totalArbFillsObserved, pools }) overlaid onto baseline
+  const base = fallbackAdapted ? structuredClone(fallbackAdapted) : null
+  if (base) {
+    if (typeof doc?.updatedAt === 'string') base.updatedAt = doc.updatedAt
+    if (typeof doc?.totalArbFillsObserved === 'number' && base.summary) {
+      const sniped = Number(base.summary.snipedWaves ?? 0)
+      base.summary.totalArbFills = Math.max(doc.totalArbFillsObserved + sniped, Number(base.summary.totalArbFills ?? 0))
+    }
+    if (Array.isArray(doc?.pools) && doc.pools.length > 0 && Array.isArray(base.pools)) {
+      const byPool = new Map<string, any>(doc.pools.map((p: any) => [String(p?.pool ?? ''), p]))
+      base.pools = base.pools.map((row: any) => {
+        const patch = byPool.get(row.pool)
+        if (!patch) return row
+        return {
+          ...row,
+          ...(typeof patch.feeBps === 'number' ? { feeBps: patch.feeBps, feeRate: Math.round(patch.feeBps * 100) } : {}),
+          ...(typeof patch.fillsCount === 'number' ? { fillsCount: patch.fillsCount } : {}),
+          ...(typeof patch.arbFills === 'number' ? { fillsCount: patch.arbFills } : {}),
+          ...(typeof patch.gapBps === 'number' ? { gapBps: patch.gapBps } : {}),
+          ...(typeof patch.owedUsd === 'number' ? { owedUsd: patch.owedUsd } : {}),
+        }
+      })
+    }
+    return base
+  }
+  return null
+}
+
+async function fetchGithubBaseline(env: WorkerEnv): Promise<any | null> {
   const now = Date.now()
-  if (fleetBaseCache && now - fleetBaseCache.at < FLEET_BASE_TTL_MS) {
-    const raw = fleetBaseCache.raw
-    const adapted = raw?.headline && !raw?.summary ? adaptFleetTelemetry(raw, null, null, null) : structuredClone(raw)
-    return { raw, adapted }
+  if (fleetGhCache && now - fleetGhCache.at < FLEET_BASE_TTL_MS) {
+    return fleetGhCache.raw
   }
   const remoteUrl = env.FLEET_JSON_URL || 'https://raw.githubusercontent.com/staccDOTsol/torosol/main/fleet-telemetry.json'
   if (remoteUrl) {
@@ -306,23 +355,48 @@ async function loadFleetBaseline(env: WorkerEnv): Promise<{ raw: any | null; ada
       const r = await fetch(remoteUrl, { signal: AbortSignal.timeout(4500) })
       if (r.ok) {
         const raw = (await r.json()) as any
-        fleetBaseCache = { raw, at: now }
-        const adapted = raw?.headline && !raw?.summary ? adaptFleetTelemetry(raw, null, null, null) : structuredClone(raw)
-        return { raw, adapted }
+        fleetGhCache = { raw, at: now }
+        return raw
       }
     } catch {}
   }
+  return fleetGhCache?.raw ?? null
+}
+
+async function loadFleetBaseline(env: WorkerEnv): Promise<{ raw: any | null; adapted: any; baselineSource: 'kv' | 'github' | 'fallback' }> {
+  // 1. Read TOROSOL_KV FIRST (real-time live pushes from 08_fleet_inducer.ts)
+  let kvDoc: any = null
   if (env.TOROSOL_KV) {
     try {
-      const kv = (await env.TOROSOL_KV.get('fleet_telemetry_v2', 'json')) as any
-      if (kv) {
-        fleetBaseCache = { raw: kv, at: now }
-        const adapted = kv?.headline && !kv?.summary ? adaptFleetTelemetry(kv, null, null, null) : structuredClone(kv)
-        return { raw: kv, adapted }
-      }
+      kvDoc = (await env.TOROSOL_KV.get('fleet_telemetry_v2', 'json')) as any
     } catch {}
   }
-  return { raw: null, adapted: await buildLiveFleetFallback(env) }
+
+  // 2. Compare against GitHub raw baseline (cached 60s in isolate) and prefer whichever is newer
+  const ghRaw = await fetchGithubBaseline(env)
+  const kvTs = parseDocTs(kvDoc)
+  const ghTs = parseDocTs(ghRaw)
+
+  if (kvDoc && kvTs > 0 && kvTs >= ghTs) {
+    const ghAdapted = ghRaw ? normalizeBaselineDoc(ghRaw) : null
+    const adapted = normalizeBaselineDoc(kvDoc, ghAdapted)
+    if (adapted) {
+      adapted.baselineSource = 'kv'
+      return { raw: kvDoc?.headline ? kvDoc : ghRaw, adapted, baselineSource: 'kv' }
+    }
+  }
+
+  if (ghRaw) {
+    const adapted = normalizeBaselineDoc(ghRaw)
+    if (adapted) {
+      adapted.baselineSource = 'github'
+      return { raw: ghRaw, adapted, baselineSource: 'github' }
+    }
+  }
+
+  const fallback = await buildLiveFleetFallback(env)
+  ;(fallback as any).baselineSource = 'fallback'
+  return { raw: null, adapted: fallback, baselineSource: 'fallback' }
 }
 
 export async function hydrateFleetOnChain(env: WorkerEnv, base: any, rawFleet: any | null) {

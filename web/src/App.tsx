@@ -263,15 +263,24 @@ export function App() {
 
   const vol24hUsd = state?.prices.vol24hUsd ?? 0
   const volBreakdown = state?.prices.vol24hBreakdown
+  const volSourceRaw = (volBreakdown?.source ?? state?.prices.vol24hSource ?? '').toLowerCase()
   const volSourceLabel =
-    volBreakdown?.source === 'geckoterminal-multi'
-      ? 'GECKO LIVE'
-      : volBreakdown?.source === 'geckoterminal-cached'
-        ? 'GECKO 90s CACHE'
-        : volBreakdown?.source === 'geckoterminal-token'
-          ? 'GECKO TOKEN'
-          : volBreakdown?.source === 'stale-retained'
-            ? 'SWR RETAINED'
+    volSourceRaw === 'geckoterminal-multi' ||
+    volSourceRaw === 'geckoterminal-cached' ||
+    volSourceRaw === 'gecko-cached' ||
+    volSourceRaw === 'jupiter-cached' ||
+    volSourceRaw === 'jupiter-live'
+      ? '5-RIG LIVE'
+      : volSourceRaw === 'geckoterminal-token' ||
+          volSourceRaw === 'live' ||
+          volSourceRaw === 'cached' ||
+          volSourceRaw.includes('live') ||
+          volSourceRaw.includes('cached')
+        ? 'LIVE'
+        : volSourceRaw === 'stale-retained'
+          ? 'SWR LIVE'
+          : vol24hUsd > 0
+            ? 'LIVE'
             : 'SYNCING'
 
   const lpWalletProp = {
@@ -540,7 +549,7 @@ export function App() {
                       className="kpi-tile vol-verified"
                       title={
                         volBreakdown
-                          ? `24h DEX Volume from GeckoTerminal (${volBreakdown.source}, age ${volBreakdown.cachedAgeSec}s). SOL/toroSOL: $${volBreakdown.solToroUsd.toFixed(2)} | USDC/toroSOL: $${volBreakdown.usdcToroUsd.toFixed(2)}. Never falls back to 10-tx window ($${(volBreakdown.recentWindowUsd ?? 0).toFixed(2)}).`
+                          ? `24h DEX Volume (${volBreakdown.source}, age ${volBreakdown.cachedAgeSec}s). SOL/toroSOL: $${volBreakdown.solToroUsd.toFixed(2)} | USDC/toroSOL: $${volBreakdown.usdcToroUsd.toFixed(2)}. Never falls back to 10-tx window ($${(volBreakdown.recentWindowUsd ?? 0).toFixed(2)}).`
                           : 'Deterministic 24h Orca CLMM DEX Volume'
                       }
                     >

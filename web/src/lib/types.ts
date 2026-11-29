@@ -50,7 +50,18 @@ export interface Vol24hBreakdown {
   tier0Usd?: number
   tier2Usd?: number
   trackedPoolCount?: number
-  source: 'geckoterminal-multi' | 'geckoterminal-token' | 'geckoterminal-cached' | 'stale-retained' | 'unavailable'
+  source:
+    | 'geckoterminal-multi'
+    | 'geckoterminal-token'
+    | 'geckoterminal-cached'
+    | 'gecko-cached'
+    | 'jupiter-cached'
+    | 'jupiter-live'
+    | 'cached'
+    | 'live'
+    | 'stale-retained'
+    | 'unavailable'
+    | (string & {})
   cachedAgeSec: number
   updatedAt: string
   recentWindowUsd?: number

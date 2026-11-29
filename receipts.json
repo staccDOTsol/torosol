@@ -1,12 +1,12 @@
 {
-  "generatedAtUtc": "2026-11-29T21:37:47.019Z",
+  "generatedAtUtc": "2026-11-29T22:27:59.939Z",
   "network": "mainnet-beta",
-  "slot": 475512257,
+  "slot": 475526296,
   "epoch": {
     "current": 1100,
-    "progressPct": 72.28,
+    "progressPct": 75.53,
     "nextEpoch": 1101,
-    "nextEpochEtaHours": 13.3
+    "nextEpochEtaHours": 11.74
   },
   "protocol": {
     "tokenSymbol": "toroSOL",
@@ -23,12 +23,12 @@
     "epochFee": "0/100"
   },
   "backing": {
-    "tvlSol": 8.374198,
-    "supplyToro": 6.441071,
-    "navSolPerToro": 1.300125,
-    "navGainSinceLaunchPct": 30.01,
-    "reserveSol": 0.957800332,
-    "withdrawableReserveLamports": "955517452",
+    "tvlSol": 7.89821,
+    "supplyToro": 6.028314,
+    "navSolPerToro": 1.310186,
+    "navGainSinceLaunchPct": 31.02,
+    "reserveSol": 0.48181221,
+    "withdrawableReserveLamports": "479529330",
     "stakedSol": 7.4181,
     "pendingWithheldToro": 0.000175,
     "validators": [
@@ -50,118 +50,118 @@
       "tickSpacing": 8,
       "feePct": 0.3,
       "protocolRakePct": 25,
-      "spotSolPerToro": 1.330498,
-      "premiumVsNavPct": 2.34,
-      "liquidity": "1370517766576",
+      "spotSolPerToro": 1.340754,
+      "premiumVsNavPct": 2.33,
+      "liquidity": "1816011116325",
       "ticks": [
-        -2880,
-        -2856,
-        -2848
+        -2944,
+        -2933,
+        -2928
       ],
-      "bidSol": 0.6067,
-      "askToro": 1.444
+      "bidSol": 0.4696,
+      "askToro": 0.904
     },
     "usdcToro": null
   },
   "keeper": {
-    "totalWaves": 1666,
-    "snipedWaves": 1639,
+    "totalWaves": 1754,
+    "snipedWaves": 1727,
     "unsnipedWaves": 19,
     "allTimeFillPct": 98.9,
     "adaptiveEdgeBps": 12,
-    "keeperBurnedToro": 1.3739,
-    "totalBurnedToroInclInit": 1.4609
+    "keeperBurnedToro": 1.4245,
+    "totalBurnedToroInclInit": 1.5115
   },
   "recentConfirmedTxs": [
     {
-      "timestampUtc": "2026-11-29 21:37:27 UTC",
+      "timestampUtc": "2026-11-29 22:27:52 UTC",
+      "action": "rebalance:atomic-zero-loss-lp-to-sol",
+      "signature": "3GfSDw1W2ZXtn9HsKKsUzmaQ1qkDDbKNsR76kXmyv5jSEbEDxwNwNqN4E551wXCJu4fbm3vqppFxCfZC5PDXHuQT",
+      "detail": ""
+    },
+    {
+      "timestampUtc": "2026-11-29 22:27:32 UTC",
       "action": "burn:atomic-sweep-recoup-burn-crank",
-      "signature": "3R8GRiuSm3sdDV4wrJfixitmijZz5joCoCK88hgCSqzmKgMKSbM7PWqeSE2sq1JPa9c35YJr5YavJCHeTuurdqh9",
-      "detail": "swept 0.01459 / burned 0.00073 toroSOL · NAV 1.299978 → 1.300125"
+      "signature": "4KHgE6NjzBQWKDf7P9ccGJ8L8bvZvegB7VxLNyXPADhUm7Atsm9K6G4ujMKhqoCww76QcjkbhYWN36opwhPbgCaF",
+      "detail": "swept 0.01924 / burned 0.00096 toroSOL · NAV 1.309996 → 1.310186"
     },
     {
-      "timestampUtc": "2026-11-29 21:37:23 UTC",
-      "action": "muleta:1tx-walk+anchor[-2880,-2848]",
-      "signature": "32iL1PfRfxD1QWKgvKSMEwPJuMZerPqkHsiPX8DpmCVk9ts7wZgPXdKq3o2hNP11jytAQriSevkX9LFAe36SDmKy",
-      "detail": "Wave #1666 · 1.33045 -> 1.33210 · L=1371B"
+      "timestampUtc": "2026-11-29 22:27:29 UTC",
+      "action": "muleta:1tx-walk+anchor[-2952,-2928]",
+      "signature": "2DDvpVoBW68Zne4u4Lj8XohF9zSuh5ZVEkuESjDuYkZqJ9GDpfm3qAzJkMw1cvys2wNjDYQwLMqkXjxfEYPWyVM3",
+      "detail": "Wave #1754 · 1.34068 -> 1.34236 · L=1817B"
     },
     {
-      "timestampUtc": "2026-11-29 21:36:53 UTC",
+      "timestampUtc": "2026-11-29 22:27:01 UTC",
       "action": "rebalance:atomic-lp-to-sol-boost",
-      "signature": "4Tb6ZyFU823HQ8RUNbUpDGHTzFFAM4uNJQztggfbBitFNqktZ2Jm5ggpxRJ4sUgEDM3qDXkKxE5zh92dpAS3bm9u",
-      "detail": "L 517B→1938B · recycled 1.196 toroSOL -> +1.55 SOL"
+      "signature": "52SKXZaT48B7o5j5oH8CmUyE3mzgeAfubYXqopFVP45aoNUpSsWWTjYz4BF7LVthPBcNPpNXi7i6Y4CKnRzorYzZ",
+      "detail": "L 692B→1148B · recycled 0.954 toroSOL -> +1.25 SOL"
     },
     {
-      "timestampUtc": "2026-11-29 21:36:50 UTC",
+      "timestampUtc": "2026-11-29 22:26:58 UTC",
       "action": "burn:atomic-sweep-recoup-burn-crank",
-      "signature": "5BM52W4HevdBervs4rXhxuhVwuVLtpTSj5nrKQVjnxR4JDCTLm3ijqkG3dMAwA9ENmXS2Ci5zNqcYSVgqUqnEedS",
-      "detail": "swept 0.00550 / burned 0.00027 toroSOL · NAV 1.299926 → 1.299978"
+      "signature": "W6etvPHhFSEVdMPG9EPizJsvrGMJE8Z8AvVPGqKqCkfHU7Rsg2QQT4Pf9UE5kEmwmjtmYxKPwHVqojcAm42Nba8",
+      "detail": "swept 0.00734 / burned 0.00037 toroSOL · NAV 1.309924 → 1.309996"
     },
     {
-      "timestampUtc": "2026-11-29 21:36:46 UTC",
-      "action": "muleta:1tx-walk+anchor[-2944,-2848]",
-      "signature": "m9q7FTxfKc9itMCmACr6WrkxeRRZaDARPCYmuSFnusKrxYmw1vHSum2J9ZXzDMoqdvoBwMqahw3u4oFdN2m9Tx8",
-      "detail": "Wave #1665 · 1.33032 -> 1.33204 · L=517B"
+      "timestampUtc": "2026-11-29 22:26:53 UTC",
+      "action": "muleta:1tx-walk+anchor[-2984,-2920]",
+      "signature": "59p5Ucn25kSgZgw25t8t4UbC5XKnhqSTgBz6y9RiQxpBiYqqXzhszfuySZSoE2PZW1tBD1VzKHZ1t1Ht2PJvmTRX",
+      "detail": "Wave #1753 · 1.34057 -> 1.34229 · L=692B"
     },
     {
-      "timestampUtc": "2026-11-29 21:36:17 UTC",
+      "timestampUtc": "2026-11-29 22:26:28 UTC",
+      "action": "collect:lp+proto(est=0.01509)",
+      "signature": "3ZefLV7KQkpA26v3bhF11LDGR4KLoLQS9Qvi5tsJsDUSeiyVpUYVyvh5exrUk17kavYqjqXZJaUZs3pLMHKuPWqg",
+      "detail": "collect:lp+proto(est=0.01509)"
+    },
+    {
+      "timestampUtc": "2026-11-29 22:26:25 UTC",
+      "action": "rebalance:withdraw-idle-toro",
+      "signature": "5qkSd7Frzjbz3zjK9mpX2bsQAuJuovS4BwGRXLQp3zBRZz2dDJVL5NnL6RKyoWpqq2G9HjDjDB8zSKe8D16rN3nQ",
+      "detail": "redeemed 0.2239 idle toroSOL -> SOL"
+    },
+    {
+      "timestampUtc": "2026-11-29 22:26:21 UTC",
       "action": "burn:atomic-sweep-recoup-burn-crank",
-      "signature": "bnL2ScrDrCY6HvmihYbeJ9Yxf52poGDavKZ1SDhMiBKZ5QMqHY9gnZ7f44nLLgcx8oaPYrADunSzX5y8UJHa4oi",
-      "detail": "swept 0.01254 / burned 0.00063 toroSOL · NAV 1.299804 → 1.299926"
+      "signature": "5MiPn4EmtaZuP8TSVqbHSfAYpG6gDY6UT25NQZRrjwA2iueybB6kRB3amAupaVNJpzEKETnJ41TZotc5hTbQY1gq",
+      "detail": "swept 0.01075 / burned 0.00054 toroSOL · NAV 1.309816 → 1.309924"
     },
     {
-      "timestampUtc": "2026-11-29 21:36:14 UTC",
-      "action": "muleta:1tx-walk+anchor[-2888,-2848]",
-      "signature": "WF6vXZUfrzcnvB23o8TWTWEVWNyfaAgHoD5cY1Yo7HCgKR1Hrh31VhYvvGhm3Z9FtFiGqqaBFMBCv5vtSD1HzUa",
-      "detail": "Wave #1664 · 1.33017 -> 1.33192 · L=1179B"
+      "timestampUtc": "2026-11-29 22:26:17 UTC",
+      "action": "muleta:1tx-walk+anchor[-2960,-2920]",
+      "signature": "4uygacYfxDNhCPrH8gb7bx1oz58o26GYhreWLsPytK7pM7qPcp2dTHWJWgoCL2PTXqhkJR2MVSfo8ok6F8g4fJ73",
+      "detail": "Wave #1752 · 1.34034 -> 1.34218 · L=1013B"
     },
     {
-      "timestampUtc": "2026-11-29 21:36:02 UTC",
+      "timestampUtc": "2026-11-29 22:26:14 UTC",
+      "action": "rebalance:atomic-zero-loss-lp-to-sol",
+      "signature": "51VqNJhS2GUHYjBu7kBB4CTXyJ45dFtsBYaW2sQYt3Rfc4pt57uqB4wGeAkyFXamukeCuFBLAa197WDFcq6hpDbi",
+      "detail": ""
+    },
+    {
+      "timestampUtc": "2026-11-29 22:25:44 UTC",
+      "action": "burn:atomic-sweep-recoup-burn-crank",
+      "signature": "3huJksRivrtFfJFALqFuoVW2AZ864QKKQYSjW3NyPmUDCojc14HrwtV86pFDNFwd5MgpvqAxRLKZt1rRuNHXR163",
+      "detail": "swept 0.01484 / burned 0.00074 toroSOL"
+    },
+    {
+      "timestampUtc": "2026-11-29 22:25:41 UTC",
+      "action": "muleta:1tx-walk+anchor[-2952,-2920]",
+      "signature": "4A7MisAcJhLg92dGeL8XKeiaq3QvYkRYsfNr1Uo43z4nSt1j7xpJovwouB72Ktk5FuyEjhkb9FvAUZ1LDqyjrodW",
+      "detail": "Wave #1751 · 1.34034 -> 1.34202 · L=1339B"
+    },
+    {
+      "timestampUtc": "2026-11-29 22:25:21 UTC",
       "action": "rebalance:atomic-lp-to-sol-boost",
-      "signature": "3jNzeoSXdpPeuwVDLJbehUNbdwgR68X8XW6iMKiy1VgxrjWw1ePZePUPuu7hBdKx6AJ2JTxZJqdQz3UjZ4ViZnNY",
-      "detail": "L 1361B→2372B · recycled 0.472 toroSOL -> +0.61 SOL"
+      "signature": "ajYuouzacuyuZq7yB6Qz1UaLFSALHp5zzNGjBCbQjTfzJnZwZuChC7DXfvuor4hjw38SY6nHwkvyyif2BBJUmQS",
+      "detail": "L 716B→1107B · recycled 0.987 toroSOL -> +1.29 SOL"
     },
     {
-      "timestampUtc": "2026-11-29 21:35:41 UTC",
+      "timestampUtc": "2026-11-29 22:25:09 UTC",
       "action": "burn:atomic-sweep-recoup-burn-crank",
-      "signature": "2htuup7t64ZM7ph4KWWuYEgQW1kexHQb3NqKWiJanorh81qgyLgraU1kS1Ce9PTdFapYogz7BAnVQSbXTSL7vqoD",
-      "detail": "swept 0.01448 / burned 0.00072 toroSOL · NAV 1.299659 → 1.299804"
-    },
-    {
-      "timestampUtc": "2026-11-29 21:35:37 UTC",
-      "action": "muleta:1tx-walk+anchor[-2880,-2848]",
-      "signature": "4tPvETh4dwiwwyNq3PLqRkxWhmwSd3rAPotzPcZCyuhzfPhbB6e9un3UgtRFotkAPc9fLTfAkVsmqKSYJeK1yP6D",
-      "detail": "Wave #1663 · 1.33007 -> 1.33177 · L=1361B"
-    },
-    {
-      "timestampUtc": "2026-11-29 21:35:09 UTC",
-      "action": "rebalance:atomic-lp-to-sol-boost",
-      "signature": "2xwkDsuMTXbYyYx3EpUVkCHMnJVPEEH8q2eCZHhK83nNgavNhY5ypr2dE221iTzGCZduKHs93AYLw1GH2EuVhAeg",
-      "detail": "L 1029B→1740B · recycled 1.068 toroSOL -> +1.39 SOL"
-    },
-    {
-      "timestampUtc": "2026-11-29 21:35:05 UTC",
-      "action": "burn:atomic-sweep-recoup-burn-crank",
-      "signature": "nffmyhoa1Q2ikqqYm6AYZtbdZCkJTs7iHpZm8crkQ6GWoGk9JB6z8ELgBDEdhCGCP1NBrN56kgASngNvrn6UPee",
-      "detail": "swept 0.01094 / burned 0.00055 toroSOL · NAV 1.299556 → 1.299659"
-    },
-    {
-      "timestampUtc": "2026-11-29 21:35:01 UTC",
-      "action": "muleta:1tx-walk+anchor[-2896,-2848]",
-      "signature": "8CNx4ZeCG8oifc7o2AUAHvsa9TeWogYzwogZZLqx3Jd37VrCHS3Y6QRWfJN7UDbd54zZVKQVBM2JCnAn8VP6qnn",
-      "detail": "Wave #1662 · 1.32994 -> 1.33166 · L=1029B"
-    },
-    {
-      "timestampUtc": "2026-11-29 21:34:43 UTC",
-      "action": "collect:lp+proto(est=0.01565)",
-      "signature": "636CZ9afhtVrC1CR5Li7cxaF4LEKCRrH9veDubPYT5dN84XZEZPaBtNSN1S9dGq7dTmv4CpkD54JNaY3GxtuKuxR",
-      "detail": "collect:lp+proto(est=0.01565)"
-    },
-    {
-      "timestampUtc": "2026-11-29 21:34:32 UTC",
-      "action": "burn:atomic-sweep-recoup-burn-crank",
-      "signature": "3UF5pZ2s7Trunvn48vhHfAPNfZgDVYgSEa6aoq84dLLHRAcySJCRrZueokN28opb1RU2p76Hcjgpm34Ydr5F7dBh",
-      "detail": "swept 0.01213 / burned 0.00061 toroSOL · NAV 1.299431 → 1.299556"
+      "signature": "3iMm3maWtKLk2JWe48uAdYomiFMCEXpaMj49ZG83q3DBLmKsghLGtkr3JpBNbSNoC4dP2cXYki5fi2yhUokrSLsx",
+      "detail": "swept 0.00758 / burned 0.00038 toroSOL · NAV 1.309592 → 1.309666"
     }
   ]
 }

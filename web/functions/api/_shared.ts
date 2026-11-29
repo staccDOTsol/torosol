@@ -18,6 +18,7 @@ export interface WorkerEnv {
   HELIUS_WS_URL?: string
   SOLANA_WS_URL?: string
   FLEET_JSON_URL?: string
+  FLEET_INGEST_TOKEN?: string
   TOROSOL_KV?: KVNamespace
 }
 

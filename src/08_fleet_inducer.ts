@@ -84,12 +84,24 @@ import {
 } from './whirlpool'
 
 // ------------------------------------------------------------------- runtime flags & guardrails
-const ENGINE_VERSION = '2.2.0'
+const ENGINE_VERSION = '2.3.0'
 const DRY_RUN = process.env.DRY_RUN === '1' || process.env.DRY_RUN === 'true'
 const ONCE = process.argv.includes('--once')
 const SIM_ZERO_FEE = process.argv.includes('--sim-zero-fee')
 const ENABLE_MICRO_NUDGE = process.env.FLEET_ENABLE_MICRO_NUDGE === '1'
 const ENABLE_ZERO_FEE_SELF_ARB = process.env.FLEET_ENABLE_ZERO_FEE_ARB !== '0' // strictly +EV exogenous self-arb
+const DEFAULT_FLEET_INGEST_URL = 'https://torosol.fun/api/fleet-ingest'
+const FLEET_INGEST_MIN_INTERVAL_MS = Math.max(120_000, Number(process.env.FLEET_INGEST_MIN_MS ?? '120000'))
+const FLEET_INGEST_TIMEOUT_MS = 5000
+const DOTENV_FILE = path.join(PROJECT_ROOT, '.env')
+
+// BSddxwYW empirical 3.50bp probe with automatic rolling-rate revert to 2.96bp (< 30 fills/hr)
+const BSDD_PROBE_FEE = 350 // 3.50 bp (+18% rake/dollar vs 2.96bp)
+const BSDD_FALLBACK_FEE = 296 // 2.96 bp proven 37.6 fills/hr baseline
+const BSDD_MIN_FILLS_PER_HR = 30
+const BSDD_PROBE_WARMUP_MS = 20 * 60_000 // min 20m observation window at 3.50bp
+const BSDD_PROBE_WINDOW_MS = 60 * 60_000 // rolling 60m fill-rate window
+const BSDD_REVERT_HOLD_MS = 6 * 3_600_000 // hold 2.96bp for 6h after auto-revert
 
 const FLEET_SCAN_FILE = path.join(STATE_DIR, 'live_fleet_scan.json')
 const FLEET_STATE_FILE = path.join(STATE_DIR, 'fleet_inducer_state.json')
@@ -228,6 +240,39 @@ const ORCA_CUSTOM_LOCKED_POSITIONS = [
   },
 ] as const
 
+// Closed-locker pools (H2mo3scn, 7HS7UhSF, BKSM7jo6): exempt from Rule 9 15m pulsing (-64% fleet gas waste!)
+const CLOSED_LOCKER_POOLS = new Set<string>(
+  ORCA_CUSTOM_LOCKED_POSITIONS.filter((c) => c.lockerProgramClosed).map((c) => c.pool),
+)
+
+// One-shot batched fee lift for 4 active under-monetized <$5 pools (idempotent on-chain check, 1 atomic tx ~0.000006 SOL)
+const ONE_SHOT_MICRO_FEE_TARGETS = [
+  {
+    pool: 'Ei6Q23MSQikjweYzxbCBcfTpfz3j2G7qQXvnusQ4VM1F',
+    config: 'Dm916rGvBmSGY5S61Rpggue2HBrXk487r6g2bUJmcPmQ',
+    label: 'GgsS/USDC ($4.58)',
+    targetFeeRate: 6000, // 0.01bp -> 60.0bp
+  },
+  {
+    pool: 'Hbv1o9Kt8XmcK3XgXAh4Nk9RuU34AMrc21tPAsCoNAcf',
+    config: '2LDbdSNMyuRQ9gCgUKjWm4Znq1US1X2R9aoSenuwkTqP',
+    label: 'CMPSR/5xgsnb ($3.34)',
+    targetFeeRate: 3000, // 3.0bp -> 30.0bp
+  },
+  {
+    pool: '5j8dAcJHZc2Tc8o2LfWMDkuHLeyamBeNQgzTTbBYXRTA',
+    config: '2fJmWJM58A6SyjGJGBr8xwBNeJ6UCqEtVPfdKSSVqngR',
+    label: 'CMPSR/5xgsnb ($3.13)',
+    targetFeeRate: 3000, // 1.0bp -> 30.0bp
+  },
+  {
+    pool: '8V5K9PtMVBBcjyH5KLkLtAYFijbV77GWJzh17NPp7Dvr',
+    config: '19zArjWikZJL3eLS6ouvFrY4bwrX9KmrmQWCLHtSLU8',
+    label: '3bvv1c/CMPSR ($2.00)',
+    targetFeeRate: 3000, // 0.9bp -> 30.0bp
+  },
+] as const
+
 // ------------------------------------------------------------------- types
 interface FleetScanFile {
   scannedAt: string
@@ -313,6 +358,10 @@ interface PoolTrack {
   detonateUntilMs?: number
   lastDetonateEndMs?: number
   detonations?: number
+  recentFillTs?: number[]
+  probeTargetFee?: number
+  probeStartedMs?: number
+  probeRevertedUntilMs?: number
 }
 
 interface FleetState {
@@ -505,8 +554,98 @@ interface LivePoolEval {
 function sanitizeErr(e: unknown): string {
   return String((e as Error)?.message ?? e)
     .replace(/api-key=[\w-]+/gi, 'api-key=REDACTED')
+    .replace(/Bearer\s+\S+/gi, 'Bearer REDACTED')
     .replace(/\/Users\/[^\s"']+/g, '<local>')
     .slice(0, 220)
+}
+
+function parseDotEnvText(raw: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const rawLine of raw.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line || line.startsWith('#')) continue
+    const eq = line.indexOf('=')
+    if (eq <= 0) continue
+    const key = line.slice(0, eq).trim()
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue
+    let val = line.slice(eq + 1).trim()
+    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+      val = val.slice(1, -1)
+    }
+    out[key] = val
+  }
+  return out
+}
+
+function loadDotEnvIntoProcess(filePath = DOTENV_FILE): void {
+  try {
+    if (!fs.existsSync(filePath)) return
+    const parsed = parseDotEnvText(fs.readFileSync(filePath, 'utf8'))
+    for (const [k, v] of Object.entries(parsed)) {
+      if (process.env[k] === undefined || process.env[k] === '') {
+        process.env[k] = v
+      }
+    }
+  } catch {}
+}
+
+function resolveFleetIngestConfig(ctx: TickContext): { url: string; token: string } | null {
+  try {
+    if (fs.existsSync(DOTENV_FILE)) {
+      const mtime = fs.statSync(DOTENV_FILE).mtimeMs
+      if (mtime !== ctx.dotEnvMtimeMs) {
+        ctx.dotEnvMtimeMs = mtime
+        ctx.dotEnvVars = parseDotEnvText(fs.readFileSync(DOTENV_FILE, 'utf8'))
+      }
+    }
+  } catch {}
+  const token = (process.env.FLEET_INGEST_TOKEN || ctx.dotEnvVars.FLEET_INGEST_TOKEN || '').trim()
+  if (!token) return null
+  const url = (process.env.FLEET_INGEST_URL || ctx.dotEnvVars.FLEET_INGEST_URL || DEFAULT_FLEET_INGEST_URL).trim()
+  return { url, token }
+}
+
+async function pushFleetTelemetryToEdge(
+  ctx: TickContext,
+  telemetry: ReturnType<typeof buildTelemetryPayload>,
+  sigKey: string,
+): Promise<void> {
+  const cfg = resolveFleetIngestConfig(ctx)
+  if (!cfg || DRY_RUN || ctx.ingestInFlight) return
+  const now = Date.now()
+  const changed = ctx.lastIngestMs === 0 || sigKey !== ctx.lastIngestSigKey
+  if (!changed) return
+  if (ctx.lastIngestMs > 0 && now - ctx.lastIngestMs < FLEET_INGEST_MIN_INTERVAL_MS) return
+
+  ctx.ingestInFlight = true
+  try {
+    const body = JSON.stringify(telemetry)
+    const res = await fetch(cfg.url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${cfg.token}`,
+      },
+      body,
+      signal: AbortSignal.timeout(FLEET_INGEST_TIMEOUT_MS),
+    })
+    ctx.lastIngestMs = Date.now()
+    if (res.ok) {
+      ctx.lastIngestSigKey = sigKey
+      log(
+        `[fleet-ingest] OK status=${res.status} fills=${telemetry.headline.totalArbFillsObserved} ` +
+          `flips=${telemetry.headline.totalFeeLeverFlips} bytes=${body.length}`,
+      )
+    } else {
+      const errText = await res.text().catch(() => '')
+      log(`[fleet-ingest] HTTP ${res.status}: ${sanitizeErr(errText.slice(0, 120))}`)
+    }
+  } catch (e) {
+    ctx.lastIngestMs = Date.now()
+    log(`[fleet-ingest] err: ${sanitizeErr(e)}`)
+  } finally {
+    ctx.ingestInFlight = false
+  }
 }
 
 async function withRetry<T>(label: string, fn: () => Promise<T>, attempts = 3): Promise<T> {
@@ -1315,6 +1454,83 @@ async function upgradeAllUnderMonetizedProtoRates(
   return upgraded
 }
 
+async function liftUnderMonetizedMicroPools(
+  conn: Connection,
+  keeperPools: Set<string>,
+  manager: ReturnType<typeof loadManagerKeypair>,
+  orcaAuth: ReturnType<typeof loadOrcaAuthKeypair>,
+  st: FleetState,
+): Promise<number> {
+  const candidates = ONE_SHOT_MICRO_FEE_TARGETS.filter((t) => !keeperPools.has(t.pool))
+  if (candidates.length === 0) return 0
+
+  const accs = await withRetry('micro-fee-check', () =>
+    conn.getMultipleAccountsInfo(
+      candidates.map((t) => new PublicKey(t.pool)),
+      'confirmed',
+    ),
+  )
+
+  const needLift: Array<{ target: (typeof ONE_SHOT_MICRO_FEE_TARGETS)[number]; curFee: number }> = []
+  for (let i = 0; i < candidates.length; i++) {
+    const acc = accs[i]
+    const target = candidates[i]!
+    if (!acc || acc.data.length < 245) continue
+    const wp = parseWhirlpool(acc.data)
+    if (wp.whirlpoolsConfig.toBase58() !== target.config) continue
+    if (wp.liquidity > 0n && wp.feeRate < target.targetFeeRate) {
+      needLift.push({ target, curFee: wp.feeRate })
+    }
+  }
+  if (needLift.length === 0) return 0
+
+  const solBal = (await withRetry('bal-micro-fee', () => conn.getBalance(manager.publicKey, 'confirmed'))) / LAMPORTS_PER_SOL
+  if (solBal < MIN_SOL_FEE_GUARD) {
+    log(`[fleet-micro-lift] skipping ${needLift.length} lifts: native SOL ${solBal.toFixed(4)} < ${MIN_SOL_FEE_GUARD}`)
+    return 0
+  }
+
+  for (const x of needLift) {
+    log(
+      `[fleet-micro-lift] ${x.target.pool.slice(0, 8)} (${x.target.label}): ` +
+        `${(x.curFee / 100).toFixed(2)}bp → ${(x.target.targetFeeRate / 100).toFixed(2)}bp`,
+    )
+  }
+
+  const ixs = needLift.map((x) =>
+    ixSetFeeRate({
+      config: new PublicKey(x.target.config),
+      whirlpool: new PublicKey(x.target.pool),
+      feeAuthority: orcaAuth.publicKey,
+      feeRate: x.target.targetFeeRate,
+    }),
+  )
+  try {
+    const res = await simulateOrSendTx(conn, ixs, manager, [orcaAuth], {
+      cuLimit: 25_000 + needLift.length * 10_000,
+      cuPriceMicroLamports: PRIO_FEE,
+      dryRun: DRY_RUN,
+      label: `fleet:microFeeLift(${needLift.length} pools)`,
+    })
+    if (!DRY_RUN) {
+      st.feeChangesTotal += needLift.length
+      pushAction(st, {
+        ts: new Date().toISOString(),
+        kind: 'FEE_SURF',
+        pool: needLift[0]!.target.pool,
+        pair: `${needLift.length} micro-pools`,
+        detail: `1-shot atomic fee lift: ${needLift.map((x) => `${x.target.pool.slice(0, 8)} ${(x.curFee / 100).toFixed(2)}→${(x.target.targetFeeRate / 100).toFixed(0)}bp`).join(', ')}`,
+        sig: res.sig,
+      })
+      writeJsonAtomic(FLEET_STATE_FILE, st)
+    }
+    return needLift.length
+  } catch (e) {
+    log(`[fleet-micro-lift] tx error: ${sanitizeErr(e)}`)
+    return 0
+  }
+}
+
 function computeFtdiFromFeeBps(feeBps: number[]): {
   ftdi: number
   distinctCount: number
@@ -1392,6 +1608,11 @@ interface TickContext {
   existingAtas331: Set<string>
   kingmakerRigsMtimeMs: number
   cachedKingmakerRigSpecs: KingmakerRigSpec[]
+  lastIngestMs: number
+  lastIngestSigKey: string
+  ingestInFlight: boolean
+  dotEnvMtimeMs: number
+  dotEnvVars: Record<string, string>
 }
 
 async function runFleetTick(ctx: TickContext): Promise<void> {
@@ -1620,6 +1841,7 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
         )
         if (!DRY_RUN) {
           tr.fills += 1
+          tr.recentFillTs = [...(tr.recentFillTs ?? []).filter((ts) => now - ts <= 90 * 60_000), now]
           tr.inducedVolumeUsd = round((tr.inducedVolumeUsd ?? 0) + estVolUsd, 4)
           tr.lastFillMs = now
           tr.lastActivityMs = now
@@ -2224,6 +2446,7 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
         )
         if (!DRY_RUN) {
           tr.fills += 1
+          tr.recentFillTs = [...(tr.recentFillTs ?? []).filter((ts) => now - ts <= 90 * 60_000), now]
           tr.inducedVolumeUsd = round((tr.inducedVolumeUsd ?? 0) + estVolUsd, 4)
           tr.clearingFeeBp =
             tr.clearingFeeBp != null ? round(tr.clearingFeeBp * 0.7 + (curFee / 100) * 0.3, 2) : round(curFee / 100, 2)
@@ -2288,21 +2511,60 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
     let actionKind: RecentAction['kind'] = 'FEE_SURF'
     let onCommit: ((t: PoolTrack) => void) | undefined
 
-    // ─── Rule 1: BSddxwYW SOL/USDC ($587 TVL, live Titan/proVF4pM ~2m cadence!) ───
-    // Reflected-BM optimum f*_stat = 3.0bp (300), idle invite 2.0bp only after >=12m idle w/ |gap|>=4bp,
-    // surge 50% of net gap only when |gap| >= 22bp (300s cooldown).
+    // ─── Rule 1: BSddxwYW SOL/USDC ($587 TVL, live Titan/proVF4pM ~95s cadence!) ───
+    // Empirical v2.3.0 probe: lift baseline 2.96bp -> 3.50bp (+18% rake/dollar) with automatic rolling-rate
+    // revert back to 2.96bp if fill velocity drops < 30 fills/hr after >= 20m warmup; idle invite 2.0bp only
+    // after >=12m idle w/ |gap|>=4bp; surge 50% of net gap when |gap| >= 22bp (300s cooldown).
     if (meta.pool === BSDD_SOL_USDC_POOL) {
       const absGap = Math.abs(gapBps ?? 0)
       const netSurplus = Math.max(0, absGap - fExtBps - 1)
+      const revertedActive = Boolean(tr.probeRevertedUntilMs && now < tr.probeRevertedUntilMs)
+      let baselineFee = revertedActive ? BSDD_FALLBACK_FEE : BSDD_PROBE_FEE
+      let probeAutoRevertReason = ''
+
+      if (!revertedActive && curFee === BSDD_PROBE_FEE) {
+        const probeStart = tr.probeStartedMs || tr.lastFeeChangeMs || now
+        const probeElapsedMs = now - probeStart
+        if (probeElapsedMs >= BSDD_PROBE_WARMUP_MS) {
+          const winMs = Math.min(BSDD_PROBE_WINDOW_MS, probeElapsedMs)
+          const cutoffMs = Math.max(probeStart, now - BSDD_PROBE_WINDOW_MS)
+          const fillsInWin = (tr.recentFillTs ?? []).filter((ts) => ts >= cutoffMs).length
+          const rollingRateHr = fillsInWin / (winMs / 3_600_000)
+          if (rollingRateHr < BSDD_MIN_FILLS_PER_HR) {
+            baselineFee = BSDD_FALLBACK_FEE
+            probeAutoRevertReason = `SOL/USDC 3.50bp probe rolling rate ${rollingRateHr.toFixed(1)}/hr < ${BSDD_MIN_FILLS_PER_HR}/hr (${fillsInWin} fills/${Math.round(winMs / 60_000)}m) → auto-revert 2.96bp`
+          }
+        }
+      }
+
       if (absGap >= 22) {
-        desiredFee = clampFee(netSurplus * 50, 300, 2500)
+        desiredFee = clampFee(netSurplus * 50, baselineFee, 2500)
         reason = `SOL/USDC surge (gap=${absGap.toFixed(1)}bp, net=${netSurplus.toFixed(1)}bp) → ${(desiredFee / 100).toFixed(2)}bp`
+      } else if (probeAutoRevertReason) {
+        desiredFee = BSDD_FALLBACK_FEE
+        onCommit = (t) => {
+          t.probeTargetFee = BSDD_FALLBACK_FEE
+          t.probeStartedMs = now
+          t.probeRevertedUntilMs = now + BSDD_REVERT_HOLD_MS
+          t.baseFeeRate = BSDD_FALLBACK_FEE
+        }
+        reason = probeAutoRevertReason
       } else if (idleMs >= 12 * 60_000 && absGap >= 4 && curFee > 200) {
         desiredFee = 200
         reason = `SOL/USDC idle ${(idleMs / 60_000).toFixed(0)}m (gap=${absGap.toFixed(1)}bp) → 2.00bp invite`
-      } else if (curFee !== 300 && absGap < 22 && (idleMs < 12 * 60_000 || absGap < 4)) {
-        desiredFee = 300
-        reason = `SOL/USDC optimal stationary f*_stat=3.00bp (gap=${absGap.toFixed(1)}bp)`
+      } else if (curFee !== baselineFee && absGap < 22 && (idleMs < 12 * 60_000 || absGap < 4)) {
+        desiredFee = baselineFee
+        if (baselineFee === BSDD_PROBE_FEE) {
+          onCommit = (t) => {
+            t.probeTargetFee = BSDD_PROBE_FEE
+            t.probeStartedMs = now
+            t.probeRevertedUntilMs = 0
+            t.baseFeeRate = BSDD_PROBE_FEE
+          }
+          reason = `SOL/USDC empirical probe 2.96→3.50bp (auto-revert < ${BSDD_MIN_FILLS_PER_HR} fills/hr; gap=${absGap.toFixed(1)}bp)`
+        } else {
+          reason = `SOL/USDC reverted proven baseline 2.96bp (gap=${absGap.toFixed(1)}bp)`
+        }
       }
     }
     // ─── Rule 2: Transfer-Hook Gated Pools (FLY/USDC, SOL/FLY, DZVfZH/USDC) ───
@@ -2347,17 +2609,17 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
       }
     }
     // ─── Rule 6: SOL/HOOK <-> HOOK/USDC Coordinated Live Triangle ───
-    // Active Titan/proVF4pM triangle to -1.1bp: coordinate both legs at optimal 3.5bp (350, +2.5x rake),
-    // disable per-tick hunting (L_eff=$8.02 -> only surge on extreme >= 120bp dislocation).
+    // Empirical v2.3.0: all 6 live fills occurred at 3.50+3.50bp; surging at 144bp choked fills for 12m!
+    // Hold stationary 3.50bp (350) and only surge on extreme >= 250bp dislocation.
     else if (meta.pool === SOL_HOOK_POOL || meta.pool === HOOK_USDC_POOL) {
       const absTri = Math.abs(triGapBps ?? 0)
-      if (absTri >= 120) {
+      if (absTri >= 250) {
         desiredFee = clampFee(absTri * 25, 350, 3000)
-        reason = `TRIANGULAR SURGE SOL/HOOK/USDC (triGap=${absTri.toFixed(1)}bp) → ${(desiredFee / 100).toFixed(1)}bp`
+        reason = `TRIANGULAR SURGE SOL/HOOK/USDC (triGap=${absTri.toFixed(1)}bp >= 250bp) → ${(desiredFee / 100).toFixed(1)}bp`
         actionKind = 'TRIANGULAR_UNLOCK'
       } else if (curFee !== 350) {
         desiredFee = 350
-        reason = `HOOK live triangle stationary optimum 3.50bp (+2.5x rake vs 0.5bp/2bp, zero hunt waste)`
+        reason = `HOOK live triangle stationary optimum 3.50bp (surge>=250bp, zero choke)`
         actionKind = 'TRIANGULAR_UNLOCK'
       }
     }
@@ -2391,8 +2653,19 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
         reason = `normalize fee to 30bp (netSurplus=${netSurplus.toFixed(1)}bp)`
       }
     }
-    // ─── Rule 9: Closed-Locker & Unpriced Pools (H2mo3scn, BKSM7jo6, 7HS7UhSF, 8ZLzuy8t, etc.) ───
-    else if (meta.tvlUsd >= 15) {
+    // ─── Rule 9: Closed-Locker Exemption & Unpriced Pools ───
+    else if (CLOSED_LOCKER_POOLS.has(meta.pool)) {
+      // Closed-locker pools (H2mo3scn, 7HS7UhSF, BKSM7jo6) burned 42/66 v2 flips (~192 txs/day) for 0 fills.
+      // Exempt strictly from 15m 5bp pulsing: hold stationary 30.0bp (-64% fleet gas waste!).
+      if (curFee !== 3000) {
+        desiredFee = 3000
+        onCommit = (t) => {
+          t.pulseUntilMs = 0
+          t.baseFeeRate = 3000
+        }
+        reason = `Closed-locker pool exempt from 15m pulse → stationary 30.0bp (-64% gas waste)`
+      }
+    } else if (meta.tvlUsd >= 15) {
       const sinceLastPulseMs = now - (tr.lastPulseEndMs ?? 0)
       if (tr.pulseUntilMs > 0 && now >= tr.pulseUntilMs) {
         desiredFee = Math.min(3000, Math.max(1000, tr.baseFeeRate || 3000))
@@ -2414,10 +2687,11 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
       }
     }
 
-    // Only transmit if change is meaningful (>= 1bp or >= 20% relative)
+    // Only transmit if change is meaningful (>= 1bp, >= 20% relative, or >= 0.25bp on BSddxwYW probe/revert)
+    const minAbsDelta = meta.pool === BSDD_SOL_USDC_POOL ? 25 : 100
     if (
       desiredFee !== curFee &&
-      (Math.abs(desiredFee - curFee) >= 100 || Math.abs(desiredFee - curFee) / Math.max(1, curFee) >= 0.2)
+      (Math.abs(desiredFee - curFee) >= minAbsDelta || Math.abs(desiredFee - curFee) / Math.max(1, curFee) >= 0.2)
     ) {
       feeUpdates.push({ item, curFee, targetFee: desiredFee, reason, kind: actionKind, onCommit })
     }
@@ -2512,6 +2786,7 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
             tr.lastFeeChangeMs = now
             tr.feeChanges += 1
             if (u.onCommit) u.onCommit(tr)
+            u.item.wp.feeRate = u.targetFee
             pushAction(st, {
               ts: nowIso,
               kind: u.kind,
@@ -2727,6 +3002,14 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
   } else {
     writeJsonAtomic(FLEET_TELEMETRY_FILE, telemetry)
     writeJsonAtomic(PUBLIC_TELEMETRY_FILE, telemetry)
+  }
+
+  // Optional live Cloudflare KV edge ingest (fire-and-forget, >=120s throttle, clean no-op when FLEET_INGEST_TOKEN unset)
+  if (!DRY_RUN) {
+    const ingestSigKey = `${st.fillsTotal ?? 0}:${st.feeChangesTotal}:${st.protoUpgradesTotal}:${st.harvestsTotal}:${st.detonationsTotal ?? 0}`
+    const pushPromise = pushFleetTelemetryToEdge(ctx, telemetry, ingestSigKey)
+    if (ONCE) await pushPromise
+    else void pushPromise
   }
 
   const totalOwedWatched = live.reduce((s, x) => s + x.owedUsd, 0)
@@ -3193,6 +3476,8 @@ function buildTelemetryPayload(args: {
   }
 
   return {
+    updatedAt: nowIso,
+    totalArbFillsObserved: st.fillsTotal ?? 0,
     meta: {
       engine: '08_fleet_inducer',
       version: ENGINE_VERSION,
@@ -3264,6 +3549,7 @@ function buildTelemetryPayload(args: {
 
 // ------------------------------------------------------------------- boot
 async function main() {
+  loadDotEnvIntoProcess()
   if (!fs.existsSync(FLEET_SCAN_FILE)) {
     throw new Error('Missing state/live_fleet_scan.json — run fleet scan first')
   }
@@ -3327,6 +3613,9 @@ async function main() {
   // Phase A: Enforce 25.00% max protocol rake across ALL active non-keeper pools!
   await upgradeAllUnderMonetizedProtoRates(conn, scan.pools, keeperPools, manager, orcaAuth, st)
 
+  // Phase A2: Idempotent 1-shot batched fee lift on 4 active under-monetized <$5 pools (Ei6Q23MS -> 60bp, 3 CMPSR -> 30bp)
+  await liftUnderMonetizedMicroPools(conn, keeperPools, manager, orcaAuth, st)
+
   const ctx: TickContext = {
     conn,
     scan,
@@ -3346,6 +3635,11 @@ async function main() {
     existingAtas331,
     kingmakerRigsMtimeMs: 0,
     cachedKingmakerRigSpecs: [],
+    lastIngestMs: 0,
+    lastIngestSigKey: '',
+    ingestInFlight: false,
+    dotEnvMtimeMs: 0,
+    dotEnvVars: {},
   }
 
   // Phase B + C + D: 24/7 dynamic fee surfing, triangular unlocking, EV-gated 0%-fee induction, harvesting, telemetry!

@@ -137,7 +137,7 @@ export function FleetArbTab({
               dynamic clearing-fee surfing, +6,496 bp FLY hook dislocation surveillance, 13 locked cross-AMM LPs, and toroSOL&apos;s 16.7x burn-to-bait Muleta engine.
             </p>
           </div>
-          <div className="pill pill-live" style={{ fontSize: 11 }}>
+          <div className="pill pill-live fleet-source-pill" style={{ fontSize: 11 }}>
             <span className="pulse-dot" />
             <span>SOURCE: {(fleet?.source ?? 'loading').toUpperCase()}</span>
             {sum && <span>| 331 SOL: {sum.operatorSol.toFixed(3)} (&gt;=0.183 GUARD)</span>}
