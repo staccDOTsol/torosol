@@ -664,8 +664,23 @@ async function main() {
     return 'ok'
   }
 
+  const MAX_TRACKED_SIDE_RIGS = Math.max(48, Number(process.env.MAX_TRACKED_SIDE_RIGS ?? '96'))
+
+  async function getMultipleAccountsChunked(
+    c: Connection,
+    keys: PublicKey[],
+    commitment: 'confirmed' | 'finalized' = 'confirmed',
+    chunkSize = 99,
+  ) {
+    if (keys.length <= chunkSize) return c.getMultipleAccountsInfo(keys, commitment)
+    const chunks: PublicKey[][] = []
+    for (let i = 0; i < keys.length; i += chunkSize) chunks.push(keys.slice(i, i + chunkSize))
+    const parts = await Promise.all(chunks.map((ch) => c.getMultipleAccountsInfo(ch, commitment)))
+    return parts.flat()
+  }
+
   log(
-    `=== 03_keeper_service v2.71 — ${BURN_RATIO_PCT}% BURN / ${REDEEM_RATIO_PCT}% SOL REDEEM + 1% SPLIT(>=$${PROCEEDS_SPLIT_MIN_USD.toFixed(2)} batch)→${PROCEEDS_SPLIT_RECIPIENT_STR.slice(0, 6)} + SOL-REPLENISH(${SOL_REPLENISH_TARGET_SOL}) + DYNAMIC LP CAP (floor=${SOL_DEPLOY_FLOOR}, lp=${MAX_FLAGSHIP_SOL_DEPLOY_LOW}/${MAX_FLAGSHIP_SOL_DEPLOY_BASE}/${MAX_FLAGSHIP_SOL_DEPLOY_MID}/${MAX_FLAGSHIP_SOL_DEPLOY_HIGH}/${MAX_FLAGSHIP_SOL_DEPLOY_DEEP}) (${DRY_RUN ? 'DRY-RUN' : 'LIVE'}) ===`,
+    `=== 03_keeper_service v2.72 — ${BURN_RATIO_PCT}% BURN / ${REDEEM_RATIO_PCT}% SOL REDEEM + 1% SPLIT(>=$${PROCEEDS_SPLIT_MIN_USD.toFixed(2)} batch)→${PROCEEDS_SPLIT_RECIPIENT_STR.slice(0, 6)} + SOL-REPLENISH(${SOL_REPLENISH_TARGET_SOL}) + DYNAMIC LP CAP (floor=${SOL_DEPLOY_FLOOR}, lp=${MAX_FLAGSHIP_SOL_DEPLOY_LOW}/${MAX_FLAGSHIP_SOL_DEPLOY_BASE}/${MAX_FLAGSHIP_SOL_DEPLOY_MID}/${MAX_FLAGSHIP_SOL_DEPLOY_HIGH}/${MAX_FLAGSHIP_SOL_DEPLOY_DEEP}, maxRigs=${MAX_TRACKED_SIDE_RIGS}) (${DRY_RUN ? 'DRY-RUN' : 'LIVE'}) ===`,
   )
   log(`pool=${whirlpoolPk.toBase58()} | pos=${positionPk.toBase58()} | mint=${mint.toBase58()}`)
   const initBandTight = computeBandBounds(false)
@@ -3527,12 +3542,12 @@ async function main() {
             })
             seenPos.add(posStr)
             seenWp.add(wpStr)
-            if (next.length >= 48) break
+            if (next.length >= MAX_TRACKED_SIDE_RIGS) break
           } catch {
             /* skip invalid pubkey */
           }
         }
-        if (next.length >= 24) break
+        if (next.length >= MAX_TRACKED_SIDE_RIGS) break
       }
       kingmakerRigsMtimeKey = mtimeKey
       kingmakerRigRefs = next
@@ -3944,7 +3959,8 @@ async function main() {
   ): Promise<{ toroVault: PublicKey; kind: 'usd_sol' | 'lst'; label: string }[]> {
     const missing = rigs.filter((r) => !rigVaultCache.has(r.whirlpool.toBase58()))
     if (missing.length > 0) {
-      const wpAccs = await conn.getMultipleAccountsInfo(
+      const wpAccs = await getMultipleAccountsChunked(
+        conn,
         missing.map((r) => r.whirlpool),
         'confirmed',
       )
@@ -4052,7 +4068,7 @@ async function main() {
         ...sideRigVaults.map((v) => v.toroVault),
       ]
       const [accs, { epoch: curEpoch }] = await Promise.all([
-        conn.getMultipleAccountsInfo(batchKeys, 'confirmed'),
+        getMultipleAccountsChunked(conn, batchKeys, 'confirmed'),
         conn.getEpochInfo('confirmed'),
       ])
       const coreAccs = accs.slice(0, coreBatchKeys.length)

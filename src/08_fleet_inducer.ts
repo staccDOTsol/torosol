@@ -99,8 +99,25 @@ import {
 } from './whirlpool'
 
 // ------------------------------------------------------------------- runtime flags & guardrails
-const ENGINE_VERSION = '2.6.12'
+const ENGINE_VERSION = '2.6.13'
 const FLEET_SPLIT_MIN_POST_FLUSH_SOL = 0.251 // strictly respects MIN_SOL_POST_BURN = 0.25 SOL!
+
+async function getMultipleAccountsChunked(
+  conn: Connection,
+  keys: PublicKey[],
+  label: string,
+  chunkSize = 99,
+) {
+  if (keys.length <= chunkSize) {
+    return withRetry(label, () => conn.getMultipleAccountsInfo(keys, 'confirmed'))
+  }
+  const chunks: PublicKey[][] = []
+  for (let i = 0; i < keys.length; i += chunkSize) chunks.push(keys.slice(i, i + chunkSize))
+  const parts = await Promise.all(
+    chunks.map((ch, idx) => withRetry(`${label}#${idx}`, () => conn.getMultipleAccountsInfo(ch, 'confirmed'))),
+  )
+  return parts.flat()
+}
 
 function estimateFleetTxBytes(
   ixs: TransactionInstruction[],
@@ -2907,7 +2924,7 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
   const [solBalLam, slot, accsBatch, freshJupPrices] = await Promise.all([
     withRetry('bal', () => conn.getBalance(manager.publicKey, 'confirmed')),
     withRetry('slot', () => conn.getSlot('confirmed')),
-    withRetry('watched-pools', () => conn.getMultipleAccountsInfo(poolKeys, 'confirmed')),
+    getMultipleAccountsChunked(conn, poolKeys, 'watched-pools'),
     fetchJupPrices([
       ...watched.flatMap((p) => [p.mintA, p.mintB]),
       ...rigSpecs.flatMap((r) => [r.tokenMintA, r.tokenMintB]),
@@ -4917,8 +4934,10 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
       }
       const verifiedNonWsolMints = new Set<string>()
       if (nonWsolCheckKeys.length > 0) {
-        const ataInfos = await withRetry('harvest-ata-verify', () =>
-          conn.getMultipleAccountsInfo(nonWsolCheckKeys.map((k) => k.ata), 'confirmed'),
+        const ataInfos = await getMultipleAccountsChunked(
+          conn,
+          nonWsolCheckKeys.map((k) => k.ata),
+          'harvest-ata-verify',
         )
         for (let i = 0; i < nonWsolCheckKeys.length; i++) {
           if (ataInfos[i] !== null) verifiedNonWsolMints.add(nonWsolCheckKeys[i]!.mint)
