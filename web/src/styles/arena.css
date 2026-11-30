@@ -1544,6 +1544,245 @@ body:before {
   line-height: 1.35;
 }
 
+/* =========================================================================
+   WAVE 7B: MONOTONIC NAV CURVE + DETONATOR RADAR + LIVE FLEET FILL STREAM
+   ========================================================================= */
+
+.command-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.42fr) minmax(0, 1fr);
+  gap: 18px;
+  align-items: stretch;
+}
+
+@media (max-width: 1080px) {
+  .command-split {
+    grid-template-columns: 1fr;
+  }
+}
+
+.nav-curve-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  background:
+    radial-gradient(circle at 86% 18%, rgba(0, 255, 148, 0.1), transparent 48%),
+    radial-gradient(circle at 12% 88%, rgba(255, 184, 0, 0.08), transparent 46%),
+    var(--panel);
+}
+
+.nav-curve-readout {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.44);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  margin-bottom: 10px;
+}
+
+.nav-readout-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.nav-readout-lbl {
+  font-size: 9px;
+  color: var(--muted);
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nav-readout-item strong {
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nav-curve-svg-wrap {
+  width: 100%;
+  border-radius: 11px;
+  background: rgba(5, 5, 10, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  padding: 6px 4px 2px;
+  cursor: crosshair;
+  touch-action: pan-y;
+}
+
+.nav-curve-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.nav-curve-foot {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+/* Live Fleet Arb Fill Stream */
+.fill-stream-card {
+  display: flex;
+  flex-direction: column;
+  background:
+    radial-gradient(circle at 90% 10%, rgba(0, 229, 255, 0.09), transparent 46%),
+    var(--panel);
+}
+
+.fill-stream-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 318px;
+  overflow-y: auto;
+  padding-right: 3px;
+}
+
+.fill-stream-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.fill-stream-row.toro-hit {
+  border-color: rgba(255, 184, 0, 0.42);
+  background: rgba(255, 184, 0, 0.08);
+}
+
+.fill-stream-left {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.fill-stream-pair {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  color: #fff;
+}
+
+.fill-stream-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.fill-stream-right {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Double-Burn Detonator Radar inside 8-Rig Table */
+.radar-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 175px;
+}
+
+.radar-top,
+.radar-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+
+.radar-track {
+  height: 6px;
+  width: 100%;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.radar-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.3s ease;
+}
+
+.radar-fill.calm {
+  background: linear-gradient(90deg, rgba(0, 229, 255, 0.55), var(--cyan));
+}
+
+.radar-fill.armed {
+  background: linear-gradient(90deg, var(--cyan), var(--emerald));
+}
+
+.radar-fill.hot {
+  background: linear-gradient(90deg, var(--gold), var(--amber));
+  box-shadow: 0 0 10px rgba(255, 184, 0, 0.5);
+}
+
+.radar-fill.detonating {
+  background: linear-gradient(90deg, var(--crimson), var(--gold));
+  box-shadow: 0 0 12px rgba(255, 30, 66, 0.7);
+}
+
+.radar-badge {
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+}
+
+.radar-badge.armed {
+  background: rgba(0, 255, 148, 0.14);
+  color: var(--emerald);
+  border: 1px solid rgba(0, 255, 148, 0.35);
+}
+
+.radar-badge.watch {
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--muted);
+  border: 1px solid var(--border);
+}
+
+.radar-badge.fire {
+  background: rgba(255, 30, 66, 0.22);
+  color: #ff7b91;
+  border: 1px solid rgba(255, 30, 66, 0.55);
+}
+
+@media (max-width: 780px) {
+  .nav-curve-readout {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 640px) {
   .hud-bar {
     padding: 10px 12px;

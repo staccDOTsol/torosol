@@ -97,24 +97,24 @@ import {
 
 // ------------------------------------------------------------------- tuning knobs
 const DRY_RUN = process.env.DRY_RUN === '1' || process.env.DRY_RUN === 'true'
-const FAST_TICK_MS = Number(process.env.FAST_TICK_MS ?? '8000') // 8s ticks (tight 25s wave loop, only 2 batched RPCs/tick!)
+const FAST_TICK_MS = Number(process.env.FAST_TICK_MS ?? '4000') // 4s ticks + smart wake sleep (exact 12s wave cadence, zero quantization overshoot!)
 const BURN_TICK_MS = Number(process.env.BURN_TICK_MS ?? '120000')
 const COLLECT_TICK_MS = Number(process.env.COLLECT_TICK_MS ?? '300000')
 const MULETA_ENABLED = process.env.MULETA_ENABLED !== '0'
-const MULETA_IDLE_MS = Number(process.env.MULETA_IDLE_MS ?? '25000') // 25s arber-inducer cadence (paceMult still protects 24h cap!)
-const MULETA_MIN_EDGE_BPS = Number(process.env.MULETA_MIN_EDGE_BPS ?? '12') // Live-proven: 11.00bp unsniped, 12.00bp = 100% 2s fill floor!
+const MULETA_IDLE_MS = Number(process.env.MULETA_IDLE_MS ?? '12000') // 12s arber-inducer cadence (4x max 3s snipe latency; paceMult still protects 24h cap!)
+const MULETA_MIN_EDGE_BPS = Number(process.env.MULETA_MIN_EDGE_BPS ?? '12') // Live-proven: 11.00bp unsniped, 12.00bp = 100% 3s fill floor!
 const MULETA_MAX_EDGE_BPS = Number(process.env.MULETA_MAX_EDGE_BPS ?? '45')
 const RECOUP_MAX_PCT = BigInt(process.env.RECOUP_MAX_PCT ?? '95') // Recoup <=95% of wave T22 tax (38% lower net wave cost!), still burn >=5% every wave & 100% on organic buys!
-const PRIO_FEE = Number(process.env.PRIO_FEE ?? '4000') // 4k microLamports (~0.000001 SOL/tx)
+const PRIO_FEE = Number(process.env.PRIO_FEE ?? '4000') // 4k microLamports (~0.000001 SOL/tx, ~950ms confirm!)
 const MIN_COLLECT_LAMPORTS = BigInt(process.env.MIN_COLLECT_LAMPORTS ?? '1000000') // 0.001 SOL worth of LP+proto fees
 const MAX_DAILY_BAIT_SOL = Number(process.env.MAX_DAILY_BAIT_SOL ?? '1000000') // Uncapped by default ("nocaps"); still honors env override & logs dailyBait telemetry
 const MAX_EQUITY_DRAWDOWN_SOL = Number(process.env.MAX_EQUITY_DRAWDOWN_SOL ?? '1000000') // Uncapped by default ("nocaps"); still honors env override & logs eq/highWater telemetry
 const MIN_SOL_RESERVE = Number(process.env.MIN_SOL_RESERVE ?? '0.18')
 const RESERVE_CUSHION_SOL = Number(process.env.RESERVE_CUSHION_SOL ?? '0.025') // Liquid cushion kept in ReserveStake (~11x above 0.00228 rent floor)
-const AUTO_DELEGATE_TRIGGER_SOL = Number(process.env.AUTO_DELEGATE_TRIGGER_SOL ?? '1.85') // Auto-delegate 1.0 SOL -> Holosol at >= 1.85 SOL (leaving >= 0.85 SOL liquid for 2T+ L!)
+const AUTO_DELEGATE_TRIGGER_SOL = Number(process.env.AUTO_DELEGATE_TRIGGER_SOL ?? '2.40') // Auto-delegate 1.0 SOL -> Holosol at >= 2.40 SOL (leaving >= 1.40 SOL liquid for 1.1T-1.6T L!)
 const AUTO_DELEGATE_AMOUNT_SOL = Number(process.env.AUTO_DELEGATE_AMOUNT_SOL ?? '1.0')
-const REDEEM_CEILING_SOL = Number(process.env.REDEEM_CEILING_SOL ?? '1.95') // Allow LP->SOL->BOOST smoothly across 0.025..1.95 SOL while auto-delegating at >= 1.85 SOL
-const BAND_LOW_MULT = Number(process.env.BAND_LOW_MULT ?? '1.0231') // ~4-11 tick cushion below arbLine (~1.0T steady L / 1.8T+ boost!)
+const REDEEM_CEILING_SOL = Number(process.env.REDEEM_CEILING_SOL ?? '2.50') // Allow LP->SOL->BOOST smoothly across 0.025..2.50 SOL while auto-delegating at >= 2.40 SOL
+const BAND_LOW_MULT = Number(process.env.BAND_LOW_MULT ?? '1.02335') // ~3-10 tick cushion below arbLine (+15-20% higher L while keeping >=0.16 SOL Jupiter bid depth!)
 const BAND_HIGH_MULT = Number(process.env.BAND_HIGH_MULT ?? '1.030')
 const DUST_MOVE_FILTER_BPS = Number(process.env.DUST_MOVE_FILTER_BPS ?? '8')
 const MIN_CLAIM_ATOMS = BigInt(process.env.MIN_CLAIM_ATOMS ?? '500000')
@@ -358,13 +358,24 @@ async function main() {
   let lastGasRefillMs = 0
   let lastAutoDelegateMs = 0
 
-  log(`=== 03_keeper_service v2.54 — SELF-TUNING MATADOR (${DRY_RUN ? 'DRY-RUN' : 'LIVE'}) ===`)
+  log(`=== 03_keeper_service v2.55 — SELF-TUNING MATADOR (${DRY_RUN ? 'DRY-RUN' : 'LIVE'}) ===`)
   log(`pool=${whirlpoolPk.toBase58()} | pos=${positionPk.toBase58()} | mint=${mint.toBase58()}`)
   log(
-    `band=[${BAND_LOW_MULT}x,${BAND_HIGH_MULT}x] | idle=${MULETA_IDLE_MS / 1000}s | ` +
+    `band=[${BAND_LOW_MULT}x,${BAND_HIGH_MULT}x] | idle=${MULETA_IDLE_MS / 1000}s | fastTick=${FAST_TICK_MS / 1000}s | ` +
       `adaptiveEdge=${ks.adaptiveEdgeBps}bps (${MULETA_MIN_EDGE_BPS}..${MULETA_MAX_EDGE_BPS}) | ` +
-      `fee=${FEE_NORMAL / 100}bps | recoup<=${RECOUP_MAX_PCT}% | maxDrawdown=${MAX_EQUITY_DRAWDOWN_SOL} SOL`,
+      `fee=${FEE_NORMAL / 100}bps | recoup<=${RECOUP_MAX_PCT}% | autoDel>=${AUTO_DELEGATE_TRIGGER_SOL}SOL`,
   )
+
+  function computeEffectiveIdleMs(now: number): number {
+    const dailySpent = BigInt(ks.dailyBaitLamports)
+    const maxDaily = BigInt(Math.floor(MAX_DAILY_BAIT_SOL * LAMPORTS_PER_SOL))
+    const nowDate = new Date(now)
+    const utcSec = nowDate.getUTCHours() * 3600 + nowDate.getUTCMinutes() * 60 + nowDate.getUTCSeconds()
+    const dayFrac = Math.max(0.05, utcSec / 86_400)
+    const budgetFrac = maxDaily > 0n ? Number(dailySpent) / Number(maxDaily) : 0
+    const paceMult = budgetFrac > 0.5 && budgetFrac > dayFrac ? Math.min(5.0, budgetFrac / dayFrac) : 1.0
+    return Math.round(MULETA_IDLE_MS * paceMult)
+  }
 
   function computeDesiredFee(spot: number, nav: number): number {
     const premiumPct = (spot / nav - 1) * 100
@@ -451,7 +462,7 @@ async function main() {
     return true
   }
 
-  // ----------------------------------------------------------------- Atomic 1-tx Burn-Loop + NAV crank + Fee Snap
+  // ----------------------------------------------------------------- Atomic 1-tx Burn-Loop + Idle Redeem + NAV crank + Fee Snap
   async function runBurnLoop(
     force = false,
     currentFeeRate?: number,
@@ -464,6 +475,9 @@ async function main() {
       reserveLamports: bigint
       directWithheld?: { pubkey: PublicKey; withheld: bigint }[]
       skipGpaIfCovered?: boolean
+      toroSpendable?: bigint
+      lpToroAtoms?: bigint
+      nativeLamports?: bigint
     },
   ): Promise<boolean> {
     const withheldInMint = snap ? snap.withheldInMint : (await fetchMintTransferFeeBps(conn, mint)).withheldInMint
@@ -531,30 +545,71 @@ async function main() {
 
       let budget = sweptTotal
       let recoupedSol = 0n
+      let recoupTokens = 0n
+      let idleRedeemTokens = 0n
       let burnedAtoms = 0n
       const outstanding = BigInt(ks.outstandingBaitLamports)
+      const maxByReserve = maxRedeemableTokens(reserveLamports, poolState)
       if (budget > 100_000n && outstanding > 0n && poolState.totalLamports > 0n) {
         const toroNeeded = (outstanding * poolState.poolTokenSupply) / poolState.totalLamports
         const maxRecoup = (budget * RECOUP_MAX_PCT) / 100n
-        const maxByReserve = maxRedeemableTokens(reserveLamports, poolState)
         const capped = toroNeeded < maxRecoup ? toroNeeded : maxRecoup
         const toRedeem = capped < maxByReserve ? capped : maxByReserve
         if (toRedeem > 100_000n) {
+          recoupTokens = toRedeem
           recoupedSol = (toRedeem * poolState.totalLamports) / poolState.poolTokenSupply
-          atomicIxs.push(
-            ixWithdrawSol({
-              stakePool,
-              reserveStake: poolState.reserveStake,
-              burner: manager.publicKey,
-              burnerTokenAccount: toroAta,
-              recipientSol: manager.publicKey,
-              managerFeeAccount: poolState.managerFeeAccount,
-              poolMint: mint,
-              poolTokens: toRedeem,
-            }),
-          )
           budget -= toRedeem
         }
+      }
+      // v2.55 zero-extra-tx merge: fold excess idle wallet toroSOL redeem right into this same ixWithdrawSol
+      // (eliminates standalone rebalance:withdraw-idle-toro tx + 2s wait; yields to auto-delegate when ReserveStake >= trigger!).
+      const autoDelTriggerLam = BigInt(Math.floor(AUTO_DELEGATE_TRIGGER_SOL * LAMPORTS_PER_SOL))
+      const reserveAvailLam = reserveLamports > reserveFloor ? reserveLamports - reserveFloor : 0n
+      const remByReserve = maxByReserve > recoupTokens ? maxByReserve - recoupTokens : 0n
+      if (
+        !ks.pendingWaveCheck &&
+        reserveAvailLam < autoDelTriggerLam &&
+        snap?.toroSpendable !== undefined &&
+        snap.lpToroAtoms !== undefined &&
+        snap.nativeLamports !== undefined &&
+        poolState.totalLamports > 0n &&
+        snap.toroSpendable >= 150_000_000n &&
+        remByReserve >= 60_000_000n
+      ) {
+        const resLam = BigInt(Math.floor(MIN_SOL_RESERVE * LAMPORTS_PER_SOL))
+        const lowNativeReserve = snap.nativeLamports < resLam
+        const keepInWallet = lowNativeReserve
+          ? 20_000_000n
+          : snap.lpToroAtoms < 1_000_000_000n
+            ? 1_000_000_000n - snap.lpToroAtoms
+            : 20_000_000n
+        const minRedeem = lowNativeReserve ? 60_000_000n : 70_000_000n
+        const emergTargetLam = resLam + 80_000_000n - snap.nativeLamports
+        const emergTokensNeed =
+          lowNativeReserve && poolState.totalLamports > 0n
+            ? (emergTargetLam * poolState.poolTokenSupply) / poolState.totalLamports + 10_000_000n
+            : snap.toroSpendable
+        const rawExcess = snap.toroSpendable > keepInWallet + minRedeem ? snap.toroSpendable - keepInWallet : 0n
+        const rawIdle = lowNativeReserve && rawExcess > emergTokensNeed ? emergTokensNeed : rawExcess
+        const clampedIdle = rawIdle < remByReserve ? rawIdle : remByReserve
+        if (clampedIdle >= minRedeem) {
+          idleRedeemTokens = clampedIdle
+        }
+      }
+      const totalWithdrawTokens = recoupTokens + idleRedeemTokens
+      if (totalWithdrawTokens > 100_000n) {
+        atomicIxs.push(
+          ixWithdrawSol({
+            stakePool,
+            reserveStake: poolState.reserveStake,
+            burner: manager.publicKey,
+            burnerTokenAccount: toroAta,
+            recipientSol: manager.publicKey,
+            managerFeeAccount: poolState.managerFeeAccount,
+            poolMint: mint,
+            poolTokens: totalWithdrawTokens,
+          }),
+        )
       }
       if (budget >= 10_000n) {
         burnedAtoms = budget
@@ -562,7 +617,7 @@ async function main() {
           ixBurnChecked2022({ account: toroAta, mint, authority: manager.publicKey, amount: burnedAtoms }),
         )
       }
-      if (recoupedSol > 0n || burnedAtoms > 0n || force || needsEpochCrank) {
+      if (totalWithdrawTokens > 0n || burnedAtoms > 0n || force || needsEpochCrank) {
         atomicIxs.push(
           ixUpdateValidatorListBalance({
             stakePool,
@@ -603,7 +658,8 @@ async function main() {
         }
         log(
           `[burn-loop] ATOMIC 1-TX: ${candidates.length} accts swept=${(Number(sweptTotal) / 1e9).toFixed(5)} | ` +
-            `recoup=${(Number(recoupedSol) / 1e9).toFixed(5)}SOL | burn=${(Number(burnedAtoms) / 1e9).toFixed(5)} toroSOL` +
+            `recoup=${(Number(recoupedSol) / 1e9).toFixed(5)}SOL${idleRedeemTokens > 0n ? `+idle=${(Number(idleRedeemTokens) / 1e9).toFixed(4)}toro` : ''} | ` +
+            `burn=${(Number(burnedAtoms) / 1e9).toFixed(5)} toroSOL` +
             `${shouldSnapFee ? ` | fee→${targetFee / 100}bps` : ''}`,
         )
         await simulateOrSendTx(conn, atomicIxs, manager, extraSigners, {
@@ -617,6 +673,9 @@ async function main() {
             ks.outstandingBaitLamports = (outstanding > recoupedSol ? outstanding - recoupedSol : 0n).toString()
             const curDaily = BigInt(ks.dailyBaitLamports)
             ks.dailyBaitLamports = (curDaily > recoupedSol ? curDaily - recoupedSol : 0n).toString()
+          }
+          if (idleRedeemTokens > 0n) {
+            lastIdleRedeemMs = Date.now()
           }
           if (burnedAtoms > 0n) {
             ks.totalBurnedAtoms = (BigInt(ks.totalBurnedAtoms) + burnedAtoms).toString()
@@ -1679,12 +1738,7 @@ async function main() {
       log(`[muleta] daily cap reached (${(Number(dailySpent) / 1e9).toFixed(4)}/${MAX_DAILY_BAIT_SOL} SOL)`)
       return false
     }
-    const nowDate = new Date(now)
-    const utcSec = nowDate.getUTCHours() * 3600 + nowDate.getUTCMinutes() * 60 + nowDate.getUTCSeconds()
-    const dayFrac = Math.max(0.05, utcSec / 86_400)
-    const budgetFrac = maxDaily > 0n ? Number(dailySpent) / Number(maxDaily) : 0
-    const paceMult = budgetFrac > 0.5 && budgetFrac > dayFrac ? Math.min(5.0, budgetFrac / dayFrac) : 1.0
-    const effectiveIdleMs = Math.round(MULETA_IDLE_MS * paceMult)
+    const effectiveIdleMs = computeEffectiveIdleMs(now)
 
     // Check if previous wave went unsniped for > 90s → damped +3bps widen + quick 30s retry!
     if (ks.pendingWaveCheck && now - ks.pendingWaveSentMs >= 90_000) {
@@ -2324,6 +2378,9 @@ async function main() {
         reserveLamports,
         directWithheld,
         skipGpaIfCovered: !periodicFullGpaDue && !isOrganicBuy,
+        toroSpendable: toroSnap.spendable,
+        lpToroAtoms: solIsA ? posAmts.reqB : posAmts.reqA,
+        nativeLamports,
       }
       const walletSnap = { nativeNow: nativeLamports, wsolWallet: wsolSnap, toroWallet: toroSnap, reserveLamports }
       if (Number(poolState.lastUpdateEpoch) < curEpoch) {
@@ -2400,8 +2457,18 @@ async function main() {
     }
 
     if (process.argv.includes('--once')) break
-    // Fast 3s poll while waiting for bot snipe so Ping #1 fires at t=5s (6s fill instead of 15s!)
-    await sleep(ks.pendingWaveCheck ? 3_000 : FAST_TICK_MS)
+    // Fast 3s poll while waiting for bot snipe; smart wake sleep between waves (exact cooldown wake, zero overshoot!)
+    let sleepMs = ks.pendingWaveCheck ? 3_000 : FAST_TICK_MS
+    if (!ks.pendingWaveCheck && MULETA_ENABLED) {
+      const nowLoop = Date.now()
+      const effIdle = computeEffectiveIdleMs(nowLoop)
+      const nextReadyMs = Math.max(ks.lastExternalMoveMs + effIdle, ks.lastMuletaMs + effIdle)
+      const remaining = nextReadyMs - nowLoop
+      if (remaining > 0 && remaining < sleepMs) {
+        sleepMs = Math.max(1_000, remaining + 150)
+      }
+    }
+    await sleep(sleepMs)
   }
 }
 

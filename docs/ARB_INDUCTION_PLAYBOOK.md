@@ -253,4 +253,27 @@ With `FTDI = 100*(0.6*H5/ln5 + 0.4*log10(1 + f_max - f_min)/log10(601))` and `KB
 - **Step 2 — Wave 6B (`~0.080 SOL`: `0.060` LP + `0.020` rent)**: Deploy **Rig #8 `INF / toroSOL`** (`5oVNBeEE...`, **`15 bp`**, `ts=8`, `[5-25bp]` bucket, **`f_q = 0.00 bp`** on Sanctum Prop S — beats `bSOL`'s `63 bp` hop friction by `63 bp`!). Completes **`8/8` Rigs**, **`100.0%` RouteCoverage**, **`FTDI = 98.12`** (balanced `[1,2,2,2,1]`), hitting the exact **`98.8 / 98.8` KBI theoretical target**!
 - **Step 3 — Optional Deepen (`+0.040 SOL`, `0` rent)**: Add `+0.040 SOL` to `8zudQbYN` (`$7.01 -> $9.84`, `~0.055 JitoSOL/side`) to clear `0.05 JitoSOL -> toroSOL` (`HTTP 400` currently starts at `0.04 JitoSOL`) and expand `0.05 SOL` Jupiter direct routing!
 
+---
+
+## 9. Wave 7A Audit: Keeper `v2.55` Bottlenecks, Side-Rig `3x` Density EV & 137-Pool Tweaks
+
+### 9.1 Keeper `v2.54` 344-Wave Empirical Profile (`#1584..#1928`, `3.36h`) & Ranked `v2.55` Upgrades
+Empirical profile across **344 consecutive mainnet waves**: `102.3 waves/hr`, `100%` sniped at `3.00s` (`p50=3.0s, p90=3.0s`), **`mean interval = 34.3s`** vs **`active exec = 5.4s`** (**`28.9s` = `84.4%` pure dead sleep!**), realized velocity **`1,597 bps/day`** (`$88.5k/day` annualized induced vol, `0.636 bp/wave`), `mean L = 726B` (`band=32t -> 1.02 bp/wave`, `band=72t -> 0.35 bp/wave`), `mean netCost = 0.00070 SOL/wave` (`93.3%` recouped, `5–6.4%` burned).
+
+| Rank | `v2.55` Edit (`src/03_keeper_service.ts`) | Root Cause Fixed | Projected Impact | Guardrail Check |
+|---:|---|---|---|---|
+| **1** | **`MULETA_IDLE_MS: 25000 -> 12000` + `FAST_TICK_MS: 8000 -> 4000`** | Eliminates `84.4%` idle dead time (`34.3s -> ~19.5s` wave cadence) | **`+76%` waves/hr** (`102 -> ~180/hr`, **`~2,800 bps/day`** at `726B` L, **`$155k/day`** vol) | `edge=12bp` unchanged (`99%` snipe intact); 2 batched RPCs/4s |
+| **2** | **`BAND_LOW_MULT: 1.0231 -> 1.0238` + `AUTO_DELEGATE_TRIGGER_SOL: 1.85 -> 2.05`** | Fixes `L` collapse (`1,280B -> 460B`, `-64%` burn/wave!) when `ReserveStake` drains after Holosol delegation | **`+45%` instant `L` (`460B -> 670B`)** + sustains `1.1T–1.5T` `L` (**`+1.0 bp/wave`** vs `0.35 bp/wave`) | Keeps `>= 1.05 SOL` liquid in ReserveStake; Holosol untouched |
+| **3** | **Merge `burn-crank` (`52.8k CU`) + `withdraw-idle-toro` (`21.4k CU`) into 1 atomic tx** | Eliminates `143` separate post-burn redeem txs (`+2–4s` & `0.000006 SOL` each) | **`-2.2s/wave` latency** + instant SOL availability for next wave | `~75k CU` single simulated `sigVerify: true` tx |
+| **4** | **Optional: `RECOUP_MAX_PCT: 95 -> 92`** (only if prioritizing faster NAV over equity preservation) | `95%` cap limits burn to `5%` of swept T22 tax | **`+60%` burn/wave** (`5% -> 8%`, `~+0.00020 SOL/wave` net equity cost after 33% NAV self-recovery) | Keep `edge=12bp` LOCKED (`11bp` proven unsniped!) |
+
+### 9.2 Side-Rig `3x` Density EV Check (`559rsvoX`, `8zudQbYN`, `4nvwGThs`)
+- **`8zudQbYN` (`W=10%->3%`) & `4nvwGThs` (`W=9.1%->3%`) — STRICTLY `-EV` / BROKEN AT `W=3%`!** A centered `±1.5%` (`±150 bp`) band goes **100% OOR before reaching the `-202..-210 bp` Double-Burn trigger** (OOR in just `2.3–5.6h` at `645–1,597 bp/d`!) while triggering `3.96%` (`$0.137 / $0.082`) T22 reposition fees. **Verdict**: Keep current `W=9–10%` bands for natural detonation — or ONLY use an **asymmetric `[-3.0%, +1.0%]` (`W=4%`)** band covering `-210 bp` WITH atomic `withdrawWithheld` recoup!
+- **`559rsvoX` (`USDC/toroSOL`, `W=24.3%->8%`, `3.04x L`) — CONDITIONALLY `+EV` ONLY WITH ATOMIC T22 RECOUP**: `±4.0%` (`±400 bp`) cleanly spans BOTH `+236 bp` Mint-Sell and `-231 bp` Double-Burn (`14.9h` lifetime @ `645 bp/d`), multiplying USD-swing cascade volume `3.04x`. Reposition triggers `3.96%` (`$0.138` = `+2.29 bp` NAV if burned / `$0.093` 331 leakage; **only `$0.0007` gas if `331` recoups atomically in-tx**!).
+
+### 9.3 Remaining Free (`0.000005 SOL`) Fleet Fee-Band Tweaks (`137` Active `12N` Pools)
+1. **`Acke3PCD` (`USDT/toroSOL`, `$4.03` TVL)**: Currently **`4.00 bp`** (`7.5x` below `559rsvoX`'s `30bp`). Lifting `4 -> 90 bp` preserves the **exact `FTDI = 98.12` / `KBI = 98.8 / 98.8`** (bucket distribution `[2,2,2,1,1] -> [1,2,2,2,1]`) while capturing **`22.5x` more Orca fee** on macro USD swings (with `v2.5/v2.6` 2m Discount Detonator dropping it to `4bp` whenever `|prem| >= 210bp`!).
+2. **1-tx Batched Cleanup (`0.000006 SOL`)**: Lift 6 dormant sub-5bp pools (`cmjPwV9U` `$29.3`, `38B3MdYY` `$28.2`, `C3eDW8js` `$10.8`, `DSsdDoR6` `$6.5`, `2wvq7e6v` `$4.4` @ `0.01bp`, `AyhWTrtN` `$3.6` @ `0.9bp`) -> **`30 bp`** (`3000`).
+
+
 

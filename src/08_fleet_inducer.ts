@@ -84,7 +84,7 @@ import {
 } from './whirlpool'
 
 // ------------------------------------------------------------------- runtime flags & guardrails
-const ENGINE_VERSION = '2.5.0'
+const ENGINE_VERSION = '2.6.0'
 const DRY_RUN = process.env.DRY_RUN === '1' || process.env.DRY_RUN === 'true'
 const ONCE = process.argv.includes('--once')
 const SIM_ZERO_FEE = process.argv.includes('--sim-zero-fee')
@@ -108,6 +108,8 @@ const FLEET_TELEMETRY_FILE = path.join(STATE_DIR, 'fleet_telemetry.json')
 const FLEET_DRYRUN_TELEMETRY_FILE = path.join(STATE_DIR, 'fleet_telemetry.dryrun.json')
 const PUBLIC_TELEMETRY_FILE = path.join(PROJECT_ROOT, 'fleet-telemetry.json')
 const KEEPER_STATE_FILE = path.join(STATE_DIR, 'keeper_state.json')
+const KEEPER_LOG_FILE = path.join(STATE_DIR, 'keeper.log')
+const FLEET_LOG_FILE = path.join(STATE_DIR, 'fleet.log')
 const RECEIPTS_FILE = path.join(PROJECT_ROOT, 'receipts.json')
 const LOCKED_INVENTORY_FILE = path.join(STATE_DIR, 'locked_lp_inventory.json')
 const ARB_OPPS_FILE = path.join(STATE_DIR, 'arb_opportunities.json')
@@ -374,6 +376,33 @@ interface PoolTrack {
   probeHistory?: Array<{ feeRate: number; fillsPerHr: number; revScore: number; testedAt: string }>
 }
 
+interface NavHistoryPoint {
+  ts: string
+  navSol: number
+  pctFloor: number
+  tvlSol: number
+  fills: number
+  label?: string
+}
+
+interface RecentFillEvent {
+  ts: string
+  pool: string
+  pair: string
+  feeBps: number
+  estVolUsd: number
+  owedUsd: number
+}
+
+interface RigRadar {
+  spotVsNavBp: number
+  flagshipSpreadBp: number
+  detonatorTriggerBp: number
+  detonatorDistBp: number
+  volPer100bpUsd: number
+  detonatorArmed: boolean
+}
+
 interface FleetState {
   updatedAt: string
   startedAt?: string
@@ -391,6 +420,7 @@ interface FleetState {
   kvIngestDailyDate?: string
   kvIngestDailyCount?: number
   recentActions?: RecentAction[]
+  recentFills?: RecentFillEvent[]
   pools: Record<string, PoolTrack>
 }
 
@@ -459,6 +489,7 @@ interface LiveKingmakerRig {
   detonations: number
   detonationActive: boolean
   status: string
+  radar: RigRadar
 }
 
 interface RaydiumLockedDecoded {
@@ -721,6 +752,7 @@ function loadFleetState(): FleetState {
     existing.inducedVolumeUsdTotal ??= 0
     existing.zeroFeeInductionsTotal ??= 0
     existing.recentActions ??= []
+    existing.recentFills ??= []
     return existing
   }
   return {
@@ -735,6 +767,7 @@ function loadFleetState(): FleetState {
     inducedVolumeUsdTotal: 0,
     zeroFeeInductionsTotal: 0,
     recentActions: [],
+    recentFills: [],
     pools: {},
   }
 }
@@ -743,6 +776,308 @@ function pushAction(st: FleetState, action: RecentAction): void {
   st.recentActions ??= []
   st.recentActions.unshift(action)
   if (st.recentActions.length > 60) st.recentActions.length = 60
+}
+
+function pushRecentFill(st: FleetState, fill: RecentFillEvent): void {
+  st.recentFills ??= []
+  st.recentFills.unshift(fill)
+  if (st.recentFills.length > 20) st.recentFills.length = 20
+}
+
+function seedRecentFillsFromFleetLog(
+  scan: FleetScanFile,
+  rigSpecs: KingmakerRigSpec[],
+  existing: RecentFillEvent[],
+): RecentFillEvent[] {
+  const prefixMap = new Map<string, string>()
+  for (const p of scan.pools) prefixMap.set(p.pool.slice(0, 8), p.pool)
+  for (const r of rigSpecs) prefixMap.set(r.whirlpool.slice(0, 8), r.whirlpool)
+  for (const addr of [TOROSOL_FLAGSHIP_POOL, TOROSOL_USDC_POOL, TOROSOL_JITOSOL_POOL, TOROSOL_MSOL_POOL]) {
+    prefixMap.set(addr.slice(0, 8), addr)
+  }
+
+  const parsed: RecentFillEvent[] = []
+  try {
+    if (fs.existsSync(FLEET_LOG_FILE)) {
+      const txt = fs.readFileSync(FLEET_LOG_FILE, 'utf8')
+      const lines = txt.split('\n')
+      for (let i = lines.length - 1; i >= 0 && parsed.length < 40; i--) {
+        const line = lines[i]!
+        if (!line.includes('ARB FILL')) continue
+        // [2026-11-30 00:05:39] [fleet-fill] ARB FILL on BSddxwYW (SOL/USDC) fee=2.96bp estVol=$0.01 owed=$0.0020 (...)
+        let m = line.match(
+          /^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\] \[fleet-fill\] ARB FILL on (\S+) \(([^)]+)\) fee=([0-9.]+)bp estVol=\$([0-9.]+) owed=\$([0-9.]+)/,
+        )
+        if (m) {
+          const ts = m[1]!.replace(' ', 'T') + 'Z'
+          const shortPool = m[2]!
+          parsed.push({
+            ts,
+            pool: prefixMap.get(shortPool) ?? shortPool,
+            pair: m[3]!,
+            feeBps: round(Number(m[4]), 2),
+            estVolUsd: round(Number(m[5]), 2),
+            owedUsd: round(Number(m[6]), 4),
+          })
+          continue
+        }
+        // [2026-11-29 21:20:39] [kingmaker-fill] ARB FILL on usdc-toro-bridge (559rsvoX USDC / toroSOL) fee=30.00bp estVol=$3.19 (...)
+        m = line.match(
+          /^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\] \[kingmaker-fill\] ARB FILL on \S+ \((\S+) ([^)]+)\) fee=([0-9.]+)bp estVol=\$([0-9.]+)/,
+        )
+        if (m) {
+          const ts = m[1]!.replace(' ', 'T') + 'Z'
+          const shortPool = m[2]!
+          parsed.push({
+            ts,
+            pool: prefixMap.get(shortPool) ?? shortPool,
+            pair: m[3]!.replace(/\s+/g, ''),
+            feeBps: round(Number(m[4]), 2),
+            estVolUsd: round(Number(m[5]), 2),
+            owedUsd: 0,
+          })
+        }
+      }
+    }
+  } catch {}
+
+  const merged = [...existing, ...parsed]
+  const seen = new Set<string>()
+  const deduped: RecentFillEvent[] = []
+  merged.sort((a, b) => (a.ts < b.ts ? 1 : a.ts > b.ts ? -1 : 0))
+  for (const item of merged) {
+    const key = `${item.ts}|${item.pool}|${item.estVolUsd}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    deduped.push(item)
+    if (deduped.length >= 20) break
+  }
+  return deduped
+}
+
+function seedNavHistoryFromKeeperLog(totalFillsNow: number): NavHistoryPoint[] {
+  const launchTs = '2026-11-24T19:40:29Z'
+  const out: NavHistoryPoint[] = [
+    {
+      ts: launchTs,
+      navSol: 1.0,
+      pctFloor: 0,
+      tvlSol: 4.5,
+      fills: 0,
+      label: 'Launch 1.00',
+    },
+  ]
+
+  try {
+    if (!fs.existsSync(KEEPER_LOG_FILE)) return out
+    const txt = fs.readFileSync(KEEPER_LOG_FILE, 'utf8')
+    const nowMs = Date.now()
+    const recentCutoffMs = nowMs - 4 * 3_600_000
+    const milestones = [
+      { nav: 1.1, label: '+10%' },
+      { nav: 1.2, label: '+20%' },
+      { nav: 1.25, label: '+25%' },
+      { nav: 1.3, label: '+30%' },
+      { nav: 1.31, label: '+31%' },
+      { nav: 1.32, label: '+32%' },
+    ]
+    const hitMilestones = new Set<string>()
+    const kbi88Ms = Date.parse('2026-11-29T23:47:31Z')
+    let hitKbi88 = false
+
+    let maxNav = 1.0
+    let lastTvl = 4.5
+    let lastBucket = -1
+    const rawPts: Array<{ ts: string; ms: number; navSol: number; tvlSol: number; label?: string }> = []
+
+    for (const line of txt.split('\n')) {
+      if (!line.includes('nav=')) continue
+      const m = line.match(/^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\].*nav=([0-9.]+)/)
+      if (!m) continue
+      const navRaw = Number(m[2])
+      if (!Number.isFinite(navRaw) || navRaw < 1.0 || navRaw > 5.0) continue
+      const ts = m[1]!.replace(' ', 'T') + 'Z'
+      const ms = Date.parse(ts)
+      if (!Number.isFinite(ms)) continue
+      const tvlM = line.match(/tvl=([0-9.]+)/)
+      if (tvlM) {
+        const tv = Number(tvlM[1])
+        if (Number.isFinite(tv) && tv > 0) lastTvl = tv
+      }
+      if (navRaw > maxNav) maxNav = navRaw
+      const navSol = round(maxNav, 6)
+
+      let label: string | undefined
+      for (const msDef of milestones) {
+        if (!hitMilestones.has(msDef.label) && navSol >= msDef.nav) {
+          hitMilestones.add(msDef.label)
+          label = msDef.label
+          break
+        }
+      }
+      if (!label && !hitKbi88 && ms >= kbi88Ms) {
+        hitKbi88 = true
+        label = '8/8 KBI 98.8'
+      }
+
+      const bucketSize = ms < recentCutoffMs ? 3_600_000 : 300_000
+      const bucket = Math.floor(ms / bucketSize)
+      if (label || bucket !== lastBucket) {
+        lastBucket = bucket
+        rawPts.push({ ts, ms, navSol, tvlSol: round(lastTvl, 2), ...(label ? { label } : {}) })
+      }
+    }
+
+    // Thin unlabeled historical points if > 157 so total (incl. launch + live tail) stays <= 160
+    let selected = rawPts
+    if (selected.length > 156) {
+      const labeled = selected.filter((p) => Boolean(p.label))
+      const recentUnlabeled = selected.filter((p) => !p.label && p.ms >= recentCutoffMs)
+      const histUnlabeled = selected.filter((p) => !p.label && p.ms < recentCutoffMs)
+      const histBudget = Math.max(20, 156 - labeled.length - recentUnlabeled.length)
+      const thinnedHist: typeof histUnlabeled = []
+      if (histUnlabeled.length <= histBudget) {
+        thinnedHist.push(...histUnlabeled)
+      } else {
+        const step = histUnlabeled.length / histBudget
+        for (let i = 0; i < histBudget; i++) {
+          thinnedHist.push(histUnlabeled[Math.min(histUnlabeled.length - 1, Math.floor(i * step))]!)
+        }
+      }
+      selected = [...labeled, ...thinnedHist, ...recentUnlabeled].sort((a, b) => a.ms - b.ms)
+    }
+
+    const maxGain = Math.max(0.001, maxNav - 1.0)
+    let prevFills = 0
+    for (const p of selected) {
+      const estFills = Math.max(prevFills, Math.round(((p.navSol - 1.0) / maxGain) * Math.max(0, totalFillsNow)))
+      prevFills = estFills
+      out.push({
+        ts: p.ts,
+        navSol: p.navSol,
+        pctFloor: round((p.navSol - 1) * 100, 2),
+        tvlSol: p.tvlSol,
+        fills: estFills,
+        ...(p.label ? { label: p.label } : {}),
+      })
+    }
+  } catch {}
+
+  return out.slice(0, 160)
+}
+
+function updateNavHistoryLive(
+  ctx: TickContext,
+  nowIso: string,
+  liveNavSol: number,
+  liveTvlSol: number,
+  totalWavesAndFills: number,
+): void {
+  if (!Number.isFinite(liveNavSol) || liveNavSol < 1.0) return
+  const now = Date.now()
+  const hist = ctx.navHistory
+  const last = hist[hist.length - 1]
+  const monoNav = round(last ? Math.max(last.navSol, liveNavSol) : liveNavSol, 6)
+  const pctFloor = round((monoNav - 1) * 100, 2)
+  const tvlSol = round(liveTvlSol > 0 ? liveTvlSol : last?.tvlSol ?? 8.45, 2)
+  const fills = Math.max(last?.fills ?? 0, Math.round(totalWavesAndFills))
+
+  // Detect any new integer % milestone crossing (+33%, +34%, +35%, ...)
+  let newLabel: string | undefined
+  if (last) {
+    const prevPctInt = Math.floor((last.navSol - 1) * 100)
+    const curPctInt = Math.floor((monoNav - 1) * 100)
+    if (curPctInt > prevPctInt && curPctInt >= 33) {
+      newLabel = `+${curPctInt}%`
+    }
+  }
+
+  if (!last || newLabel || now - ctx.lastNavSampleMs >= 5 * 60_000 || monoNav - last.navSol >= 0.0005) {
+    hist.push({
+      ts: nowIso,
+      navSol: monoNav,
+      pctFloor,
+      tvlSol,
+      fills,
+      ...(newLabel ? { label: newLabel } : {}),
+    })
+    ctx.lastNavSampleMs = now
+    while (hist.length > 160) {
+      // Drop earliest unlabeled point after Launch anchor (index 0)
+      const dropIdx = hist.findIndex((p, idx) => idx > 0 && !p.label)
+      if (dropIdx > 0) hist.splice(dropIdx, 1)
+      else hist.splice(1, 1)
+    }
+  } else if (!last.label) {
+    last.ts = nowIso
+    last.navSol = monoNav
+    last.pctFloor = pctFloor
+    last.tvlSol = tvlSol
+    last.fills = fills
+  }
+}
+
+function computeRigRadar(args: {
+  isProtectedFlagship: boolean
+  tier: number
+  spotSolPerToro: number
+  flagshipSpotSol: number
+  premBps: number | null
+  tvlUsd: number
+  tickLower: number | null
+  tickUpper: number | null
+  detonationActive: boolean
+}): RigRadar {
+  const spotVsNavBp = round(args.premBps ?? 0, 1)
+  const flagshipSpreadBp =
+    args.isProtectedFlagship || args.flagshipSpotSol <= 0 || args.spotSolPerToro <= 0
+      ? 0
+      : round(((args.flagshipSpotSol - args.spotSolPerToro) / args.spotSolPerToro) * 10_000, 1)
+
+  let bandWidthPct = 0.64 // tight ~0.64% active band on keeper Flagship 3m5V1Ufe
+  if (args.tickLower !== null && args.tickUpper !== null && args.tickUpper > args.tickLower) {
+    const rawPct = (Math.exp((args.tickUpper - args.tickLower) * Math.log(1.0001)) - 1) * 100
+    if (Number.isFinite(rawPct) && rawPct > 0.1) bandWidthPct = rawPct
+  }
+  const volPer100bpUsd = round(args.tvlUsd > 0 ? args.tvlUsd / bandWidthPct : 0, 2)
+
+  let detonatorTriggerBp = -202
+  let detonatorDistBp = 0
+  let detonatorArmed = false
+
+  if (args.isProtectedFlagship) {
+    detonatorTriggerBp = 235
+    detonatorDistBp = round(Math.max(0, 235 - spotVsNavBp), 1)
+    detonatorArmed = true
+  } else if (args.tier === 2) {
+    detonatorTriggerBp = 300
+    detonatorDistBp = args.detonationActive ? 0 : round(Math.max(0, 300 - spotVsNavBp), 1)
+    detonatorArmed = true
+  } else if (args.tier === 4) {
+    detonatorTriggerBp = -202
+    const distNav = Math.max(0, spotVsNavBp - -202)
+    const distCross = Math.max(0, 400 - flagshipSpreadBp)
+    detonatorDistBp = args.detonationActive ? 0 : round(Math.min(distNav, distCross), 1)
+    detonatorArmed = true
+  } else {
+    // Tier 0 funnel / Tier 3 USD bridges: nearest distance to double-burn (-202 / 400 cross) or upper mint-arb
+    const upperClear = args.tier === 0 ? 206 : 235
+    detonatorTriggerBp = -202
+    const distNav = Math.max(0, spotVsNavBp - -202)
+    const distCross = Math.max(0, 400 - flagshipSpreadBp)
+    const distUpper = Math.max(0, upperClear - spotVsNavBp)
+    detonatorDistBp = round(Math.min(distNav, distCross, distUpper), 1)
+    detonatorArmed = false
+  }
+
+  return {
+    spotVsNavBp,
+    flagshipSpreadBp,
+    detonatorTriggerBp,
+    detonatorDistBp,
+    volPer100bpUsd,
+    detonatorArmed,
+  }
 }
 
 function clampFee(hundredthsBp: number, min = 100, max = 30_000): number {
@@ -1648,6 +1983,8 @@ interface TickContext {
   kvDailyCapLoggedDate: string
   dotEnvMtimeMs: number
   dotEnvVars: Record<string, string>
+  navHistory: NavHistoryPoint[]
+  lastNavSampleMs: number
 }
 
 async function runFleetTick(ctx: TickContext): Promise<void> {
@@ -1715,11 +2052,13 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
   const keeperSnapEarly = readJsonSafe<any>(KEEPER_STATE_FILE)
   const receiptsEarly = readJsonSafe<any>(RECEIPTS_FILE)
   let liveNavSol = Number(keeperSnapEarly?.lastNav ?? receiptsEarly?.backing?.navSolPerToro ?? 0)
+  let liveTvlSol = Number(receiptsEarly?.backing?.tvlSol ?? 8.45)
   let liveHolosolStakedSol = Number(receiptsEarly?.backing?.stakedSol ?? 7.4181)
   if (stakePoolAcc && stakePoolAcc.data.length >= 274) {
     try {
       const sp = parseStakePoolData(stakePoolAcc.data)
       if (sp.poolTokenSupply > 0n) liveNavSol = Number(sp.totalLamports) / Number(sp.poolTokenSupply)
+      if (sp.totalLamports > 0n) liveTvlSol = round(Number(sp.totalLamports) / LAMPORTS_PER_SOL, 4)
       if (reserveStakeAcc) {
         const resAboveRent = Math.max(0, reserveStakeAcc.lamports - 2_282_880)
         liveHolosolStakedSol = round(Math.max(0, Number(sp.totalLamports) - resAboveRent) / LAMPORTS_PER_SOL, 4)
@@ -1728,7 +2067,7 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
   }
   const toroUsdPx = liveNavSol > 0 && solPriceUsd > 0 ? liveNavSol * solPriceUsd : 0
 
-  // Decode ALL 4 live toroSOL Kingmaker constellation pools (Tier 1 Flagship read-only + Rigs A/B/C!)
+  // Decode ALL live toroSOL Kingmaker constellation pools (Tier 1 Flagship read-only + live side rigs!)
   const liveKingmakerRigs: LiveKingmakerRig[] = []
   const rigWpByPool = new Map<string, ReturnType<typeof parseWhirlpool>>()
 
@@ -1738,6 +2077,11 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
     const rawPx = sqrtPriceX64ToPrice(fwp.sqrtPrice, 9, 9) // toroSOL per SOL
     const spotSolPerToro = rawPx > 0 ? 1 / rawPx : 0
     const premBps = liveNavSol > 0 && spotSolPerToro > 0 ? ((spotSolPerToro - liveNavSol) / liveNavSol) * 10_000 : null
+    const flagshipTvlUsd = round(
+      Number(receiptsEarly?.pools?.solToro?.bidSol ?? 0) * solPriceUsd +
+        Number(receiptsEarly?.pools?.solToro?.askToro ?? 0) * toroUsdPx,
+      2,
+    )
     liveKingmakerRigs.push({
       id: 'sol-toro-flagship',
       rigKey: 'flagship',
@@ -1764,7 +2108,7 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
       premiumVsNavBps: premBps !== null ? round(premBps, 1) : null,
       bidAmountAUi: round(Number(receiptsEarly?.pools?.solToro?.bidSol ?? 0), 4),
       askToroUi: round(Number(receiptsEarly?.pools?.solToro?.askToro ?? 0), 4),
-      tvlUsd: round(Number(receiptsEarly?.pools?.solToro?.bidSol ?? 0) * solPriceUsd + Number(receiptsEarly?.pools?.solToro?.askToro ?? 0) * toroUsdPx, 2),
+      tvlUsd: flagshipTvlUsd,
       owedA: fwp.protocolFeeOwedA.toString(),
       owedB: fwp.protocolFeeOwedB.toString(),
       owedUsd: round((Number(fwp.protocolFeeOwedA) / 1e9) * solPriceUsd + (Number(fwp.protocolFeeOwedB) / 1e9) * toroUsdPx, 4),
@@ -1774,6 +2118,17 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
       detonations: 0,
       detonationActive: false,
       status: 'PROTECTED_KEEPER_ACTIVE',
+      radar: computeRigRadar({
+        isProtectedFlagship: true,
+        tier: 1,
+        spotSolPerToro,
+        flagshipSpotSol: spotSolPerToro,
+        premBps,
+        tvlUsd: flagshipTvlUsd,
+        tickLower: null,
+        tickUpper: null,
+        detonationActive: false,
+      }),
     })
   }
 
@@ -1906,6 +2261,14 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
             gapBps: premBps !== null ? round(premBps, 1) : null,
             usdValue: round(estVolUsd, 2),
           })
+          pushRecentFill(st, {
+            ts: nowIso,
+            pool: spec.whirlpool,
+            pair: spec.pair.replace(/\s+/g, ''),
+            feeBps: round(wp.feeRate / 100, 2),
+            estVolUsd: round(estVolUsd, 2),
+            owedUsd: round(owedUsd, 4),
+          })
         }
       }
       if (!DRY_RUN) tr.lastOwedKey = owedKey
@@ -1958,6 +2321,17 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
       detonations: tr.detonations ?? 0,
       detonationActive,
       status: rigStatus,
+      radar: computeRigRadar({
+        isProtectedFlagship: false,
+        tier: spec.tier,
+        spotSolPerToro,
+        flagshipSpotSol,
+        premBps,
+        tvlUsd: round(tvlUsd, 2),
+        tickLower,
+        tickUpper,
+        detonationActive,
+      }),
     }
     liveKingmakerRigs.push(liveRig)
 
@@ -2657,6 +3031,14 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
             gapBps: gapBps !== null ? round(gapBps, 1) : null,
             usdValue: round(estVolUsd, 2),
           })
+          pushRecentFill(st, {
+            ts: nowIso,
+            pool: meta.pool,
+            pair: item.pair,
+            feeBps: round(curFee / 100, 2),
+            estVolUsd: round(estVolUsd, 2),
+            owedUsd: round(item.owedUsd, 4),
+          })
         }
       } else {
         // Protocol fees decreased (harvest / external collect) — NEVER miscount as an arb fill!
@@ -3139,7 +3521,14 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
     }
   }
 
-  // 5. Persist runtime state (live mode only) and emit rich live telemetry JSON (always!)
+  // 5. Update monotonic live NAV history, persist runtime state (live mode only), and emit rich live telemetry JSON!
+  updateNavHistoryLive(
+    ctx,
+    nowIso,
+    liveNavSol,
+    liveTvlSol,
+    Number(keeperSnapEarly?.snipedWaves ?? receiptsEarly?.keeper?.snipedWaves ?? 0) + (st.fillsTotal ?? 0),
+  )
   if (!DRY_RUN) {
     st.tickCount = (st.tickCount ?? 0) + 1
     st.updatedAt = nowIso
@@ -3732,6 +4121,8 @@ function buildTelemetryPayload(args: {
       kingmakerBlueprintLoaded: Boolean(kingmaker),
       kingmakerRigsLoaded: fs.existsSync(KINGMAKER_RIGS_FILE) && liveKingmakerRigs.length > 1,
     },
+    navHistory: ctx.navHistory,
+    recentFills: (st.recentFills ?? []).slice(0, 20),
     recentActions: (st.recentActions ?? []).slice(0, 40),
   }
 }
@@ -3808,6 +4199,16 @@ async function main() {
   // Phase A2: Idempotent 1-shot batched fee lift on 4 active under-monetized <$5 pools (Ei6Q23MS -> 60bp, 3 CMPSR -> 30bp)
   await liftUnderMonetizedMicroPools(conn, keeperPools, manager, orcaAuth, st)
 
+  // Seed Wave 7 navHistory (inception-to-now from keeper.log) & recentFills (last 20 from fleet.log) ONCE at boot (0 extra RPCs!)
+  const bootRigFile = readJsonSafe<KingmakerRigsFile>(KINGMAKER_RIGS_FILE)
+  const bootRigSpecs = Array.isArray(bootRigFile?.rigs) ? bootRigFile!.rigs : []
+  st.recentFills = seedRecentFillsFromFleetLog(scan, bootRigSpecs, st.recentFills ?? [])
+  const bootKeeperSt = readJsonSafe<any>(KEEPER_STATE_FILE)
+  const bootReceipts = readJsonSafe<any>(RECEIPTS_FILE)
+  const bootWavesTotal =
+    Number(bootKeeperSt?.snipedWaves ?? bootReceipts?.keeper?.snipedWaves ?? 0) + (st.fillsTotal ?? 0)
+  const navHistory = seedNavHistoryFromKeeperLog(bootWavesTotal)
+
   const ctx: TickContext = {
     conn,
     scan,
@@ -3833,6 +4234,8 @@ async function main() {
     kvDailyCapLoggedDate: '',
     dotEnvMtimeMs: 0,
     dotEnvVars: {},
+    navHistory,
+    lastNavSampleMs: navHistory.length > 0 ? Date.parse(navHistory[navHistory.length - 1]!.ts) || Date.now() : 0,
   }
 
   // Phase B + C + D: 24/7 dynamic fee surfing, triangular unlocking, EV-gated 0%-fee induction, harvesting, telemetry!

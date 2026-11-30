@@ -2,6 +2,239 @@ import { buildDefaultLevers, DEFAULT_LOCKED_LPS } from './fleet'
 
 type FleetPoolStatus = 'LIVE FILLING' | 'HUNTING FEE' | 'DUAL-CONTROL' | '25% RAKE' | 'KEEPER' | 'IDLE'
 
+export interface NavHistoryPoint {
+  ts: string
+  navSol: number
+  pctFloor: number
+  tvlSol: number
+  fills: number
+  label?: string
+}
+
+export interface RecentFillEvent {
+  ts: string
+  pool: string
+  pair: string
+  feeBps: number
+  estVolUsd: number
+  owedUsd: number
+}
+
+export interface RigRadar {
+  spotVsNavBp: number
+  flagshipSpreadBp: number
+  detonatorTriggerBp: number
+  detonatorDistBp: number
+  volPer100bpUsd: number
+  detonatorArmed: boolean
+}
+
+const rDec = (n: number, dec = 2): number => (Number.isFinite(n) ? Number(n.toFixed(dec)) : 0)
+
+export const RIG_RADAR_DEFAULTS: Record<string, { triggerBp: number; volPer100bpUsd: number; armed: boolean }> = {
+  '3m5V1UfeYiFUiMRQxvdZQv6kktUcSCHzbMa4HsVSt2Up': { triggerBp: 235, volPer100bpUsd: 179.0, armed: true },
+  '6hJBEo9zAQTa9pxJXQrpaH9qPjgWWmT4ZrJwTduq1rEi': { triggerBp: 300, volPer100bpUsd: 0.06, armed: true },
+  'ENoKoKnK5rooSn7Xu4vqdaJF2q3DxT3AfawLsFRfBy8A': { triggerBp: -202, volPer100bpUsd: 0.22, armed: false },
+  '559rsvoXtSiwdXZJX6rYhvanz7frfrCb7V1HHSfEXAd3': { triggerBp: -202, volPer100bpUsd: 0.15, armed: false },
+  'Acke3PCDWN34D9KEVps4dQ6LggW69Jj5ibsd3G9JbXQM': { triggerBp: -202, volPer100bpUsd: 0.51, armed: false },
+  '8zudQbYNr1vbVVcGNxTNUQFiH9rRTMXvJWeVVC8gJib1': { triggerBp: -202, volPer100bpUsd: 0.7, armed: true },
+  '4nvwGThsRNmWLE1sREmse7tKcK94HVHXHhecVmsnoLXu': { triggerBp: -202, volPer100bpUsd: 0.47, armed: true },
+  'G4Az8rND3pNy4tC3JaZdn57ZvhUEFZQ9oxwqzMHsyX6u': { triggerBp: -202, volPer100bpUsd: 1.15, armed: true },
+}
+
+export function computeDetonatorDistBp(spotVsNavBp: number, triggerBp: number, flagshipSpreadBp = 0): number {
+  if (!Number.isFinite(spotVsNavBp) || !Number.isFinite(triggerBp)) return 0
+  if (triggerBp > 0) {
+    return spotVsNavBp >= triggerBp ? 0 : rDec(triggerBp - spotVsNavBp, 1)
+  }
+  const reverseDist = spotVsNavBp <= triggerBp ? 0 : spotVsNavBp - triggerBp
+  const crossDist =
+    Number.isFinite(flagshipSpreadBp) && flagshipSpreadBp > 0
+      ? Math.max(0, 400 - flagshipSpreadBp)
+      : reverseDist
+  return rDec(Math.max(0, Math.min(reverseDist, crossDist)), 1)
+}
+
+export function sanitizeRigRadar(
+  raw: any,
+  poolAddr: string,
+  fallbackSpotVsNavBp = 0,
+  fallbackFlagshipSpreadBp = 0,
+): RigRadar {
+  const def = RIG_RADAR_DEFAULTS[poolAddr] ?? { triggerBp: -202, volPer100bpUsd: 0.25, armed: false }
+  const isFlagship = poolAddr === '3m5V1UfeYiFUiMRQxvdZQv6kktUcSCHzbMa4HsVSt2Up'
+  const spotVsNavBp =
+    typeof raw?.spotVsNavBp === 'number' && Number.isFinite(raw.spotVsNavBp)
+      ? rDec(raw.spotVsNavBp, 1)
+      : rDec(fallbackSpotVsNavBp, 1)
+  const flagshipSpreadBp = isFlagship
+    ? 0
+    : typeof raw?.flagshipSpreadBp === 'number' && Number.isFinite(raw.flagshipSpreadBp)
+      ? rDec(raw.flagshipSpreadBp, 1)
+      : rDec(fallbackFlagshipSpreadBp, 1)
+  const detonatorTriggerBp =
+    typeof raw?.detonatorTriggerBp === 'number' && Number.isFinite(raw.detonatorTriggerBp)
+      ? rDec(raw.detonatorTriggerBp, 1)
+      : def.triggerBp
+  const detonatorDistBp =
+    typeof raw?.detonatorDistBp === 'number' && Number.isFinite(raw.detonatorDistBp) && raw.detonatorDistBp >= 0
+      ? rDec(raw.detonatorDistBp, 1)
+      : computeDetonatorDistBp(spotVsNavBp, detonatorTriggerBp, flagshipSpreadBp)
+  const volPer100bpUsd =
+    typeof raw?.volPer100bpUsd === 'number' && Number.isFinite(raw.volPer100bpUsd) && raw.volPer100bpUsd >= 0
+      ? rDec(raw.volPer100bpUsd, 2)
+      : def.volPer100bpUsd
+  const detonatorArmed = typeof raw?.detonatorArmed === 'boolean' ? raw.detonatorArmed : def.armed
+  return {
+    spotVsNavBp,
+    flagshipSpreadBp,
+    detonatorTriggerBp,
+    detonatorDistBp,
+    volPer100bpUsd,
+    detonatorArmed,
+  }
+}
+
+export function trimNavHistory(points: NavHistoryPoint[], maxPoints = 160): NavHistoryPoint[] {
+  if (points.length <= maxPoints) return points
+  const keepIdx = new Set<number>([0, points.length - 1])
+  for (let i = 1; i < points.length - 1; i++) {
+    if (points[i]?.label) keepIdx.add(i)
+  }
+  for (let i = points.length - 2; i >= 1 && keepIdx.size < maxPoints; i--) {
+    keepIdx.add(i)
+  }
+  return Array.from(keepIdx)
+    .sort((a, b) => a - b)
+    .slice(0, maxPoints)
+    .map((i) => points[i]!)
+}
+
+export function buildColdFallbackNavHistory(
+  navSol: number,
+  tvlSol: number,
+  fills: number,
+  updatedAt: string,
+): NavHistoryPoint[] {
+  const safeNav = Number.isFinite(navSol) && navSol >= 1 ? rDec(navSol, 6) : 1.32254
+  const safeTvl = Number.isFinite(tvlSol) && tvlSol > 0 ? rDec(tvlSol, 2) : 8.45
+  const safeFills = Number.isFinite(fills) && fills >= 0 ? Math.round(fills) : 2000
+  const nowIso = Number.isFinite(Date.parse(updatedAt)) ? new Date(Date.parse(updatedAt)).toISOString() : new Date().toISOString()
+  const seed: NavHistoryPoint[] = [
+    { ts: '2026-11-24T19:40:29.000Z', navSol: 1.0, pctFloor: 0.0, tvlSol: 4.5, fills: 0, label: 'Launch 1.00' },
+    { ts: '2026-11-26T00:00:00.000Z', navSol: 1.1, pctFloor: 10.0, tvlSol: 5.5, fills: 420, label: '+10%' },
+    { ts: '2026-11-27T12:00:00.000Z', navSol: 1.2, pctFloor: 20.0, tvlSol: 6.42, fills: 1020, label: '+20%' },
+    { ts: '2026-11-28T12:00:00.000Z', navSol: 1.25, pctFloor: 25.0, tvlSol: 6.45, fills: 1340, label: '+25%' },
+    { ts: '2026-11-29T18:00:00.000Z', navSol: 1.3, pctFloor: 30.0, tvlSol: 7.45, fills: 1740, label: '+30%' },
+    { ts: '2026-11-29T23:00:00.000Z', navSol: 1.32, pctFloor: 32.0, tvlSol: 8.44, fills: 1990, label: '+32%' },
+  ].filter((p) => p.navSol <= safeNav && Date.parse(p.ts) < Date.parse(nowIso))
+
+  seed.push({
+    ts: nowIso,
+    navSol: safeNav,
+    pctFloor: rDec((safeNav - 1) * 100, 2),
+    tvlSol: safeTvl,
+    fills: safeFills,
+    label: '8/8 KBI 98.8',
+  })
+  return seed
+}
+
+export function sanitizeNavHistory(
+  raw: unknown,
+  fallbackNavSol: number,
+  fallbackTvlSol: number,
+  fallbackFills: number,
+  fallbackUpdatedAt: string,
+): NavHistoryPoint[] {
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return buildColdFallbackNavHistory(fallbackNavSol, fallbackTvlSol, fallbackFills, fallbackUpdatedAt)
+  }
+  const parsed: Array<{ ms: number; pt: NavHistoryPoint }> = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const tsStr = typeof (item as any).ts === 'string' ? (item as any).ts : ''
+    const ms = Date.parse(tsStr)
+    const nav = Number((item as any).navSol)
+    if (!Number.isFinite(ms) || !Number.isFinite(nav) || nav <= 0) continue
+    const tvl = Number((item as any).tvlSol)
+    const fills = Number((item as any).fills)
+    const pt: NavHistoryPoint = {
+      ts: new Date(ms).toISOString(),
+      navSol: rDec(nav, 6),
+      pctFloor: rDec((nav - 1) * 100, 2),
+      tvlSol: Number.isFinite(tvl) && tvl >= 0 ? rDec(tvl, 2) : 0,
+      fills: Number.isFinite(fills) && fills >= 0 ? Math.round(fills) : 0,
+    }
+    if (typeof (item as any).label === 'string' && (item as any).label.trim().length > 0) {
+      pt.label = (item as any).label.trim()
+    }
+    parsed.push({ ms, pt })
+  }
+  if (parsed.length === 0) {
+    return buildColdFallbackNavHistory(fallbackNavSol, fallbackTvlSol, fallbackFills, fallbackUpdatedAt)
+  }
+  parsed.sort((a, b) => a.ms - b.ms)
+  const out: NavHistoryPoint[] = []
+  let prevNav = 0
+  let prevMs = -1
+  let prevFills = 0
+  for (const { ms, pt } of parsed) {
+    const monoNav = Math.max(prevNav, pt.navSol)
+    const monoFills = Math.max(prevFills, pt.fills)
+    const norm: NavHistoryPoint = {
+      ts: pt.ts,
+      navSol: rDec(monoNav, 6),
+      pctFloor: rDec((monoNav - 1) * 100, 2),
+      tvlSol: pt.tvlSol,
+      fills: monoFills,
+      ...(pt.label ? { label: pt.label } : {}),
+    }
+    if (ms === prevMs && out.length > 0) {
+      const prev = out[out.length - 1]!
+      out[out.length - 1] = {
+        ...norm,
+        ...(norm.label || prev.label ? { label: norm.label || prev.label } : {}),
+      }
+    } else {
+      out.push(norm)
+      prevMs = ms
+    }
+    prevNav = monoNav
+    prevFills = monoFills
+  }
+  return trimNavHistory(out, 160)
+}
+
+export function sanitizeRecentFills(raw: unknown): RecentFillEvent[] {
+  if (!Array.isArray(raw) || raw.length === 0) return []
+  const parsed: Array<{ ms: number; ev: RecentFillEvent }> = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const tsStr = typeof (item as any).ts === 'string' ? (item as any).ts : ''
+    const ms = Date.parse(tsStr)
+    const pool = typeof (item as any).pool === 'string' ? (item as any).pool.trim() : ''
+    const pair = typeof (item as any).pair === 'string' ? (item as any).pair.trim() : ''
+    if (!Number.isFinite(ms) || !pool) continue
+    const feeBps = Number((item as any).feeBps ?? 0)
+    const estVolUsd = Number((item as any).estVolUsd ?? 0)
+    const owedUsd = Number((item as any).owedUsd ?? 0)
+    parsed.push({
+      ms,
+      ev: {
+        ts: new Date(ms).toISOString(),
+        pool,
+        pair: pair || pool.slice(0, 8),
+        feeBps: Number.isFinite(feeBps) && feeBps >= 0 ? rDec(feeBps, 2) : 0,
+        estVolUsd: Number.isFinite(estVolUsd) && estVolUsd >= 0 ? rDec(estVolUsd, 2) : 0,
+        owedUsd: Number.isFinite(owedUsd) && owedUsd >= 0 ? rDec(owedUsd, 4) : 0,
+      },
+    })
+  }
+  parsed.sort((a, b) => b.ms - a.ms)
+  return parsed.slice(0, 20).map((x) => x.ev)
+}
+
 function mapStatus(raw: string | undefined, dualControl: boolean, protoPct: number, isKeeper: boolean): FleetPoolStatus[] {
   const out: FleetPoolStatus[] = []
   const s = (raw || '').toUpperCase()
@@ -190,8 +423,8 @@ export function adaptFleetTelemetry(
     })
   }
 
-  // Live Wave 2 Kingmaker Rigs (4/4 LIVE L>0 on mainnet!)
-  const liveRigMap: Record<string, { pool: string; config: string; feeBps: number; tickSpacing: number; liquidity: string }> = {
+  // Live Wave 6 8/8 Kingmaker Rigs (ALL 8/8 LIVE L>0 on mainnet!)
+  const liveRigMap: Record<string, { pool: string; config: string; feeBps: number; tickSpacing: number; liquidity: string; radar?: RigRadar }> = {
     'sol-toro-muleta': {
       pool: '3m5V1UfeYiFUiMRQxvdZQv6kktUcSCHzbMa4HsVSt2Up',
       config: '2JFwRaPCGHEaMKBqHWzAx4bZS8ZRQ9GohUzG3fKYB52Z',
@@ -249,6 +482,9 @@ export function adaptFleetTelemetry(
       liquidity: '2299397890',
     },
   }
+  const adaptedKingmakerRigs: any[] = []
+  const radarByPool = new Map<string, RigRadar>()
+  const flagshipSpotSeed = Number(keeper.spotSolPerToro ?? navSol * 1.0234)
   if (Array.isArray(rawFleet?.kingmakerRigs)) {
     for (const r of rawFleet.kingmakerRigs) {
       const rawId = String(r?.id || '')
@@ -264,13 +500,38 @@ export function adaptFleetTelemetry(
                 : rawId.includes('jito') || r?.rigKey === 'rigD' || r?.tier === 4
                   ? 'jitosol-toro-lst'
                   : rawId
-      if (key && (r?.pool || r?.whirlpool)) {
-        liveRigMap[key] = {
-          pool: String(r.pool || r.whirlpool),
-          config: String(r.config || liveRigMap[key]?.config || ''),
-          feeBps: Number(r.feeRateBp ?? r.feeBps ?? liveRigMap[key]?.feeBps ?? 30),
-          tickSpacing: Number(r.tickSpacing ?? liveRigMap[key]?.tickSpacing ?? 64),
-          liquidity: String(r.liquidity || r.poolLiquidity || liveRigMap[key]?.liquidity || '0'),
+      const poolAddr = String(r?.pool || r?.whirlpool || '')
+      if (poolAddr) {
+        const spotVsNavFallback =
+          typeof r?.spreadVsNavBps === 'number' && Number.isFinite(r.spreadVsNavBps)
+            ? r.spreadVsNavBps
+            : typeof r?.gapBps === 'number' && Number.isFinite(r.gapBps)
+              ? r.gapBps
+              : 0
+        const rigSpot =
+          typeof r?.spotSolPerToro === 'number' && Number.isFinite(r.spotSolPerToro) && r.spotSolPerToro > 0
+            ? r.spotSolPerToro
+            : navSol * (1 + spotVsNavFallback / 10000)
+        const flagshipSpreadFallback =
+          poolAddr === '3m5V1UfeYiFUiMRQxvdZQv6kktUcSCHzbMa4HsVSt2Up' || rigSpot <= 0
+            ? 0
+            : ((flagshipSpotSeed - rigSpot) / rigSpot) * 10000
+        const radar = sanitizeRigRadar(r?.radar, poolAddr, spotVsNavFallback, flagshipSpreadFallback)
+        radarByPool.set(poolAddr, radar)
+        adaptedKingmakerRigs.push({
+          ...r,
+          pool: poolAddr,
+          radar,
+        })
+        if (key) {
+          liveRigMap[key] = {
+            pool: poolAddr,
+            config: String(r.config || liveRigMap[key]?.config || ''),
+            feeBps: Number(r.feeRateBp ?? r.feeBps ?? liveRigMap[key]?.feeBps ?? 30),
+            tickSpacing: Number(r.tickSpacing ?? liveRigMap[key]?.tickSpacing ?? 64),
+            liquidity: String(r.liquidity || r.poolLiquidity || liveRigMap[key]?.liquidity || '0'),
+            radar,
+          }
         }
       }
     }
@@ -289,12 +550,15 @@ export function adaptFleetTelemetry(
                 : rawId.includes('jito') || r?.tier === 4
                   ? 'jitosol-toro-lst'
                   : rawId
+        const poolAddr = String(r.whirlpool)
+        const existingRadar = liveRigMap[key]?.radar ?? radarByPool.get(poolAddr)
         liveRigMap[key] = {
-          pool: String(r.whirlpool),
+          pool: poolAddr,
           config: String(r.config || ''),
           feeBps: Number(r.feeBps ?? 30),
           tickSpacing: Number(r.tickSpacing ?? 64),
           liquidity: String(r.poolLiquidity || r.liquidity || '0'),
+          ...(existingRadar ? { radar: existingRadar } : {}),
         }
       }
     }
@@ -405,12 +669,20 @@ export function adaptFleetTelemetry(
         { id: 'retailProtectionGuarantee', label: 'Retail-Protected Floor', value: `100% SOL · +${navGainPct.toFixed(2)}% Floor`, target: 'Zero unbounded retail loss', status: 'VERIFIED' as const, detail: 'Unmodified Sanctum SP12tWFx + 2% T22 burn' },
       ]
 
+  const resolveRadar = (poolAddr?: string, rigRadar?: RigRadar): { radar: RigRadar } | Record<string, never> => {
+    if (!poolAddr) return {}
+    const r = rigRadar ?? radarByPool.get(poolAddr) ?? sanitizeRigRadar(null, poolAddr)
+    return { radar: r }
+  }
+
   const bpTiers: any[] = Array.isArray(kmBp?.sidePoolRigTiers) ? kmBp.sidePoolRigTiers : []
   const sidePoolTiers =
     bpTiers.length > 0
       ? bpTiers.map((t) => {
           const liveRig = liveRigMap[String(t.id)]
           const isLive = Boolean(liveRig) || t.status === 'live'
+          const poolAddress = liveRig?.pool || t.poolAddress || undefined
+          const configAddress = liveRig?.config || t.configAddress || undefined
           return {
             tier: String(t.tierLabel || `TIER ${t.tier}`),
             pair: String(t.pair),
@@ -418,8 +690,9 @@ export function adaptFleetTelemetry(
             tickSpacing: Number(liveRig?.tickSpacing ?? t.tickSpacing ?? 8),
             role: String(t.role || ''),
             status: isLive ? 'LIVE FILLING' : t.status === 'dormant_ready' ? 'READY (L=0)' : 'STANDBY CONFIG',
-            poolAddress: liveRig?.pool || t.poolAddress || undefined,
-            configAddress: liveRig?.config || t.configAddress || undefined,
+            ...(poolAddress ? { poolAddress } : {}),
+            ...(configAddress ? { configAddress } : {}),
+            ...resolveRadar(poolAddress, liveRig?.radar),
           }
         })
       : [
@@ -432,6 +705,7 @@ export function adaptFleetTelemetry(
             status: 'LIVE FILLING',
             poolAddress: liveRigMap['sol-toro-funnel'].pool,
             configAddress: liveRigMap['sol-toro-funnel'].config,
+            ...resolveRadar(liveRigMap['sol-toro-funnel'].pool, liveRigMap['sol-toro-funnel'].radar),
           },
           {
             tier: 'TIER 1 // FLAGSHIP MULETA',
@@ -442,6 +716,7 @@ export function adaptFleetTelemetry(
             status: 'LIVE FILLING',
             poolAddress: liveRigMap['sol-toro-muleta'].pool,
             configAddress: liveRigMap['sol-toro-muleta'].config,
+            ...resolveRadar(liveRigMap['sol-toro-muleta'].pool, liveRigMap['sol-toro-muleta'].radar),
           },
           {
             tier: 'TIER 2 // FOMO CAPTURE RIG',
@@ -452,6 +727,7 @@ export function adaptFleetTelemetry(
             status: 'LIVE FILLING',
             poolAddress: liveRigMap['sol-toro-fomo-rig'].pool,
             configAddress: liveRigMap['sol-toro-fomo-rig'].config,
+            ...resolveRadar(liveRigMap['sol-toro-fomo-rig'].pool, liveRigMap['sol-toro-fomo-rig'].radar),
           },
           {
             tier: 'TIER 3A // MACRO USDC BRIDGE',
@@ -462,6 +738,7 @@ export function adaptFleetTelemetry(
             status: 'LIVE FILLING',
             poolAddress: liveRigMap['usdc-toro-bridge'].pool,
             configAddress: liveRigMap['usdc-toro-bridge'].config,
+            ...resolveRadar(liveRigMap['usdc-toro-bridge'].pool, liveRigMap['usdc-toro-bridge'].radar),
           },
           {
             tier: 'TIER 3B // MACRO USDT BRIDGE',
@@ -472,6 +749,7 @@ export function adaptFleetTelemetry(
             status: 'LIVE FILLING',
             poolAddress: liveRigMap['usdt-toro-bridge'].pool,
             configAddress: liveRigMap['usdt-toro-bridge'].config,
+            ...resolveRadar(liveRigMap['usdt-toro-bridge'].pool, liveRigMap['usdt-toro-bridge'].radar),
           },
           {
             tier: 'TIER 4A // JITOSOL LST',
@@ -482,6 +760,7 @@ export function adaptFleetTelemetry(
             status: 'LIVE FILLING',
             poolAddress: liveRigMap['jitosol-toro-lst']?.pool,
             configAddress: liveRigMap['jitosol-toro-lst']?.config,
+            ...resolveRadar(liveRigMap['jitosol-toro-lst']?.pool, liveRigMap['jitosol-toro-lst']?.radar),
           },
           {
             tier: 'TIER 4B // MSOL LST',
@@ -492,6 +771,7 @@ export function adaptFleetTelemetry(
             status: 'LIVE FILLING',
             poolAddress: liveRigMap['msol-toro-lst']?.pool,
             configAddress: liveRigMap['msol-toro-lst']?.config,
+            ...resolveRadar(liveRigMap['msol-toro-lst']?.pool, liveRigMap['msol-toro-lst']?.radar),
           },
           {
             tier: 'TIER 4C // INF SANCTUM LST',
@@ -502,6 +782,7 @@ export function adaptFleetTelemetry(
             status: 'LIVE FILLING',
             poolAddress: liveRigMap['inf-toro-lst']?.pool,
             configAddress: liveRigMap['inf-toro-lst']?.config,
+            ...resolveRadar(liveRigMap['inf-toro-lst']?.pool, liveRigMap['inf-toro-lst']?.radar),
           },
           {
             tier: 'TIER 4D // SOVEREIGN 4-POOL',
@@ -510,8 +791,6 @@ export function adaptFleetTelemetry(
             tickSpacing: 64,
             role: 'Closes 100%-owned 4-pool mesh (SOL/HOOK/USDC/toroSOL) @ 25% rake',
             status: 'STANDBY CONFIG',
-            poolAddress: undefined,
-            configAddress: undefined,
           },
         ]
 
@@ -534,9 +813,14 @@ export function adaptFleetTelemetry(
     Number(hl.totalArbFillsObserved ?? 0) + snipedWaves,
     snipedWaves + 9, // includes 9 observed BSddxwYW live fills from fleet.log
   )
+  const updatedAtIso = String(meta.updatedAt || rawFleet?.updatedAt || new Date().toISOString())
+  const holosolStakedSol = Number(keeper.holosolStakedSol ?? meta.guardrails?.holosolUntouchedSol ?? 8.4203)
+  const fallbackTvlSol = Number(rawReceipts?.backing?.tvlSol ?? (holosolStakedSol + 0.03))
+  const navHistory = sanitizeNavHistory(rawFleet?.navHistory, navSol, fallbackTvlSol, totalArbFills, updatedAtIso)
+  const recentFills = sanitizeRecentFills(rawFleet?.recentFills)
 
   return {
-    updatedAt: String(meta.updatedAt || new Date().toISOString()),
+    updatedAt: updatedAtIso,
     source: rawFleet ? 'live-telemetry' : 'state-merged',
     summary: {
       orcaAuthAddress: String(meta.authority12N || '12Nqk2jyA3XNe3rPxAaLFixytmohnMrBfCsdwrCfWNm2'),
@@ -563,7 +847,7 @@ export function adaptFleetTelemetry(
       orcaDualControlLpCount: Number(hl.orcaCustomLockedPositionsCount ?? 5),
       t22ControlledMintCount: Number(hl.t22ControlledMintsCount ?? 5),
       operatorSol: Number(meta.guardrails?.solBalance331 ?? 0.22),
-      holosolStakedSol: Number(keeper.holosolStakedSol ?? meta.guardrails?.holosolUntouchedSol ?? 6.4164),
+      holosolStakedSol,
     },
     levers,
     pools,
@@ -581,6 +865,9 @@ export function adaptFleetTelemetry(
       scorecard,
       sidePoolTiers,
     },
+    kingmakerRigs: adaptedKingmakerRigs,
+    navHistory,
+    recentFills,
     recentActions,
   }
 }

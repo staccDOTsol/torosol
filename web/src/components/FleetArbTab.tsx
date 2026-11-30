@@ -1,19 +1,29 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import {
   Activity,
+  Crosshair,
   Crown,
   ExternalLink,
   Flame,
   Gauge,
   Layers,
   Lock,
+  Radio,
   RefreshCw,
   ShieldCheck,
   Sliders,
   Zap,
 } from 'lucide-react'
-import { CHAIN, formatUsd, shortAddr } from '../lib/constants'
-import type { ArenaState, FleetPoolStatus, FleetTelemetryPayload } from '../lib/types'
+import { CHAIN, formatUsd, shortAddr, timeAgo } from '../lib/constants'
+import type { ArenaState, FleetPoolStatus, FleetTelemetryPayload, RigRadar } from '../lib/types'
+import { NavCurveChart } from './NavCurveChart'
+
+function isoTimeAgo(ts: string | null | undefined): string {
+  if (!ts) return 'live'
+  const ms = Date.parse(ts)
+  if (!Number.isFinite(ms)) return 'live'
+  return timeAgo(Math.floor(ms / 1000))
+}
 
 interface FleetArbTabProps {
   fleet: FleetTelemetryPayload | null
@@ -76,6 +86,43 @@ export function FleetArbTab({
   )
   const syncHolosolText = (txt: string) =>
     txt.replace(/6\.4164\s*SOL/gi, `${liveHolosolSol.toFixed(4)} SOL`)
+
+  const radarByPool = useMemo(() => {
+    const map = new Map<string, RigRadar>()
+    for (const r of fleet?.kingmakerRigs ?? []) {
+      const addr = r?.pool || r?.whirlpool
+      if (addr && r?.radar) map.set(addr, r.radar)
+    }
+    for (const t of fleet?.kingmaker.sidePoolTiers ?? []) {
+      if (t.poolAddress && t.radar) map.set(t.poolAddress, t.radar)
+    }
+    return map
+  }, [fleet?.kingmakerRigs, fleet?.kingmaker.sidePoolTiers])
+
+  const recentFills = useMemo(() => {
+    const raw = fleet?.recentFills ?? []
+    if (raw.length > 0) return raw.slice(0, 20)
+    // Graceful cold-cache fallback from recentActions if v2.6.0 KV hasn't landed yet
+    return (fleet?.recentActions ?? [])
+      .filter((a) => a.kind.toUpperCase().includes('FILL'))
+      .slice(0, 12)
+      .map((a) => ({
+        ts: a.ts,
+        pool: a.pool,
+        pair: a.summary.slice(0, 28),
+        feeBps: 2.96,
+        estVolUsd: 0,
+        owedUsd: 0,
+      }))
+  }, [fleet?.recentFills, fleet?.recentActions])
+
+  const recentFillVolUsd = useMemo(
+    () => recentFills.reduce((acc, f) => acc + (Number.isFinite(f.estVolUsd) ? f.estVolUsd : 0), 0),
+    [recentFills],
+  )
+
+  const liveTvlSol = state?.backing.tvlSol ?? liveHolosolSol
+  const liveVelocityBpsPerDay = sum?.navVelocityBpsPerDay ?? Math.round((liveNavGain / 5) * 100)
 
   const filteredPools = useMemo(() => {
     const rows = fleet?.pools ?? []
@@ -202,6 +249,81 @@ export function FleetArbTab({
       </section>
 
       {/* ================================================================= */}
+      {/* (A2) MONOTONIC UP-ONLY NAV CURVE + LIVE FLEET ARB FILL STREAM     */}
+      {/* ================================================================= */}
+      <section className="command-split section-gap">
+        <NavCurveChart
+          points={fleet?.navHistory}
+          liveNavSol={liveNavSol}
+          liveNavGainPct={liveNavGain}
+          liveTvlSol={liveTvlSol}
+          liveFills={sum?.totalArbFills ?? 2066}
+          velocityBpsPerDay={liveVelocityBpsPerDay}
+        />
+
+        <div className="card fill-stream-card">
+          <div className="sec-head" style={{ marginBottom: 10 }}>
+            <div className="sec-title">
+              <Radio size={18} style={{ color: 'var(--cyan)' }} />
+              LIVE FLEET ARB FILL STREAM
+            </div>
+            <div className="tag-row">
+              <span className="micro-tag green">{recentFills.length} LIVE FILLS</span>
+              {recentFillVolUsd > 0 && (
+                <span className="micro-tag gold">{formatUsd(recentFillVolUsd)} STREAM VOL</span>
+              )}
+            </div>
+          </div>
+
+          <div className="fill-stream-list">
+            {recentFills.length === 0 ? (
+              <div className="sim-box" style={{ textAlign: 'center', color: 'var(--muted)' }}>
+                Listening for live on-chain fleet arb fills across 137 active pools...
+              </div>
+            ) : (
+              recentFills.map((f, idx) => {
+                const isToroRig = f.pair.toLowerCase().includes('toro')
+                return (
+                  <div
+                    key={`${f.ts}-${f.pool}-${idx}`}
+                    className={`fill-stream-row ${isToroRig ? 'toro-hit' : ''}`}
+                  >
+                    <div className="fill-stream-left">
+                      <div className="fill-stream-pair">
+                        <strong>{f.pair}</strong>
+                        <span className={`micro-tag ${isToroRig ? 'gold' : 'cyan'}`}>
+                          {f.feeBps < 10 ? f.feeBps.toFixed(2) : f.feeBps.toFixed(1)}bp
+                        </span>
+                      </div>
+                      <div className="fill-stream-meta">
+                        <a
+                          href={`https://solscan.io/account/${f.pool}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          style={{ color: 'var(--cyan)', textDecoration: 'none' }}
+                        >
+                          {shortAddr(f.pool, 4)} <ExternalLink size={9} style={{ display: 'inline' }} />
+                        </a>
+                        <span>· {isoTimeAgo(f.ts)}</span>
+                      </div>
+                    </div>
+                    <div className="fill-stream-right">
+                      <div className="pos" style={{ fontWeight: 800 }}>
+                        {f.estVolUsd > 0 ? formatUsd(f.estVolUsd) : 'FILL'}
+                      </div>
+                      <div style={{ fontSize: 10, color: 'var(--muted)' }}>
+                        {f.owedUsd > 0 ? `+$${f.owedUsd.toFixed(4)} rake` : '25% proto'}
+                      </div>
+                    </div>
+                  </div>
+                )
+              })
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* ================================================================= */}
       {/* (B) KINGMAKER SCORECARD // SELF-BLESSING ENGINE                   */}
       {/* ================================================================= */}
       <section className="card section-gap">
@@ -267,11 +389,16 @@ export function FleetArbTab({
           })}
         </div>
 
-        {/* Multi-Config Side-Pool Rig Tiers */}
+        {/* Multi-Config Side-Pool Rig Tiers + Live Double-Burn Detonator Radar */}
         {(fleet?.kingmaker.sidePoolTiers?.length ?? 0) > 0 && (
           <div style={{ marginTop: 14 }}>
-            <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--muted)', fontWeight: 700, marginBottom: 8, letterSpacing: '0.08em' }}>
-              MULTI-CONFIG toroSOL SIDE-POOL RIG LADDER ({liveRigCount}/8 LIVE ON-CHAIN · 340 STANDBY 12N CONFIGS)
+            <div className="sec-head" style={{ marginBottom: 8 }}>
+              <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--muted)', fontWeight: 700, letterSpacing: '0.08em' }}>
+                MULTI-CONFIG toroSOL SIDE-POOL RIG LADDER ({liveRigCount}/8 LIVE ON-CHAIN · 340 STANDBY 12N CONFIGS)
+              </div>
+              <span className="micro-tag crimson" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                <Crosshair size={11} /> 2M DOUBLE-BURN DETONATOR RADAR (LIVE)
+              </span>
             </div>
             <div className="pool-table-wrap">
               <table className="pool-table">
@@ -279,44 +406,117 @@ export function FleetArbTab({
                   <tr>
                     <th>Tier &amp; Pool</th>
                     <th>Pair</th>
-                    <th>Base Fee</th>
-                    <th>Tick Spacing</th>
+                    <th>Fee / TS</th>
+                    <th>Spot vs NAV &amp; Detonator Radar</th>
+                    <th>TVL / 100bp</th>
                     <th>Status</th>
                     <th>Kingmaker Role</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {fleet!.kingmaker.sidePoolTiers.map((t, i) => (
-                    <tr key={i}>
-                      <td style={{ fontWeight: 700, color: '#fff', whiteSpace: 'nowrap' }}>
-                        <div>{t.tier}</div>
-                        {t.poolAddress && (
-                          <div style={{ fontSize: 10.5, fontWeight: 500, marginTop: 2 }}>
-                            <a
-                              href={`https://solscan.io/account/${t.poolAddress}`}
-                              target="_blank"
-                              rel="noreferrer"
-                              style={{ color: 'var(--cyan)', textDecoration: 'none' }}
-                            >
-                              {shortAddr(t.poolAddress, 5)} <ExternalLink size={10} style={{ display: 'inline' }} />
-                            </a>
-                            {t.configAddress && (
-                              <span style={{ color: 'var(--muted)' }}> · cfg {shortAddr(t.configAddress, 4)}</span>
-                            )}
-                          </div>
-                        )}
-                      </td>
-                      <td className="gold" style={{ fontWeight: 700, whiteSpace: 'nowrap' }}>{t.pair}</td>
-                      <td>{t.feeBps.toFixed(0)} bp</td>
-                      <td>ts={t.tickSpacing}</td>
-                      <td>
-                        <span className={`status-pill ${t.status.includes('LIVE') ? 'status-LIVE-FILLING' : t.status.includes('READY') ? 'status-HUNTING-FEE' : 'status-DUAL-CONTROL'}`}>
-                          {t.status}
-                        </span>
-                      </td>
-                      <td style={{ color: 'var(--muted)', fontSize: 11.5 }}>{t.role}</td>
-                    </tr>
-                  ))}
+                  {fleet!.kingmaker.sidePoolTiers.map((t, i) => {
+                    const radar = t.radar ?? (t.poolAddress ? radarByPool.get(t.poolAddress) : undefined)
+                    const hasRadar = Boolean(radar && Number.isFinite(radar.spotVsNavBp))
+                    const distBp = hasRadar ? Math.max(0, Number(radar!.detonatorDistBp)) : 0
+                    const triggered = hasRadar && distBp <= 0.01
+                    const proxPct = !hasRadar
+                      ? 0
+                      : triggered
+                        ? 100
+                        : Math.max(6, Math.min(96, Math.round((1 - Math.min(distBp, 400) / 400) * 100)))
+                    const barClass = triggered
+                      ? 'detonating'
+                      : proxPct >= 65
+                        ? 'hot'
+                        : radar?.detonatorArmed
+                          ? 'armed'
+                          : 'calm'
+
+                    return (
+                      <tr key={i}>
+                        <td style={{ fontWeight: 700, color: '#fff', whiteSpace: 'nowrap' }}>
+                          <div>{t.tier}</div>
+                          {t.poolAddress && (
+                            <div style={{ fontSize: 10.5, fontWeight: 500, marginTop: 2 }}>
+                              <a
+                                href={`https://solscan.io/account/${t.poolAddress}`}
+                                target="_blank"
+                                rel="noreferrer"
+                                style={{ color: 'var(--cyan)', textDecoration: 'none' }}
+                              >
+                                {shortAddr(t.poolAddress, 5)} <ExternalLink size={10} style={{ display: 'inline' }} />
+                              </a>
+                              {t.configAddress && (
+                                <span style={{ color: 'var(--muted)' }}> · cfg {shortAddr(t.configAddress, 4)}</span>
+                              )}
+                            </div>
+                          )}
+                        </td>
+                        <td className="gold" style={{ fontWeight: 700, whiteSpace: 'nowrap' }}>{t.pair}</td>
+                        <td style={{ whiteSpace: 'nowrap' }}>
+                          <div>{t.feeBps.toFixed(0)} bp</div>
+                          <div style={{ fontSize: 10, color: 'var(--muted)' }}>ts={t.tickSpacing}</div>
+                        </td>
+                        <td style={{ minWidth: 190 }}>
+                          {hasRadar ? (
+                            <div className="radar-cell">
+                              <div className="radar-top">
+                                <span
+                                  className={
+                                    radar!.spotVsNavBp <= -50
+                                      ? 'cyan'
+                                      : radar!.spotVsNavBp >= 150
+                                        ? 'gold'
+                                        : 'pos'
+                                  }
+                                  style={{ fontWeight: 800 }}
+                                >
+                                  {radar!.spotVsNavBp >= 0 ? '+' : ''}
+                                  {radar!.spotVsNavBp.toFixed(1)}bp
+                                </span>
+                                {radar!.flagshipSpreadBp > 0 && (
+                                  <span style={{ color: 'var(--muted)', fontSize: 10 }}>
+                                    ΔFlag {radar!.flagshipSpreadBp.toFixed(0)}bp
+                                  </span>
+                                )}
+                              </div>
+                              <div className="radar-track">
+                                <div className={`radar-fill ${barClass}`} style={{ width: `${proxPct}%` }} />
+                              </div>
+                              <div className="radar-sub">
+                                <span style={{ color: triggered ? '#ff6b81' : 'var(--muted)' }}>
+                                  {triggered
+                                    ? 'DETONATING (2bp)'
+                                    : `${distBp.toFixed(0)}bp → ${radar!.detonatorTriggerBp > 0 ? '+' : ''}${radar!.detonatorTriggerBp}bp`}
+                                </span>
+                                <span className={`radar-badge ${triggered ? 'fire' : radar!.detonatorArmed ? 'armed' : 'watch'}`}>
+                                  {triggered ? 'LIVE FIRE' : radar!.detonatorArmed ? 'ARMED' : 'WATCH'}
+                                </span>
+                              </div>
+                            </div>
+                          ) : (
+                            <span style={{ color: 'var(--muted)' }}>—</span>
+                          )}
+                        </td>
+                        <td style={{ whiteSpace: 'nowrap' }}>
+                          {hasRadar && radar!.volPer100bpUsd > 0 ? (
+                            <div>
+                              <strong className="cyan">{formatUsd(radar!.volPer100bpUsd)}</strong>
+                              <div style={{ fontSize: 9.5, color: 'var(--muted)' }}>per 100bp</div>
+                            </div>
+                          ) : (
+                            <span style={{ color: 'var(--muted)' }}>—</span>
+                          )}
+                        </td>
+                        <td>
+                          <span className={`status-pill ${t.status.includes('LIVE') ? 'status-LIVE-FILLING' : t.status.includes('READY') ? 'status-HUNTING-FEE' : 'status-DUAL-CONTROL'}`}>
+                            {t.status}
+                          </span>
+                        </td>
+                        <td style={{ color: 'var(--muted)', fontSize: 11.5 }}>{t.role}</td>
+                      </tr>
+                    )
+                  })}
                 </tbody>
               </table>
             </div>

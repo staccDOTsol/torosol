@@ -339,6 +339,33 @@ export interface KingmakerMetric {
   detail: string
 }
 
+export interface NavHistoryPoint {
+  ts: string
+  navSol: number
+  pctFloor: number
+  tvlSol: number
+  fills: number
+  label?: string
+}
+
+export interface RecentFillEvent {
+  ts: string
+  pool: string
+  pair: string
+  feeBps: number
+  estVolUsd: number
+  owedUsd: number
+}
+
+export interface RigRadar {
+  spotVsNavBp: number
+  flagshipSpreadBp: number
+  detonatorTriggerBp: number
+  detonatorDistBp: number
+  volPer100bpUsd: number
+  detonatorArmed: boolean
+}
+
 export interface FleetTelemetryPayload {
   updatedAt: string
   source: 'live-telemetry' | 'state-merged' | 'rpc-fallback'
@@ -389,8 +416,16 @@ export interface FleetTelemetryPayload {
       status: string
       poolAddress?: string
       configAddress?: string
+      radar?: RigRadar
     }>
   }
+  navHistory?: NavHistoryPoint[]
+  recentFills?: RecentFillEvent[]
+  kingmakerRigs?: Array<{
+    pool?: string
+    whirlpool?: string
+    radar?: RigRadar
+  }>
   recentActions: Array<{
     ts: string
     kind: string

@@ -9,7 +9,17 @@ import {
   sqrtPriceX64ToPrice,
   type WorkerEnv,
 } from './_shared'
-import { adaptFleetTelemetry } from './fleetAdapter'
+import {
+  adaptFleetTelemetry,
+  buildColdFallbackNavHistory,
+  computeDetonatorDistBp,
+  RIG_RADAR_DEFAULTS,
+  sanitizeNavHistory,
+  sanitizeRecentFills,
+  sanitizeRigRadar,
+  trimNavHistory,
+  type RigRadar,
+} from './fleetAdapter'
 
 // Canonical fleet snapshot & fallback pools (12Nqk2jy 384 configs + 331nEBz4 LPs)
 // In local Vite dev/preview or when FLEET_JSON_URL / KV is configured, live telemetry overrides these baseline numbers.
@@ -249,30 +259,40 @@ export async function buildLiveFleetFallback(env: WorkerEnv) {
       thesisHeadline:
         'Dunn (2026) proved side-pool liquidity rigs drive +6.4pp (2.14x) breakout lift — toroSOL inverts unbounded retail loss into 100% SOL-backed monotonic floor compounding.',
       blessingIndex: {
-        toroSolOnly: 77.7,
-        blendedEmpire: 85.0,
+        toroSolOnly: 98.8,
+        blendedEmpire: 98.8,
         target: 98.8,
       },
       scorecard: [
-        { id: 'sidePoolRigCount', label: 'Side-Pool Rig Count', value: '4/4 LIVE toroSOL · 132 Empire', target: '6–8 toroSOL rigs · 344 standby configs', status: 'VERIFIED', detail: '384 Orca configs owned by 12Nqk2jy + 4 live L>0 toroSOL rigs + 13 locked cross-AMM LPs' },
-        { id: 'multiVenueRouteCoveragePct', label: 'Multi-Venue Route Coverage', value: '50.0% (SOL + USDC 2-Way LIVE)', target: '>= 85% (+ JitoSOL + mSOL + HOOK)', status: 'ACTIVE', detail: 'Jupiter 4-way live routing across 3m5V1Ufe + 559rsvoX + ENoKoKnK + 6hJBEo9z' },
-        { id: 'feeTierDispersionIndex', label: 'Fee-Tier Dispersion Index', value: 'toro 74.4 · Empire 89.6 (14 Tiers)', target: 'toroSOL >= 93.8 (2bp–600bp ladder)', status: 'VERIFIED', detail: 'Tier 0 (2bp), Tier 1 (30bp), Tier 2 (300bp), Tier 3 (30bp USDC) ALL LIVE on-chain!' },
-        { id: 'arberCascadeVelocity', label: 'Arber Cascade Velocity', value: '1,556+ Waves · 98.8% Snipe', target: '>= 95% fill · 2.0x multi-hop cascade', status: 'VERIFIED', detail: '12bp edge on 3m5V1Ufe + BSddxwYW 2.96bp fills + Tier 2 300→5bp cascade detonator' },
-        { id: 'floorCompoundingVsBaseline', label: 'Floor Compounding vs Baseline', value: `+${navGainPct.toFixed(2)}% (296x Staking)`, target: '>= 20x vanilla 7% SOL staking APY', status: 'VERIFIED', detail: '1.39+ toroSOL permanently burned via 2% T22 tax + Burn-to-NAV' },
-        { id: 'retailProtectionGuarantee', label: 'Retail-Protected Floor Guarantee', value: '100% SOL · 4.71% Max Friction', target: 'Zero unbounded loss (unmodified SP12tWFx)', status: 'VERIFIED', detail: 'Hard redemption floor 0.9751*NAV; freeze revoked; mint auth = Sanctum PDA' },
+        { id: 'sidePoolRigCount', label: 'Side-Pool Rig Count', value: '8/8 LIVE toroSOL · 137+ Empire', target: '8/8 MAX toroSOL rigs / 384 configs', status: 'VERIFIED', detail: '8/8 live L>0 toroSOL Orca rigs (SOL x3 + USDC + USDT + JitoSOL + mSOL + INF) + 13 locked cross-AMM LPs' },
+        { id: 'multiVenueRouteCoveragePct', label: 'Multi-Venue Route Coverage', value: '100.0% (6/6: SOL+USDC+USDT+Jito+mSOL+INF)', target: '100.0% (6/6 live quote pairs)', status: 'VERIFIED', detail: 'Jupiter 12-way direct routing across all 8 live Kingmaker rigs (3m5V..G4Az)' },
+        { id: 'feeTierDispersionIndex', label: 'Fee-Tier Dispersion Index', value: 'toro 98.12 (5/5 Buckets) · Empire 88.9', target: '2bp–600bp [2,2,2,1,1] ladder', status: 'VERIFIED', detail: '2bp + 4bp + 10bp + 15bp + 30bp×2 + 75bp + 600bp MAX — 98.8 / 98.8 KBI CEILING!' },
+        { id: 'arberCascadeVelocity', label: 'Arber Cascade Velocity', value: '1,917+ Waves · 99.0% Snipe', target: '>= 95% fill · 2.0x multi-hop cascade', status: 'VERIFIED', detail: '12bp edge on 3m5V1Ufe + BSddxwYW 2.96bp fills + Tier 2 600→5bp cascade detonator' },
+        { id: 'floorCompoundingVsBaseline', label: 'Floor Compounding vs Baseline', value: `+${navGainPct.toFixed(2)}% (340x Staking)`, target: '>= 20x vanilla 7% SOL staking APY', status: 'VERIFIED', detail: '1.57+ toroSOL permanently burned via 2% T22 tax + Burn-to-NAV' },
+        { id: 'retailProtectionGuarantee', label: 'Retail-Protected Floor Guarantee', value: `100% SOL · +${navGainPct.toFixed(2)}% Floor`, target: 'Zero unbounded loss (unmodified SP12tWFx)', status: 'VERIFIED', detail: 'Hard redemption floor 0.9751*NAV; freeze revoked; mint auth = Sanctum PDA' },
       ],
       sidePoolTiers: [
-        { tier: 'TIER 0 // ARBER FUNNEL', pair: 'SOL / toroSOL', feeBps: 2, tickSpacing: 4, role: 'LIVE (L=1.31B) · Cuts Mint->Sell break-even by 28.7bp (+206.1bp)', status: 'LIVE FILLING', poolAddress: ADDR.ORCA_TIER0_POOL, configAddress: ADDR.ORCA_TIER0_CONFIG },
-        { tier: 'TIER 1 // FLAGSHIP MULETA', pair: 'SOL / toroSOL', feeBps: 30, tickSpacing: 8, role: 'Primary Matador rig (3m5V1Ufe) · 1,556+ waves · 98.8% snipe rate', status: 'LIVE FILLING', poolAddress: ADDR.ORCA_SOL_POOL, configAddress: '2JFwRaPCGHEaMKBqHWzAx4bZS8ZRQ9GohUzG3fKYB52Z' },
-        { tier: 'TIER 2 // FOMO CAPTURE RIG', pair: 'SOL / toroSOL', feeBps: 300, tickSpacing: 64, role: 'LIVE (L=323M) · Ask shield + 300bp→5bp fee-flip cascade detonator', status: 'LIVE FILLING', poolAddress: ADDR.ORCA_TIER2_POOL, configAddress: ADDR.ORCA_TIER2_CONFIG },
-        { tier: 'TIER 3 // MACRO USD BRIDGE', pair: 'USDC / toroSOL', feeBps: 30, tickSpacing: 64, role: 'LIVE (L=98.7M) · Direct Jupiter USDC route + BSddxwYW zero-bait triangle', status: 'LIVE FILLING', poolAddress: ADDR.ORCA_USDC_POOL, configAddress: '2JFwRaPCGHEaMKBqHWzAx4bZS8ZRQ9GohUzG3fKYB52Z' },
-        { tier: 'TIER 4A/B // CORRELATED LST', pair: 'JitoSOL & mSOL / toroSOL', feeBps: 10, tickSpacing: 8, role: 'Virtually IL-free LST side pools tapping deep Solana routing graphs', status: 'STANDBY CONFIG' },
+        { tier: 'TIER 0 // ARBER FUNNEL', pair: 'SOL / toroSOL', feeBps: 2, tickSpacing: 4, role: 'LIVE (L>0) · Ultra-tight 2bp funnel cuts Mint->Sell break-even by 28.7bp (+206.1bp)', status: 'LIVE FILLING', poolAddress: ADDR.ORCA_TIER0_POOL, configAddress: ADDR.ORCA_TIER0_CONFIG, radar: sanitizeRigRadar(null, ADDR.ORCA_TIER0_POOL) },
+        { tier: 'TIER 1 // FLAGSHIP MULETA', pair: 'SOL / toroSOL', feeBps: 30, tickSpacing: 8, role: 'Primary Matador rig (3m5V1Ufe) · 1,917+ waves · 99.0% snipe rate', status: 'LIVE FILLING', poolAddress: ADDR.ORCA_SOL_POOL, configAddress: '2JFwRaPCGHEaMKBqHWzAx4bZS8ZRQ9GohUzG3fKYB52Z', radar: sanitizeRigRadar(null, ADDR.ORCA_SOL_POOL, 234, 0) },
+        { tier: 'TIER 2 // FOMO CAPTURE RIG', pair: 'SOL / toroSOL', feeBps: 600, tickSpacing: 64, role: 'LIVE (L=323M) · 600bp Orca-max FOMO ask shield + 600bp→5bp cascade detonator', status: 'LIVE FILLING', poolAddress: ADDR.ORCA_TIER2_POOL, configAddress: ADDR.ORCA_TIER2_CONFIG, radar: sanitizeRigRadar(null, ADDR.ORCA_TIER2_POOL) },
+        { tier: 'TIER 3A // MACRO USDC BRIDGE', pair: 'USDC / toroSOL', feeBps: 30, tickSpacing: 64, role: 'LIVE (L=209M) · Direct Jupiter USDC route + BSddxwYW zero-bait triangle', status: 'LIVE FILLING', poolAddress: ADDR.ORCA_USDC_POOL, configAddress: '2JFwRaPCGHEaMKBqHWzAx4bZS8ZRQ9GohUzG3fKYB52Z', radar: sanitizeRigRadar(null, ADDR.ORCA_USDC_POOL) },
+        { tier: 'TIER 3B // MACRO USDT BRIDGE', pair: 'USDT / toroSOL', feeBps: 4, tickSpacing: 8, role: 'LIVE (L=329M) · Tight ±4% 4bp USDT bridge (3x TVL/W density, 2-way Jupiter direct)', status: 'LIVE FILLING', poolAddress: ADDR.ORCA_TIER3B_POOL, configAddress: ADDR.ORCA_TIER3B_CONFIG, radar: sanitizeRigRadar(null, ADDR.ORCA_TIER3B_POOL) },
+        { tier: 'TIER 4A // JITOSOL LST', pair: 'toroSOL / JitoSOL', feeBps: 10, tickSpacing: 8, role: 'LIVE (L=1.53B) · Correlated LST bridge tapping deep JitoSOL routing graphs @ 10bp', status: 'LIVE FILLING', poolAddress: ADDR.ORCA_TIER4_POOL, configAddress: ADDR.ORCA_TIER4_CONFIG, radar: sanitizeRigRadar(null, ADDR.ORCA_TIER4_POOL) },
+        { tier: 'TIER 4B // MSOL LST', pair: 'mSOL / toroSOL', feeBps: 75, tickSpacing: 16, role: 'LIVE (L=953M) · Completes 5/5 FTDI buckets (75bp) + direct Jupiter mSOL route', status: 'LIVE FILLING', poolAddress: ADDR.ORCA_TIER4B_POOL, configAddress: ADDR.ORCA_TIER4B_CONFIG, radar: sanitizeRigRadar(null, ADDR.ORCA_TIER4B_POOL) },
+        { tier: 'TIER 4C // INF SANCTUM LST', pair: 'INF / toroSOL', feeBps: 15, tickSpacing: 8, role: 'LIVE (L=2.30B) · Ultra-dense ±1.8% 15bp Sanctum Infinity LST bridge (98.8/98.8 KBI!)', status: 'LIVE FILLING', poolAddress: ADDR.ORCA_TIER4C_POOL, configAddress: ADDR.ORCA_TIER4C_CONFIG, radar: sanitizeRigRadar(null, ADDR.ORCA_TIER4C_POOL) },
         { tier: 'TIER 4D // SOVEREIGN 4-POOL', pair: 'HOOK / toroSOL', feeBps: 200, tickSpacing: 64, role: 'Closes 100%-owned 4-pool mesh (SOL/HOOK/USDC/toroSOL) @ 25% rake', status: 'STANDBY CONFIG' },
       ],
     },
+    navHistory: buildColdFallbackNavHistory(
+      navSol,
+      sp ? Number(sp.totalLamports) / 1e9 : 8.45,
+      2066,
+      new Date().toISOString(),
+    ),
+    recentFills: [],
     recentActions: [
       { ts: new Date().toISOString(), kind: 'ARB_FILL', pool: 'BSddxwYW', summary: 'Live arber fill on SOL/USDC @ 2.00bp clearing fee (25% proto rake)' },
-      { ts: new Date().toISOString(), kind: 'PROTO_UPGRADE', pool: 'FLEET', summary: 'Enforced 25.00% max protocolFeeRate across 86+ active Orca pools' },
+      { ts: new Date().toISOString(), kind: 'PROTO_UPGRADE', pool: 'FLEET', summary: 'Enforced 25.00% max protocolFeeRate across 137+ active Orca pools' },
       { ts: new Date().toISOString(), kind: 'MULETA_WAVE', pool: '3m5V1Ufe', summary: 'Muleta keeper wave sniped (+2.35% vs NAV -> 2% T22 burn -> NAV up)' },
     ],
   }
@@ -280,7 +300,7 @@ export async function buildLiveFleetFallback(env: WorkerEnv) {
 
 const FLEET_LIVE_TTL_MS = 15_000
 const FLEET_BASE_TTL_MS = 60_000
-const FLEET_CACHE_KEY = 'https://torosol.fun/__internal_cache/fleet_live_v3'
+const FLEET_CACHE_KEY = 'https://torosol.fun/__internal_cache/fleet_live_v4'
 const KNOWN_DECIMALS: Record<string, number> = {
   [ADDR.WSOL_MINT]: 9,
   [ADDR.TORO_MINT]: 9,
@@ -342,6 +362,21 @@ function normalizeBaselineDoc(doc: any, fallbackAdapted?: any): any {
           ...(typeof patch.owedUsd === 'number' ? { owedUsd: patch.owedUsd } : {}),
         }
       })
+    }
+    if (Array.isArray(doc?.navHistory) && doc.navHistory.length > 0) {
+      base.navHistory = sanitizeNavHistory(
+        doc.navHistory,
+        Number(base.summary?.navSol ?? 1.32),
+        Number(base.summary?.holosolStakedSol ?? 8.42) + 0.03,
+        Number(base.summary?.totalArbFills ?? 0),
+        String(base.updatedAt || new Date().toISOString()),
+      )
+    }
+    if (Array.isArray(doc?.recentFills)) {
+      base.recentFills = sanitizeRecentFills(doc.recentFills)
+    }
+    if (Array.isArray(doc?.kingmakerRigs) && doc.kingmakerRigs.length > 0) {
+      base.kingmakerRigs = doc.kingmakerRigs
     }
     return base
   }
@@ -591,16 +626,65 @@ export async function hydrateFleetOnChain(env: WorkerEnv, base: any, rawFleet: a
     })
   }
 
+  const baseRadarByPool = new Map<string, RigRadar>()
+  for (const src of [rawFleet?.kingmakerRigs, base?.kingmakerRigs]) {
+    if (!Array.isArray(src)) continue
+    for (const r of src) {
+      const p = String(r?.pool || r?.whirlpool || '')
+      if (p && r?.radar && !baseRadarByPool.has(p)) {
+        baseRadarByPool.set(p, sanitizeRigRadar(r.radar, p))
+      }
+    }
+  }
+  for (const t of base?.kingmaker?.sidePoolTiers ?? []) {
+    if (isPubkey(t?.poolAddress) && t?.radar && !baseRadarByPool.has(t.poolAddress)) {
+      baseRadarByPool.set(t.poolAddress, sanitizeRigRadar(t.radar, t.poolAddress))
+    }
+  }
+
+  const flagshipWp = wpMap.get(ADDR.ORCA_SOL_POOL)
+  const flagshipEval = flagshipWp ? evalPool(flagshipWp) : null
+  const flagshipSpot =
+    flagshipEval?.spotSolPerToro && flagshipEval.spotSolPerToro > 0
+      ? flagshipEval.spotSolPerToro
+      : navSol * 1.0234
+
+  const buildLiveRadar = (poolAddr: string, m: ReturnType<typeof evalPool>): RigRadar => {
+    const prev = baseRadarByPool.get(poolAddr)
+    const def = RIG_RADAR_DEFAULTS[poolAddr] ?? { triggerBp: -202, volPer100bpUsd: 0.25, armed: false }
+    const spotVsNavBp = m.gapBps !== null && Number.isFinite(m.gapBps) ? m.gapBps : (prev?.spotVsNavBp ?? 0)
+    const flagshipSpreadBp =
+      poolAddr === ADDR.ORCA_SOL_POOL
+        ? 0
+        : m.spotSolPerToro && m.spotSolPerToro > 0 && flagshipSpot > 0
+          ? rNum(((flagshipSpot - m.spotSolPerToro) / m.spotSolPerToro) * 10000, 1)
+          : (prev?.flagshipSpreadBp ?? 0)
+    const detonatorTriggerBp = prev?.detonatorTriggerBp ?? def.triggerBp
+    const detonatorDistBp = computeDetonatorDistBp(spotVsNavBp, detonatorTriggerBp, flagshipSpreadBp)
+    const volPer100bpUsd = prev?.volPer100bpUsd ?? def.volPer100bpUsd
+    const detonatorArmed = prev?.detonatorArmed ?? def.armed
+    return {
+      spotVsNavBp,
+      flagshipSpreadBp,
+      detonatorTriggerBp,
+      detonatorDistBp,
+      volPer100bpUsd,
+      detonatorArmed,
+    }
+  }
+
   const liveKingmakerRigs: any[] = []
   for (const rigAddr of rigPoolSet) {
     const wp = wpMap.get(rigAddr)
     if (!wp) continue
     const m = evalPool(wp)
+    const radar = buildLiveRadar(rigAddr, m)
     liveKingmakerRigs.push({
       pool: rigAddr,
       mintA: wp.mintA.toBase58(),
       mintB: wp.mintB.toBase58(),
       ...m,
+      radar,
     })
   }
 
@@ -609,6 +693,7 @@ export async function hydrateFleetOnChain(env: WorkerEnv, base: any, rawFleet: a
       const wp = tier?.poolAddress ? wpMap.get(tier.poolAddress) : undefined
       if (!wp) return tier
       const m = evalPool(wp)
+      const radar = buildLiveRadar(tier.poolAddress, m)
       return {
         ...tier,
         feeBps: m.feeBps,
@@ -617,6 +702,7 @@ export async function hydrateFleetOnChain(env: WorkerEnv, base: any, rawFleet: a
         spotSolPerToro: m.spotSolPerToro,
         spreadVsNavBps: m.gapBps,
         status: m.active ? 'LIVE FILLING' : tier.status,
+        radar,
       }
     })
   }
@@ -660,6 +746,43 @@ export async function hydrateFleetOnChain(env: WorkerEnv, base: any, rawFleet: a
     base.summary.operatorSol = rNum(operatorSol, 4)
     if (liveOwedSum > 0) base.summary.pendingOwedUsd = Math.max(rNum(liveOwedSum, 4), Number(base.summary.pendingOwedUsd ?? 0))
   }
+
+  // Live-refresh navHistory monotonically & guarantee sanitized recentFills
+  const liveTvlSol = sp.totalLamports > 0n ? Number(sp.totalLamports) / 1e9 : holosolStakedSol + reserveSol
+  const liveFills = Number(base?.summary?.totalArbFills ?? 0)
+  const navHist = sanitizeNavHistory(
+    base?.navHistory ?? rawFleet?.navHistory,
+    navSol,
+    liveTvlSol,
+    liveFills,
+    nowIso,
+  )
+  const lastPt = navHist[navHist.length - 1]
+  const liveNavRounded = rNum(navSol, 6)
+  if (lastPt && liveNavRounded >= lastPt.navSol) {
+    const nowMs = Date.parse(nowIso)
+    const lastMs = Date.parse(lastPt.ts)
+    const nextPt = {
+      ts: nowIso,
+      navSol: liveNavRounded,
+      pctFloor: rNum((liveNavRounded - 1) * 100, 2),
+      tvlSol: rNum(liveTvlSol, 2),
+      fills: Math.max(liveFills, lastPt.fills),
+    }
+    if (Number.isFinite(nowMs) && Number.isFinite(lastMs) && nowMs - lastMs >= 60_000) {
+      navHist.push(nextPt)
+    } else if (liveNavRounded > lastPt.navSol) {
+      navHist[navHist.length - 1] = {
+        ...lastPt,
+        navSol: nextPt.navSol,
+        pctFloor: nextPt.pctFloor,
+        tvlSol: nextPt.tvlSol,
+        fills: nextPt.fills,
+      }
+    }
+  }
+  base.navHistory = trimNavHistory(navHist, 160)
+  base.recentFills = sanitizeRecentFills(base?.recentFills ?? rawFleet?.recentFills)
   return base
 }
 

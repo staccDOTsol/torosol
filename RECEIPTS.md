@@ -1,6 +1,6 @@
 # toroSOL On-Chain Receipts
 
-Independently verifiable Solana mainnet proof snapshot generated directly from live RPC state at **slot `475552403`** (`2026-11-30T00:00:54.302Z`).
+Independently verifiable Solana mainnet proof snapshot generated directly from live RPC state at **slot `475559123`** (`2026-11-30T00:24:52.741Z`).
 Machine-readable JSON: [`receipts.json`](./receipts.json).
 
 ---
@@ -23,13 +23,13 @@ Machine-readable JSON: [`receipts.json`](./receipts.json).
 
 | Metric | Live Mainnet Value |
 |---|---|
-| **On-Chain NAV Floor** | **`1.322540 SOL / toroSOL`** (**`+32.25%`** in SOL since `1.000000` launch) |
+| **On-Chain NAV Floor** | **`1.325349 SOL / toroSOL`** (**`+32.53%`** in SOL since `1.000000` launch) |
 | **Total SOL Backing (TVL)** | `8.445347 SOL` (`0.0273 SOL` gross reserve, `8.4197 SOL` in validator and transient stake accounts) |
 | **SOL available for immediate withdrawal** | `0.025000001 SOL` from the reserve after stake-account rent |
-| **Circulating Supply** | `6.385703 toroSOL` |
-| **Total Permanently Burned** | **`1.5768 toroSOL`** (`1.4898` keeper + `0.0870` init) |
-| **Epoch and next boundary** | Epoch `1100` (`81.6%`) · Epoch `1101` in `~8.8h` |
-| **Matador Arb Engine** | `1917 waves · 1890 sniped / 19 unsniped (99% all-time)` |
+| **Circulating Supply** | `6.372166 toroSOL` |
+| **Total Permanently Burned** | **`1.5906 toroSOL`** (`1.5036` keeper + `0.0870` init) |
+| **Epoch and next boundary** | Epoch `1100` (`83.1%`) · Epoch `1101` in `~8.1h` |
+| **Matador Arb Engine** | `1978 waves · 1951 sniped / 19 unsniped (99% all-time)` |
 
 ### Validator and transient stake accounts
 
@@ -43,7 +43,7 @@ Machine-readable JSON: [`receipts.json`](./receipts.json).
 
 | Pool | Address | Live Spot | Depth (Bid / Ask) | Liquidity (`L`) | Fees |
 |---|---|---|---|---|---|
-| **SOL / toroSOL** (`ts=8`) | [`3m5V1UfeYiFUiMRQxvdZQv6kktUcSCHzbMa4HsVSt2Up`](https://www.geckoterminal.com/solana/pools/3m5V1UfeYiFUiMRQxvdZQv6kktUcSCHzbMa4HsVSt2Up) | `1.353549 SOL` (`+2.34%` vs NAV) | `0.2522 SOL / 1.2428 toroSOL` | `378.5B` | `0.30%` (`25%` proto rake) |
+| **SOL / toroSOL** (`ts=8`) | [`3m5V1UfeYiFUiMRQxvdZQv6kktUcSCHzbMa4HsVSt2Up`](https://www.geckoterminal.com/solana/pools/3m5V1UfeYiFUiMRQxvdZQv6kktUcSCHzbMa4HsVSt2Up) | `1.356451 SOL` (`+2.35%` vs NAV) | `0.0736 SOL / 1.4073 toroSOL` | `142.7B` | `0.30%` (`25%` proto rake) |
 
 ---
 
@@ -51,21 +51,21 @@ Machine-readable JSON: [`receipts.json`](./receipts.json).
 
 | UTC Timestamp | Action | On-Chain Result | Solscan Receipt |
 |---|---|---|---|
-| `2026-11-30 00:00:31 UTC` | `rebalance:withdraw-idle-toro` | redeemed 0.1960 idle toroSOL -> SOL | [`ByE2ZvBfZaXi2d...`](https://solscan.io/tx/ByE2ZvBfZaXi2dVXA9Lo1Kkji1poctWoKiuqPqnfkad2WTEUxRprmtA8A4s1H9Ecuv6vow8z1K41vsz6NY9NoHE) |
-| `2026-11-30 00:00:27 UTC` | `burn:atomic-sweep-recoup-burn-crank` | swept 0.00400 / burned 0.00020 toroSOL · NAV 1.322500 → 1.322540 | [`2umAo1uRHo1Bge...`](https://solscan.io/tx/2umAo1uRHo1BgeQ9wfWFwQrLnr1zxiepRDVRtBaoNrPq4t5qPkqqawcu5Sgcit25ge5LZ8mn6sswgPfpM1nK7VT4) |
-| `2026-11-30 00:00:24 UTC` | `muleta:1tx-walk+anchor[-3104,-3016]` | Wave #1917 · 1.35351 -> 1.35517 · L=379B | [`5ADKnsQwjcGNf8...`](https://solscan.io/tx/5ADKnsQwjcGNf8bJNUNaETpQb41VCffRn2yqMi9yNY7SrSv3syyrgKRyc6UPgNXkYqQBcSdrV8iE5Bax7voSqu8R) |
-| `2026-11-29 23:59:56 UTC` | `rebalance:withdraw-idle-toro` | redeemed 0.1983 idle toroSOL -> SOL | [`2h3vL7mt8ahgQH...`](https://solscan.io/tx/2h3vL7mt8ahgQHvrovG44SEYJuTifA3pc8czXPA1VdW2zCDQDEvt3Lxwguk3h8oj7cSnYGpYZ1t47Jd9ikrhykXQ) |
-| `2026-11-29 23:59:52 UTC` | `burn:atomic-sweep-recoup-burn-crank` | swept 0.00404 / burned 0.00020 toroSOL · NAV 1.322459 → 1.322500 | [`TkRPBmy844fBfE...`](https://solscan.io/tx/TkRPBmy844fBfEvUKutpqBKFq4a9FKcabJRdCBfaveVTiEAD1XvaDEmCLiBwaU9RgF6233mXW3n5xtktd4kdNiT) |
-| `2026-11-29 23:59:48 UTC` | `muleta:1tx-walk+anchor[-3096,-3016]` | Wave #1916 · 1.35347 -> 1.35513 · L=384B | [`4EPptBgsBt1orC...`](https://solscan.io/tx/4EPptBgsBt1orCSYicHNioiSxUDroQ3EubYouhJRpHnhv4ZUmu9h3GjJxC9egdufYHbWoadQzFNe1cZktGzYaQ4h) |
-| `2026-11-29 23:59:20 UTC` | `rebalance:atomic-lp-to-sol-boost` | L 389B→817B · recycled 0.201 toroSOL -> +0.27 SOL | [`TqjxJFaEL9FVBY...`](https://solscan.io/tx/TqjxJFaEL9FVBYjMBhSSPpWLbqxTnyFhQQ6QyBMk9az9asqd9D576AHikqsGR72rBqV1YAZgwcFZKuvP9orPJwj) |
-| `2026-11-29 23:59:17 UTC` | `burn:atomic-sweep-recoup-burn-crank` | swept 0.00410 / burned 0.00021 toroSOL · NAV 1.322418 → 1.322459 | [`2Avbkroqf5Gk5w...`](https://solscan.io/tx/2Avbkroqf5Gk5wWgGnj3HQXVUPHhUgrCsuhjs38F649z2RKetPcJAmTUFHFgyn9AMkJq2ADUxjBjZ7A3gNETnPLY) |
-| `2026-11-29 23:59:13 UTC` | `muleta:1tx-walk+anchor[-3112,-3016]` | Wave #1915 · 1.35342 -> 1.35509 · L=389B | [`2kHMg98Q7sht2A...`](https://solscan.io/tx/2kHMg98Q7sht2Ate6iTvT1btpW1CDRrrm7JADPUSeEmUXEMJ4TUXMjXr1yKEqwtmEn55WAoCRsSAVJPPQEzxJR6E) |
-| `2026-11-29 23:58:55 UTC` | `collect:lp+proto(est=0.00577)` | collect:lp+proto(est=0.00577) | [`2BnuhsfmeGvfgg...`](https://solscan.io/tx/2BnuhsfmeGvfggbE7dXWvhW4LUS7d6UiMbSYJi14K2sJfGhmn4oLkixXnUJuBCBS8DybQKvMe3JsUDxFFBxYnaRT) |
-| `2026-11-29 23:58:51 UTC` | `rebalance:withdraw-idle-toro` | redeemed 0.2042 idle toroSOL -> SOL | [`4fwCwtn35BSRcs...`](https://solscan.io/tx/4fwCwtn35BSRcsLdVhG7yxEW5i6CTpshgsVp5LgHvB8JcV7HF8qUcQWQiVg61VYaPBGPHLNXSfLm3f1JhtwnercQ) |
-| `2026-11-29 23:58:47 UTC` | `burn:atomic-sweep-recoup-burn-crank` | swept 0.00416 / burned 0.00021 toroSOL · NAV 1.322376 → 1.322418 | [`3KGNgGUBqJoYQ9...`](https://solscan.io/tx/3KGNgGUBqJoYQ9v1d51vAry7J2DbLhs51QSnEKyQHK1gMmJoVCtUytUXiyakSdamuPNkccLUv5pSuHRbsJgjiu9z) |
-| `2026-11-29 23:58:43 UTC` | `muleta:1tx-walk+anchor[-3104,-3016]` | Wave #1914 · 1.35338 -> 1.35505 · L=395B | [`5DXFhAzXATQa12...`](https://solscan.io/tx/5DXFhAzXATQa12mYZ1jod8gKyEmcLheSQCcmGTQePSgfwqCruC5r4NYJc42do6SFx1xKtQPHpQX2bTt5zVvhVi4H) |
-| `2026-11-29 23:58:15 UTC` | `rebalance:withdraw-idle-toro` | redeemed 0.2077 idle toroSOL -> SOL | [`2GZ7WsikegWCpU...`](https://solscan.io/tx/2GZ7WsikegWCpUAgpsoCknmpLE7QBGfJQJ6RbVYunP6cKnCDfiwTATtDctfTESuhUbd6j9gt61BxZpsCsR9CUDwq) |
-| `2026-11-29 23:58:12 UTC` | `burn:atomic-sweep-recoup-burn-crank` | swept 0.00423 / burned 0.00021 toroSOL · NAV 1.322334 → 1.322376 | [`3DKLqxhRcxg2Pc...`](https://solscan.io/tx/3DKLqxhRcxg2PcvU5rHUL7rfXaT61YxRMEdVBk6u6qD8JtAuoC12ZGhU7H7yEV2K9raVTHA4tLz4iaqk2kd8ydY6) |
+| `2026-11-30 00:24:46 UTC` | `burn:atomic-sweep-recoup-burn-crank` | swept 0.00150 / burned 0.00008 toroSOL · NAV 1.325334 → 1.325349 | [`2PWbkxZ1CsvsmG...`](https://solscan.io/tx/2PWbkxZ1CsvsmG4SUoFotUqrZvf54Ryxib8U2BEJQjNoLNzayp3ViYtx8LotWBgops3wKHis3ZLSzMcQi7EfMEet) |
+| `2026-11-30 00:24:42 UTC` | `muleta:1tx-walk+anchor[-3280,-3040]` | Wave #1978 · 1.35643 -> 1.35808 · L=143B | [`4mPxbAg444f5xn...`](https://solscan.io/tx/4mPxbAg444f5xnbEgpwTG3HoqdQXywh7N5RpnwfpVe81JVKiYD5osZtCHqmbxTA5SSjSqyhqXGqj735GJiEHr64S) |
+| `2026-11-30 00:24:28 UTC` | `burn:atomic-sweep-recoup-burn-crank` | swept 0.00151 / burned 0.00008 toroSOL · NAV 1.325318 → 1.325334 | [`4ZthPZ5KoXcYww...`](https://solscan.io/tx/4ZthPZ5KoXcYww2kBo3bWxLyxrmtRanNrqNd4fTU7h2x8BBwxP4ztchD3gXcW1nPhDVVsSG4GsgkMHyUSEPQfiQi) |
+| `2026-11-30 00:24:25 UTC` | `muleta:1tx-walk+anchor[-3272,-3040]` | Wave #1977 · 1.35642 -> 1.35806 · L=144B | [`484tVjn6kDWvmR...`](https://solscan.io/tx/484tVjn6kDWvmRThtPFzB7HbwbmgjnpMpNut9fUMJ4bA6GDKakC7w7KqBCiY8MW6gKZPn195yKUvTtC6AV8XG7vG) |
+| `2026-11-30 00:24:20 UTC` | `collect:lp+proto(est=0.00388)` | collect:lp+proto(est=0.00388) | [`p1TdKExHeYcXnQ...`](https://solscan.io/tx/p1TdKExHeYcXnQtzzA5Vceem37WKxg6ZXzjQ7efQy2uvfVHiWDfqRctyAeUxbWNdWutEVbhVNwP33sEMYCVxpVR) |
+| `2026-11-30 00:24:12 UTC` | `burn:atomic-sweep-recoup-burn-crank` | swept 0.00152 / burned 0.00008 toroSOL · NAV 1.325302 → 1.325318 | [`gt7gZoZndjqkJd...`](https://solscan.io/tx/gt7gZoZndjqkJdw7PbGuzJs6EYnNjxL7usuZkCAynPbmWuY5MMT6sUCmKTSeVdJsw1p5pm2dHqRf1GdLv676jPM) |
+| `2026-11-30 00:24:08 UTC` | `muleta:1tx-walk+anchor[-3264,-3040]` | Wave #1976 · 1.35641 -> 1.35805 · L=144B | [`5MjvRs9V8XFWXS...`](https://solscan.io/tx/5MjvRs9V8XFWXS9F3Mi13JEQnxsjLhSyGq17enAsiWx7vxQTA8MQHgzn5YP7xDDqjQaprEh4XuqQ9eVJ3aG39kky) |
+| `2026-11-30 00:23:59 UTC` | `rebalance:atomic-lp-to-sol-boost` | L 62B→345B · recycled 0.107 toroSOL -> +0.14 SOL | [`3n9VpukYePUtmM...`](https://solscan.io/tx/3n9VpukYePUtmMpcrGraYS5X2p1AaYtT7yYPAh5p5kM9HQMpknZGLKZvvodnbVE8yEZ8XVp3935kH4puitoj7FGZ) |
+| `2026-11-30 00:23:56 UTC` | `burn:atomic-sweep-recoup-burn-crank` | swept 0.00065 / burned 0.00003 toroSOL · NAV 1.325296 → 1.325302 | [`4hRxT6LCvDMxch...`](https://solscan.io/tx/4hRxT6LCvDMxchPttJkH9tv1UjFmPXiYaXPDbBtzevTDWPf3aNYDKZryV1vyhEM7QpfrQT6nvgWRNVF4VCKudHJD) |
+| `2026-11-30 00:23:52 UTC` | `muleta:1tx-walk+anchor[-3648,-3040]` | Wave #1975 · 1.35640 -> 1.35804 · L=62B | [`tegXuRxMfKHibG...`](https://solscan.io/tx/tegXuRxMfKHibGvPop7D7QP7urVdfqGKicSJg873M1sd6Pa2xZK29cTcLzufoctS8FEkzS3xjMwGLGfDrDrAWpG) |
+| `2026-11-30 00:23:39 UTC` | `burn:atomic-sweep-recoup-burn-crank` | swept 0.00154 / burned 0.00008 toroSOL · NAV 1.325280 → 1.325296 | [`35NTSpkwDcBoyL...`](https://solscan.io/tx/35NTSpkwDcBoyL76iGnKUoc3fF7Q2fj7j76FgPp8obmLCCZRASkAW8ejLxwmdSkXgqpfSnDwTFRwXuZuMSfsmASR) |
+| `2026-11-30 00:23:35 UTC` | `muleta:1tx-walk+anchor[-3296,-3040]` | Wave #1974 · 1.35638 -> 1.35802 · L=146B | [`4sZE64KwgzY7FW...`](https://solscan.io/tx/4sZE64KwgzY7FWqbuJ89eqZjYAZ22bnQz4NU5m8thKhpZSjExQEQcHn3dCqvtTqF6R4s8PRcLmyJKyymJEW3P7jy) |
+| `2026-11-30 00:23:22 UTC` | `burn:atomic-sweep-recoup-burn-crank` | swept 0.00155 / burned 0.00008 toroSOL · NAV 1.325264 → 1.325280 | [`3pTbV8DNEUXBHn...`](https://solscan.io/tx/3pTbV8DNEUXBHnqXAmoo3Si5Udx8Qg42WhCyoVYtt3yM74Ay93Cb244rj2AwLwB3dVMic9k3NmQ1HxJh8kg3jzWd) |
+| `2026-11-30 00:23:19 UTC` | `muleta:1tx-walk+anchor[-3288,-3040]` | Wave #1973 · 1.35636 -> 1.35801 · L=147B | [`5Uw3j5SPM9NxnM...`](https://solscan.io/tx/5Uw3j5SPM9NxnMQqMzvzt26Z74eNNVjc8c26Aojg3AFnAV2zzV8GtBS7QgubtViJTz9cZCPNo2NngMJpNARHL21q) |
+| `2026-11-30 00:23:06 UTC` | `burn:atomic-sweep-recoup-burn-crank` | swept 0.00155 / burned 0.00008 toroSOL · NAV 1.325248 → 1.325264 | [`2qM2xFJjckKcaD...`](https://solscan.io/tx/2qM2xFJjckKcaDf8euGpvqHtHRYychqxRq3xzNbG7d4QxKdvRRv4kW9GNuzKxyBtqs7os25DRXw22oTGTY3kyJ6D) |
 
 ---
 
