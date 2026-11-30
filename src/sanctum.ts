@@ -420,6 +420,45 @@ export function ixIncreaseAdditionalValidatorStake(args: {
   })
 }
 
+/**
+ * StakePoolInstruction::DecreaseValidatorStakeWithReserve (variant 21)
+ * Splits `lamports` from the canonical validator stake account into a deactivating transient
+ * stake account (rent funded by reserveStake) so it cools down at the next epoch boundary and
+ * merges back into liquid ReserveStake (0% NAV dilution).
+ * Data: [21, u64le(lamports), u64le(transientStakeSeed)]
+ */
+export function ixDecreaseValidatorStakeWithReserve(args: {
+  stakePool: PublicKey
+  staker: PublicKey
+  validatorList: PublicKey
+  reserveStake: PublicKey
+  voteAccount: PublicKey
+  lamports: bigint
+  transientStakeSeed: bigint
+  validatorSeed?: number
+}): TransactionInstruction {
+  const withdrawAuth = deriveWithdrawAuthority(args.stakePool)
+  const validatorStake = deriveValidatorStakeAccount(args.voteAccount, args.stakePool, args.validatorSeed)
+  const transientStake = deriveTransientStakeAccount(args.voteAccount, args.stakePool, args.transientStakeSeed)
+  return new TransactionInstruction({
+    programId: SANCTUM_STAKE_POOL_PROGRAM,
+    keys: [
+      { pubkey: args.stakePool, isSigner: false, isWritable: false },
+      { pubkey: args.staker, isSigner: true, isWritable: false },
+      { pubkey: withdrawAuth, isSigner: false, isWritable: false },
+      { pubkey: args.validatorList, isSigner: false, isWritable: true },
+      { pubkey: args.reserveStake, isSigner: false, isWritable: true },
+      { pubkey: validatorStake, isSigner: false, isWritable: true },
+      { pubkey: transientStake, isSigner: false, isWritable: true },
+      { pubkey: SYSVAR_CLOCK_PUBKEY, isSigner: false, isWritable: false },
+      { pubkey: SYSVAR_STAKE_HISTORY_PUBKEY, isSigner: false, isWritable: false },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+      { pubkey: StakeProgram.programId, isSigner: false, isWritable: false },
+    ],
+    data: Buffer.concat([Buffer.from([21]), u64le(args.lamports), u64le(args.transientStakeSeed)]),
+  })
+}
+
 export function ixUpdateValidatorListBalance(args: {
   stakePool: PublicKey
   validatorList: PublicKey

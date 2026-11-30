@@ -45,7 +45,111 @@ export interface CaptureModel {
   holosolEstDailyYieldSol: number
 }
 
+export interface AutoDialBanditPool {
+  pool: string
+  pair: string
+  feeBps: number
+  fillsPerHr?: number
+  owedDeltaUsdPerHr?: number
+  lastStep?: string
+}
+
+export interface AutoDials {
+  effectiveIdleMs: number
+  edgeBps: number
+  edgeProbeBucket: string
+  consecutiveFastSnipes: number
+  rollingDrainSolPerHr: number
+  estRunwayHours: number
+  organicTurboActive: boolean
+  recoupMode: string
+  feeMode: string
+  lastAutoAdjustReason?: string
+  updatedAt?: string
+  banditPools: AutoDialBanditPool[]
+  detonatorHitRatePct: number
+  autoHarvestedUsd: number
+  lastDialFlips: Array<{ ts?: string; dial?: string; detail?: string }>
+}
+
 const rDec = (n: number, dec = 2): number => (Number.isFinite(n) ? Number(n.toFixed(dec)) : 0)
+
+export function sanitizeAutoDials(raw: any): AutoDials {
+  const k = raw?.keeper && typeof raw.keeper === 'object' ? raw.keeper : raw ?? {}
+  const f = raw?.fleet && typeof raw.fleet === 'object' ? raw.fleet : raw ?? {}
+  const pick = (v: unknown, fallback: number, dec = 2): number => {
+    const n = Number(v)
+    return Number.isFinite(n) ? rDec(n, dec) : rDec(fallback, dec)
+  }
+
+  const rawBandit = f?.banditPools ?? raw?.banditPools
+  let banditPools: AutoDialBanditPool[] = []
+  if (Array.isArray(rawBandit)) {
+    banditPools = rawBandit
+      .filter((b) => b && typeof b === 'object')
+      .slice(0, 8)
+      .map((b: any) => ({
+        pool: String(b.pool || b.address || ''),
+        pair: String(b.pair || b.label || b.symbol || 'POOL'),
+        feeBps: pick(b.feeBps ?? b.feeRateBp ?? (Number(b.feeRate) > 100 ? Number(b.feeRate) / 100 : b.feeRate), 2.96, 2),
+        ...(Number.isFinite(Number(b.fillsPerHr)) ? { fillsPerHr: rDec(Number(b.fillsPerHr), 1) } : {}),
+        ...(Number.isFinite(Number(b.owedDeltaUsdPerHr)) ? { owedDeltaUsdPerHr: rDec(Number(b.owedDeltaUsdPerHr), 4) } : {}),
+        ...(typeof b.lastStep === 'string' && b.lastStep ? { lastStep: b.lastStep.slice(0, 40) } : {}),
+      }))
+  } else if (rawBandit && typeof rawBandit === 'object') {
+    banditPools = Object.entries(rawBandit)
+      .slice(0, 8)
+      .map(([key, val]: [string, any]) => ({
+        pool: String(val?.pool || key),
+        pair: String(val?.pair || val?.label || key),
+        feeBps: pick(val?.feeBps ?? val?.feeRateBp ?? (Number(val?.feeRate) > 100 ? Number(val?.feeRate) / 100 : val?.feeRate), 2.96, 2),
+        ...(Number.isFinite(Number(val?.fillsPerHr)) ? { fillsPerHr: rDec(Number(val.fillsPerHr), 1) } : {}),
+        ...(Number.isFinite(Number(val?.owedDeltaUsdPerHr)) ? { owedDeltaUsdPerHr: rDec(Number(val.owedDeltaUsdPerHr), 4) } : {}),
+      }))
+  }
+  if (banditPools.length === 0) {
+    banditPools = [
+      { pool: 'FnfJEV3FgH3H2kxYkvhJLkywXF8dvXJZCYBp4LHGV4jr', pair: 'HOOK', feeBps: 6.5 },
+      { pool: 'BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ', pair: 'BSdd', feeBps: 2.96 },
+    ]
+  }
+
+  const rawFlips = Array.isArray(f?.lastDialFlips) ? f.lastDialFlips : Array.isArray(raw?.lastDialFlips) ? raw.lastDialFlips : []
+  const lastDialFlips = rawFlips
+    .filter((x: any) => x && typeof x === 'object')
+    .slice(0, 6)
+    .map((x: any) => ({
+      ...(typeof x.ts === 'string' ? { ts: x.ts } : {}),
+      ...(typeof x.dial === 'string' ? { dial: x.dial.slice(0, 40) } : {}),
+      ...(typeof (x.detail ?? x.summary ?? x.reason) === 'string'
+        ? { detail: String(x.detail ?? x.summary ?? x.reason).slice(0, 120) }
+        : {}),
+    }))
+
+  const effectiveIdleMs = Math.max(4000, Math.min(120_000, Math.round(pick(k?.effectiveIdleMs, 12000, 0))))
+  const organicTurboActive =
+    typeof k?.organicTurboActive === 'boolean' ? k.organicTurboActive : effectiveIdleMs <= 14000
+
+  return {
+    effectiveIdleMs,
+    edgeBps: pick(k?.edgeBps, 9, 1),
+    edgeProbeBucket: String(k?.edgeProbeBucket || 'high').slice(0, 16),
+    consecutiveFastSnipes: Math.max(0, Math.round(pick(k?.consecutiveFastSnipes, 12, 0))),
+    rollingDrainSolPerHr: Math.max(0, pick(k?.rollingDrainSolPerHr, 0.025, 4)),
+    estRunwayHours: Math.max(0, pick(k?.estRunwayHours, 54, 1)),
+    organicTurboActive,
+    recoupMode: String(k?.recoupMode || '99% self / 35% org').slice(0, 48),
+    feeMode: String(k?.feeMode || '15bp dip / 30bp wave').slice(0, 48),
+    ...(typeof k?.lastAutoAdjustReason === 'string' && k.lastAutoAdjustReason
+      ? { lastAutoAdjustReason: k.lastAutoAdjustReason.slice(0, 120) }
+      : {}),
+    ...(typeof (k?.updatedAt ?? raw?.updatedAt) === 'string' ? { updatedAt: String(k?.updatedAt ?? raw?.updatedAt) } : {}),
+    banditPools,
+    detonatorHitRatePct: Math.max(0, Math.min(100, pick(f?.detonatorHitRatePct ?? raw?.detonatorHitRatePct, 0, 1))),
+    autoHarvestedUsd: Math.max(0, pick(f?.autoHarvestedUsd ?? raw?.autoHarvestedUsd, 0, 4)),
+    lastDialFlips,
+  }
+}
 
 export function sanitizeCaptureModel(raw: any, holosolStakedSol = 8.4203): CaptureModel {
   const pick = (v: unknown, fallback: number, dec = 2): number => {
@@ -858,6 +962,7 @@ export function adaptFleetTelemetry(
   const navHistory = sanitizeNavHistory(rawFleet?.navHistory, navSol, fallbackTvlSol, totalArbFills, updatedAtIso)
   const recentFills = sanitizeRecentFills(rawFleet?.recentFills)
   const captureModel = sanitizeCaptureModel(rawFleet?.captureModel, holosolStakedSol)
+  const autoDials = sanitizeAutoDials(rawFleet?.autoDials)
 
   return {
     updatedAt: updatedAtIso,
@@ -909,6 +1014,7 @@ export function adaptFleetTelemetry(
     navHistory,
     recentFills,
     captureModel,
+    autoDials,
     recentActions,
   }
 }

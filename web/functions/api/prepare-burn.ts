@@ -9,7 +9,6 @@ import {
   fetchSolUsd,
   ixBurnChecked2022,
   ixUpdateStakePoolBalance,
-  ixUpdateValidatorListBalance,
   jsonResponse,
   parseMintT22,
   parseStakePool,
@@ -18,11 +17,43 @@ import {
   rpcCall,
   type WorkerEnv,
 } from './_shared'
+import {
+  handlePrepareRedeem,
+  ixCleanupRemovedValidatorEntries,
+  ixUpdateValidatorListBalanceOpt,
+  type InstantExitRoute,
+  type PrepareRedeemRequest,
+  type PrepareRedeemResponse,
+} from './_sanctumReserve'
+
+export { handlePrepareRedeem, type InstantExitRoute, type PrepareRedeemRequest, type PrepareRedeemResponse }
+
+export interface PrepareBurnRequest {
+  mode?: 'burn' | 'redeem'
+  action?: 'burn' | 'redeem'
+  payer?: string
+  toroAmount?: number
+  includeCrank?: boolean
+  preferredRoute?: 'auto' | InstantExitRoute
+  quoteOnly?: boolean
+}
 
 export async function handlePrepareBurn(
   env: WorkerEnv,
-  body: { payer?: string; toroAmount?: number; includeCrank?: boolean },
+  body: PrepareBurnRequest,
 ) {
+  // 2-Way Infinite-Size Instant Exit Router (Route A: ReserveStake WithdrawSol,
+  // Route B: 1-tx atomic createAccountWithSeed + WithdrawStake + SanctumReserve::Unstake)
+  if (body.mode === 'redeem' || body.action === 'redeem') {
+    return handlePrepareRedeem(env, {
+      payer: body.payer,
+      toroAmount: body.toroAmount,
+      preferredRoute: body.preferredRoute,
+      quoteOnly: body.quoteOnly,
+    })
+  }
+
+  // Default: 100% backward-compatible Burn-to-NAV (ixBurnChecked2022 + optional crank)
   const payerStr = String(body.payer || '').trim()
   const toroAmount = Number(body.toroAmount)
   const includeCrank = body.includeCrank !== false
@@ -85,6 +116,7 @@ export async function handlePrepareBurn(
   const floorAfterPct = (navAfter - 1) * 100
   const floorDeltaPp = floorAfterPct - floorBeforePct
   const supplyBurnedPct = mintSupplyNum > 0 ? (burnToro / mintSupplyNum) * 100 : 0
+  const needsEpochCrank = sp.lastUpdateEpoch < epochInfo.epoch
 
   const tx = new Transaction({
     feePayer: payer,
@@ -107,11 +139,13 @@ export async function handlePrepareBurn(
       validatorStake: deriveValidatorStakeAccount(v.voteAccount, stakePoolPk, v.validatorSeedSuffix),
       transientStake: deriveTransientStakeAccount(v.voteAccount, stakePoolPk, v.transientSeedSuffix),
     }))
+    // Pass noMerge: true on same-epoch cranks so active/cooling transient stake never triggers Custom 0x5!
     tx.add(
-      ixUpdateValidatorListBalance({
+      ixUpdateValidatorListBalanceOpt({
         stakePool: stakePoolPk,
         validatorList: sp.validatorList,
         reserveStake: sp.reserveStake,
+        noMerge: !needsEpochCrank,
         validatorPairs: valPairs,
       }),
       ixUpdateStakePoolBalance({
@@ -122,6 +156,14 @@ export async function handlePrepareBurn(
         poolMint: mintPk,
       }),
     )
+    if (needsEpochCrank) {
+      tx.add(
+        ixCleanupRemovedValidatorEntries({
+          stakePool: stakePoolPk,
+          validatorList: sp.validatorList,
+        }),
+      )
+    }
   }
 
   const unsignedTxBase64 = bytesToBase64(tx.serialize({ requireAllSignatures: false, verifySignatures: false }))
@@ -161,9 +203,29 @@ export async function handlePrepareBurn(
   }
 }
 
+export const onRequestGet: PagesFunction<WorkerEnv> = async ({ request, env }) => {
+  try {
+    const url = new URL(request.url)
+    const toroAmount = Number(url.searchParams.get('toroAmount') || '0.05')
+    const payer = url.searchParams.get('payer') || undefined
+    const preferredRoute = (url.searchParams.get('preferredRoute') || 'auto') as
+      | 'auto'
+      | InstantExitRoute
+    const result = await handlePrepareRedeem(env, {
+      payer,
+      toroAmount,
+      preferredRoute,
+      quoteOnly: true,
+    })
+    return jsonResponse(result, 200, { 'Cache-Control': 'public, max-age=5' })
+  } catch (e: any) {
+    return jsonResponse({ error: e?.message || 'redeem quote failed' }, 400)
+  }
+}
+
 export const onRequestPost: PagesFunction<WorkerEnv> = async ({ request, env }) => {
   try {
-    const body = (await request.json()) as { payer?: string; toroAmount?: number; includeCrank?: boolean }
+    const body = (await request.json()) as PrepareBurnRequest
     const result = await handlePrepareBurn(env, body)
     return jsonResponse(result, 200)
   } catch (e: any) {

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Activity,
+  ArrowRightLeft,
   Check,
   Copy,
   ExternalLink,
@@ -18,17 +19,20 @@ import {
 import { BurnToNavPanel } from './components/BurnToNavPanel'
 import { DopamineCanvas, type DopamineCanvasHandle } from './components/DopamineCanvas'
 import { FleetArbTab } from './components/FleetArbTab'
+import { HolderLeaderboard } from './components/HolderLeaderboard'
 import { Odometer } from './components/Odometer'
 import { OrcaLpOpps } from './components/OrcaLpOpps'
+import { YieldStrip } from './components/YieldStrip'
 import { useArenaLive } from './hooks/useArenaLive'
 import { useFleetData } from './hooks/useFleetData'
 import { useSolanaWallet } from './hooks/useSolanaWallet'
 import { arenaAudio } from './lib/audio'
 import { CHAIN, formatUsd, LINKS, shortAddr, timeAgo } from './lib/constants'
-import type { ArenaEvent, PrepareMintResponse } from './lib/types'
+import type { ArenaEvent, PrepareMintResponse, PrepareRedeemResponse } from './lib/types'
 
 type PageTab = 'arena' | 'fleet'
 type ActionTab = 'mint' | 'burn' | 'swap'
+type MintSubTab = 'mint' | 'redeem'
 
 function parsePageTabFromLocation(): { tab: PageTab; scrollToLp: boolean } {
   if (typeof window === 'undefined') return { tab: 'arena', scrollToLp: false }
@@ -60,12 +64,20 @@ function getInitialActionTab(): ActionTab {
   return 'mint'
 }
 
+function getInitialMintSubTab(): MintSubTab {
+  if (typeof window === 'undefined') return 'mint'
+  const params = new URLSearchParams(window.location.search)
+  const q = (params.get('action') || '').trim().toLowerCase()
+  return q === 'redeem' ? 'redeem' : 'mint'
+}
+
 export function App() {
   const canvasRef = useRef<DopamineCanvasHandle | null>(null)
   const initialRoute = parsePageTabFromLocation()
   const [pageTab, setPageTab] = useState<PageTab>(initialRoute.tab)
   const [pendingScrollToLp, setPendingScrollToLp] = useState<boolean>(initialRoute.scrollToLp)
   const [actionTab, setActionTab] = useState<ActionTab>(getInitialActionTab)
+  const [mintSubTab, setMintSubTab] = useState<MintSubTab>(getInitialMintSubTab)
 
   const [audioOn, setAudioOn] = useState(false)
   const [reducedFx, setReducedFx] = useState(false)
@@ -80,6 +92,15 @@ export function App() {
   const [mintBusy, setMintBusy] = useState(false)
   const [mintErr, setMintErr] = useState<string | null>(null)
   const [mintTx, setMintTx] = useState<string | null>(null)
+
+  // Wave 9C: 1-Click Infinite-Size Instant Redeem (ReserveStake + SanctumReserve 620k+ SOL)
+  const [redeemInput, setRedeemInput] = useState('0.05')
+  const [redeemQuote, setRedeemQuote] = useState<PrepareRedeemResponse | null>(null)
+  const [redeemQuoteLoading, setRedeemQuoteLoading] = useState(false)
+  const [redeemQuoteErr, setRedeemQuoteErr] = useState<string | null>(null)
+  const [redeemBusy, setRedeemBusy] = useState(false)
+  const [redeemErr, setRedeemErr] = useState<string | null>(null)
+  const [redeemTx, setRedeemTx] = useState<string | null>(null)
 
   const [showWalletPicker, setShowWalletPicker] = useState(false)
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
@@ -132,6 +153,56 @@ export function App() {
     setMintErr(null)
     setMintTx(null)
   }, [solInput, wallet.connected?.address])
+
+  useEffect(() => {
+    setRedeemErr(null)
+    setRedeemTx(null)
+  }, [redeemInput, wallet.connected?.address])
+
+  // Debounced live Instant Redeem quote (ReserveStake vs SanctumReserve 620k+ SOL)
+  useEffect(() => {
+    if (actionTab !== 'mint' || mintSubTab !== 'redeem') return
+    const num = Number(redeemInput)
+    if (!Number.isFinite(num) || num <= 0) {
+      setRedeemQuote(null)
+      setRedeemQuoteErr(null)
+      setRedeemQuoteLoading(false)
+      return
+    }
+
+    const ctrl = new AbortController()
+    setRedeemQuoteLoading(true)
+    setRedeemQuoteErr(null)
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await fetch('/api/prepare-burn', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: ctrl.signal,
+          body: JSON.stringify({
+            mode: 'redeem',
+            toroAmount: num,
+            quoteOnly: true,
+          }),
+        })
+        const json = (await res.json()) as PrepareRedeemResponse & { error?: string }
+        if (!res.ok) throw new Error(json.error || 'Instant redeem quote unavailable')
+        setRedeemQuote(json)
+        setRedeemQuoteErr(null)
+      } catch (e: any) {
+        if (e?.name === 'AbortError') return
+        setRedeemQuote(null)
+        setRedeemQuoteErr(e?.message || 'Instant redeem quote failed')
+      } finally {
+        if (!ctrl.signal.aborted) setRedeemQuoteLoading(false)
+      }
+    }, 260)
+
+    return () => {
+      window.clearTimeout(timer)
+      ctrl.abort()
+    }
+  }, [actionTab, mintSubTab, redeemInput])
 
   useEffect(() => {
     const syncFromUrl = () => {
@@ -239,6 +310,61 @@ export function App() {
       setMintErr(e?.message || 'Mint broadcast failed')
     } finally {
       setMintBusy(false)
+    }
+  }
+
+  const executeRedeem = async () => {
+    if (!wallet.connected) {
+      setShowWalletPicker(true)
+      return
+    }
+    const num = Number(redeemInput)
+    if (!Number.isFinite(num) || num <= 0) {
+      setRedeemErr('Enter a positive toroSOL amount to redeem')
+      return
+    }
+    setRedeemBusy(true)
+    setRedeemErr(null)
+    setRedeemTx(null)
+    try {
+      const res = await fetch('/api/prepare-burn', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: 'redeem',
+          payer: wallet.connected.address,
+          toroAmount: num,
+        }),
+      })
+      const json = (await res.json()) as PrepareRedeemResponse & { error?: string }
+      if (!res.ok) throw new Error(json.error || 'Instant redeem prepare failed')
+      setRedeemQuote(json)
+      if (!json.simulation?.ok) {
+        throw new Error(`Redeem simulation failed: ${JSON.stringify(json.simulation?.err ?? 'unknown')}`)
+      }
+      const b64 = json.txBase64 || json.unsignedTxBase64
+      if (!b64) throw new Error('Missing transaction payload from redeem router')
+      const sig = await wallet.signAndBroadcast(b64)
+      setRedeemTx(sig)
+      live.injectLocalEvent({
+        id: sig,
+        signature: sig,
+        blockTime: Math.floor(Date.now() / 1000),
+        slot: live.liveSlot,
+        kind: 'REDEEM_NAV',
+        label: json.route === 'sanctum_reserve_atomic' ? 'SANCTUM 1-TX REDEEM' : 'INSTANT NAV REDEEM',
+        detail: `${num.toFixed(4)} toroSOL -> ${json.estSolOut.toFixed(4)} SOL (${json.feeBreakdown.totalFeeBps.toFixed(1)}bp)`,
+        toroDelta: -num,
+        solDelta: json.estSolOut,
+        actor: wallet.connected.address,
+        err: false,
+      })
+      void live.refresh()
+      void wallet.refreshBalances()
+    } catch (e: any) {
+      setRedeemErr(e?.message || 'Instant redeem failed')
+    } finally {
+      setRedeemBusy(false)
     }
   }
 
@@ -616,7 +742,7 @@ export function App() {
                       className={`tab-btn ${actionTab === 'mint' ? 'active' : ''}`}
                       onClick={() => setActionTab('mint')}
                     >
-                      <Zap size={13} /> MINT 0% NAV
+                      <Zap size={13} /> MINT / REDEEM
                     </button>
                     <button
                       type="button"
@@ -636,110 +762,268 @@ export function App() {
 
                   {actionTab === 'mint' && (
                     <>
-                      <div className="input-box">
-                        <div className="input-top">
-                          <span>DEPOSIT SOL DIRECT TO STAKE POOL</span>
-                          <span>FEE: 0.00%</span>
-                        </div>
-                        <div className="amount-row">
-                          <input
-                            className="amount-input"
-                            type="number"
-                            min="0.001"
-                            step="0.1"
-                            value={solInput}
-                            onChange={(e) => setSolInput(e.target.value)}
-                            aria-label="SOL amount to deposit"
-                          />
-                          <span className="token-pill">SOL</span>
-                        </div>
-                        <div className="preset-row">
-                          {['0.1', '0.5', '1.0', '5.0'].map((p) => (
-                            <button key={p} type="button" className="preset-btn" onClick={() => setSolInput(p)}>
-                              {p} SOL
+                      <div className="mint-redeem-switch" role="tablist" aria-label="Mint or Instant Redeem mode">
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={mintSubTab === 'mint'}
+                          className={`mr-btn ${mintSubTab === 'mint' ? 'active' : ''}`}
+                          onClick={() => setMintSubTab('mint')}
+                        >
+                          <Zap size={12} /> MINT (0% FEE)
+                        </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={mintSubTab === 'redeem'}
+                          className={`mr-btn mr-redeem ${mintSubTab === 'redeem' ? 'active' : ''}`}
+                          onClick={() => setMintSubTab('redeem')}
+                        >
+                          <ArrowRightLeft size={12} /> INSTANT REDEEM
+                        </button>
+                      </div>
+
+                      {mintSubTab === 'mint' ? (
+                        <>
+                          <div className="input-box">
+                            <div className="input-top">
+                              <span>DEPOSIT SOL DIRECT TO STAKE POOL</span>
+                              <span>FEE: 0.00%</span>
+                            </div>
+                            <div className="amount-row">
+                              <input
+                                className="amount-input"
+                                type="number"
+                                min="0.001"
+                                step="0.1"
+                                value={solInput}
+                                onChange={(e) => setSolInput(e.target.value)}
+                                aria-label="SOL amount to deposit"
+                              />
+                              <span className="token-pill">SOL</span>
+                            </div>
+                            <div className="preset-row">
+                              {['0.1', '0.5', '1.0', '5.0'].map((p) => (
+                                <button key={p} type="button" className="preset-btn" onClick={() => setSolInput(p)}>
+                                  {p} SOL
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div className="quote-box">
+                            <div className="quote-row">
+                              <span style={{ color: 'var(--muted)' }}>EST. MINT OUTPUT</span>
+                              <strong className="pos">{estToroOut.toFixed(6)} toroSOL</strong>
+                            </div>
+                            <div className="quote-row">
+                              <span style={{ color: 'var(--muted)' }}>RATE (NAV FLOOR)</span>
+                              <span>1 toroSOL = {navSol.toFixed(6)} SOL</span>
+                            </div>
+                            <div className="quote-row">
+                              <span style={{ color: 'var(--muted)' }}>MINT TAX / SLIPPAGE</span>
+                              <span className="pos">0% (Mint skips T22 transfer fee)</span>
+                            </div>
+                          </div>
+
+                          {state?.epoch.needsEpochCrank && (
+                            <div className="sim-box bad">
+                              Epoch {state.epoch.current} crank pending on StakePool (book at Epoch{' '}
+                              {state.epoch.poolLastUpdateEpoch}). Simulate first to confirm live readiness.
+                            </div>
+                          )}
+
+                          {mintPrep && (
+                            <div className={`sim-box ${mintPrep.simulation.ok ? 'ok' : 'bad'}`}>
+                              <div style={{ fontWeight: 700, marginBottom: 4 }}>
+                                {mintPrep.simulation.ok
+                                  ? `SIMULATION PASSED (${mintPrep.simulation.unitsConsumed.toLocaleString()} CU)`
+                                  : `SIMULATION FAILED: ${JSON.stringify(mintPrep.simulation.err)}`}
+                              </div>
+                              <div>
+                                Deposit {mintPrep.solAmount} SOL -&gt; ~{mintPrep.estimatedToroOut.toFixed(6)} toroSOL to
+                                ATA {shortAddr(mintPrep.userAta, 5)}
+                              </div>
+                            </div>
+                          )}
+
+                          {mintErr && <div className="sim-box bad">{mintErr}</div>}
+
+                          {mintTx && (
+                            <div className="sim-box ok">
+                              Minted!{' '}
+                              <a
+                                href={`https://solscan.io/tx/${mintTx}`}
+                                target="_blank"
+                                rel="noreferrer"
+                                style={{ color: 'var(--emerald)' }}
+                              >
+                                View TX {shortAddr(mintTx, 6)} on Solscan
+                              </a>
+                            </div>
+                          )}
+
+                          {mintPrep && mintPrep.simulation.ok ? (
+                            <button
+                              type="button"
+                              className="cta-primary"
+                              disabled={mintBusy}
+                              onClick={() => void executeMint()}
+                            >
+                              <Zap size={17} />
+                              {mintBusy
+                                ? 'AWAITING WALLET SIGNATURE...'
+                                : `SIGN & MINT ${mintPrep.estimatedToroOut.toFixed(4)} toroSOL`}
                             </button>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div className="quote-box">
-                        <div className="quote-row">
-                          <span style={{ color: 'var(--muted)' }}>EST. MINT OUTPUT</span>
-                          <strong className="pos">{estToroOut.toFixed(6)} toroSOL</strong>
-                        </div>
-                        <div className="quote-row">
-                          <span style={{ color: 'var(--muted)' }}>RATE (NAV FLOOR)</span>
-                          <span>1 toroSOL = {navSol.toFixed(6)} SOL</span>
-                        </div>
-                        <div className="quote-row">
-                          <span style={{ color: 'var(--muted)' }}>MINT TAX / SLIPPAGE</span>
-                          <span className="pos">0% (Mint skips T22 transfer fee)</span>
-                        </div>
-                      </div>
-
-                      {state?.epoch.needsEpochCrank && (
-                        <div className="sim-box bad">
-                          Epoch {state.epoch.current} crank pending on StakePool (book at Epoch{' '}
-                          {state.epoch.poolLastUpdateEpoch}). Simulate first to confirm live readiness.
-                        </div>
-                      )}
-
-                      {mintPrep && (
-                        <div className={`sim-box ${mintPrep.simulation.ok ? 'ok' : 'bad'}`}>
-                          <div style={{ fontWeight: 700, marginBottom: 4 }}>
-                            {mintPrep.simulation.ok
-                              ? `SIMULATION PASSED (${mintPrep.simulation.unitsConsumed.toLocaleString()} CU)`
-                              : `SIMULATION FAILED: ${JSON.stringify(mintPrep.simulation.err)}`}
-                          </div>
-                          <div>
-                            Deposit {mintPrep.solAmount} SOL → ~{mintPrep.estimatedToroOut.toFixed(6)} toroSOL to ATA{' '}
-                            {shortAddr(mintPrep.userAta, 5)}
-                          </div>
-                        </div>
-                      )}
-
-                      {mintErr && <div className="sim-box bad">{mintErr}</div>}
-
-                      {mintTx && (
-                        <div className="sim-box ok">
-                          Minted!{' '}
-                          <a
-                            href={`https://solscan.io/tx/${mintTx}`}
-                            target="_blank"
-                            rel="noreferrer"
-                            style={{ color: 'var(--emerald)' }}
-                          >
-                            View TX {shortAddr(mintTx, 6)} on Solscan
-                          </a>
-                        </div>
-                      )}
-
-                      {mintPrep && mintPrep.simulation.ok ? (
-                        <button
-                          type="button"
-                          className="cta-primary"
-                          disabled={mintBusy}
-                          onClick={() => void executeMint()}
-                        >
-                          <Zap size={17} />
-                          {mintBusy
-                            ? 'AWAITING WALLET SIGNATURE...'
-                            : `SIGN & MINT ${mintPrep.estimatedToroOut.toFixed(4)} toroSOL`}
-                        </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="cta-primary"
+                              disabled={mintBusy}
+                              onClick={() => void simulateMint()}
+                            >
+                              <ShieldCheck size={17} />
+                              {mintBusy
+                                ? 'SIMULATING ON MAINNET...'
+                                : wallet.connected
+                                  ? 'SIMULATE DIRECT MINT AT NAV'
+                                  : 'CONNECT WALLET TO MINT AT 0% NAV'}
+                            </button>
+                          )}
+                        </>
                       ) : (
-                        <button
-                          type="button"
-                          className="cta-primary"
-                          disabled={mintBusy}
-                          onClick={() => void simulateMint()}
-                        >
-                          <ShieldCheck size={17} />
-                          {mintBusy
-                            ? 'SIMULATING ON MAINNET...'
-                            : wallet.connected
-                              ? 'SIMULATE DIRECT MINT AT NAV'
-                              : 'CONNECT WALLET TO MINT AT 0% NAV'}
-                        </button>
+                        <>
+                          <div className="input-box">
+                            <div className="input-top">
+                              <span>INSTANT EXIT toroSOL -&gt; SOL</span>
+                              <span>
+                                {wallet.connected && wallet.toroBalance !== null
+                                  ? `BAL: ${wallet.toroBalance.toFixed(4)} toro`
+                                  : '1-TX · 1-SIGNER'}
+                              </span>
+                            </div>
+                            <div className="amount-row">
+                              <input
+                                className="amount-input"
+                                type="number"
+                                min="0.001"
+                                step="0.05"
+                                value={redeemInput}
+                                onChange={(e) => setRedeemInput(e.target.value)}
+                                aria-label="toroSOL amount to redeem"
+                              />
+                              <span className="token-pill">toroSOL</span>
+                            </div>
+                            <div className="preset-row">
+                              {['0.05', '0.25', '1.10'].map((p) => (
+                                <button
+                                  key={p}
+                                  type="button"
+                                  className={`preset-btn ${redeemInput === p ? 'active' : ''}`}
+                                  onClick={() => setRedeemInput(p)}
+                                >
+                                  {p} toro
+                                </button>
+                              ))}
+                              <button
+                                type="button"
+                                className="preset-btn"
+                                onClick={() => {
+                                  if (wallet.connected && wallet.toroBalance && wallet.toroBalance > 0) {
+                                    setRedeemInput(wallet.toroBalance.toFixed(6).replace(/0+$/, '').replace(/\.$/, ''))
+                                  } else {
+                                    setRedeemInput('2.50')
+                                  }
+                                }}
+                              >
+                                {wallet.connected && wallet.toroBalance && wallet.toroBalance > 0 ? 'MAX' : '2.50 toro'}
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="redeem-route-row">
+                            {redeemQuote ? (
+                              <span
+                                className={`redeem-route-pill ${
+                                  redeemQuote.route === 'sanctum_reserve_atomic' ? 'sanctum' : 'reserve'
+                                }`}
+                              >
+                                {redeemQuote.route === 'sanctum_reserve_atomic'
+                                  ? `SANCTUM RESERVE ${Math.floor(redeemQuote.sanctumReserveSol / 1000)}k+ SOL (1-TX ATOMIC)`
+                                  : 'RESERVE STAKE (INSTANT)'}
+                              </span>
+                            ) : (
+                              <span className="redeem-route-pill reserve">
+                                {redeemQuoteLoading ? 'ROUTING LIVE EXIT...' : '2-WAY AUTO ROUTER (1-TX)'}
+                              </span>
+                            )}
+                            <span className="redeem-signer-tag">1 SIGNATURE</span>
+                          </div>
+
+                          <div className="quote-box">
+                            <div className="quote-row">
+                              <span style={{ color: 'var(--muted)' }}>EST. SOL OUTPUT</span>
+                              <strong className="pos">
+                                {redeemQuote
+                                  ? `${redeemQuote.estSolOut.toFixed(6)} SOL (~$${redeemQuote.estUsdOut.toFixed(2)})`
+                                  : redeemQuoteLoading
+                                    ? 'Quoting...'
+                                    : `${Math.max(0, (Number(redeemInput) || 0) * navSol * 0.995).toFixed(6)} SOL`}
+                              </strong>
+                            </div>
+                            <div className="quote-row">
+                              <span style={{ color: 'var(--muted)' }}>ALL-IN EXIT FEE</span>
+                              <span>
+                                {redeemQuote
+                                  ? `${redeemQuote.feeBreakdown.totalFeeBps.toFixed(1)} bps (${redeemQuote.feeBreakdown.stakePoolFeeBps.toFixed(0)}bp pool${
+                                      redeemQuote.feeBreakdown.sanctumUnstakeFeeBps > 0
+                                        ? ` + ${redeemQuote.feeBreakdown.sanctumUnstakeFeeBps.toFixed(1)}bp Sanctum`
+                                        : ''
+                                    })`
+                                  : '50.0 bps (0.50% pool)'}
+                              </span>
+                            </div>
+                            <div className="quote-row">
+                              <span style={{ color: 'var(--muted)' }}>INSTANT EXIT CAP</span>
+                              <span className="cyan">
+                                {redeemQuote
+                                  ? `${redeemQuote.instantExitCapSol.toFixed(2)} SOL (Reserve ${redeemQuote.availableReserveSol.toFixed(2)} · Sanctum ${Math.floor(redeemQuote.sanctumReserveSol / 1000)}k+)`
+                                  : `Reserve ${(state?.backing.reserveSol ?? 0).toFixed(2)} SOL + Sanctum 620k+ SOL`}
+                              </span>
+                            </div>
+                          </div>
+
+                          {redeemQuoteErr && <div className="sim-box bad">{redeemQuoteErr}</div>}
+                          {redeemErr && <div className="sim-box bad">{redeemErr}</div>}
+
+                          {redeemTx && (
+                            <div className="sim-box ok">
+                              Redeemed!{' '}
+                              <a
+                                href={`https://solscan.io/tx/${redeemTx}`}
+                                target="_blank"
+                                rel="noreferrer"
+                                style={{ color: 'var(--emerald)' }}
+                              >
+                                View TX {shortAddr(redeemTx, 6)} on Solscan
+                              </a>
+                            </div>
+                          )}
+
+                          <button
+                            type="button"
+                            className="cta-primary cta-redeem"
+                            disabled={redeemBusy || redeemQuoteLoading || Boolean(redeemQuoteErr)}
+                            onClick={() => void executeRedeem()}
+                          >
+                            <ArrowRightLeft size={17} />
+                            {redeemBusy
+                              ? 'PREPARING & AWAITING SIGNATURE...'
+                              : wallet.connected
+                                ? `REDEEM -> ${redeemQuote ? redeemQuote.estSolOut.toFixed(4) : ((Number(redeemInput) || 0) * navSol * 0.995).toFixed(4)} SOL`
+                                : 'CONNECT WALLET TO REDEEM -> SOL'}
+                          </button>
+                        </>
                       )}
 
                       <div className="cta-secondary-grid">
@@ -854,6 +1138,9 @@ export function App() {
                 </div>
               </section>
 
+              {/* Since-First-Mint Yield Strip (Simple APR vs Compounding APY) */}
+              <YieldStrip state={state} navSol={navSol} solUsd={solUsd} />
+
               {/* Live Mainnet Firehose */}
               <section className="card section-gap">
                 <div className="sec-head">
@@ -931,7 +1218,11 @@ export function App() {
                             {st.label}{' '}
                             <span
                               className={`micro-tag ${
-                                st.status === 'ACTIVE' ? 'green' : st.status === 'COOLED_DOWN' ? 'gold' : ''
+                                st.status === 'ACTIVE'
+                                  ? 'green'
+                                  : st.status === 'COOLED_DOWN' || st.status.includes('COOLING')
+                                    ? 'gold'
+                                    : ''
                               }`}
                             >
                               {st.status}
@@ -991,59 +1282,7 @@ export function App() {
                   </div>
                 </div>
 
-                <div className="card">
-                  <div className="sec-head">
-                    <div className="sec-title">
-                      <Flame size={18} style={{ color: 'var(--gold)' }} />
-                      LIVE HOLDER LEADERBOARD ({state?.backing.holderCount ?? 0})
-                    </div>
-                    <a
-                      className="copy-mini"
-                      href={LINKS.SOLSCAN_MINT}
-                      target="_blank"
-                      rel="noreferrer"
-                      style={{ textDecoration: 'none' }}
-                    >
-                      ALL ON SOLSCAN <ExternalLink size={11} />
-                    </a>
-                  </div>
-
-                  <div className="data-table">
-                    {(state?.holders ?? []).map((h, idx) => (
-                      <div key={h.ata} className="data-row">
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                          <span style={{ color: idx < 3 ? 'var(--gold)' : 'var(--muted)', fontWeight: 800, minWidth: 22 }}>
-                            #{idx + 1}
-                          </span>
-                          <div>
-                            <a
-                              href={`https://solscan.io/account/${h.owner}`}
-                              target="_blank"
-                              rel="noreferrer"
-                              style={{ color: '#fff', textDecoration: 'none', fontWeight: 700 }}
-                            >
-                              {shortAddr(h.owner, 6)}
-                            </a>
-                            {h.isOperator && (
-                              <span className="micro-tag crimson" style={{ marginLeft: 6 }}>
-                                OPERATOR
-                              </span>
-                            )}
-                            {h.isPool && (
-                              <span className="micro-tag green" style={{ marginLeft: 6 }}>
-                                ORCA VAULT
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                        <div style={{ textAlign: 'right' }}>
-                          <div style={{ fontWeight: 800 }}>{h.amount.toFixed(4)} toroSOL</div>
-                          <div style={{ fontSize: 11, color: 'var(--gold)' }}>{h.pct.toFixed(2)}%</div>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
+                <HolderLeaderboard state={state} navSol={navSol} />
               </section>
             </>
           ) : (

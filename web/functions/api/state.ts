@@ -1,5 +1,16 @@
 import { PublicKey } from './_sol'
 import {
+  ALL_ORCA_VAULT_OWNERS,
+  FIRST_MINT_ISO,
+  FIRST_MINT_UNIX_SEC,
+  HOLDER_LEDGER_GENERATED_AT,
+  HOLDER_LEDGER_SEED,
+  OPERATOR_OWNERS,
+  ORCA_VAULT_LABELS,
+  type HolderRole,
+  type HolderStatus,
+} from './_holderLedgerSeed'
+import {
   ADDR,
   base64ToBytes,
   deriveTransientStakeAccount,
@@ -253,9 +264,11 @@ export async function buildArenaState(env: WorkerEnv) {
   const poolTokenSupply = sp ? Number(sp.poolTokenSupply) / 1e9 : 5.011
   const mintSupply = mint ? Number(mint.supply) / 1e9 : poolTokenSupply
 
-  // Parse holders & pending withheld T22 fees
+  // Parse holders & pending withheld T22 fees + merge live on-chain balances with verified cost-basis ledger
   let pendingWithheldAtoms = mint?.withheldInMint ?? 0n
-  const holdersRaw: Array<{ owner: string; ata: string; amount: number; isPool: boolean; isOperator: boolean }> = []
+  const vaultOwnerSet = new Set<string>(ALL_ORCA_VAULT_OWNERS)
+  const operatorOwnerSet = new Set<string>(OPERATOR_OWNERS)
+  const liveByOwner = new Map<string, { owner: string; ata: string; amount: number; isPool: boolean; isOperator: boolean }>()
   let historicalAccounts = 0
   for (const item of t22Accs ?? []) {
     const d = base64ToBytes(item.account.data[0])
@@ -275,20 +288,271 @@ export async function buildArenaState(env: WorkerEnv) {
       off += 4 + len
     }
     if (amount > 0.000001) {
-      holdersRaw.push({
+      const prev = liveByOwner.get(owner)
+      if (prev) {
+        prev.amount += amount
+      } else {
+        liveByOwner.set(owner, {
+          owner,
+          ata: item.pubkey,
+          amount,
+          isPool: vaultOwnerSet.has(owner),
+          isOperator: operatorOwnerSet.has(owner),
+        })
+      }
+    }
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000)
+  const rN = (v: number, dec = 6) => (Number.isFinite(v) ? Number(v.toFixed(dec)) : 0)
+  const computeApr = (
+    retPct: number,
+    holdDays: number,
+  ): {
+    aprStatus: 'ready' | 'early'
+    simpleAprPct: number | null
+    compoundApyPct: number | null
+    compound30dMult: number | null
+  } => {
+    if (!Number.isFinite(holdDays) || holdDays < 0.25) {
+      return { aprStatus: 'early', simpleAprPct: null, compoundApyPct: null, compound30dMult: null }
+    }
+    const simpleAprPct = rN((retPct / holdDays) * 365, 1)
+    let compoundApyPct: number | null = null
+    let compound30dMult: number | null = null
+    const base = 1 + retPct / 100
+    if (base > 0.01) {
+      const exp365 = (365 / holdDays) * Math.log(base)
+      compoundApyPct = exp365 > 16 ? 9_999_999 : rN((Math.exp(exp365) - 1) * 100, 1)
+      const exp30 = (30 / holdDays) * Math.log(base)
+      compound30dMult = exp30 > 12 ? 99_999 : rN(Math.exp(exp30), 2)
+    }
+    return { aprStatus: 'ready', simpleAprPct, compoundApyPct, compound30dMult }
+  }
+
+  const allOwners = new Set<string>([...liveByOwner.keys(), ...Object.keys(HOLDER_LEDGER_SEED)])
+  const leaderboardEntries: Array<Record<string, any>> = []
+
+  for (const owner of allOwners) {
+    const live = liveByOwner.get(owner)
+    const seed = HOLDER_LEDGER_SEED[owner]
+    const amount = live?.amount ?? 0
+    const isPool = live?.isPool ?? vaultOwnerSet.has(owner)
+    const isOperator = live?.isOperator ?? operatorOwnerSet.has(owner)
+    const role: HolderRole = isPool ? 'vault' : isOperator ? 'operator' : (seed?.role ?? 'human')
+    const ata = live?.ata ?? seed?.ata ?? ''
+    const pct = mintSupply > 0 ? rN((amount / mintSupply) * 100, 3) : 0
+    const solValue = rN(amount * navSol, 6)
+    const usdValue = rN(solValue * solUsd, 2)
+
+    if (role === 'vault') {
+      const vaultLabel = ORCA_VAULT_LABELS[owner] ?? seed?.label ?? 'Orca Vault'
+      leaderboardEntries.push({
         owner,
-        ata: item.pubkey,
-        amount,
-        isPool: owner === ADDR.ORCA_SOL_POOL || owner === ADDR.ORCA_USDC_POOL,
-        isOperator: owner === ADDR.OPERATOR,
+        ata,
+        amount: rN(amount, 6),
+        pct,
+        isPool: true,
+        isOperator: false,
+        role: 'vault',
+        label: vaultLabel,
+        vaultLabel,
+        status: (amount > 0.000001 ? 'holding' : 'exited') as HolderStatus,
+        solValue,
+        usdValue,
+      })
+      continue
+    }
+
+    if (seed) {
+      const deltaSinceSnap = amount - seed.snapshotToro
+      let totalInToro = seed.totalInToro
+      let costBasisSol = seed.costBasisSol
+      let avgEntryNavSol = seed.avgEntryNavSol
+      let weightedEntryTs = seed.weightedEntryTs
+      let totalOutToro = seed.totalOutToro
+      let exitProceedsSol = seed.exitProceedsSol
+      let avgExitNavSol = seed.avgExitNavSol
+      let txCount = seed.txCount
+      let inCount = seed.inCount
+      let outCount = seed.outCount
+      let lastActivityTs = seed.lastActivityTs
+
+      if (deltaSinceSnap > 0.000005) {
+        totalInToro = seed.totalInToro + deltaSinceSnap
+        costBasisSol = seed.costBasisSol + deltaSinceSnap * navSol
+        avgEntryNavSol = totalInToro > 0 ? costBasisSol / totalInToro : navSol
+        weightedEntryTs = totalInToro > 0 ? Math.round((seed.weightedEntryTs * seed.totalInToro + nowSec * deltaSinceSnap) / totalInToro) : nowSec
+        txCount += 1
+        inCount += 1
+        lastActivityTs = nowSec
+      } else if (deltaSinceSnap < -0.000005) {
+        const soldExtra = -deltaSinceSnap
+        totalOutToro = seed.totalOutToro + soldExtra
+        exitProceedsSol = seed.exitProceedsSol + soldExtra * navSol
+        avgExitNavSol = totalOutToro > 0 ? exitProceedsSol / totalOutToro : null
+        txCount += 1
+        outCount += 1
+        lastActivityTs = nowSec
+      }
+
+      const realizedPnlSol =
+        deltaSinceSnap < -0.000005
+          ? seed.realizedPnlSol + -deltaSinceSnap * (navSol - avgEntryNavSol)
+          : seed.realizedPnlSol
+      const unrealizedPnlSol = amount > 0.000001 ? amount * (navSol - avgEntryNavSol) : 0
+      const totalPnlSol = realizedPnlSol + unrealizedPnlSol
+      const totalReturnPct = costBasisSol > 0 ? (totalPnlSol / costBasisSol) * 100 : 0
+      const isActive = amount > 0.000001
+      const status: HolderStatus = !isActive ? 'exited' : totalOutToro > 0.000001 ? 'partial' : 'holding'
+      const holdDays = isActive
+        ? Math.max(0, (nowSec - weightedEntryTs) / 86400)
+        : Math.max(60, lastActivityTs - weightedEntryTs) / 86400
+      const { aprStatus, simpleAprPct, compoundApyPct, compound30dMult } = computeApr(totalReturnPct, holdDays)
+
+      leaderboardEntries.push({
+        owner,
+        ata,
+        amount: rN(amount, 6),
+        pct,
+        isPool: false,
+        isOperator,
+        role,
+        ...(seed.label ? { label: seed.label } : {}),
+        status,
+        solValue,
+        usdValue,
+        firstEntryTs: seed.firstEntryTs,
+        lastActivityTs,
+        weightedEntryTs,
+        totalInToro: rN(totalInToro, 6),
+        totalOutToro: rN(totalOutToro, 6),
+        costBasisSol: rN(costBasisSol, 6),
+        avgEntryNavSol: rN(avgEntryNavSol, 6),
+        exitProceedsSol: rN(exitProceedsSol, 6),
+        avgExitNavSol: avgExitNavSol !== null ? rN(avgExitNavSol, 6) : null,
+        txCount,
+        inCount,
+        outCount,
+        realizedPnlSol: rN(realizedPnlSol, 6),
+        unrealizedPnlSol: rN(unrealizedPnlSol, 6),
+        totalPnlSol: rN(totalPnlSol, 6),
+        totalReturnPct: rN(totalReturnPct, 2),
+        holdDays: rN(holdDays, 2),
+        simpleAprPct,
+        compoundApyPct,
+        compound30dMult,
+        aprStatus,
+        ...(seed.isClosedAta && !isActive ? { isClosedAta: true } : {}),
+      })
+    } else if (amount > 0.000001) {
+      // Brand-new wallet entered after seed snapshot
+      leaderboardEntries.push({
+        owner,
+        ata,
+        amount: rN(amount, 6),
+        pct,
+        isPool: false,
+        isOperator,
+        role,
+        status: 'holding' as HolderStatus,
+        solValue,
+        usdValue,
+        firstEntryTs: nowSec,
+        lastActivityTs: nowSec,
+        weightedEntryTs: nowSec,
+        totalInToro: rN(amount, 6),
+        totalOutToro: 0,
+        costBasisSol: solValue,
+        avgEntryNavSol: rN(navSol, 6),
+        exitProceedsSol: 0,
+        avgExitNavSol: null,
+        txCount: 1,
+        inCount: 1,
+        outCount: 0,
+        realizedPnlSol: 0,
+        unrealizedPnlSol: 0,
+        totalPnlSol: 0,
+        totalReturnPct: 0,
+        holdDays: 0,
+        simpleAprPct: null,
+        compoundApyPct: null,
+        compound30dMult: null,
+        aprStatus: 'early' as const,
       })
     }
   }
-  holdersRaw.sort((a, b) => b.amount - a.amount)
-  const holders = holdersRaw.slice(0, 15).map((h) => ({
-    ...h,
-    pct: mintSupply > 0 ? (h.amount / mintSupply) * 100 : 0,
-  }))
+
+  leaderboardEntries.sort((a, b) => (b.amount - a.amount) || ((b.totalPnlSol ?? 0) - (a.totalPnlSol ?? 0)))
+  const activeEntries = leaderboardEntries.filter((e) => e.amount > 0.000001)
+  const exitedEntries = leaderboardEntries.filter((e) => e.amount <= 0.000001 && e.role === 'human')
+  exitedEntries.sort((a, b) => (b.totalPnlSol ?? 0) - (a.totalPnlSol ?? 0) || (b.totalInToro ?? 0) - (a.totalInToro ?? 0))
+  const holders = [...activeEntries.slice(0, 30), ...exitedEntries.slice(0, 20)]
+
+  const humanEntries = leaderboardEntries.filter((e) => e.role === 'human')
+  const activeHumansList = humanEntries.filter((e) => e.amount > 0.000001)
+  const exitedHumansList = humanEntries.filter((e) => e.amount <= 0.000001)
+  const vaultEntries = leaderboardEntries.filter((e) => e.role === 'vault')
+  const totalHumanToro = activeHumansList.reduce((acc, e) => acc + e.amount, 0)
+  const totalHumanSolValue = totalHumanToro * navSol
+  const totalHumanRealizedPnlSol = humanEntries.reduce((acc, e) => acc + (e.realizedPnlSol ?? 0), 0)
+  const totalHumanUnrealizedPnlSol = activeHumansList.reduce((acc, e) => acc + (e.unrealizedPnlSol ?? 0), 0)
+  const totalHumanPnlSol = totalHumanRealizedPnlSol + totalHumanUnrealizedPnlSol
+  const humanWeightedEntryNum = activeHumansList.reduce((acc, e) => acc + e.amount * (e.avgEntryNavSol ?? navSol), 0)
+  const humanWeightedAvgEntryNavSol = totalHumanToro > 0 ? humanWeightedEntryNum / totalHumanToro : navSol
+
+  // Live Since-First-Mint Yield Metrics (Simple APR vs Compounding APY)
+  const elapsedDays = Math.max(0.25, (nowSec - FIRST_MINT_UNIX_SEC) / 86400)
+  const safeNav = Math.max(1, navSol)
+  const gainPct = (safeNav - 1) * 100
+  const simpleDailyPct = gainPct / elapsedDays
+  const simpleAprPct = (safeNav - 1) * (365 / elapsedDays) * 100
+  const simpleAnnualMult = 1 + (safeNav - 1) * (365 / elapsedDays)
+  const compoundDailyPct = (Math.pow(safeNav, 1 / elapsedDays) - 1) * 100
+  const compound30dMult = Math.pow(safeNav, 30 / elapsedDays)
+  const compoundAnnualLog10 = (365 / elapsedDays) * Math.log10(safeNav)
+  const netDirectGainPct = (safeNav * 0.995 - 1) * 100
+  const netDirectSimpleAprPct = (safeNav * 0.995 - 1) * (365 / elapsedDays) * 100
+  const vsStakingMultiple = simpleAprPct / 7.0
+
+  const yieldMetrics = {
+    firstMintUnixSec: FIRST_MINT_UNIX_SEC,
+    firstMintIso: FIRST_MINT_ISO,
+    elapsedDays: rN(elapsedDays, 2),
+    gainPct: rN(gainPct, 2),
+    simpleDailyPct: rN(simpleDailyPct, 2),
+    simpleAprPct: rN(simpleAprPct, 1),
+    simpleAnnualMult: rN(simpleAnnualMult, 2),
+    compoundDailyPct: rN(compoundDailyPct, 2),
+    compound30dMult: rN(compound30dMult, 2),
+    compoundAnnualLog10: rN(compoundAnnualLog10, 4),
+    netDirectGainPct: rN(netDirectGainPct, 2),
+    netDirectSimpleAprPct: rN(netDirectSimpleAprPct, 1),
+    vsStakingMultiple: rN(vsStakingMultiple, 1),
+  }
+
+  const holderSummary = {
+    activeHumans: activeHumansList.length,
+    exitedHumans: exitedHumansList.length,
+    totalHumans: humanEntries.length,
+    vaultCount: vaultEntries.length,
+    totalHumanToro: rN(totalHumanToro, 4),
+    totalHumanSolValue: rN(totalHumanSolValue, 4),
+    totalHumanRealizedPnlSol: rN(totalHumanRealizedPnlSol, 4),
+    totalHumanUnrealizedPnlSol: rN(totalHumanUnrealizedPnlSol, 4),
+    totalHumanPnlSol: rN(totalHumanPnlSol, 4),
+    humanWeightedAvgEntryNavSol: rN(humanWeightedAvgEntryNavSol, 4),
+  }
+
+  const holderLeaderboard = {
+    firstMintUnixSec: FIRST_MINT_UNIX_SEC,
+    generatedAt: HOLDER_LEDGER_GENERATED_AT,
+    liveNavSol: rN(navSol, 6),
+    protocolAgeDays: rN(elapsedDays, 2),
+    protocolSimpleAprPct: rN(simpleAprPct, 1),
+    summary: holderSummary,
+    entries: leaderboardEntries,
+  }
 
   // Stakes list
   const stakes: Array<{
@@ -305,15 +569,16 @@ export async function buildArenaState(env: WorkerEnv) {
   for (const v of validators) {
     const isHolo = v.voteAccount.toBase58() === ADDR.HOLOSOL_VOTE
     if (v.transientStakeLamports > 0n) {
+      const isCooling = v.transientStakeLamports > v.activeStakeLamports
       stakes.push({
         address: deriveTransientStakeAccount(v.voteAccount, stakePoolPk, v.transientSeedSuffix).toBase58(),
         sol: Number(v.transientStakeLamports) / 1e9,
         type: 'delegated',
         voter: v.voteAccount.toBase58(),
         label: isHolo ? 'Holosol' : 'Validator',
-        activationEpoch: epochInfo.epoch,
-        deactivationEpoch: null,
-        status: 'ACTIVATING',
+        activationEpoch: isCooling ? null : epochInfo.epoch,
+        deactivationEpoch: isCooling ? epochInfo.epoch : null,
+        status: isCooling ? 'COOLING -> LIQUID' : 'ACTIVATING',
       })
     }
     if (v.activeStakeLamports > 0n) {
@@ -460,7 +725,7 @@ export async function buildArenaState(env: WorkerEnv) {
       transferFeeConfigAuthority: mint?.transferFeeConfigAuthority ?? ADDR.OPERATOR,
       managerFeeAccount: sp?.managerFeeAccount.toBase58() ?? ADDR.MANAGER_FEE_ATA,
       pendingWithheldToro: Number(pendingWithheldAtoms) / 1e9,
-      holderCount: holdersRaw.length,
+      holderCount: activeEntries.length,
       historicalAccounts,
     },
     stakes,
@@ -564,7 +829,12 @@ export async function buildArenaState(env: WorkerEnv) {
         spreadVsNavPct: navSol > 0 ? (tier4cSpotSol / navSol - 1) * 100 : 0,
       },
     },
+    hero: {
+      yieldMetrics,
+    },
     holders,
+    holderSummary,
+    holderLeaderboard,
     recentEvents,
   }
 }

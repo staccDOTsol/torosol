@@ -367,13 +367,22 @@ async function main() {
           { cuLimit: 150_000, cuPriceMicroLamports: 15_000, dryRun, label: `burn-${Number(total) / 1e9}` },
         )
       }
-      const pool = await fetchStakePoolState(conn, stakePool)
-      const vlAcc = await conn.getAccountInfo(pool.validatorList, 'confirmed')
+      const [pool, vlAcc, { epoch: curEpoch }] = await Promise.all([
+        fetchStakePoolState(conn, stakePool),
+        conn.getAccountInfo(new PublicKey(dep.validatorList), 'confirmed'),
+        conn.getEpochInfo('confirmed'),
+      ])
       const valPairs = vlAcc ? validatorStakePairs(stakePool, parseValidatorListData(vlAcc.data)) : []
       await simulateOrSendTx(
         conn,
         [
-          ixUpdateValidatorListBalance({ stakePool, validatorList: pool.validatorList, reserveStake: pool.reserveStake, validatorPairs: valPairs }),
+          ixUpdateValidatorListBalance({
+            stakePool,
+            validatorList: pool.validatorList,
+            reserveStake: pool.reserveStake,
+            validatorPairs: valPairs,
+            noMerge: Number(pool.lastUpdateEpoch) >= curEpoch,
+          }),
           ixUpdateStakePoolBalance({
             stakePool,
             validatorList: pool.validatorList,
@@ -548,6 +557,7 @@ async function main() {
       )
 
       const valPairs = validatorStakePairs(stakePool, parseValidatorListData(vlAcc.data))
+      const { epoch: curEpochBurn } = await conn.getEpochInfo('confirmed')
       await simulateOrSendTx(
         conn,
         [
@@ -563,6 +573,7 @@ async function main() {
             validatorList: pool.validatorList,
             reserveStake: pool.reserveStake,
             validatorPairs: valPairs,
+            noMerge: Number(pool.lastUpdateEpoch) >= curEpochBurn,
           }),
           ixUpdateStakePoolBalance({
             stakePool,

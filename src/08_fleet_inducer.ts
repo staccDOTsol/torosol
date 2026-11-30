@@ -84,7 +84,7 @@ import {
 } from './whirlpool'
 
 // ------------------------------------------------------------------- runtime flags & guardrails
-const ENGINE_VERSION = '2.6.5'
+const ENGINE_VERSION = '2.6.7'
 const DRY_RUN = process.env.DRY_RUN === '1' || process.env.DRY_RUN === 'true'
 const ONCE = process.argv.includes('--once')
 const SIM_ZERO_FEE = process.argv.includes('--sim-zero-fee')
@@ -117,6 +117,15 @@ const ARB_OPPS_FILE = path.join(STATE_DIR, 'arb_opportunities.json')
 const KINGMAKER_FILE = path.join(STATE_DIR, 'kingmaker_blueprint.json')
 const KINGMAKER_RIGS_FILE = path.join(STATE_DIR, 'kingmaker_rigs.json')
 const T22_SCAN_FILE = path.join(STATE_DIR, 'fee_sweep_t22.json')
+const PROTOCOL_DIALS_STATE_FILE = path.join(STATE_DIR, 'protocol_dials_state.json')
+const DOUBLE_BURN_BRIDGE_STATE_FILE = path.join(STATE_DIR, 'double_burn_bridge_state.json')
+const FLEET_TO_FLOOR_STATE_FILE = path.join(STATE_DIR, 'fleet_to_floor_state.json')
+const BRIDGE_MODULE_FILE = path.join(PROJECT_ROOT, 'src', 'lib_double_burn_bridge.ts')
+const FLOOR_MODULE_FILE = path.join(PROJECT_ROOT, 'src', 'lib_fleet_to_floor.ts')
+const WAVE10_BRIDGE_TICK_MS = Number(process.env.FLEET_BRIDGE_TICK_MS ?? '120000')
+const WAVE10_SUBSIDY_TICK_MS = Number(process.env.FLEET_SUBSIDY_TICK_MS ?? String(30 * 60_000))
+const ENABLE_LIVE_WAVE10_BRIDGE = process.env.FLEET_LIVE_BRIDGE === '1'
+const ENABLE_LIVE_WAVE10_SUBSIDY = process.env.FLEET_LIVE_SUBSIDY === '1'
 
 const TOROSOL_FLAGSHIP_POOL = '3m5V1UfeYiFUiMRQxvdZQv6kktUcSCHzbMa4HsVSt2Up'
 const TOROSOL_FLAGSHIP_POS = '88MWfACMczt7nw7EVgWZbbamprqEkq8YQz6N9PJzPCpB'
@@ -124,6 +133,7 @@ const TOROSOL_USDC_POOL = '559rsvoXtSiwdXZJX6rYhvanz7frfrCb7V1HHSfEXAd3'
 const TOROSOL_USDT_POOL = 'Acke3PCDWN34D9KEVps4dQ6LggW69Jj5ibsd3G9JbXQM'
 const TOROSOL_JITOSOL_POOL = '8zudQbYNr1vbVVcGNxTNUQFiH9rRTMXvJWeVVC8gJib1'
 const TOROSOL_MSOL_POOL = '4nvwGThsRNmWLE1sREmse7tKcK94HVHXHhecVmsnoLXu'
+const TOROSOL_INF_POOL = 'G4Az8rND3pNy4tC3JaZdn57ZvhUEFZQ9oxwqzMHsyX6u'
 const TOROSOL_STAKE_POOL = '3X1zrKG6mkWPrbKNuBckNEwUKeQkEB3FEcbSAUdzzAfp'
 const TOROSOL_RESERVE_STAKE = 'FewUSFpSCUorumAgnUjTTSG1zaQXTnKwNQjFo2fSRhuS'
 
@@ -134,12 +144,12 @@ const MIN_RESERVE_SOL_FOR_DETONATE = 0.05
 const TICK_MS = Number(process.env.FLEET_TICK_MS ?? '30000')
 const INVENTORY_REFRESH_MS = Number(process.env.FLEET_INVENTORY_MS ?? '300000')
 const FULL_FLEET_REFRESH_MS = Number(process.env.FLEET_FULL_REFRESH_MS ?? '600000')
-const HARVEST_TICK_MS = Number(process.env.FLEET_HARVEST_TICK_MS ?? '600000')
+const HARVEST_TICK_MS = Number(process.env.FLEET_HARVEST_TICK_MS ?? String(30 * 60_000))
 
-// Hard SOL guardrails protecting toroSOL keeper's MIN_SOL_RESERVE = 0.180 SOL
-const MIN_SOL_FEE_GUARD = Math.max(0.183, Number(process.env.FLEET_MIN_SOL_FEE_GUARD ?? '0.183'))
-const MIN_SOL_GUARD = Math.max(0.205, Number(process.env.FLEET_MIN_SOL_GUARD ?? '0.205'))
-const MIN_HARVEST_USD = Number(process.env.FLEET_MIN_HARVEST_USD ?? '0.15')
+// Hard SOL guardrails protecting toroSOL keeper's MIN_SOL_RESERVE = 0.180 SOL / SOL_DEPLOY_FLOOR = 0.185 SOL
+const MIN_SOL_FEE_GUARD = Math.max(0.185, Number(process.env.FLEET_MIN_SOL_FEE_GUARD ?? '0.185'))
+const MIN_SOL_GUARD = Math.max(0.21, Number(process.env.FLEET_MIN_SOL_GUARD ?? '0.21'))
+const MIN_HARVEST_USD = Math.max(0.20, Number(process.env.FLEET_MIN_HARVEST_USD ?? '0.20'))
 const MAX_ZERO_FEE_DAILY_SOL = Math.min(0.005, Number(process.env.FLEET_MAX_ZERO_FEE_DAILY_SOL ?? '0.003'))
 const ZERO_FEE_SWAP_SOL = Math.min(0.002, Number(process.env.FLEET_ZERO_FEE_SWAP_SOL ?? '0.001'))
 const PRIO_FEE = Number(process.env.PRIO_FEE ?? '3000')
@@ -190,6 +200,156 @@ const KNOWN_SYMBOLS: Record<string, string> = {
   '8wZuSE7bRc43QLR1eWEtK7HtqYjTEUxwMmqqNoZciyrB': 'NGU',
   'DX1TZFgxwwDjPRAcvP8sA5HXXJSvvPbJChFA2QcQoQU': 'ROACHY',
   'HbDKK7reJfnQP8j5sivVHcsW2U53eWC7AyjZ8qt61Hkp': 'SCAT',
+}
+
+// Wave 9/10: Online Hill-Climbing Fee Bandit specs across key & all active watched revenue pools
+interface BanditPoolSpec {
+  pool: string
+  label: string
+  pair: string
+  minFeeRate: number
+  maxFeeRate: number
+  stepRate: number
+  evalIntervalMs: number
+  defaultFeeRate: number
+  mode: 'HOOK_MONOPOLY' | 'BSDD_VOL_TRACK' | 'METEORA_COUNTER' | 'GENERAL_WATCHED'
+}
+
+const BANDIT_POOL_SPECS: Record<string, BanditPoolSpec> = {
+  [HOOK_USDC_POOL]: {
+    pool: HOOK_USDC_POOL,
+    label: 'HOOK/USDC',
+    pair: 'HOOK/USDC',
+    minFeeRate: 350,
+    maxFeeRate: 2200,
+    stepRate: 200,
+    evalIntervalMs: 30 * 60_000,
+    defaultFeeRate: 650,
+    mode: 'HOOK_MONOPOLY',
+  },
+  [SOL_HOOK_POOL]: {
+    pool: SOL_HOOK_POOL,
+    label: 'SOL/HOOK',
+    pair: 'SOL/HOOK',
+    minFeeRate: 350,
+    maxFeeRate: 2200,
+    stepRate: 200,
+    evalIntervalMs: 30 * 60_000,
+    defaultFeeRate: 650,
+    mode: 'HOOK_MONOPOLY',
+  },
+  [BSDD_SOL_USDC_POOL]: {
+    pool: BSDD_SOL_USDC_POOL,
+    label: 'BSdd SOL/USDC',
+    pair: 'SOL/USDC',
+    minFeeRate: 240,
+    maxFeeRate: 380,
+    stepRate: 25,
+    evalIntervalMs: 45 * 60_000,
+    defaultFeeRate: BSDD_OPTIMAL_FEE,
+    mode: 'BSDD_VOL_TRACK',
+  },
+  [CDVD_ORCA_USDC_POOL]: {
+    pool: CDVD_ORCA_USDC_POOL,
+    label: 'CdvD orca/USDC',
+    pair: 'orca/USDC',
+    minFeeRate: 1800,
+    maxFeeRate: 7500,
+    stepRate: 500,
+    evalIntervalMs: 60 * 60_000,
+    defaultFeeRate: 4200,
+    mode: 'METEORA_COUNTER',
+  },
+  [EEEE_GGSS_USDC_POOL]: {
+    pool: EEEE_GGSS_USDC_POOL,
+    label: 'EEEE GgsS/USDC',
+    pair: 'GgsS/USDC',
+    minFeeRate: 1800,
+    maxFeeRate: 7500,
+    stepRate: 500,
+    evalIntervalMs: 60 * 60_000,
+    defaultFeeRate: 4500,
+    mode: 'METEORA_COUNTER',
+  },
+}
+
+// Wave 9/10: Adaptive Self-Tuning Side-Rig Double-Burn Detonator + CEX-Vol LVR-Killer specs
+// Strict FTDI bucket bounds [minBucketFeeRate, maxBucketFeeRate] keep ELEVATED add-on at 0 KBI loss;
+// SHOCK (>= 25bp/1m) deploys instant 50..100bp LVR wall before toxic CEX-DEX arbers drain stale LP!
+interface SideRigDetonatorSpec {
+  pool: string
+  label: string
+  nominalBaseFeeRate: number
+  minBucketFeeRate: number
+  maxBucketFeeRate: number
+  shockFeeRate: number
+  softStepRate: number
+  detonFeeRate: number
+  quoteLegFeeBp: number
+  ftdiBucket: string
+}
+
+const SIDE_RIG_DETONATOR_SPECS: Record<string, SideRigDetonatorSpec> = {
+  [TOROSOL_USDC_POOL]: {
+    pool: TOROSOL_USDC_POOL,
+    label: '559rsvoX USDC/toroSOL',
+    nominalBaseFeeRate: 3000,
+    minBucketFeeRate: 2600, // strictly in (25, 50] bucket
+    maxBucketFeeRate: 5000, // 30+15=45bp stays <= 50bp -> 0 KBI loss!
+    shockFeeRate: 5000,     // 50bp instant SHOCK wall
+    softStepRate: 200,
+    detonFeeRate: 200,
+    quoteLegFeeBp: 1,
+    ftdiBucket: '25-50bp',
+  },
+  [TOROSOL_USDT_POOL]: {
+    pool: TOROSOL_USDT_POOL,
+    label: 'Acke3PCD USDT/toroSOL',
+    nominalBaseFeeRate: 400,
+    minBucketFeeRate: 250,  // strictly in (0, 5] bucket & distinct from 2bp funnel
+    maxBucketFeeRate: 500,  // stays <= 5bp in ELEVATED -> 0 KBI loss!
+    shockFeeRate: 5000,     // 50bp instant SHOCK wall
+    softStepRate: 50,
+    detonFeeRate: 100,
+    quoteLegFeeBp: 1,
+    ftdiBucket: '0-5bp',
+  },
+  [TOROSOL_JITOSOL_POOL]: {
+    pool: TOROSOL_JITOSOL_POOL,
+    label: '8zudQbYN JitoSOL/toroSOL',
+    nominalBaseFeeRate: 1000,
+    minBucketFeeRate: 600,  // strictly in (5, 25] bucket
+    maxBucketFeeRate: 2500, // 10+15=25bp stays <= 25bp -> 0 KBI loss!
+    shockFeeRate: 5000,     // 50bp instant SHOCK wall
+    softStepRate: 200,
+    detonFeeRate: 200,
+    quoteLegFeeBp: 1,
+    ftdiBucket: '5-25bp',
+  },
+  [TOROSOL_MSOL_POOL]: {
+    pool: TOROSOL_MSOL_POOL,
+    label: '4nvwGThs mSOL/toroSOL',
+    nominalBaseFeeRate: 7500,
+    minBucketFeeRate: 5100,  // strictly in (50, 150] bucket
+    maxBucketFeeRate: 15000, // 75+15=90bp stays <= 150bp -> 0 KBI loss!
+    shockFeeRate: 10000,     // 100bp instant SHOCK wall
+    softStepRate: 800,
+    detonFeeRate: 200,
+    quoteLegFeeBp: 2,
+    ftdiBucket: '50-150bp',
+  },
+  [TOROSOL_INF_POOL]: {
+    pool: TOROSOL_INF_POOL,
+    label: 'G4Az8rND INF/toroSOL',
+    nominalBaseFeeRate: 1500,
+    minBucketFeeRate: 700,  // strictly in (5, 25] bucket & distinct from 6bp JitoSOL
+    maxBucketFeeRate: 2500, // min(25, 15+15)=25bp stays <= 25bp -> 0 KBI loss!
+    shockFeeRate: 6000,     // 60bp instant SHOCK wall
+    softStepRate: 300,
+    detonFeeRate: 200,
+    quoteLegFeeBp: 2,
+    ftdiBucket: '5-25bp',
+  },
 }
 
 // 8 Raydium Locked CLMM LP positions held on 331 (LockrWmn6K5twhz3y9w1dQERbmgSaRkfnTeTKbpofwE)
@@ -355,6 +515,39 @@ interface RecentAction {
   sig?: string | null
 }
 
+interface BanditFillSample {
+  ts: number
+  owedDeltaUsd: number
+}
+
+interface BanditTrack {
+  feeRate: number
+  direction: 1 | -1
+  epochStartedMs: number
+  epochFills: number
+  epochOwedUsd: number
+  prevFillsPerHr: number | null
+  prevOwedUsdPerHr: number | null
+  lastEvalMs: number
+  lastStepBp: number
+  lastReason: string
+  bestFeeRate: number
+  bestOwedUsdPerHr: number
+  evalCount: number
+}
+
+type VolRegime = 'CALM' | 'ELEVATED' | 'SHOCK'
+
+interface DialFlipEvent {
+  ts: string
+  dial: 'FEE_BANDIT' | 'DETONATOR_ADAPT' | 'AUTO_HARVEST' | 'LVR_SURGE'
+  target: string
+  pool: string
+  before: string
+  after: string
+  reason: string
+}
+
 interface PoolTrack {
   lastOwedKey: string
   lastActivityMs: number
@@ -373,7 +566,15 @@ interface PoolTrack {
   detonateUntilMs?: number
   lastDetonateEndMs?: number
   detonations?: number
+  detonatorAttempts?: number
+  detonatorHits?: number
+  detonatorConsecMisses?: number
+  detonatorAdaptMarginBp?: number
+  detonatorSoftBaseFeeRate?: number
+  detonatorHitInWindow?: boolean
   recentFillTs?: number[]
+  recentFillEvents?: BanditFillSample[]
+  bandit?: BanditTrack
   probeTargetFee?: number
   probeStartedMs?: number
   probeRevertedUntilMs?: number
@@ -426,6 +627,8 @@ interface FleetState {
   zeroFeeDailySol?: number
   kvIngestDailyDate?: string
   kvIngestDailyCount?: number
+  lvrSurgeCount?: number
+  lastDialFlips?: DialFlipEvent[]
   recentActions?: RecentAction[]
   recentFills?: RecentFillEvent[]
   pools: Record<string, PoolTrack>
@@ -801,6 +1004,7 @@ function loadFleetState(): FleetState {
     existing.fillsTotal ??= 0
     existing.inducedVolumeUsdTotal ??= 0
     existing.zeroFeeInductionsTotal ??= 0
+    existing.lastDialFlips ??= []
     existing.recentActions ??= []
     existing.recentFills ??= []
     return existing
@@ -816,6 +1020,7 @@ function loadFleetState(): FleetState {
     fillsTotal: 0,
     inducedVolumeUsdTotal: 0,
     zeroFeeInductionsTotal: 0,
+    lastDialFlips: [],
     recentActions: [],
     recentFills: [],
     pools: {},
@@ -832,6 +1037,369 @@ function pushRecentFill(st: FleetState, fill: RecentFillEvent): void {
   st.recentFills ??= []
   st.recentFills.unshift(fill)
   if (st.recentFills.length > 20) st.recentFills.length = 20
+}
+
+function pushDialFlip(st: FleetState, flip: DialFlipEvent): void {
+  st.lastDialFlips ??= []
+  st.lastDialFlips.unshift(flip)
+  if (st.lastDialFlips.length > 20) st.lastDialFlips.length = 20
+}
+
+function nextTighterAdaptMarginBp(curMarginBp: number): number {
+  if (curMarginBp > 5) return 5
+  if (curMarginBp > 0) return 0
+  return 0
+}
+
+function computeSideRigClearing(args: {
+  spec: SideRigDetonatorSpec
+  flagshipFeeBp: number
+  adaptMarginBp: number
+}): { otherLegFeeBp: number; crossClearingBp: number; navClearingBp: number } {
+  // Double-burn cross-pool path: 200bp (side rig burn) + [200bp (flagship burn) + flagshipFeeBp + quoteLegFeeBp] + adaptMarginBp
+  const otherLegFeeBp = round(200 + Math.max(0, args.flagshipFeeBp) + args.spec.quoteLegFeeBp, 1)
+  const crossClearingBp = round(200 + otherLegFeeBp + args.adaptMarginBp, 1)
+  // Single-burn Sanctum redeem path: -(200bp burn + quoteLegFeeBp + detonFeeBp + adaptMarginBp)
+  const navClearingBp = round(-(200 + args.spec.quoteLegFeeBp + args.spec.detonFeeRate / 100 + args.adaptMarginBp), 1)
+  return { otherLegFeeBp, crossClearingBp, navClearingBp }
+}
+
+function evaluateVolatilityLvrSurge(args: {
+  ctx: TickContext
+  solPriceUsd: number
+  now: number
+  nowIso: string
+  dryRun: boolean
+}): {
+  volRegime: VolRegime
+  prevRegime: VolRegime
+  regimeChanged: boolean
+  solMove1mBps: number
+  solMove5mBps: number
+} {
+  const { ctx, solPriceUsd, now, nowIso, dryRun } = args
+  const prevRegime = ctx.volRegime
+
+  // Reject invalid/glitch price readings (>10% single-tick jump vs last valid price)
+  if (Number.isFinite(solPriceUsd) && solPriceUsd > 1) {
+    const lastSample = ctx.solPriceRing[ctx.solPriceRing.length - 1]
+    const singleJumpBp = lastSample ? Math.abs(((solPriceUsd - lastSample.px) / lastSample.px) * 10_000) : 0
+    if (!lastSample || (singleJumpBp <= 1000 && now - lastSample.ts >= 5_000)) {
+      ctx.solPriceRing.push({ ts: now, px: solPriceUsd })
+    }
+  }
+  const cutoff6m = now - 6 * 60_000
+  while (ctx.solPriceRing.length > 0 && ctx.solPriceRing[0]!.ts < cutoff6m) {
+    ctx.solPriceRing.shift()
+  }
+
+  const computeWindowMoveBps = (windowMs: number): number => {
+    const samples = ctx.solPriceRing.filter((s) => now - s.ts <= windowMs)
+    if (samples.length < 2) return 0
+    const first = samples[0]!.px
+    const latest = samples[samples.length - 1]!.px
+    let minPx = first
+    let maxPx = first
+    for (const s of samples) {
+      if (s.px < minPx) minPx = s.px
+      if (s.px > maxPx) maxPx = s.px
+    }
+    const signedBp = ((latest - first) / first) * 10_000
+    const rangeBp = ((maxPx - minPx) / minPx) * 10_000
+    const mag = Math.max(Math.abs(signedBp), rangeBp)
+    return round((signedBp < 0 ? -1 : 1) * mag, 1)
+  }
+
+  const solMove1mBps = computeWindowMoveBps(75_000)
+  const solMove5mBps = computeWindowMoveBps(315_000)
+  ctx.solMove1mBps = solMove1mBps
+  ctx.solMove5mBps = solMove5mBps
+
+  const abs1m = Math.abs(solMove1mBps)
+  if (abs1m >= 25) {
+    ctx.volRegime = 'SHOCK'
+    ctx.volCalmSinceMs = 0
+  } else if (abs1m >= 12) {
+    if (ctx.volRegime !== 'SHOCK') ctx.volRegime = 'ELEVATED'
+    ctx.volCalmSinceMs = 0
+  } else {
+    // 2m continuous calm (< 8bp) required before decaying ELEVATED/SHOCK back to CALM
+    if (ctx.volRegime !== 'CALM') {
+      if (abs1m < 8) {
+        if (ctx.volCalmSinceMs === 0) {
+          ctx.volCalmSinceMs = now
+        } else if (now - ctx.volCalmSinceMs >= 120_000) {
+          ctx.volRegime = 'CALM'
+          ctx.volCalmSinceMs = 0
+        }
+      } else {
+        ctx.volCalmSinceMs = 0
+      }
+    }
+  }
+
+  const regimeChanged = ctx.volRegime !== prevRegime
+  if (regimeChanged && !dryRun) {
+    if (ctx.volRegime === 'SHOCK') {
+      ctx.st.lvrSurgeCount = (ctx.st.lvrSurgeCount ?? 0) + 1
+      const reason = `SOL 1m move ${solMove1mBps.toFixed(1)}bp (5m=${solMove5mBps.toFixed(1)}bp) >= 25bp → instant LVR fee walls (BSdd 16bp, HOOK 40bp, rigs 50-100bp)`
+      log(`[fleet-lvr] SHOCK VOLATILITY SURGE (#${ctx.st.lvrSurgeCount}): ${reason}`)
+      pushDialFlip(ctx.st, {
+        ts: nowIso,
+        dial: 'LVR_SURGE',
+        target: 'CEX-Vol LVR Killer',
+        pool: 'ALL_ACTIVE',
+        before: prevRegime,
+        after: 'SHOCK',
+        reason,
+      })
+    } else if (ctx.volRegime === 'ELEVATED') {
+      const reason = `SOL 1m move ${solMove1mBps.toFixed(1)}bp (12..25bp) → temporary volatility add-on (BSdd +4bp, HOOK +8bp, rigs +15bp within FTDI)`
+      log(`[fleet-lvr] ELEVATED VOLATILITY: ${reason}`)
+      pushDialFlip(ctx.st, {
+        ts: nowIso,
+        dial: 'LVR_SURGE',
+        target: 'CEX-Vol LVR Killer',
+        pool: 'ALL_ACTIVE',
+        before: prevRegime,
+        after: 'ELEVATED',
+        reason,
+      })
+    } else if (ctx.volRegime === 'CALM') {
+      const reason = `2m continuous calm (|1m|=${abs1m.toFixed(1)}bp < 8bp) → auto-decay ${prevRegime} → CALM sniper bandit fees`
+      log(`[fleet-lvr] CALM DECAY: ${reason}`)
+      pushDialFlip(ctx.st, {
+        ts: nowIso,
+        dial: 'LVR_SURGE',
+        target: 'CEX-Vol LVR Killer',
+        pool: 'ALL_ACTIVE',
+        before: prevRegime,
+        after: 'CALM',
+        reason,
+      })
+    }
+  }
+
+  return {
+    volRegime: ctx.volRegime,
+    prevRegime,
+    regimeChanged,
+    solMove1mBps,
+    solMove5mBps,
+  }
+}
+
+function resolveBanditSpecForItem(args: {
+  item: LivePoolEval
+  fExtBps: number
+  ladderTargets: Map<string, number>
+}): BanditPoolSpec | null {
+  const { item, fExtBps, ladderTargets } = args
+  const pool = item.meta.pool
+  if (BANDIT_POOL_SPECS[pool]) return BANDIT_POOL_SPECS[pool]!
+  if (item.wp.liquidity === 0n) return null
+  if (item.hasTransferHook) return null
+  if (item.transferFeeBps >= 300) return null
+  if (CLOSED_LOCKER_POOLS.has(pool)) return null
+  if (ladderTargets.has(pool)) return null
+
+  const curFee = item.wp.feeRate || 3000
+  if (pool === BAYP_SOL_GH34_POOL) {
+    return {
+      pool,
+      label: `BAYP ${item.pair}`,
+      pair: item.pair,
+      minFeeRate: 3500,
+      maxFeeRate: 10_000,
+      stepRate: 500,
+      evalIntervalMs: 60 * 60_000,
+      defaultFeeRate: 7500,
+      mode: 'GENERAL_WATCHED',
+    }
+  }
+  if (fExtBps >= 80) {
+    return {
+      pool,
+      label: `${pool.slice(0, 4)} ${item.pair}`,
+      pair: item.pair,
+      minFeeRate: 1800,
+      maxFeeRate: 7500,
+      stepRate: 500,
+      evalIntervalMs: 60 * 60_000,
+      defaultFeeRate: clampFee(curFee, 1800, 7500),
+      mode: 'METEORA_COUNTER',
+    }
+  }
+  return {
+    pool,
+    label: `${pool.slice(0, 4)} ${item.pair}`,
+    pair: item.pair,
+    minFeeRate: 1000,
+    maxFeeRate: 4500,
+    stepRate: 300,
+    evalIntervalMs: 45 * 60_000,
+    defaultFeeRate: clampFee(curFee, 1000, 4500),
+    mode: 'GENERAL_WATCHED',
+  }
+}
+
+function ensureBanditTrack(tr: PoolTrack, spec: BanditPoolSpec, curFee: number, now: number): BanditTrack {
+  if (!tr.bandit) {
+    const startFee = clampFee(curFee || spec.defaultFeeRate, spec.minFeeRate, spec.maxFeeRate)
+    tr.bandit = {
+      feeRate: startFee,
+      direction: 1,
+      epochStartedMs: now,
+      epochFills: 0,
+      epochOwedUsd: 0,
+      prevFillsPerHr: null,
+      prevOwedUsdPerHr: null,
+      lastEvalMs: now,
+      lastStepBp: 0,
+      lastReason: `Initialized at ${(startFee / 100).toFixed(2)}bp (eval every ${Math.round(spec.evalIntervalMs / 60_000)}m)`,
+      bestFeeRate: startFee,
+      bestOwedUsdPerHr: 0,
+      evalCount: 0,
+    }
+  } else {
+    tr.bandit.feeRate = clampFee(tr.bandit.feeRate, spec.minFeeRate, spec.maxFeeRate)
+  }
+  return tr.bandit
+}
+
+function evaluatePoolBandit(args: {
+  tr: PoolTrack
+  spec: BanditPoolSpec
+  curFee: number
+  now: number
+  nowIso: string
+  st: FleetState
+  dryRun: boolean
+}): { targetFee: number; changed: boolean; reason: string } {
+  const { tr, spec, curFee, now, nowIso, st, dryRun } = args
+  const b = ensureBanditTrack(tr, spec, curFee, now)
+  if (now - b.epochStartedMs < spec.evalIntervalMs) {
+    return { targetFee: b.feeRate, changed: false, reason: b.lastReason }
+  }
+
+  const elapsedHrs = Math.max(0.1, (now - b.epochStartedMs) / 3_600_000)
+  const fillsPerHr = round(b.epochFills / elapsedHrs, 2)
+  const owedUsdPerHr = round(b.epochOwedUsd / elapsedHrs, 6)
+  const oldFee = b.feeRate
+  let nextFee = oldFee
+  let nextDir: 1 | -1 = b.direction
+  let reason = ''
+
+  if (spec.mode === 'HOOK_MONOPOLY') {
+    if (b.prevFillsPerHr !== null && b.prevFillsPerHr >= 1.0 && fillsPerHr < b.prevFillsPerHr * 0.6) {
+      nextFee = clampFee(oldFee - spec.stepRate, spec.minFeeRate, spec.maxFeeRate)
+      nextDir = -1
+      reason = `HOOK fills dropped >40% (${fillsPerHr.toFixed(1)} vs ${b.prevFillsPerHr.toFixed(1)}/hr) → step -2.00bp`
+    } else if (fillsPerHr >= 2.0 && (b.prevOwedUsdPerHr === null || owedUsdPerHr >= b.prevOwedUsdPerHr * 0.98)) {
+      nextFee = clampFee(oldFee + spec.stepRate, spec.minFeeRate, spec.maxFeeRate)
+      nextDir = 1
+      reason = `HOOK monopoly climb (${fillsPerHr.toFixed(1)} fills/hr, $${owedUsdPerHr.toFixed(5)}/hr >= prev) → step +2.00bp`
+    } else if (b.epochFills === 0 && (now - (tr.lastFillMs || 0)) >= 90 * 60_000 && oldFee > spec.minFeeRate) {
+      nextFee = clampFee(oldFee - spec.stepRate, spec.minFeeRate, spec.maxFeeRate)
+      nextDir = -1
+      reason = `HOOK 90m quiet → soften -2.00bp toward ${(spec.minFeeRate / 100).toFixed(2)}bp floor`
+    } else {
+      reason = `HOOK hold ${(oldFee / 100).toFixed(2)}bp (${fillsPerHr.toFixed(1)} fills/hr, $${owedUsdPerHr.toFixed(5)}/hr)`
+    }
+  } else if (spec.mode === 'BSDD_VOL_TRACK') {
+    if (fillsPerHr < BSDD_MIN_FILLS_PER_HR) {
+      nextFee = clampFee(oldFee - spec.stepRate, spec.minFeeRate, spec.maxFeeRate)
+      nextDir = -1
+      reason = `BSdd fills ${fillsPerHr.toFixed(1)}/hr < ${BSDD_MIN_FILLS_PER_HR}/hr floor → micro-step -0.25bp`
+    } else if (b.prevOwedUsdPerHr !== null && owedUsdPerHr < b.prevOwedUsdPerHr * 0.97) {
+      nextDir = b.direction === 1 ? -1 : 1
+      nextFee = clampFee(oldFee + nextDir * spec.stepRate, spec.minFeeRate, spec.maxFeeRate)
+      reason = `BSdd rev $${owedUsdPerHr.toFixed(5)}/hr < prev $${b.prevOwedUsdPerHr.toFixed(5)}/hr → reverse ${nextDir > 0 ? '+0.25bp' : '-0.25bp'}`
+    } else {
+      let candidate = oldFee + nextDir * spec.stepRate
+      if (candidate > spec.maxFeeRate || candidate < spec.minFeeRate) {
+        nextDir = nextDir === 1 ? -1 : 1
+        candidate = oldFee + nextDir * spec.stepRate
+      }
+      nextFee = clampFee(candidate, spec.minFeeRate, spec.maxFeeRate)
+      reason = `BSdd vol-track (${fillsPerHr.toFixed(1)} fills/hr, $${owedUsdPerHr.toFixed(5)}/hr) → probe ${nextFee > oldFee ? '+0.25bp' : nextFee < oldFee ? '-0.25bp' : 'hold'}`
+    }
+  } else if (spec.mode === 'METEORA_COUNTER') {
+    // METEORA_COUNTER (CdvDD8WM, EEEEBfiP, 8ZLzuy8t vs 100bp Meteora DYN)
+    const recent2hFills = (tr.recentFillEvents ?? []).filter((e) => now - e.ts <= 2 * 3_600_000).length
+    const sinceLastFillMs = tr.lastFillMs && tr.lastFillMs > 0 ? now - tr.lastFillMs : 2 * 3_600_000
+    const quiet2h = b.epochFills === 0 && recent2hFills === 0 && sinceLastFillMs >= 2 * 3_600_000
+    if (quiet2h && oldFee > spec.minFeeRate) {
+      nextFee = clampFee(oldFee - spec.stepRate, spec.minFeeRate, spec.maxFeeRate)
+      nextDir = -1
+      reason = `${spec.label} 0 fills in 2h vs Meteora 100bp → nudge -${(spec.stepRate / 100).toFixed(2)}bp to induce arbers`
+    } else if (fillsPerHr >= 2.0 && oldFee < spec.maxFeeRate) {
+      nextFee = clampFee(oldFee + spec.stepRate, spec.minFeeRate, spec.maxFeeRate)
+      nextDir = 1
+      reason = `${spec.label} ${fillsPerHr.toFixed(1)} fills/hr >= 2/hr → nudge +${(spec.stepRate / 100).toFixed(2)}bp to harvest higher rake`
+    } else {
+      reason = `${spec.label} hold ${(oldFee / 100).toFixed(1)}bp (${fillsPerHr.toFixed(1)} fills/hr)`
+    }
+  } else {
+    // GENERAL_WATCHED (BAYPKxy6, 5c3K94pW, C3eDW8js, and all other active watched non-toroSOL revenue pools)
+    const recent2hFills = (tr.recentFillEvents ?? []).filter((e) => now - e.ts <= 2 * 3_600_000).length
+    const sinceLastFillMs = tr.lastFillMs && tr.lastFillMs > 0 ? now - tr.lastFillMs : 2 * 3_600_000
+    const quiet2h = b.epochFills === 0 && recent2hFills === 0 && sinceLastFillMs >= 2 * 3_600_000
+    if (b.prevFillsPerHr !== null && b.prevFillsPerHr >= 1.0 && fillsPerHr < b.prevFillsPerHr * 0.6) {
+      nextFee = clampFee(oldFee - spec.stepRate, spec.minFeeRate, spec.maxFeeRate)
+      nextDir = -1
+      reason = `${spec.label} fills dropped >40% (${fillsPerHr.toFixed(1)} vs ${b.prevFillsPerHr.toFixed(1)}/hr) → step -${(spec.stepRate / 100).toFixed(1)}bp`
+    } else if (fillsPerHr >= 1.5 && (b.prevOwedUsdPerHr === null || owedUsdPerHr >= b.prevOwedUsdPerHr * 0.98) && oldFee < spec.maxFeeRate) {
+      nextFee = clampFee(oldFee + spec.stepRate, spec.minFeeRate, spec.maxFeeRate)
+      nextDir = 1
+      reason = `${spec.label} ${fillsPerHr.toFixed(1)} fills/hr & rev $${owedUsdPerHr.toFixed(5)}/hr >= prev → step +${(spec.stepRate / 100).toFixed(1)}bp`
+    } else if (quiet2h && oldFee > spec.minFeeRate) {
+      nextFee = clampFee(oldFee - spec.stepRate, spec.minFeeRate, spec.maxFeeRate)
+      nextDir = -1
+      reason = `${spec.label} 0 fills in 2h → nudge -${(spec.stepRate / 100).toFixed(1)}bp to induce arbers`
+    } else {
+      reason = `${spec.label} hold ${(oldFee / 100).toFixed(1)}bp (${fillsPerHr.toFixed(1)} fills/hr)`
+    }
+  }
+
+  const changed = nextFee !== oldFee
+  if (!dryRun) {
+    const canBeBest = spec.mode !== 'BSDD_VOL_TRACK' || fillsPerHr >= BSDD_MIN_FILLS_PER_HR
+    if (canBeBest && owedUsdPerHr >= b.bestOwedUsdPerHr && b.epochFills > 0) {
+      b.bestFeeRate = oldFee
+      b.bestOwedUsdPerHr = owedUsdPerHr
+      if (spec.mode === 'BSDD_VOL_TRACK') {
+        tr.optimalFeeRate = oldFee
+        tr.optimalRateFillsPerHr = fillsPerHr
+      }
+    }
+    b.prevFillsPerHr = fillsPerHr
+    b.prevOwedUsdPerHr = owedUsdPerHr
+    b.direction = nextDir
+    b.feeRate = nextFee
+    b.lastEvalMs = now
+    b.epochStartedMs = now
+    b.epochFills = 0
+    b.epochOwedUsd = 0
+    b.evalCount += 1
+    b.lastStepBp = round((nextFee - oldFee) / 100, 2)
+    b.lastReason = reason
+    if (changed) {
+      log(
+        `[fleet-bandit] ${spec.label} (${spec.pool.slice(0, 8)}): ${(oldFee / 100).toFixed(2)}bp → ${(nextFee / 100).toFixed(2)}bp | ${reason}`,
+      )
+      pushDialFlip(st, {
+        ts: nowIso,
+        dial: 'FEE_BANDIT',
+        target: spec.label,
+        pool: spec.pool,
+        before: `${(oldFee / 100).toFixed(2)}bp`,
+        after: `${(nextFee / 100).toFixed(2)}bp`,
+        reason,
+      })
+    }
+  }
+  return { targetFee: nextFee, changed, reason }
 }
 
 function seedRecentFillsFromFleetLog(
@@ -1078,6 +1646,8 @@ function computeRigRadar(args: {
   tickLower: number | null
   tickUpper: number | null
   detonationActive: boolean
+  navClearingBp?: number
+  crossClearingBp?: number
 }): RigRadar {
   const spotVsNavBp = round(args.premBps ?? 0, 1)
   const flagshipSpreadBp =
@@ -1092,7 +1662,9 @@ function computeRigRadar(args: {
   }
   const volPer100bpUsd = round(args.tvlUsd > 0 ? args.tvlUsd / bandWidthPct : 0, 2)
 
-  let detonatorTriggerBp = -202
+  const navTrig = args.navClearingBp ?? -202
+  const crossTrig = args.crossClearingBp ?? 431
+  let detonatorTriggerBp = navTrig
   let detonatorDistBp = 0
   let detonatorArmed = false
 
@@ -1105,17 +1677,17 @@ function computeRigRadar(args: {
     detonatorDistBp = args.detonationActive ? 0 : round(Math.max(0, 300 - spotVsNavBp), 1)
     detonatorArmed = true
   } else if (args.tier === 3 || args.tier === 4 || args.pool === TOROSOL_USDC_POOL || args.pool === TOROSOL_USDT_POOL) {
-    detonatorTriggerBp = -202
-    const distNav = Math.max(0, spotVsNavBp - -202)
-    const distCross = Math.max(0, 400 - flagshipSpreadBp)
+    detonatorTriggerBp = navTrig
+    const distNav = Math.max(0, spotVsNavBp - navTrig)
+    const distCross = Math.max(0, crossTrig - flagshipSpreadBp)
     detonatorDistBp = args.detonationActive ? 0 : round(Math.min(distNav, distCross), 1)
     detonatorArmed = true
   } else {
-    // Tier 0 funnel: nearest distance to double-burn (-202 / 400 cross) or upper mint-arb
+    // Tier 0 funnel: nearest distance to double-burn or upper mint-arb
     const upperClear = args.tier === 0 ? 206 : 235
-    detonatorTriggerBp = -202
-    const distNav = Math.max(0, spotVsNavBp - -202)
-    const distCross = Math.max(0, 400 - flagshipSpreadBp)
+    detonatorTriggerBp = navTrig
+    const distNav = Math.max(0, spotVsNavBp - navTrig)
+    const distCross = Math.max(0, crossTrig - flagshipSpreadBp)
     const distUpper = Math.max(0, upperClear - spotVsNavBp)
     detonatorDistBp = round(Math.min(distNav, distCross, distUpper), 1)
     detonatorArmed = false
@@ -2041,6 +2613,13 @@ interface TickContext {
   lastNavSampleMs: number
   lastGoodJupPrices: Record<string, number>
   lastFlagshipGuardLogMs: number
+  solPriceRing: Array<{ ts: number; px: number }>
+  volRegime: VolRegime
+  volCalmSinceMs: number
+  solMove1mBps: number
+  solMove5mBps: number
+  lastBridgeHookMs: number
+  lastSubsidyHookMs: number
 }
 
 async function runFleetTick(ctx: TickContext): Promise<void> {
@@ -2109,6 +2688,10 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
     jupPrices[WSOL_MINT.toBase58()] = solPriceUsd
   }
   if (!jupPrices[USDC_MINT.toBase58()]) jupPrices[USDC_MINT.toBase58()] = 1.0
+
+  // Wave 10 Beat #2: 400ms CEX-Volatility LVR-Killer Fee Surge Engine (0 extra RPCs; 2m calm decay latch!)
+  const volState = evaluateVolatilityLvrSurge({ ctx, solPriceUsd, now, nowIso, dryRun: DRY_RUN })
+  const lvrUrgentFlip = volState.regimeChanged && (volState.volRegime === 'SHOCK' || volState.prevRegime === 'SHOCK')
 
   // Live on-chain Sanctum StakePool NAV + Holosol staked SOL + ReserveStake (read-only! zero stale receipts fallback!)
   const keeperSnapEarly = readJsonSafe<any>(KEEPER_STATE_FILE)
@@ -2224,7 +2807,9 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
     onCommit?: (tr: PoolTrack) => void
   }> = []
 
-  const flagshipSpotSol = liveKingmakerRigs.find((r) => r.isProtectedFlagship)?.spotSolPerToro ?? 0
+  const flagshipRig = liveKingmakerRigs.find((r) => r.isProtectedFlagship)
+  const flagshipSpotSol = flagshipRig?.spotSolPerToro ?? 0
+  const flagshipFeeBp = flagshipRig?.feeRateBp ?? 30
 
   for (let i = 0; i < rigSpecs.length; i++) {
     const spec = rigSpecs[i]!
@@ -2305,6 +2890,13 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
     tr.fills ??= 0
     tr.inducedVolumeUsd ??= 0
     tr.detonations ??= 0
+    const dSpec = SIDE_RIG_DETONATOR_SPECS[spec.whirlpool]
+    if (dSpec) {
+      tr.detonatorAttempts ??= tr.detonations ?? 0
+      tr.detonatorHits ??= Math.min(tr.detonatorAttempts, tr.fills ?? 0)
+      tr.detonatorConsecMisses ??= 0
+      tr.detonatorAdaptMarginBp ??= 15
+    }
     let fillJustArrived = false
     if (tr.lastOwedKey !== owedKey) {
       const [prevA, prevB] = parseOwedKey(tr.lastOwedKey)
@@ -2324,6 +2916,11 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
         )
         if (!DRY_RUN) {
           tr.fills += 1
+          if (dSpec && tr.detonateUntilMs && !tr.detonatorHitInWindow) {
+            tr.detonatorHitInWindow = true
+            tr.detonatorHits = (tr.detonatorHits ?? 0) + 1
+            tr.detonatorConsecMisses = 0
+          }
           tr.recentFillTs = [...(tr.recentFillTs ?? []).filter((ts) => now - ts <= 90 * 60_000), now]
           const rolling60m = tr.recentFillTs.filter((ts) => now - ts <= BSDD_PROBE_WINDOW_MS).length
           const revScore = round((wp.feeRate / 100) * rolling60m, 2)
@@ -2361,6 +2958,9 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
     }
     st.pools[spec.whirlpool] = tr
 
+    const rigClearing = dSpec
+      ? computeSideRigClearing({ spec: dSpec, flagshipFeeBp, adaptMarginBp: tr.detonatorAdaptMarginBp ?? 15 })
+      : null
     const detonationActive = Boolean(tr.detonateUntilMs && now < tr.detonateUntilMs)
     const hasBidForDetonation = quoteMint === WSOL_MINT.toBase58() && bidAmountAUi >= 0.005 // require real FOMO-accumulated SOL bid (>=0.005 SOL) before flipping 300bp -> 5bp!
     let rigStatus = wp.liquidity > 0n ? 'LIVE_ACTIVE' : 'DORMANT_L0'
@@ -2389,7 +2989,7 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
       tickUpper,
       feeRate: wp.feeRate,
       feeRateBp: round(wp.feeRate / 100, 2),
-      baseFeeRateBp: spec.feeBps,
+      baseFeeRateBp: round((tr.detonatorSoftBaseFeeRate ?? spec.feeRate) / 100, 2),
       protocolFeeRatePct: round(wp.protocolFeeRate / 100, 2),
       liquidity: wp.liquidity.toString(),
       spotSolPerToro: round(spotSolPerToro, 6),
@@ -2418,13 +3018,16 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
         tickLower,
         tickUpper,
         detonationActive,
+        navClearingBp: rigClearing?.navClearingBp,
+        crossClearingBp: rigClearing?.crossClearingBp,
       }),
     }
     liveKingmakerRigs.push(liveRig)
 
-    // Dynamic Kingmaker Cascade Detonator & Funnel Fee-Surfing (NEVER touches 3m5V1Ufe flagship; never collects/swaps 559rsvoX!)
+    // Dynamic Kingmaker Cascade Detonator, CEX-Vol LVR-Killer & Funnel Fee-Surfing (NEVER touches 3m5V1Ufe flagship; never collects/swaps 559rsvoX!)
     const detonateRestoreDue = Boolean(tr.detonateUntilMs && (now >= tr.detonateUntilMs || fillJustArrived))
-    if (wp.liquidity > 0n && (now - tr.lastFeeChangeMs >= 90_000 || detonateRestoreDue)) {
+    const rigLvrBypass = Boolean(dSpec && !tr.detonateUntilMs && (volState.volRegime === 'SHOCK' || lvrUrgentFlip))
+    if (wp.liquidity > 0n && (now - tr.lastFeeChangeMs >= 90_000 || detonateRestoreDue || rigLvrBypass)) {
       const curFee = wp.feeRate
       if (spec.tier === 2 && spec.whirlpool !== TOROSOL_FLAGSHIP_POOL && spec.whirlpool !== TOROSOL_USDC_POOL) {
         // Tier 2 FOMO Capture & Fee-Flip Detonator (6hJBEo9z, base 600bp = 60000 Orca max for 98.16 FTDI!):
@@ -2502,40 +3105,113 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
             kind: 'FEE_SURF',
           })
         }
-      } else if (spec.whirlpool === TOROSOL_USDC_POOL) {
-        // Tier 3A Macro USD Volatility Bridge (559rsvoX USDC / toroSOL, base 30.00bp = 3000):
-        // Arm 2m Discount / Cross-Pool Double-Burn Detonator: drop 30bp -> 2.00bp (200) for 2m whenever
-        // premBps <= -202bp OR flagshipSpot - rigSpot >= 400bp (with >=0.005 toroSOL ask, 10m cooldown),
-        // auto-restoring 30.00bp on fill, 2m expiry, ask flush, or spread close! (Zero collects/swaps!)
-        const baseFee = spec.feeRate || 3000
+      } else if (dSpec && rigClearing && spec.whirlpool !== TOROSOL_FLAGSHIP_POOL) {
+        // Wave 9: Adaptive Self-Tuning Double-Burn Detonator across ALL 5 Side Rigs
+        // (559rsvoX USDC, Acke3PCD USDT, 8zudQbYN JitoSOL, 4nvwGThs mSOL, G4Az8rND INF):
+        // - Live clearing spread: cross >= 200 + otherLegFee(200 + flagshipFeeBp + quoteLegFeeBp) + adaptMarginBp
+        //   OR single-burn Sanctum redeem premBps <= -(200 + quoteLegFeeBp + detonFeeBp + adaptMarginBp).
+        // - After >= 3 consecutive 0-fill detonations while flagshipLpSol >= 0.04, automatically tightens
+        //   adaptMarginBp (+15 -> +5 -> 0bp) AND softens base fee strictly inside its FTDI bucket (0 KBI loss!).
+        // - Preserves flagshipLpSol >= 0.04 || reserveSol >= 0.05 starvation guard & zero collects/swaps on 559rsvoX!
+        const nominalBaseFee = spec.feeRate || dSpec.nominalBaseFeeRate
+        const effectiveBaseFee = clampFee(
+          tr.detonatorSoftBaseFeeRate ?? nominalBaseFee,
+          dSpec.minBucketFeeRate,
+          nominalBaseFee,
+        )
+        const volTargetBaseFee =
+          volState.volRegime === 'SHOCK'
+            ? Math.max(effectiveBaseFee, dSpec.shockFeeRate)
+            : volState.volRegime === 'ELEVATED'
+              ? Math.min(dSpec.maxBucketFeeRate, effectiveBaseFee + 1500)
+              : effectiveBaseFee
+        const maxSurgeFee = Math.max(2500, nominalBaseFee * 2, dSpec.shockFeeRate)
         const hasAskForBurn = askToroUi >= 0.005
         const discountTriggered =
           hasReliableQuotePx &&
-          ((premBps !== null && premBps <= -202 && premBps > -1500) ||
-            (crossPoolDiscountBps !== null && crossPoolDiscountBps >= 400 && crossPoolDiscountBps < 2000))
+          ((premBps !== null && premBps <= rigClearing.navClearingBp && premBps > -1500) ||
+            (crossPoolDiscountBps !== null &&
+              crossPoolDiscountBps >= rigClearing.crossClearingBp &&
+              crossPoolDiscountBps < 2000))
         const discountCleared =
-          (premBps === null || premBps > -185) && (crossPoolDiscountBps === null || crossPoolDiscountBps < 370)
+          (premBps === null || premBps > rigClearing.navClearingBp + 18) &&
+          (crossPoolDiscountBps === null || crossPoolDiscountBps < rigClearing.crossClearingBp - 25)
 
         if (tr.detonateUntilMs && (now >= tr.detonateUntilMs || fillJustArrived || !hasAskForBurn || discountCleared)) {
-          if (curFee !== baseFee) {
+          const wasHit = Boolean(fillJustArrived || tr.detonatorHitInWindow)
+          const willMissCount =
+            !wasHit && flagshipLpSol >= MIN_FLAGSHIP_LP_SOL_FOR_DETONATE ? (tr.detonatorConsecMisses ?? 0) + 1 : 0
+          const willAdapt = willMissCount >= 3
+          const curMargin = tr.detonatorAdaptMarginBp ?? 15
+          const nextMargin = willAdapt ? nextTighterAdaptMarginBp(curMargin) : curMargin
+          const restoreBase = willAdapt
+            ? Math.max(dSpec.minBucketFeeRate, effectiveBaseFee - dSpec.softStepRate)
+            : effectiveBaseFee
+          const restoreFee =
+            volState.volRegime === 'SHOCK'
+              ? Math.max(restoreBase, dSpec.shockFeeRate)
+              : volState.volRegime === 'ELEVATED'
+                ? Math.min(dSpec.maxBucketFeeRate, restoreBase + 1500)
+                : restoreBase
+
+          if (curFee !== restoreFee) {
             rigFeeUpdates.push({
               spec,
               rig: liveRig,
               curFee,
-              targetFee: baseFee,
-              reason: `Tier 3A USDC discount detonator restore ${(baseFee / 100).toFixed(2)}bp (${fillJustArrived ? 'double-burn fill landed!' : !hasAskForBurn ? 'toroSOL ask flushed' : discountCleared ? 'spread closed' : '2m window ended'})`,
+              targetFee: restoreFee,
+              reason:
+                `${dSpec.label} detonator restore ${(restoreFee / 100).toFixed(2)}bp (` +
+                `${wasHit ? 'double-burn fill landed!' : !hasAskForBurn ? 'toroSOL ask flushed' : discountCleared ? 'spread closed' : '2m window ended'}` +
+                `${willAdapt ? `; 3x miss adapt margin ${curMargin}→${nextMargin}bp, bucket-safe base ${(effectiveBaseFee / 100).toFixed(2)}→${(restoreBase / 100).toFixed(2)}bp [${dSpec.ftdiBucket}]` : ''}` +
+                `${volState.volRegime !== 'CALM' ? `; vol=${volState.volRegime}` : ''})`,
               kind: 'CASCADE_DETONATE',
               onCommit: (t) => {
                 t.detonateUntilMs = 0
                 t.lastDetonateEndMs = now
+                t.detonatorHitInWindow = false
+                if (wasHit) {
+                  t.detonatorConsecMisses = 0
+                } else if (flagshipLpSol >= MIN_FLAGSHIP_LP_SOL_FOR_DETONATE) {
+                  t.detonatorConsecMisses = (t.detonatorConsecMisses ?? 0) + 1
+                  if (t.detonatorConsecMisses >= 3) {
+                    const prevM = t.detonatorAdaptMarginBp ?? 15
+                    const prevB = t.detonatorSoftBaseFeeRate ?? nominalBaseFee
+                    t.detonatorAdaptMarginBp = nextTighterAdaptMarginBp(prevM)
+                    t.detonatorSoftBaseFeeRate = Math.max(dSpec.minBucketFeeRate, prevB - dSpec.softStepRate)
+                    t.detonatorConsecMisses = 0
+                    const flipReason = `3 consecutive 0-fill detonations (flagshipLpSol=${flagshipLpSol.toFixed(3)}) → tighten margin ${prevM}→${t.detonatorAdaptMarginBp}bp & soften base ${(prevB / 100).toFixed(2)}→${(t.detonatorSoftBaseFeeRate / 100).toFixed(2)}bp (${dSpec.ftdiBucket}, 0 KBI loss)`
+                    log(`[fleet-dial] DETONATOR ADAPT ${dSpec.label}: ${flipReason}`)
+                    pushDialFlip(st, {
+                      ts: nowIso,
+                      dial: 'DETONATOR_ADAPT',
+                      target: dSpec.label,
+                      pool: spec.whirlpool,
+                      before: `margin +${prevM}bp / base ${(prevB / 100).toFixed(2)}bp`,
+                      after: `margin +${t.detonatorAdaptMarginBp}bp / base ${(t.detonatorSoftBaseFeeRate / 100).toFixed(2)}bp`,
+                      reason: flipReason,
+                    })
+                  }
+                }
               },
+            })
+          }
+        } else if (!tr.detonateUntilMs && volState.volRegime === 'SHOCK') {
+          if (curFee !== volTargetBaseFee) {
+            rigFeeUpdates.push({
+              spec,
+              rig: liveRig,
+              curFee,
+              targetFee: volTargetBaseFee,
+              reason: `LVR SHOCK WALL (${dSpec.label}, sol1m=${volState.solMove1mBps.toFixed(1)}bp) → ${(volTargetBaseFee / 100).toFixed(1)}bp`,
+              kind: 'FEE_SURF',
             })
           }
         } else if (
           !tr.detonateUntilMs &&
           hasAskForBurn &&
           discountTriggered &&
-          curFee > 200 &&
+          curFee > dSpec.detonFeeRate &&
           now - (tr.lastDetonateEndMs ?? 0) >= 600_000
         ) {
           if (!flagshipSolHealthyForDetonate) {
@@ -2545,175 +3221,51 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
               spec,
               rig: liveRig,
               curFee,
-              targetFee: 200, // 2.00bp -> shaves 28bp off 559rsvoX double-burn / Sanctum redeem threshold!
-              reason: `DOUBLE-BURN DISCOUNT DETONATE (559rsvoX USDC/toroSOL): prem=${premBps?.toFixed(1) ?? 'n/a'}bp, cross=${crossPoolDiscountBps?.toFixed(0) ?? 'n/a'}bp → 2.00bp (2m burn window)`,
+              targetFee: dSpec.detonFeeRate,
+              reason:
+                `DOUBLE-BURN DISCOUNT DETONATE (${dSpec.label}): prem=${premBps?.toFixed(1) ?? 'n/a'}bp (trig<=${rigClearing.navClearingBp}bp), ` +
+                `cross=${crossPoolDiscountBps?.toFixed(0) ?? 'n/a'}bp (trig>=${rigClearing.crossClearingBp}bp, margin=+${tr.detonatorAdaptMarginBp ?? 15}bp) → ${(dSpec.detonFeeRate / 100).toFixed(2)}bp (2m burn window)`,
               kind: 'CASCADE_DETONATE',
               onCommit: (t) => {
                 t.detonateUntilMs = now + 120_000
                 t.detonations = (t.detonations ?? 0) + 1
+                t.detonatorAttempts = (t.detonatorAttempts ?? 0) + 1
+                t.detonatorHitInWindow = false
                 st.detonationsTotal = (st.detonationsTotal ?? 0) + 1
-              },
-            })
-          }
-        } else if (!tr.detonateUntilMs && curFee !== baseFee) {
-          rigFeeUpdates.push({
-            spec,
-            rig: liveRig,
-            curFee,
-            targetFee: baseFee,
-            reason: `Tier 3A USDC bridge restore stationary ${(baseFee / 100).toFixed(2)}bp`,
-            kind: 'FEE_SURF',
-          })
-        }
-      } else if (spec.tier === 3 && spec.whirlpool !== TOROSOL_FLAGSHIP_POOL && spec.whirlpool !== TOROSOL_USDC_POOL) {
-        // Tier 3B Macro Stablecoin Bridge (Acke3PCD USDT / toroSOL, base 4.00bp = 400):
-        // 1) Arm 2m Discount / Cross-Pool Double-Burn Detonator: drop 4.00bp -> 1.00bp (100) for 2m whenever
-        //    premBps <= -202bp OR flagshipSpot - rigSpot >= 400bp (with >=0.005 toroSOL ask, 10m cooldown),
-        //    auto-restoring 4.00bp on fill, 2m expiry, ask flush, or spread close!
-        // 2) Hold stationary 4.00bp (keeps [0-5bp] FTDI bucket!); surge ONLY on positive +prem >= 280bp!
-        const baseFee = spec.feeRate || 400
-        const hasAskForBurn = askToroUi >= 0.005
-        const discountTriggered =
-          hasReliableQuotePx &&
-          ((premBps !== null && premBps <= -202 && premBps > -1500) ||
-            (crossPoolDiscountBps !== null && crossPoolDiscountBps >= 400 && crossPoolDiscountBps < 2000))
-        const discountCleared =
-          (premBps === null || premBps > -185) && (crossPoolDiscountBps === null || crossPoolDiscountBps < 370)
-
-        if (tr.detonateUntilMs && (now >= tr.detonateUntilMs || fillJustArrived || !hasAskForBurn || discountCleared)) {
-          if (curFee !== baseFee) {
-            rigFeeUpdates.push({
-              spec,
-              rig: liveRig,
-              curFee,
-              targetFee: baseFee,
-              reason: `Tier 3B USDT discount detonator restore ${(baseFee / 100).toFixed(2)}bp (${fillJustArrived ? 'double-burn fill landed!' : !hasAskForBurn ? 'toroSOL ask flushed' : discountCleared ? 'spread closed' : '2m window ended'})`,
-              kind: 'CASCADE_DETONATE',
-              onCommit: (t) => {
-                t.detonateUntilMs = 0
-                t.lastDetonateEndMs = now
               },
             })
           }
         } else if (
+          spec.whirlpool !== TOROSOL_USDC_POOL &&
           !tr.detonateUntilMs &&
-          hasAskForBurn &&
-          discountTriggered &&
-          curFee > 100 &&
-          now - (tr.lastDetonateEndMs ?? 0) >= 600_000
+          premBps !== null &&
+          premBps >= 280
         ) {
-          if (!flagshipSolHealthyForDetonate) {
-            deferredForFlagshipSol.push(`${spec.whirlpool.slice(0, 8)}:${spec.id}`)
-          } else {
-            rigFeeUpdates.push({
-              spec,
-              rig: liveRig,
-              curFee,
-              targetFee: 100, // 1.00bp -> shaves 3bp off Acke3PCD double-burn / Sanctum redeem threshold!
-              reason: `DOUBLE-BURN DISCOUNT DETONATE (${spec.id} USDT/toroSOL): prem=${premBps?.toFixed(1) ?? 'n/a'}bp, cross=${crossPoolDiscountBps?.toFixed(0) ?? 'n/a'}bp → 1.00bp (2m burn window)`,
-              kind: 'CASCADE_DETONATE',
-              onCommit: (t) => {
-                t.detonateUntilMs = now + 120_000
-                t.detonations = (t.detonations ?? 0) + 1
-                st.detonationsTotal = (st.detonationsTotal ?? 0) + 1
-              },
-            })
-          }
-        } else if (!tr.detonateUntilMs && premBps !== null && premBps >= 280) {
-          const target = clampFee((premBps - 210) * 40, baseFee, 2500)
+          const target = clampFee((premBps - 210) * 40, volTargetBaseFee, maxSurgeFee)
           if (Math.abs(target - curFee) >= 100) {
             rigFeeUpdates.push({
               spec,
               rig: liveRig,
               curFee,
               targetFee: target,
-              reason: `Tier 3B macro bridge surge (+${premBps.toFixed(0)}bp vs NAV) → ${(target / 100).toFixed(2)}bp`,
+              reason: `${dSpec.label} positive surge (+${premBps.toFixed(0)}bp vs NAV, vol=${volState.volRegime}) → ${(target / 100).toFixed(2)}bp`,
               kind: 'FEE_SURF',
-            })
-          }
-        } else if (!tr.detonateUntilMs && curFee !== baseFee && (premBps === null || premBps < 250)) {
-          rigFeeUpdates.push({
-            spec,
-            rig: liveRig,
-            curFee,
-            targetFee: baseFee,
-            reason: `Tier 3B macro bridge restore ${(baseFee / 100).toFixed(2)}bp`,
-            kind: 'FEE_SURF',
-          })
-        }
-      } else if (spec.tier === 4 && spec.whirlpool !== TOROSOL_FLAGSHIP_POOL && spec.whirlpool !== TOROSOL_USDC_POOL) {
-        // Tier 4 Correlated-LST Bridges (4A 8zudQbYN JitoSOL 10bp, 4B 4nvwGThs mSOL 75bp, 4C INF 15bp):
-        // 1) Discount / Cross-Pool Double-Burn Detonator: drop fee -> 2.00bp (200) for 2m whenever
-        //    premBps <= -202bp OR flagshipSpot - rigSpot >= 400bp (with >=0.005 toroSOL ask), auto-restoring baseFee on fill or 2m expiry!
-        // 2) Surge fee UP ONLY on strictly POSITIVE premBps >= +280bp (NEVER penalize negative-discount burn arbs!).
-        const baseFee = spec.feeRate || 1000
-        const maxSurgeFee = Math.max(2500, baseFee * 2)
-        const hasAskForBurn = askToroUi >= 0.005
-        const discountTriggered =
-          hasReliableQuotePx &&
-          ((premBps !== null && premBps <= -202 && premBps > -1500) ||
-            (crossPoolDiscountBps !== null && crossPoolDiscountBps >= 400 && crossPoolDiscountBps < 2000))
-        const discountCleared =
-          (premBps === null || premBps > -185) && (crossPoolDiscountBps === null || crossPoolDiscountBps < 370)
-
-        if (tr.detonateUntilMs && (now >= tr.detonateUntilMs || fillJustArrived || !hasAskForBurn || discountCleared)) {
-          if (curFee !== baseFee) {
-            rigFeeUpdates.push({
-              spec,
-              rig: liveRig,
-              curFee,
-              targetFee: baseFee,
-              reason: `Tier 4 discount detonator restore ${(baseFee / 100).toFixed(2)}bp (${fillJustArrived ? 'double-burn fill landed!' : !hasAskForBurn ? 'toroSOL ask flushed' : discountCleared ? 'spread closed' : '2m window ended'})`,
-              kind: 'CASCADE_DETONATE',
-              onCommit: (t) => {
-                t.detonateUntilMs = 0
-                t.lastDetonateEndMs = now
-              },
             })
           }
         } else if (
           !tr.detonateUntilMs &&
-          hasAskForBurn &&
-          discountTriggered &&
-          curFee > 200 &&
-          now - (tr.lastDetonateEndMs ?? 0) >= 600_000
+          curFee !== volTargetBaseFee &&
+          (spec.whirlpool === TOROSOL_USDC_POOL || premBps === null || premBps < 250)
         ) {
-          if (!flagshipSolHealthyForDetonate) {
-            deferredForFlagshipSol.push(`${spec.whirlpool.slice(0, 8)}:${spec.id}`)
-          } else {
-            rigFeeUpdates.push({
-              spec,
-              rig: liveRig,
-              curFee,
-              targetFee: 200, // 2.00bp -> unlocks instant cross-pool double-burn (3.96%) or Sanctum redeem burn (2%)!
-              reason: `DOUBLE-BURN DISCOUNT DETONATE (${spec.id}): prem=${premBps?.toFixed(1) ?? 'n/a'}bp, cross=${crossPoolDiscountBps?.toFixed(0) ?? 'n/a'}bp → 2.00bp (2m burn window)`,
-              kind: 'CASCADE_DETONATE',
-              onCommit: (t) => {
-                t.detonateUntilMs = now + 120_000
-                t.detonations = (t.detonations ?? 0) + 1
-                st.detonationsTotal = (st.detonationsTotal ?? 0) + 1
-              },
-            })
-          }
-        } else if (!tr.detonateUntilMs && premBps !== null && premBps >= 280) {
-          const target = clampFee((premBps - 210) * 40, baseFee, maxSurgeFee)
-          if (Math.abs(target - curFee) >= 100) {
-            rigFeeUpdates.push({
-              spec,
-              rig: liveRig,
-              curFee,
-              targetFee: target,
-              reason: `Tier 4 LST bridge positive surge (+${premBps.toFixed(0)}bp vs NAV) → ${(target / 100).toFixed(2)}bp`,
-              kind: 'FEE_SURF',
-            })
-          }
-        } else if (!tr.detonateUntilMs && curFee !== baseFee && (premBps === null || premBps < 250)) {
           rigFeeUpdates.push({
             spec,
             rig: liveRig,
             curFee,
-            targetFee: baseFee,
-            reason: `Tier 4 correlated-LST bridge restore ${(baseFee / 100).toFixed(2)}bp`,
+            targetFee: volTargetBaseFee,
+            reason:
+              volState.volRegime === 'ELEVATED'
+                ? `${dSpec.label} ELEVATED vol add-on (sol1m=${volState.solMove1mBps.toFixed(1)}bp) → ${(volTargetBaseFee / 100).toFixed(2)}bp (${dSpec.ftdiBucket}, 0 KBI loss)`
+                : `${dSpec.label} restore stationary ${(volTargetBaseFee / 100).toFixed(2)}bp (${dSpec.ftdiBucket})`,
             kind: 'FEE_SURF',
           })
         }
@@ -3199,6 +3751,18 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
     tr.fills ??= 0
     tr.inducedVolumeUsd ??= 0
 
+    // External counter-pool fee table (live Meteora DYN counter-pools charge 100bp on orca & GgsS!)
+    const fExtBpsMap: Record<string, number> = {
+      [BSDD_SOL_USDC_POOL]: 1,
+      [SOL_HOOK_POOL]: 1,
+      [HOOK_USDC_POOL]: 1,
+      [CDVD_ORCA_USDC_POOL]: 100, // Meteora DYN 6wSRYHNg (orca/SOL) = 100bp
+      [EEEE_GGSS_USDC_POOL]: 100, // Meteora DYN DP2wWh4n (GgsS/SOL) = 100bp
+      [GGSS_8UJT_POOL]: 100,
+    }
+    const fExtBps = fExtBpsMap[meta.pool] ?? 25
+    const banditSpec = resolveBanditSpecForItem({ item, fExtBps, ladderTargets })
+
     if (tr.lastOwedKey !== owedKey) {
       const [prevA, prevB] = parseOwedKey(tr.lastOwedKey)
       const deltaA = wp.protocolFeeOwedA > prevA ? wp.protocolFeeOwedA - prevA : 0n
@@ -3220,6 +3784,15 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
         if (!DRY_RUN) {
           tr.fills += 1
           tr.recentFillTs = [...(tr.recentFillTs ?? []).filter((ts) => now - ts <= 90 * 60_000), now]
+          tr.recentFillEvents = [
+            ...(tr.recentFillEvents ?? []).filter((e) => now - e.ts <= 2 * 3_600_000),
+            { ts: now, owedDeltaUsd: round(deltaOwedUsd, 6) },
+          ]
+          if (banditSpec) {
+            const bt = ensureBanditTrack(tr, banditSpec, curFee, now)
+            bt.epochFills += 1
+            bt.epochOwedUsd = round(bt.epochOwedUsd + deltaOwedUsd, 6)
+          }
           const rolling60m = tr.recentFillTs.filter((ts) => now - ts <= BSDD_PROBE_WINDOW_MS).length
           const revScore = round((wp.feeRate / 100) * rolling60m, 2)
           if (rolling60m >= 3 && (tr.optimalRevScore == null || revScore >= tr.optimalRevScore)) {
@@ -3273,25 +3846,20 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
     }
     st.pools[meta.pool] = tr
 
-    // External counter-pool fee table (live Meteora DYN counter-pools charge 100bp on orca & GgsS!)
-    const fExtBpsMap: Record<string, number> = {
-      [BSDD_SOL_USDC_POOL]: 1,
-      [SOL_HOOK_POOL]: 1,
-      [HOOK_USDC_POOL]: 1,
-      [CDVD_ORCA_USDC_POOL]: 100, // Meteora DYN 6wSRYHNg (orca/SOL) = 100bp
-      [EEEE_GGSS_USDC_POOL]: 100, // Meteora DYN DP2wWh4n (GgsS/SOL) = 100bp
-      [GGSS_8UJT_POOL]: 100,
-    }
-    const fExtBps = fExtBpsMap[meta.pool] ?? 25
+    // Ensure bandit track is always initialized for ALL active watched bandit pools (even during cooldown)
+    if (banditSpec) ensureBanditTrack(tr, banditSpec, curFee, now)
 
-    // Per-pool cooldown (300s on BSdd, 600s on Meteora-countered pools, 90s default)
+    // Per-pool cooldown (300s on BSdd, 600s on Meteora-countered pools, 90s default; instant bypass on SHOCK / SHOCK->CALM)
     const poolCooldownMs =
       meta.pool === BSDD_SOL_USDC_POOL
         ? 300_000
         : meta.pool === CDVD_ORCA_USDC_POOL || meta.pool === EEEE_GGSS_USDC_POOL
           ? 600_000
           : 90_000
-    if (now - tr.lastFeeChangeMs < poolCooldownMs) continue
+    const poolLvrBypass =
+      (meta.pool === BSDD_SOL_USDC_POOL || meta.pool === SOL_HOOK_POOL || meta.pool === HOOK_USDC_POOL) &&
+      (volState.volRegime === 'SHOCK' || lvrUrgentFlip)
+    if (now - tr.lastFeeChangeMs < poolCooldownMs && !poolLvrBypass) continue
 
     const idleMs = now - tr.lastActivityMs
     let desiredFee = curFee
@@ -3300,39 +3868,51 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
     let onCommit: ((t: PoolTrack) => void) | undefined
 
     // ─── Rule 1: BSddxwYW SOL/USDC ($587 TVL, live Titan/proVF4pM ~72s cadence!) ───
-    // Empirical v2.5.0 permanent optimum memory: 2.96bp (296) proved 50.0 fills/hr (+78% rev/hr vs 3.50bp @ 23.8/hr).
-    // Persist winning optimalFeeRate=296 permanently (never regress to 3.50bp on 6h timeout!);
-    // idle invite 2.0bp only after >=12m idle w/ |gap|>=4bp; surge 50% of net gap when |gap| >= 22bp (300s cooldown).
+    // Wave 9/10 Bandit + CEX-Vol LVR-Killer: CALM [2.40..3.80bp] ±0.25bp/45m; ELEVATED +4bp; SHOCK instant 16bp wall!
     if (meta.pool === BSDD_SOL_USDC_POOL) {
       const absGap = Math.abs(gapBps ?? 0)
       const netSurplus = Math.max(0, absGap - fExtBps - 1)
-      // Lock proven 2.96bp empirical winner in persistent pool state
-      if (!tr.optimalFeeRate || tr.optimalFeeRate >= 350) {
-        tr.optimalFeeRate = BSDD_OPTIMAL_FEE
-        tr.optimalRateFillsPerHr = Math.max(tr.optimalRateFillsPerHr ?? 0, 50)
-        tr.optimalRevScore = Math.max(tr.optimalRevScore ?? 0, round(2.96 * 50, 2))
-        if (!tr.probeHistory || tr.probeHistory.length === 0) {
-          tr.probeHistory = [
-            { feeRate: 350, fillsPerHr: 23.8, revScore: 83.3, testedAt: '2026-11-29T22:33:01Z' },
-            { feeRate: 296, fillsPerHr: 50.0, revScore: 148.0, testedAt: '2026-11-29T23:32:00Z' },
-          ]
-        }
-      }
-      const baselineFee = tr.optimalFeeRate
+      const banditEval = evaluatePoolBandit({
+        tr,
+        spec: BANDIT_POOL_SPECS[BSDD_SOL_USDC_POOL]!,
+        curFee,
+        now,
+        nowIso,
+        st,
+        dryRun: DRY_RUN,
+      })
+      const baselineFee = banditEval.targetFee
+      const volBaselineFee =
+        volState.volRegime === 'SHOCK'
+          ? 1600
+          : volState.volRegime === 'ELEVATED'
+            ? clampFee(baselineFee + 400, baselineFee, 1600)
+            : baselineFee
 
-      if (absGap >= 22) {
-        desiredFee = clampFee(netSurplus * 50, baselineFee, 2500)
-        reason = `SOL/USDC surge (gap=${absGap.toFixed(1)}bp, net=${netSurplus.toFixed(1)}bp) → ${(desiredFee / 100).toFixed(2)}bp`
-      } else if (idleMs >= 12 * 60_000 && absGap >= 4 && curFee > 200) {
+      if (volState.volRegime === 'SHOCK') {
+        const shockFee = absGap >= 22 ? clampFee(netSurplus * 50, 1600, 2500) : 1600
+        if (curFee !== shockFee) {
+          desiredFee = shockFee
+          reason = `LVR SHOCK WALL SOL/USDC (sol1m=${volState.solMove1mBps.toFixed(1)}bp) → ${(shockFee / 100).toFixed(2)}bp`
+        }
+      } else if (absGap >= 22) {
+        desiredFee = clampFee(netSurplus * 50, volBaselineFee, 2500)
+        reason = `SOL/USDC surge (gap=${absGap.toFixed(1)}bp, net=${netSurplus.toFixed(1)}bp, vol=${volState.volRegime}) → ${(desiredFee / 100).toFixed(2)}bp`
+      } else if (volState.volRegime === 'CALM' && idleMs >= 12 * 60_000 && absGap >= 4 && curFee > 200) {
         desiredFee = 200
         reason = `SOL/USDC idle ${(idleMs / 60_000).toFixed(0)}m (gap=${absGap.toFixed(1)}bp) → 2.00bp invite`
-      } else if (curFee !== baselineFee && absGap < 22 && (idleMs < 12 * 60_000 || absGap < 4)) {
-        desiredFee = baselineFee
+      } else if (curFee !== volBaselineFee && absGap < 22 && (volState.volRegime !== 'CALM' || idleMs < 12 * 60_000 || absGap < 4)) {
+        desiredFee = volBaselineFee
         onCommit = (t) => {
           t.probeTargetFee = baselineFee
           t.baseFeeRate = baselineFee
         }
-        reason = `SOL/USDC locked empirical optimum ${(baselineFee / 100).toFixed(2)}bp (${tr.optimalRateFillsPerHr ?? 50} fills/hr; gap=${absGap.toFixed(1)}bp)`
+        reason =
+          volState.volRegime === 'ELEVATED'
+            ? `LVR ELEVATED SOL/USDC +4bp add-on (sol1m=${volState.solMove1mBps.toFixed(1)}bp) → ${(volBaselineFee / 100).toFixed(2)}bp`
+            : banditEval.changed
+              ? `BANDIT: ${banditEval.reason}`
+              : `SOL/USDC bandit optimum ${(baselineFee / 100).toFixed(2)}bp (gap=${absGap.toFixed(1)}bp)`
       }
     }
     // ─── Rule 2: Transfer-Hook Gated Pools (FLY/USDC, SOL/FLY, DZVfZH/USDC) ───
@@ -3348,25 +3928,47 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
             : `TransferHook pool: hold 30.0bp stationary (zero hunt thrash)`
       }
     }
-    // ─── Rule 3: BAYPKxy6 (SOL/LADDERS $251 Jupiter-routable monopoly) ───
-    else if (meta.pool === BAYP_SOL_GH34_POOL) {
-      if (curFee !== 7500) {
-        desiredFee = 7500
-        reason = `Jupiter-routable SOL/LADDERS monopoly: park at optimal 75.0bp (disable 5bp pulses)`
+    // ─── Rule 3: BAYPKxy6 (SOL/LADDERS $251 Jupiter-routable monopoly — Wave 10 Bandit [35..100bp]) ───
+    else if (meta.pool === BAYP_SOL_GH34_POOL && banditSpec) {
+      const banditEval = evaluatePoolBandit({
+        tr,
+        spec: banditSpec,
+        curFee,
+        now,
+        nowIso,
+        st,
+        dryRun: DRY_RUN,
+      })
+      if (curFee !== banditEval.targetFee) {
+        desiredFee = banditEval.targetFee
+        reason = banditEval.changed
+          ? `BANDIT: ${banditEval.reason}`
+          : `SOL/LADDERS monopoly bandit target ${(banditEval.targetFee / 100).toFixed(1)}bp`
       }
     }
     // ─── Rule 4: Meteora-Countered 100bp Pools (CdvDD8WM orca/USDC $361, EEEEBfiP GgsS/USDC $26) ───
-    // External Meteora DYN counter-pools charge 100bp! Hold stationary 42bp / 45bp (+9.2x / +60x rake);
+    // Wave 9 Online Hill-Climbing Bandit: bounds [18bp..75bp], ±5bp every 60m (-5bp if 0 fills in 2h, +5bp if >=2 fills/hr);
     // surge 0.5*(|gap|-102) ONLY when |gap| >= 185bp (600s cooldown)!
     else if (meta.pool === CDVD_ORCA_USDC_POOL || meta.pool === EEEE_GGSS_USDC_POOL) {
       const absGap = Math.abs(gapBps ?? 0)
-      const statFee = meta.pool === CDVD_ORCA_USDC_POOL ? 4200 : 4500
+      const banditEval = evaluatePoolBandit({
+        tr,
+        spec: BANDIT_POOL_SPECS[meta.pool]!,
+        curFee,
+        now,
+        nowIso,
+        st,
+        dryRun: DRY_RUN,
+      })
+      const statFee = banditEval.targetFee
       if (absGap >= 185) {
         desiredFee = clampFee((absGap - 102) * 50, statFee, 15_000)
         reason = `Meteora-100bp counter surge (gap=${absGap.toFixed(1)}bp > 185bp) → ${(desiredFee / 100).toFixed(1)}bp`
       } else if (curFee !== statFee) {
         desiredFee = statFee
-        reason = `Meteora-100bp counter stationary optimum f*_stat=${(statFee / 100).toFixed(0)}bp (gap=${absGap.toFixed(1)}bp, zero hunt waste)`
+        reason = banditEval.changed
+          ? `BANDIT: ${banditEval.reason}`
+          : `Meteora-100bp bandit target ${(statFee / 100).toFixed(1)}bp (gap=${absGap.toFixed(1)}bp)`
       }
     }
     // ─── Rule 5: High-T22-Fee Pools (NGU 6.9%, ROACHY 49.9%, SCAT 4.0%) ───
@@ -3377,17 +3979,44 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
       }
     }
     // ─── Rule 6: SOL/HOOK <-> HOOK/USDC Coordinated Live Monopoly Triangle ───
-    // Wave 8 (#295/#300): zero external HOOK competitor pools (100% monopoly!) — lift stationary target
-    // 3.50bp -> 6.50bp (650) to ~1.86x recurring proto rake per SOL move while keeping surge>=250bp zero-choke.
+    // Wave 9/10 Bandit + CEX-Vol LVR-Killer: CALM [3.50..22.00bp] ±2bp/30m; ELEVATED +8bp; SHOCK instant 40bp wall!
     else if (meta.pool === SOL_HOOK_POOL || meta.pool === HOOK_USDC_POOL) {
       const absTri = Math.abs(triGapBps ?? 0)
-      if (absTri >= 250) {
-        desiredFee = clampFee(absTri * 25, 650, 3000)
-        reason = `TRIANGULAR SURGE SOL/HOOK/USDC (triGap=${absTri.toFixed(1)}bp >= 250bp) → ${(desiredFee / 100).toFixed(1)}bp`
+      const banditEval = evaluatePoolBandit({
+        tr,
+        spec: BANDIT_POOL_SPECS[meta.pool]!,
+        curFee,
+        now,
+        nowIso,
+        st,
+        dryRun: DRY_RUN,
+      })
+      const hookBaseFee = banditEval.targetFee
+      const volHookBaseFee =
+        volState.volRegime === 'SHOCK'
+          ? 4000
+          : volState.volRegime === 'ELEVATED'
+            ? clampFee(hookBaseFee + 800, hookBaseFee, 4000)
+            : hookBaseFee
+      if (volState.volRegime === 'SHOCK') {
+        const shockFee = absTri >= 250 ? clampFee(absTri * 25, 4000, 5000) : 4000
+        if (curFee !== shockFee) {
+          desiredFee = shockFee
+          reason = `LVR SHOCK WALL HOOK (sol1m=${volState.solMove1mBps.toFixed(1)}bp) → ${(shockFee / 100).toFixed(1)}bp`
+          actionKind = 'TRIANGULAR_UNLOCK'
+        }
+      } else if (absTri >= 250) {
+        desiredFee = clampFee(absTri * 25, volHookBaseFee, 3000)
+        reason = `TRIANGULAR SURGE SOL/HOOK/USDC (triGap=${absTri.toFixed(1)}bp >= 250bp, vol=${volState.volRegime}) → ${(desiredFee / 100).toFixed(1)}bp`
         actionKind = 'TRIANGULAR_UNLOCK'
-      } else if (curFee !== 650) {
-        desiredFee = 650
-        reason = `HOOK 100% monopoly triangle optimum 6.50bp (~1.86x rake vs 3.50bp, surge>=250bp)`
+      } else if (curFee !== volHookBaseFee) {
+        desiredFee = volHookBaseFee
+        reason =
+          volState.volRegime === 'ELEVATED'
+            ? `LVR ELEVATED HOOK +8bp add-on (sol1m=${volState.solMove1mBps.toFixed(1)}bp) → ${(volHookBaseFee / 100).toFixed(2)}bp`
+            : banditEval.changed
+              ? `BANDIT: ${banditEval.reason}`
+              : `HOOK 100% monopoly bandit target ${(hookBaseFee / 100).toFixed(2)}bp (surge>=250bp)`
         actionKind = 'TRIANGULAR_UNLOCK'
       }
     }
@@ -3404,24 +4033,29 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
         reason = `KINGMAKER FEE-TIER DISPERSION (ts=${meta.ts}) → ${(tierTarget / 100).toFixed(0)}bp`
       }
     }
-    // ─── Rule 8: Other Direct-Priced Active Pools (net-gap aware: subtract fExtBps!) ───
+    // ─── Rule 8: Other Direct-Priced Active Pools (Wave 10 Generalized Bandit + Net-Gap Overlay!) ───
     else if (isDirectRefGap && gapBps !== null) {
       const absGap = Math.abs(gapBps)
       const netSurplus = Math.max(0, absGap - fExtBps - transferFeeBps - 1)
       const curBp = curFee / 100
       const maxCap = 6000
+      const banditEval = banditSpec
+        ? evaluatePoolBandit({ tr, spec: banditSpec, curFee, now, nowIso, st, dryRun: DRY_RUN })
+        : null
       if (netSurplus >= 12 && curBp >= netSurplus * 0.85) {
         desiredFee = clampFee(netSurplus * 50, 200, maxCap)
         reason = `UNLOCK net arb surplus=${netSurplus.toFixed(1)}bp (gap=${absGap.toFixed(1)}bp - fExt=${fExtBps}bp)`
       } else if (netSurplus >= 20 && curBp < netSurplus * 0.25) {
         desiredFee = clampFee(netSurplus * 50, 300, maxCap)
         reason = `CAPTURE net arb surplus=${netSurplus.toFixed(1)}bp (was ${curBp.toFixed(1)}bp)`
-      } else if (netSurplus < 8 && curBp > 30 && meta.tvlUsd >= 20) {
-        desiredFee = 3000
-        reason = `normalize fee to 30bp (netSurplus=${netSurplus.toFixed(1)}bp)`
+      } else if (banditEval && curFee !== banditEval.targetFee) {
+        desiredFee = banditEval.targetFee
+        reason = banditEval.changed
+          ? `BANDIT: ${banditEval.reason}`
+          : `${banditSpec!.label} bandit optimum ${(banditEval.targetFee / 100).toFixed(1)}bp (netSurplus=${netSurplus.toFixed(1)}bp)`
       }
     }
-    // ─── Rule 9: Closed-Locker Exemption & Unpriced Pools ───
+    // ─── Rule 9: Closed-Locker Exemption & Generalized Active Watched Bandit Pools ───
     else if (CLOSED_LOCKER_POOLS.has(meta.pool)) {
       // Closed-locker pools (H2mo3scn, 7HS7UhSF, BKSM7jo6) burned 42/66 v2 flips (~192 txs/day) for 0 fills.
       // Exempt strictly from 15m 5bp pulsing: hold stationary 30.0bp (-64% fleet gas waste!).
@@ -3433,25 +4067,25 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
         }
         reason = `Closed-locker pool exempt from 15m pulse → stationary 30.0bp (-64% gas waste)`
       }
-    } else if (meta.tvlUsd >= 15) {
-      const sinceLastPulseMs = now - (tr.lastPulseEndMs ?? 0)
-      if (tr.pulseUntilMs > 0 && now >= tr.pulseUntilMs) {
-        desiredFee = Math.min(3000, Math.max(1000, tr.baseFeeRate || 3000))
+    } else if (banditSpec) {
+      const banditEval = evaluatePoolBandit({
+        tr,
+        spec: banditSpec,
+        curFee,
+        now,
+        nowIso,
+        st,
+        dryRun: DRY_RUN,
+      })
+      if (curFee !== banditEval.targetFee) {
+        desiredFee = banditEval.targetFee
         onCommit = (t) => {
           t.pulseUntilMs = 0
-          t.lastPulseEndMs = now
+          t.baseFeeRate = banditEval.targetFee
         }
-        reason = `end 2m arb-invite pulse → restore ${(desiredFee / 100).toFixed(0)}bp`
-      } else if (tr.pulseUntilMs === 0 && curFee > 1000 && idleMs >= 15 * 60_000 && sinceLastPulseMs >= 15 * 60_000) {
-        desiredFee = 500
-        onCommit = (t) => {
-          t.baseFeeRate = curFee
-          t.pulseUntilMs = now + 2 * 60_000
-        }
-        reason = `15m idle ($${meta.tvlUsd.toFixed(0)} TVL) → 2m 5bp arb-invite pulse`
-      } else if (curFee > 3000) {
-        desiredFee = 3000
-        reason = `cap fee at 30bp to keep cross-pool routing open`
+        reason = banditEval.changed
+          ? `BANDIT: ${banditEval.reason}`
+          : `${banditSpec.label} generalized bandit target ${(banditEval.targetFee / 100).toFixed(1)}bp`
       }
     }
 
@@ -3662,78 +4296,236 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
     }
   }
 
-  // 4. Zero-Waste Protocol Fee Auto-Harvester (SOL/USDC >= $0.15 OR existing-ATA non-hook pools >= $0.25)
+  // 4. Wave 9 Closed-Loop Zero-Rent Auto-Harvester (Existing 331 ATAs ONLY -> 0 rent! Every 30m, 331 >= 0.21 SOL, >= $0.20/pool)
+  interface ZeroRentHarvestCandidate {
+    pool: string
+    config: string
+    pair: string
+    mintA: string
+    mintB: string
+    vaultA: string
+    vaultB: string
+    owedUsd: number
+  }
+  const wsolStr = WSOL_MINT.toBase58()
+  const isZeroRentMint = (mint: string) => mint === wsolStr || ctx.existingAtas331.has(mint)
+  const zeroRentPoolPoolSet = new Set<string>()
+  const zeroRentCandidates: ZeroRentHarvestCandidate[] = []
+
+  for (const x of live) {
+    if (!x.meta.collectAuth || x.hasTransferHook || keeperPools.has(x.meta.pool)) continue
+    if (x.meta.pool === TOROSOL_FLAGSHIP_POOL || x.meta.pool === TOROSOL_USDC_POOL) continue
+    if (!isZeroRentMint(x.meta.mintA) || !isZeroRentMint(x.meta.mintB)) continue
+    zeroRentPoolPoolSet.add(x.meta.pool)
+    zeroRentCandidates.push({
+      pool: x.meta.pool,
+      config: x.meta.config,
+      pair: x.pair,
+      mintA: x.meta.mintA,
+      mintB: x.meta.mintB,
+      vaultA: x.meta.vaultA,
+      vaultB: x.meta.vaultB,
+      owedUsd: x.owedUsd,
+    })
+  }
+  for (const spec of rigSpecs) {
+    if (
+      keeperPools.has(spec.whirlpool) ||
+      spec.whirlpool === TOROSOL_FLAGSHIP_POOL ||
+      spec.whirlpool === TOROSOL_USDC_POOL ||
+      zeroRentPoolPoolSet.has(spec.whirlpool)
+    ) {
+      continue
+    }
+    const wpRig = rigWpByPool.get(spec.whirlpool)
+    const liveRig = liveKingmakerRigs.find((r) => r.pool === spec.whirlpool)
+    if (!wpRig || !liveRig) continue
+    if (!isZeroRentMint(spec.tokenMintA) || !isZeroRentMint(spec.tokenMintB)) continue
+    zeroRentPoolPoolSet.add(spec.whirlpool)
+    zeroRentCandidates.push({
+      pool: spec.whirlpool,
+      config: spec.config,
+      pair: spec.pair,
+      mintA: spec.tokenMintA,
+      mintB: spec.tokenMintB,
+      vaultA: wpRig.tokenVaultA.toBase58(),
+      vaultB: wpRig.tokenVaultB.toBase58(),
+      owedUsd: liveRig.owedUsd,
+    })
+  }
+
+  const pendingZeroRentReady = zeroRentCandidates.filter((c) => c.owedUsd >= MIN_HARVEST_USD)
+  const pendingZeroRentHarvestUsd = round(zeroRentCandidates.reduce((s, c) => s + c.owedUsd, 0), 4)
+  const pendingZeroRentHarvestCount = pendingZeroRentReady.length
+
   let harvested = 0
   if (now - ctx.lastHarvestMs >= HARVEST_TICK_MS) {
     ctx.lastHarvestMs = now
-    const blueChips = new Set([WSOL_MINT.toBase58(), USDC_MINT.toBase58()])
-    const ready = live.filter((x) => {
-      if (!x.meta.collectAuth || x.hasTransferHook || keeperPools.has(x.meta.pool)) return false
-      const bothBlue = blueChips.has(x.meta.mintA) && blueChips.has(x.meta.mintB)
-      if (bothBlue && x.owedUsd >= MIN_HARVEST_USD) return true
-      const hasA = x.meta.mintA === WSOL_MINT.toBase58() || ctx.existingAtas331.has(x.meta.mintA)
-      const hasB = x.meta.mintB === WSOL_MINT.toBase58() || ctx.existingAtas331.has(x.meta.mintB)
-      return hasA && hasB && x.owedUsd >= Math.max(0.25, MIN_HARVEST_USD)
-    })
+    if (pendingZeroRentReady.length > 0 && solBal >= MIN_SOL_GUARD) {
+      // Live on-chain ATA existence check for all non-WSOL destinations so 0 rent is EVER paid!
+      const nonWsolCheckKeys: Array<{ mint: string; ata: PublicKey }> = []
+      const seenAta = new Set<string>()
+      for (const c of pendingZeroRentReady) {
+        for (const mintStr of [c.mintA, c.mintB]) {
+          if (mintStr === wsolStr || seenAta.has(mintStr)) continue
+          seenAta.add(mintStr)
+          const prog = new PublicKey(mintMeta.get(mintStr)?.programId ?? TOKEN_PROGRAM.toBase58())
+          nonWsolCheckKeys.push({ mint: mintStr, ata: deriveAta(manager.publicKey, new PublicKey(mintStr), prog) })
+        }
+      }
+      const verifiedNonWsolMints = new Set<string>()
+      if (nonWsolCheckKeys.length > 0) {
+        const ataInfos = await withRetry('harvest-ata-verify', () =>
+          conn.getMultipleAccountsInfo(nonWsolCheckKeys.map((k) => k.ata), 'confirmed'),
+        )
+        for (let i = 0; i < nonWsolCheckKeys.length; i++) {
+          if (ataInfos[i] !== null) verifiedNonWsolMints.add(nonWsolCheckKeys[i]!.mint)
+          else ctx.existingAtas331.delete(nonWsolCheckKeys[i]!.mint)
+        }
+      }
 
-    if (ready.length > 0 && solBal >= MIN_SOL_GUARD + 0.005) {
-      for (const x of ready) {
-        const mA = new PublicKey(x.meta.mintA)
-        const mB = new PublicKey(x.meta.mintB)
-        const pA = new PublicKey(mintMeta.get(x.meta.mintA)?.programId ?? TOKEN_PROGRAM.toBase58())
-        const pB = new PublicKey(mintMeta.get(x.meta.mintB)?.programId ?? TOKEN_PROGRAM.toBase58())
+      for (const c of pendingZeroRentReady) {
+        if ((c.mintA !== wsolStr && !verifiedNonWsolMints.has(c.mintA)) || (c.mintB !== wsolStr && !verifiedNonWsolMints.has(c.mintB))) {
+          continue
+        }
+        const mA = new PublicKey(c.mintA)
+        const mB = new PublicKey(c.mintB)
+        const pA = new PublicKey(mintMeta.get(c.mintA)?.programId ?? TOKEN_PROGRAM.toBase58())
+        const pB = new PublicKey(mintMeta.get(c.mintB)?.programId ?? TOKEN_PROGRAM.toBase58())
         const ataA = deriveAta(manager.publicKey, mA, pA)
         const ataB = deriveAta(manager.publicKey, mB, pB)
-        const ixs: TransactionInstruction[] = [
-          createAssociatedTokenAccountIdempotentInstruction(manager.publicKey, ataA, manager.publicKey, mA, pA),
-          createAssociatedTokenAccountIdempotentInstruction(manager.publicKey, ataB, manager.publicKey, mB, pB),
+        const ixs: TransactionInstruction[] = []
+        // NEVER create non-WSOL ATAs (0 rent guarantee); WSOL ATA is created and closed atomically in the same tx!
+        if (mA.equals(WSOL_MINT)) {
+          ixs.push(createAssociatedTokenAccountIdempotentInstruction(manager.publicKey, ataA, manager.publicKey, mA, pA))
+        }
+        if (mB.equals(WSOL_MINT)) {
+          ixs.push(createAssociatedTokenAccountIdempotentInstruction(manager.publicKey, ataB, manager.publicKey, mB, pB))
+        }
+        ixs.push(
           ixCollectProtocolFeesV2({
-            config: new PublicKey(x.meta.config),
-            whirlpool: new PublicKey(x.meta.pool),
+            config: new PublicKey(c.config),
+            whirlpool: new PublicKey(c.pool),
             collectProtocolFeesAuthority: orcaAuth.publicKey,
             tokenMintA: mA,
             tokenMintB: mB,
-            tokenVaultA: new PublicKey(x.meta.vaultA),
-            tokenVaultB: new PublicKey(x.meta.vaultB),
+            tokenVaultA: new PublicKey(c.vaultA),
+            tokenVaultB: new PublicKey(c.vaultB),
             tokenDestinationA: ataA,
             tokenDestinationB: ataB,
             tokenProgramA: pA,
             tokenProgramB: pB,
           }),
-        ]
-        // Close WSOL ATA back into native SOL in the same tx so zero rent is stranded!
+        )
         if (mA.equals(WSOL_MINT)) {
           ixs.push(createCloseAccountInstruction(ataA, manager.publicKey, manager.publicKey, [], TOKEN_PROGRAM))
         } else if (mB.equals(WSOL_MINT)) {
           ixs.push(createCloseAccountInstruction(ataB, manager.publicKey, manager.publicKey, [], TOKEN_PROGRAM))
         }
         try {
-          log(`[fleet-harvest] claiming ~$${x.owedUsd.toFixed(4)} protocol fees from ${x.meta.pool.slice(0, 8)} (${x.pair}) → 331`)
+          log(`[fleet-harvest] zero-rent claim ~$${c.owedUsd.toFixed(4)} protocol fees from ${c.pool.slice(0, 8)} (${c.pair}) → 331`)
           const res = await simulateOrSendTx(conn, ixs, manager, [orcaAuth], {
             cuLimit: 120_000,
             cuPriceMicroLamports: PRIO_FEE,
             dryRun: DRY_RUN,
-            label: `fleet:harvest(${x.meta.pool.slice(0, 8)})`,
+            label: `fleet:harvest(${c.pool.slice(0, 8)})`,
           })
           harvested += 1
           if (!DRY_RUN) {
             st.harvestsTotal += 1
-            st.harvestedUsdTotal = round((st.harvestedUsdTotal ?? 0) + x.owedUsd, 4)
-            if (st.pools[x.meta.pool]) st.pools[x.meta.pool]!.harvests += 1
+            st.harvestedUsdTotal = round((st.harvestedUsdTotal ?? 0) + c.owedUsd, 4)
+            if (st.pools[c.pool]) st.pools[c.pool]!.harvests += 1
             pushAction(st, {
               ts: nowIso,
               kind: 'HARVEST',
-              pool: x.meta.pool,
-              pair: x.pair,
-              detail: `Zero-waste harvest of $${x.owedUsd.toFixed(4)} protocol fees → 331`,
-              usdValue: round(x.owedUsd, 4),
+              pool: c.pool,
+              pair: c.pair,
+              detail: `Zero-rent harvest of $${c.owedUsd.toFixed(4)} protocol fees → 331 (0 ATA rent)`,
+              usdValue: round(c.owedUsd, 4),
               sig: res.sig,
             })
+            pushDialFlip(st, {
+              ts: nowIso,
+              dial: 'AUTO_HARVEST',
+              target: `${c.pool.slice(0, 8)} ${c.pair}`,
+              pool: c.pool,
+              before: `$${c.owedUsd.toFixed(4)} owed`,
+              after: `$0.00 (swept to 331)`,
+              reason: `0-rent auto-harvest (>= $${MIN_HARVEST_USD.toFixed(2)}, 331=${solBal.toFixed(3)} SOL)`,
+            })
+            // Wave 10 Beat #5: credit non-toroSOL fleet protocol harvest into Fleet-to-Floor subsidy ledger
+            if (c.mintA !== TOROSOL_MINT && c.mintB !== TOROSOL_MINT && solPriceUsd > 0 && fs.existsSync(FLOOR_MODULE_FILE)) {
+              try {
+                const mod: any = await import(FLOOR_MODULE_FILE)
+                if (typeof mod?.recordNonToroFleetHarvest === 'function') {
+                  mod.recordNonToroFleetHarvest(round(c.owedUsd / solPriceUsd, 6), `${c.pool.slice(0, 8)}:${c.pair}`, {
+                    usdValue: round(c.owedUsd, 4),
+                    txSig: res.sig ?? undefined,
+                  })
+                }
+              } catch (hookErr) {
+                log(`[fleet-floor-credit] err: ${sanitizeErr(hookErr)}`)
+              }
+            }
           }
         } catch (e) {
-          log(`[fleet-harvest] err on ${x.meta.pool.slice(0, 8)}: ${sanitizeErr(e)}`)
+          log(`[fleet-harvest] err on ${c.pool.slice(0, 8)}: ${sanitizeErr(e)}`)
         }
       }
+    }
+  }
+
+  // 4b. Wave 10 Optional Safe Hooks: Beat #3 (Hair-Trigger 4% Double-Burn Bridges) & Beat #5 (Fleet-to-Floor Subsidy)
+  if (
+    !DRY_RUN &&
+    volState.volRegime === 'CALM' &&
+    solBal >= 0.24 &&
+    flagshipLpSol >= 0.05 &&
+    now - ctx.lastBridgeHookMs >= WAVE10_BRIDGE_TICK_MS &&
+    fs.existsSync(BRIDGE_MODULE_FILE)
+  ) {
+    ctx.lastBridgeHookMs = now
+    try {
+      const bridgeMod: any = await import(BRIDGE_MODULE_FILE)
+      if (typeof bridgeMod?.evaluateHairTriggerBridges === 'function') {
+        const bridgeDry = DRY_RUN || process.env.FLEET_BRIDGE_DRY_RUN === '1'
+        const bridgeRes = await bridgeMod.evaluateHairTriggerBridges({
+          conn,
+          manager,
+          orcaAuth,
+          dryRun: bridgeDry,
+        })
+        if (bridgeRes?.lastRunAction && bridgeRes.lastRunAction !== 'idle' && !String(bridgeRes.lastRunAction).startsWith('no_eligible')) {
+          log(`[fleet-bridge] Beat#3 (${bridgeDry ? 'DRY' : 'LIVE'}): ${bridgeRes.lastRunAction}`)
+        }
+      }
+    } catch (e) {
+      log(`[fleet-bridge] Beat#3 err: ${sanitizeErr(e)}`)
+    }
+  }
+
+  if (
+    !DRY_RUN &&
+    solBal >= 0.3 &&
+    now - ctx.lastSubsidyHookMs >= WAVE10_SUBSIDY_TICK_MS &&
+    fs.existsSync(FLOOR_MODULE_FILE)
+  ) {
+    ctx.lastSubsidyHookMs = now
+    try {
+      const floorMod: any = await import(FLOOR_MODULE_FILE)
+      if (typeof floorMod?.maybeSubsidizeFloorFromFleet === 'function') {
+        const subDry = DRY_RUN || !ENABLE_LIVE_WAVE10_SUBSIDY
+        const subRes = await floorMod.maybeSubsidizeFloorFromFleet({
+          conn,
+          manager,
+          dryRun: subDry,
+        })
+        if (subRes?.action && subRes.action !== 'skipped') {
+          log(`[fleet-floor] Beat#5 (${subDry ? 'DRY' : 'LIVE'}): action=${subRes.action} lift=${Number(subRes.navLiftBps ?? 0).toFixed(2)}bp`)
+        }
+      }
+    } catch (e) {
+      log(`[fleet-floor] Beat#5 err: ${sanitizeErr(e)}`)
     }
   }
 
@@ -3769,6 +4561,8 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
     feeChangesThisTick: feeChanges,
     harvestedThisTick: harvested,
     zeroFeeExecutedThisTick: zeroFeeExecuted,
+    pendingZeroRentHarvestUsd,
+    pendingZeroRentHarvestCount,
   })
   // Never flicker live production telemetry to "dry-run" while live daemon is running!
   const existingLiveTelem = DRY_RUN ? readJsonSafe<any>(FLEET_TELEMETRY_FILE) : null
@@ -3785,7 +4579,8 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
 
   // Optional live Cloudflare KV edge ingest (fire-and-forget, >=180s default throttle + exponential backoff on 429/500/503, clean no-op when FLEET_INGEST_TOKEN unset)
   if (!DRY_RUN) {
-    const ingestSigKey = `${st.fillsTotal ?? 0}:${st.feeChangesTotal}:${st.protoUpgradesTotal}:${st.harvestsTotal}:${st.detonationsTotal ?? 0}`
+    const topDialTs = st.lastDialFlips?.[0]?.ts ?? ''
+    const ingestSigKey = `${st.fillsTotal ?? 0}:${st.feeChangesTotal}:${st.protoUpgradesTotal}:${st.harvestsTotal}:${st.detonationsTotal ?? 0}:${ctx.volRegime}:${topDialTs}`
     const pushPromise = pushFleetTelemetryToEdge(ctx, telemetry, ingestSigKey)
     if (ONCE) await pushPromise
     else void pushPromise
@@ -3797,7 +4592,8 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
   const totalToroRigs = Math.max(8, liveKingmakerRigs.length)
   const kbi = telemetry.kingmakerScorecard.kingmakerBlessingIndex
   log(
-    `[fleet-tick] v${ENGINE_VERSION} watched=${live.length} toroRigs=${activeToroCount}/${totalToroRigs} KBI=${kbi.toroSolOnlyScore}/${kbi.blendedEmpireScore} ` +
+    `[fleet-tick] v${ENGINE_VERSION} watched=${live.length} bandits=${telemetry.autoDials.banditPools.length} vol=${ctx.volRegime}(${ctx.solMove1mBps.toFixed(1)}bp) ` +
+      `toroRigs=${activeToroCount}/${totalToroRigs} KBI=${kbi.toroSolOnlyScore}/${kbi.blendedEmpireScore} ` +
       `active=${telemetry.headline.activePoolsCount} proto25=${telemetry.headline.proto25Count} holosol=${liveHolosolStakedSol.toFixed(4)} sol=${solBal.toFixed(4)} ` +
       `bsdd=${bsddGapStr} owed=$${totalOwedWatched.toFixed(4)} fills=${st.fillsTotal ?? 0} feeChanges=${feeChanges}(tot=${st.feeChangesTotal}) ` +
       `deton=${st.detonationsTotal ?? 0} 0fee=${zeroFeeExecuted} harvests=${st.harvestsTotal}`,
@@ -3831,6 +4627,8 @@ function buildTelemetryPayload(args: {
   feeChangesThisTick: number
   harvestedThisTick: number
   zeroFeeExecutedThisTick: number
+  pendingZeroRentHarvestUsd: number
+  pendingZeroRentHarvestCount: number
 }) {
   const { ctx, nowIso, slot, solBal, solPriceUsd, liveNavSol, liveHolosolStakedSol, live, liveKingmakerRigs, triangularLoops } = args
   const { scan, keeperPools, manager, orcaAuth, mintMeta, st, cachedRaydiumLocked, cachedOrcaCustomLocked, cachedFullFleet } = ctx
@@ -4038,8 +4836,8 @@ function buildTelemetryPayload(args: {
       lever: 'Orca Whirlpool feeRate',
       authority: '12Nqk2jy (384 configs)',
       range: '0.00bp – 600.00bp (u16: 0..60000)',
-      currentSetting: `Dynamic across ${watchedPools.length} watched pools (BSdd=${watchedPools.find((p) => p.pool === BSDD_SOL_USDC_POOL)?.feeRateBp ?? 2}bp)`,
-      constraint: `331 SOL >= ${MIN_SOL_FEE_GUARD} SOL, 90s anti-thrash cooldown, sigVerify: true`,
+      currentSetting: `Wave 9 Hill-Climbing Bandit across 5 revenue pools (BSdd=${watchedPools.find((p) => p.pool === BSDD_SOL_USDC_POOL)?.feeRateBp ?? 2.96}bp, HOOK=${watchedPools.find((p) => p.pool === HOOK_USDC_POOL)?.feeRateBp ?? 6.5}bp) + ${watchedPools.length} watched`,
+      constraint: `331 SOL >= ${MIN_SOL_FEE_GUARD} SOL, per-pool bandit epochs (30m/45m/60m), sigVerify: true`,
       status: 'ACTIVE_24_7',
       actionsTotal: st.feeChangesTotal,
     },
@@ -4079,9 +4877,9 @@ function buildTelemetryPayload(args: {
       id: 'zero-waste-harvest',
       lever: 'Zero-Waste Protocol Fee Harvest',
       authority: '12Nqk2jy (collectAuth) → 331nEBz4',
-      range: `SOL/USDC >= $${MIN_HARVEST_USD.toFixed(2)} & existing-ATA pools >= $0.25`,
-      currentSetting: `Auto-harvest every ${Math.round(HARVEST_TICK_MS / 60_000)}m (atomic WSOL close = 0 stranded rent)`,
-      constraint: `331 SOL >= ${(MIN_SOL_GUARD + 0.005).toFixed(3)} SOL, skip transfer-hook & keeper pools`,
+      range: `Existing-ATA pools ONLY >= $${MIN_HARVEST_USD.toFixed(2)} (0 ATA rent ever paid!)`,
+      currentSetting: `Auto-harvest every ${Math.round(HARVEST_TICK_MS / 60_000)}m (live ATA check + atomic WSOL unwrap = 0 rent)`,
+      constraint: `331 SOL >= ${MIN_SOL_GUARD.toFixed(2)} SOL, skip transfer-hook & keeper pools (3m5V1Ufe/559rsvoX)`,
       status: 'ACTIVE_24_7',
       actionsTotal: st.harvestsTotal,
     },
@@ -4101,7 +4899,7 @@ function buildTelemetryPayload(args: {
       authority: '12Nqk2jy (standby configs) + 331nEBz4 (up to 7 live side rigs)',
       range: 'T0 (2bp) · T1 (30bp) · T2 (600bp↔5bp) · T3A (USDC 30bp) · T3B (USDT 4bp) · T4A (Jito 10bp) · T4B (mSOL 75bp) · T4C (INF 15bp)',
       currentSetting: `${liveKingmakerRigs.filter((r) => r.active).length}/${Math.max(8, liveKingmakerRigs.length)} live toroSOL tiers (Flagship 3m5V1Ufe isolated!)`,
-      constraint: `331 SOL >= ${MIN_SOL_FEE_GUARD} SOL, T2 FOMO & T4 discount/cross-pool double-burn detonator (<= -202bp or >= 400bp spread → 2bp/2m)`,
+      constraint: `331 SOL >= ${MIN_SOL_FEE_GUARD} SOL, adaptive 5-rig clearing spread (200+otherLeg+margin) & FTDI-bucket-safe softening (0 KBI loss, flagshipLpSol>=0.04 guard)`,
       status: liveKingmakerRigs.some((r) => r.detonationActive)
         ? 'CASCADE_DETONATING'
         : `ARMED_${liveKingmakerRigs.filter((r) => r.active).length}_TIERS_LIVE`,
@@ -4322,6 +5120,262 @@ function buildTelemetryPayload(args: {
     holosolEstDailyYieldSol,
   }
 
+  // Wave 9: Unified Live Auto-Dials Telemetry (Keeper v2.61 autoDials + Fleet v2.6.6 Bandit, Adaptive Detonators & Zero-Rent Auto-Harvester)
+  const nowMsTelemetry = Date.now()
+  const keeperAuto =
+    keeperSt?.autoDials && typeof keeperSt.autoDials === 'object' ? (keeperSt.autoDials as Record<string, any>) : null
+  const keeperEffectiveIdleMs = Number(keeperAuto?.effectiveIdleMs ?? 16_000)
+  const keeperEdgeBps = Number(keeperAuto?.edgeBps ?? toroSolKeeperSnapshot.adaptiveEdgeBps)
+  const keeperEdgeProbeBucket = String(
+    keeperAuto?.edgeProbeBucket ?? (flagshipLB >= 450 ? 'high' : flagshipLB >= 200 ? 'mid' : 'low'),
+  )
+  const keeperConsecFastSnipes = Number(keeperAuto?.consecutiveFastSnipes ?? 0)
+  const keeperRollingDrainSolPerHr = round(Number(keeperAuto?.rollingDrainSolPerHr ?? 0), 5)
+  const keeperEstRunwayHours =
+    keeperAuto?.estRunwayHours != null && Number.isFinite(Number(keeperAuto.estRunwayHours))
+      ? round(Number(keeperAuto.estRunwayHours), 1)
+      : null
+  const keeperOrganicTurboActive = Boolean(keeperAuto?.organicTurboActive ?? false)
+  const keeperRecoupMode = String(keeperAuto?.recoupMode ?? '99% self / 35% organic')
+  const keeperFeeMode = String(keeperAuto?.feeMode ?? '30bp Muleta')
+  const keeperLastAutoAdjustReason = String(
+    keeperAuto?.lastAutoAdjustReason ?? 'Standing by for Keeper v2.61 realtime autoDials',
+  )
+  const keeperDialUpdatedAt = String(keeperAuto?.updatedAt ?? nowIso)
+  const keeperCadenceMode = keeperOrganicTurboActive || keeperEffectiveIdleMs <= 14_000 ? 'TURBO' : 'CRUISE'
+  const keeperBandMode = String(keeperAuto?.bandMode ?? (keeperOrganicTurboActive ? 'wide-organic' : 'tight-max-L'))
+  const keeperReverseWavesSent = Number(keeperAuto?.reverseWavesSent ?? 0)
+  const keeperReverseWavesSniped = Number(keeperAuto?.reverseWavesSniped ?? 0)
+
+  const liveByPool = new Map(live.map((x) => [x.meta.pool, x]))
+  const ladderTargetsTelemetry = new Map<string, number>(ORCA_HGUB_LADDER.map((x) => [x.pool, x.targetBp * 100]))
+  const fExtTelemetryMap: Record<string, number> = {
+    [BSDD_SOL_USDC_POOL]: 1,
+    [SOL_HOOK_POOL]: 1,
+    [HOOK_USDC_POOL]: 1,
+    [CDVD_ORCA_USDC_POOL]: 100,
+    [EEEE_GGSS_USDC_POOL]: 100,
+    [GGSS_8UJT_POOL]: 100,
+  }
+  const flagshipSpecsOrdered = Object.values(BANDIT_POOL_SPECS)
+  const flagshipPoolSet = new Set(flagshipSpecsOrdered.map((s) => s.pool))
+  const extraBanditSpecs: BanditPoolSpec[] = []
+  for (const item of [...live].sort((a, b) => (b.meta.tvlUsd || 0) - (a.meta.tvlUsd || 0))) {
+    if (flagshipPoolSet.has(item.meta.pool)) continue
+    const spec = resolveBanditSpecForItem({
+      item,
+      fExtBps: fExtTelemetryMap[item.meta.pool] ?? 25,
+      ladderTargets: ladderTargetsTelemetry,
+    })
+    if (spec) extraBanditSpecs.push(spec)
+  }
+  const allActiveBanditSpecs = [...flagshipSpecsOrdered, ...extraBanditSpecs].slice(0, 12)
+  const banditPools = allActiveBanditSpecs.map((bSpec) => {
+    const tr = st.pools[bSpec.pool]
+    const liveItem = liveByPool.get(bSpec.pool)
+    const curFeeRate = liveItem?.wp.feeRate ?? tr?.bandit?.feeRate ?? bSpec.defaultFeeRate
+    const b = tr?.bandit
+    const elapsedHrs = b ? Math.max(0.05, (nowMsTelemetry - b.epochStartedMs) / 3_600_000) : 1
+    const rolling1hEvents = (tr?.recentFillEvents ?? []).filter((e) => nowMsTelemetry - e.ts <= 3_600_000)
+    const rolling1hFills =
+      rolling1hEvents.length > 0
+        ? rolling1hEvents.length
+        : (tr?.recentFillTs ?? []).filter((ts) => nowMsTelemetry - ts <= 3_600_000).length
+    const rolling1hOwedUsd = rolling1hEvents.reduce((s, e) => s + e.owedDeltaUsd, 0)
+    const fillsPerHr =
+      b && b.epochFills > 0
+        ? round(b.epochFills / elapsedHrs, 2)
+        : rolling1hFills > 0
+          ? round(rolling1hFills, 2)
+          : (b?.prevFillsPerHr ?? 0)
+    const owedUsdPerHr =
+      b && b.epochOwedUsd > 0
+        ? round(b.epochOwedUsd / elapsedHrs, 6)
+        : rolling1hOwedUsd > 0
+          ? round(rolling1hOwedUsd, 6)
+          : (b?.prevOwedUsdPerHr ?? 0)
+    const currentFeeBp = round(curFeeRate / 100, 2)
+    const lastStepNum = b?.lastStepBp ?? 0
+    const lastStep = lastStepNum > 0 ? `+${lastStepNum.toFixed(2)}bp` : lastStepNum < 0 ? `${lastStepNum.toFixed(2)}bp` : 'hold'
+    return {
+      pool: bSpec.pool,
+      label: bSpec.label,
+      pair: bSpec.pair,
+      mode: bSpec.mode,
+      feeBps: currentFeeBp,
+      currentFeeBp,
+      targetFeeBp: round((b?.feeRate ?? curFeeRate) / 100, 2),
+      minFeeBp: round(bSpec.minFeeRate / 100, 2),
+      maxFeeBp: round(bSpec.maxFeeRate / 100, 2),
+      stepBp: round(bSpec.stepRate / 100, 2),
+      evalIntervalMin: Math.round(bSpec.evalIntervalMs / 60_000),
+      fillsPerHr,
+      owedDeltaUsdPerHr: owedUsdPerHr,
+      owedUsdPerHr,
+      prevFillsPerHr: b?.prevFillsPerHr ?? null,
+      prevOwedUsdPerHr: b?.prevOwedUsdPerHr ?? null,
+      bestFeeBp: round((b?.bestFeeRate ?? curFeeRate) / 100, 2),
+      bestOwedUsdPerHr: b?.bestOwedUsdPerHr ?? 0,
+      direction: b?.direction ?? 1,
+      lastStepBp: lastStepNum,
+      lastStep,
+      lastReason: b?.lastReason ?? `Armed at ${currentFeeBp.toFixed(2)}bp`,
+      lastEvalAt: b?.lastEvalMs ? new Date(b.lastEvalMs).toISOString() : nowIso,
+      evalCount: b?.evalCount ?? 0,
+    }
+  })
+
+  // Wave 10 Sibling State Merges (compact, zero-NaN summaries keeping payload << 150 KB)
+  const rawProtocolDials = readJsonSafe<any>(PROTOCOL_DIALS_STATE_FILE)
+  const protocolDialsSummary = rawProtocolDials
+    ? {
+        updatedAt: String(rawProtocolDials.updatedAt ?? nowIso),
+        epoch: Number(rawProtocolDials.epoch ?? 0),
+        t22ActiveBps: Number(rawProtocolDials.t22?.currentActiveBps ?? 200),
+        t22TargetBps: Number(rawProtocolDials.t22?.targetBps ?? 200),
+        t22Action: String(rawProtocolDials.t22?.action ?? 'hold'),
+        lstReserveRatioPct: round(Number(rawProtocolDials.lst?.reserveRatio ?? 0) * 100, 2),
+        lstSolDepBps: Number(rawProtocolDials.lst?.solDepositCurrentBps ?? 0),
+        lstSolWdBps: Number(rawProtocolDials.lst?.solWithdrawalCurrentBps ?? 50),
+        lstStakeWdBps: Number(rawProtocolDials.lst?.stakeWithdrawalCurrentBps ?? 50),
+        lstInvariantsOk: Boolean(rawProtocolDials.lst?.invariantsOk ?? true),
+        sideRigsOutOfRange: Number(rawProtocolDials.sideRigs?.outOfRangeCount ?? 0),
+        sideRigsNearEdge: Number(rawProtocolDials.sideRigs?.nearEdgeCount ?? 0),
+        flagshipBandMode: String(rawProtocolDials.flagshipBand?.mode ?? 'calm-max-L'),
+        externalLpPoolsDetected: Number(rawProtocolDials.protoRake?.externalLpPoolsDetected ?? 0),
+        allSimulationsPassed: Boolean(rawProtocolDials.summary?.allSimulationsPassed ?? true),
+      }
+    : null
+
+  const rawBridgeState = readJsonSafe<any>(DOUBLE_BURN_BRIDGE_STATE_FILE)
+  const bridgeRigsArr: any[] = Array.isArray(rawBridgeState?.rigs) ? rawBridgeState.rigs : []
+  const finiteBridgeGaps = bridgeRigsArr.map((r) => Number(r?.gapBps)).filter((g) => Number.isFinite(g) && g >= 0)
+  const doubleBurnBridgeSummary = rawBridgeState
+    ? {
+        updatedAt: String(rawBridgeState.updatedAtUtc ?? rawBridgeState.updatedAt ?? nowIso),
+        mode: String(rawBridgeState.mode ?? 'dry-run'),
+        rigsChecked: bridgeRigsArr.length,
+        eligibleCount: bridgeRigsArr.filter((r) => Boolean(r?.eligible)).length,
+        nearestGapBp: finiteBridgeGaps.length > 0 ? round(Math.min(...finiteBridgeGaps), 1) : null,
+        sculptsExecuted: Number(rawBridgeState.sculptsExecutedTotal ?? 0),
+        doubleBurnsTriggered: Number(rawBridgeState.doubleBurnsTriggeredTotal ?? 0),
+        lastRunAction: String(rawBridgeState.lastRunAction ?? 'idle'),
+      }
+    : null
+
+  const rawFloorState = readJsonSafe<any>(FLEET_TO_FLOOR_STATE_FILE)
+  const fleetToFloorSummary = rawFloorState
+    ? {
+        updatedAt: String(rawFloorState.updatedAt ?? nowIso),
+        cumulativeFleetHarvestSol: round(Number(rawFloorState.cumulativeFleetHarvestSol ?? 0), 6),
+        subsidyRatePct: round(Number(rawFloorState.subsidyRatePct ?? 50), 1),
+        pendingSubsidySol: round(Number(rawFloorState.pendingSubsidySol ?? 0), 6),
+        totalSubsidizedSol: round(Number(rawFloorState.totalSubsidizedSol ?? 0), 6),
+        totalBurnedToro: round(Number(rawFloorState.totalBurnedToro ?? 0), 6),
+        totalNavLiftBps: round(Number(rawFloorState.totalNavLiftBps ?? 0), 2),
+        lastEvalAction: String(rawFloorState.lastEval?.action ?? 'idle'),
+        lastEvalNavLiftBps: round(Number(rawFloorState.lastEval?.navLiftBps ?? 0), 2),
+        lastEvalSimOk: Boolean(rawFloorState.lastEval?.simOk ?? true),
+      }
+    : null
+
+  const flagshipFeeBpTelemetry = flagshipRig?.feeRateBp ?? 30
+  const detonatorRigs = Object.values(SIDE_RIG_DETONATOR_SPECS).map((dSpec) => {
+    const tr = st.pools[dSpec.pool]
+    const rig = liveKingmakerRigs.find((r) => r.pool === dSpec.pool)
+    const adaptMarginBp = tr?.detonatorAdaptMarginBp ?? 15
+    const clearing = computeSideRigClearing({ spec: dSpec, flagshipFeeBp: flagshipFeeBpTelemetry, adaptMarginBp })
+    const attempts = tr?.detonatorAttempts ?? tr?.detonations ?? 0
+    const hits = Math.min(attempts, tr?.detonatorHits ?? 0)
+    const hitRatePct = attempts > 0 ? round((hits / attempts) * 100, 1) : 0
+    return {
+      id: rig?.id ?? dSpec.label,
+      pool: dSpec.pool,
+      pair: rig?.pair ?? dSpec.label,
+      ftdiBucket: dSpec.ftdiBucket,
+      nominalBaseFeeBp: round(dSpec.nominalBaseFeeRate / 100, 2),
+      softBaseFeeBp: round((tr?.detonatorSoftBaseFeeRate ?? dSpec.nominalBaseFeeRate) / 100, 2),
+      minBucketFeeBp: round(dSpec.minBucketFeeRate / 100, 2),
+      adaptMarginBp,
+      crossClearingBp: clearing.crossClearingBp,
+      navClearingBp: clearing.navClearingBp,
+      attempts,
+      hits,
+      hitRatePct,
+      consecMisses: tr?.detonatorConsecMisses ?? 0,
+    }
+  })
+  const detonAttemptsTotal = detonatorRigs.reduce((s, r) => s + r.attempts, 0)
+  const detonHitsTotal = detonatorRigs.reduce((s, r) => s + r.hits, 0)
+  const detonatorHitRatePct = detonAttemptsTotal > 0 ? round((detonHitsTotal / detonAttemptsTotal) * 100, 1) : 0
+  const autoHarvestedUsd = round(st.harvestedUsdTotal ?? 0, 4)
+
+  const autoDials = {
+    updatedAt: nowIso,
+    // Mirror Keeper v2.61 fields at top-level AND under .keeper for universal web adapter compatibility
+    effectiveIdleMs: keeperEffectiveIdleMs,
+    edgeBps: keeperEdgeBps,
+    edgeProbeBucket: keeperEdgeProbeBucket,
+    consecutiveFastSnipes: keeperConsecFastSnipes,
+    rollingDrainSolPerHr: keeperRollingDrainSolPerHr,
+    estRunwayHours: keeperEstRunwayHours,
+    organicTurboActive: keeperOrganicTurboActive,
+    recoupMode: keeperRecoupMode,
+    feeMode: keeperFeeMode,
+    bandMode: keeperBandMode,
+    reverseWavesSent: keeperReverseWavesSent,
+    reverseWavesSniped: keeperReverseWavesSniped,
+    lastAutoAdjustReason: keeperLastAutoAdjustReason,
+    keeper: {
+      effectiveIdleMs: keeperEffectiveIdleMs,
+      cadenceMode: keeperCadenceMode,
+      edgeBps: keeperEdgeBps,
+      edgeProbeBucket: keeperEdgeProbeBucket,
+      consecutiveFastSnipes: keeperConsecFastSnipes,
+      rollingDrainSolPerHr: keeperRollingDrainSolPerHr,
+      estRunwayHours: keeperEstRunwayHours,
+      organicTurboActive: keeperOrganicTurboActive,
+      recoupMode: keeperRecoupMode,
+      feeMode: keeperFeeMode,
+      bandMode: keeperBandMode,
+      reverseWavesSent: keeperReverseWavesSent,
+      reverseWavesSniped: keeperReverseWavesSniped,
+      lastAutoAdjustReason: keeperLastAutoAdjustReason,
+      updatedAt: keeperDialUpdatedAt,
+      source: keeperAuto ? 'keeper-live' : 'fallback',
+    },
+    banditPools,
+    banditPoolsTotalCount: flagshipSpecsOrdered.length + extraBanditSpecs.length,
+    volRegime: ctx.volRegime,
+    solMove1mBps: ctx.solMove1mBps,
+    solMove5mBps: ctx.solMove5mBps,
+    lvrSurgeCount: st.lvrSurgeCount ?? 0,
+    detonatorHitRatePct,
+    detonatorStats: {
+      attemptsTotal: detonAttemptsTotal,
+      hitsTotal: detonHitsTotal,
+      hitRatePct: detonatorHitRatePct,
+      rigs: detonatorRigs,
+    },
+    autoHarvestedUsd,
+    autoHarvest: {
+      enabled: true,
+      zeroRentOnly: true,
+      intervalMin: Math.round(HARVEST_TICK_MS / 60_000),
+      minHarvestUsd: MIN_HARVEST_USD,
+      minSolGuard: MIN_SOL_GUARD,
+      existingAtas331Count: ctx.existingAtas331.size,
+      harvestsTotal: st.harvestsTotal,
+      autoHarvestedUsd,
+      pendingEligibleUsd: args.pendingZeroRentHarvestUsd,
+      pendingEligiblePools: args.pendingZeroRentHarvestCount,
+    },
+    protocolDials: protocolDialsSummary,
+    doubleBurnBridge: doubleBurnBridgeSummary,
+    fleetToFloor: fleetToFloorSummary,
+    lastDialFlips: (st.lastDialFlips ?? []).slice(0, 15),
+  }
+
   return {
     updatedAt: nowIso,
     totalArbFillsObserved: st.fillsTotal ?? 0,
@@ -4384,6 +5438,7 @@ function buildTelemetryPayload(args: {
     },
     toroSolKeeperSnapshot,
     captureModel,
+    autoDials,
     kingmakerScorecard,
     kingmakerRigs: liveKingmakerRigs,
     leverControlScorecard,
@@ -4518,6 +5573,13 @@ async function main() {
     lastNavSampleMs: navHistory.length > 0 ? Date.parse(navHistory[navHistory.length - 1]!.ts) || Date.now() : 0,
     lastGoodJupPrices: {},
     lastFlagshipGuardLogMs: 0,
+    solPriceRing: [],
+    volRegime: 'CALM',
+    volCalmSinceMs: 0,
+    solMove1mBps: 0,
+    solMove5mBps: 0,
+    lastBridgeHookMs: 0,
+    lastSubsidyHookMs: 0,
   }
 
   // Phase B + C + D: 24/7 dynamic fee surfing, triangular unlocking, EV-gated 0%-fee induction, harvesting, telemetry!

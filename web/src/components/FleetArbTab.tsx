@@ -138,6 +138,40 @@ export function FleetArbTab({
   const sideRigSweptToro = cm?.sideRigSweptToro ?? 0
   const sideRigBurnedToro = cm?.sideRigBurnedToro ?? 0
 
+  const ad = fleet?.autoDials
+  const adCadenceSec = Math.max(4, Math.round((ad?.effectiveIdleMs ?? 12000) / 1000))
+  const adTurbo = ad?.organicTurboActive ?? adCadenceSec <= 14
+  const adEdgeBps = ad?.edgeBps ?? dynamicEdgeFloorBp
+  const adBucket = (ad?.edgeProbeBucket || 'high').toUpperCase()
+  const adFastSnipes = ad?.consecutiveFastSnipes ?? 12
+  const adDrain = ad?.rollingDrainSolPerHr ?? 0.025
+  const adRunwayHours = ad?.estRunwayHours ?? 54
+  const adRunwayLabel = adRunwayHours >= 120 ? '120h+' : `${Math.round(adRunwayHours)}h+`
+  const adBanditPools = ad?.banditPools ?? []
+  const adBanditSummary = useMemo(() => {
+    if (adBanditPools.length === 0) return 'HOOK 6.5bp · BSdd 2.96bp'
+    const hookPool = adBanditPools.find((b) => b.pair.toUpperCase().includes('HOOK'))
+    const bsddPool = adBanditPools.find(
+      (b) => b.pair.toUpperCase().includes('BSDD') || b.pair.toUpperCase().includes('SOL/USDC') || b.pool.startsWith('BSdd'),
+    )
+    const fmtBp = (v: number) => `${v < 10 ? v.toFixed(2).replace(/0$/, '') : v.toFixed(1)}bp`
+    const parts: string[] = []
+    if (hookPool) parts.push(`HOOK ${fmtBp(hookPool.feeBps)}`)
+    if (bsddPool) parts.push(`BSdd ${fmtBp(bsddPool.feeBps)}`)
+    if (parts.length === 0) {
+      for (const p of adBanditPools.slice(0, 2)) {
+        parts.push(`${p.pair.slice(0, 8)} ${fmtBp(p.feeBps)}`)
+      }
+    }
+    return parts.join(' · ')
+  }, [adBanditPools])
+  const adAutoHarvestedUsd = ad?.autoHarvestedUsd ?? 0
+  const adLastReason =
+    ad?.lastAutoAdjustReason ||
+    (ad?.lastDialFlips?.[0]?.detail
+      ? `${ad.lastDialFlips[0].dial ? `${ad.lastDialFlips[0].dial}: ` : ''}${ad.lastDialFlips[0].detail}`
+      : null)
+
   const filteredPools = useMemo(() => {
     const rows = fleet?.pools ?? []
     const q = search.trim().toLowerCase()
@@ -305,6 +339,60 @@ export function FleetArbTab({
             <div className="dn-tile-v" style={{ color: '#fff' }}>~{dnOrganicBreakevenPct.toFixed(1)}% ORGANIC</div>
             <div className="dn-tile-sub">Delta-neutral threshold · 331 strictly +EV above breakeven</div>
           </div>
+        </div>
+
+        {/* Realtime Closed-Loop Auto-Dials Sub-Strip (Keeper v2.61 + Fleet v2.6.6) */}
+        <div className="autodial-substrip">
+          <div className="autodial-subhead">
+            <span className="autodial-title">
+              <Sliders size={12} style={{ color: 'var(--cyan)' }} /> REALTIME CLOSED-LOOP AUTO-DIALS (SELF-TUNING 24/7)
+            </span>
+            <span className="micro-tag cyan">{ad?.feeMode || '15bp dip / 30bp wave'}</span>
+          </div>
+
+          <div className="autodial-grid">
+            <div className="autodial-pill">
+              <span className="autodial-k">CADENCE</span>
+              <strong className={adTurbo ? 'pos' : 'cyan'}>
+                {adCadenceSec}s {adTurbo ? 'TURBO' : 'CRUISE'}
+              </strong>
+              <span className="autodial-sub">{adTurbo ? 'Organic heat / deep SOL' : 'Runway-normalized pace'}</span>
+            </div>
+
+            <div className="autodial-pill">
+              <span className="autodial-k">EDGE PROBER</span>
+              <strong className="gold">
+                {adEdgeBps}bp · {adFastSnipes}/12 fast
+              </strong>
+              <span className="autodial-sub">{adBucket} bucket · online frontier</span>
+            </div>
+
+            <div className="autodial-pill">
+              <span className="autodial-k">RUNWAY</span>
+              <strong className="pos">~{adRunwayLabel}</strong>
+              <span className="autodial-sub">{adDrain.toFixed(3)} SOL/h drain · nocaps</span>
+            </div>
+
+            <div className="autodial-pill">
+              <span className="autodial-k">FEE BANDIT</span>
+              <strong className="cyan">{adBanditSummary}</strong>
+              <span className="autodial-sub">Online hill-climbing 12N rake</span>
+            </div>
+
+            <div className="autodial-pill">
+              <span className="autodial-k">AUTO-HARVEST</span>
+              <strong className="pos">
+                {adAutoHarvestedUsd > 0 ? `${formatUsd(adAutoHarvestedUsd)} · 0-rent` : '0-RENT ARMED'}
+              </strong>
+              <span className="autodial-sub">331 existing ATAs · ≥$0.20 sweep</span>
+            </div>
+          </div>
+
+          {adLastReason && (
+            <div className="autodial-foot">
+              <span className="gold">LAST AUTO-DIAL SHIFT:</span> {adLastReason}
+            </div>
+          )}
         </div>
       </section>
 

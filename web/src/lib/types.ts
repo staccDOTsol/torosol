@@ -35,6 +35,39 @@ export interface StakeEntry {
   status: string
 }
 
+export type HolderRole = 'human' | 'operator' | 'vault'
+export type HolderStatus = 'holding' | 'partial' | 'exited'
+export type AprStatus = 'ok' | 'ready' | 'early'
+
+export interface YieldMetrics {
+  firstMintUnixSec: number
+  firstMintIso: string
+  elapsedDays: number
+  gainPct: number
+  simpleDailyPct: number
+  simpleAprPct: number
+  simpleAnnualMult: number
+  compoundDailyPct: number
+  compound30dMult: number
+  compoundAnnualLog10: number
+  netDirectGainPct: number
+  netDirectSimpleAprPct: number
+  vsStakingMultiple: number
+}
+
+export interface HolderSummary {
+  activeHumans: number
+  exitedHumans: number
+  totalHumans: number
+  vaultCount: number
+  totalHumanToro: number
+  totalHumanSolValue: number
+  totalHumanRealizedPnlSol: number
+  totalHumanUnrealizedPnlSol: number
+  totalHumanPnlSol: number
+  humanWeightedAvgEntryNavSol: number
+}
+
 export interface HolderEntry {
   owner: string
   ata: string
@@ -42,6 +75,44 @@ export interface HolderEntry {
   pct: number
   isPool: boolean
   isOperator: boolean
+  role?: HolderRole
+  label?: string
+  vaultLabel?: string
+  status?: HolderStatus
+  solValue?: number
+  usdValue?: number
+  firstEntryTs?: number
+  lastActivityTs?: number
+  weightedEntryTs?: number
+  totalInToro?: number
+  totalOutToro?: number
+  costBasisSol?: number
+  avgEntryNavSol?: number
+  exitProceedsSol?: number
+  avgExitNavSol?: number | null
+  txCount?: number
+  inCount?: number
+  outCount?: number
+  realizedPnlSol?: number
+  unrealizedPnlSol?: number
+  totalPnlSol?: number
+  totalReturnPct?: number
+  holdDays?: number
+  simpleAprPct?: number | null
+  compoundApyPct?: number | null
+  compound30dMult?: number | null
+  aprStatus?: AprStatus
+  isClosedAta?: boolean
+}
+
+export interface HolderLeaderboardPayload {
+  firstMintUnixSec: number
+  generatedAt: string
+  liveNavSol: number
+  protocolAgeDays: number
+  protocolSimpleAprPct: number
+  summary: HolderSummary
+  entries: HolderEntry[]
 }
 
 export interface Vol24hBreakdown {
@@ -205,7 +276,12 @@ export interface ArenaState {
       spotToroPerInf?: number
     }
   }
+  hero?: {
+    yieldMetrics: YieldMetrics
+  }
   holders: HolderEntry[]
+  holderSummary?: HolderSummary
+  holderLeaderboard?: HolderLeaderboardPayload
   recentEvents: ArenaEvent[]
 }
 
@@ -382,6 +458,33 @@ export interface CaptureModel {
   holosolEstDailyYieldSol: number
 }
 
+export interface AutoDialBanditPool {
+  pool: string
+  pair: string
+  feeBps: number
+  fillsPerHr?: number
+  owedDeltaUsdPerHr?: number
+  lastStep?: string
+}
+
+export interface AutoDials {
+  effectiveIdleMs: number
+  edgeBps: number
+  edgeProbeBucket: string
+  consecutiveFastSnipes: number
+  rollingDrainSolPerHr: number
+  estRunwayHours: number
+  organicTurboActive: boolean
+  recoupMode: string
+  feeMode: string
+  lastAutoAdjustReason?: string
+  updatedAt?: string
+  banditPools: AutoDialBanditPool[]
+  detonatorHitRatePct: number
+  autoHarvestedUsd: number
+  lastDialFlips: Array<{ ts?: string; dial?: string; detail?: string }>
+}
+
 export interface FleetTelemetryPayload {
   updatedAt: string
   source: 'live-telemetry' | 'state-merged' | 'rpc-fallback'
@@ -438,6 +541,7 @@ export interface FleetTelemetryPayload {
   navHistory?: NavHistoryPoint[]
   recentFills?: RecentFillEvent[]
   captureModel?: CaptureModel
+  autoDials?: AutoDials
   kingmakerRigs?: Array<{
     pool?: string
     whirlpool?: string
@@ -450,4 +554,53 @@ export interface FleetTelemetryPayload {
     summary: string
     signature?: string
   }>
+}
+
+export type InstantExitRoute = 'reserve_stake' | 'sanctum_reserve_atomic'
+
+export interface ExitFeeBreakdown {
+  grossSol: number
+  stakePoolFeeBps: number
+  stakePoolFeeSol: number
+  sanctumUnstakeFeeBps: number
+  sanctumUnstakeFeeSol: number
+  stakeRentFrontedSol: number
+  stakeRentRecoveredInTx: boolean
+  totalFeeBps: number
+  totalFeeSol: number
+  netSolOut: number
+}
+
+export interface PrepareRedeemResponse {
+  mode: 'redeem'
+  route: InstantExitRoute
+  routeReason: string
+  unsignedTxBase64: string
+  txBase64: string
+  userAta: string
+  stakeAccount: string | null
+  stakeAccountSeed: string | null
+  sourceStakeAccount: string
+  sourceStakeKind: 'reserve' | 'validator_active' | 'validator_transient'
+  signersRequired: 1
+  needsEpochCrank: boolean
+  toroAmount: number
+  toroAtoms: string
+  navSol: number
+  solUsd: number
+  estSolOut: number
+  estUsdOut: number
+  instantExitCapSol: number
+  availableReserveSol: number
+  activeHolosolSol: number
+  transientHolosolSol: number
+  withdrawableStakeSol: number
+  sanctumReserveSol: number
+  feeBreakdown: ExitFeeBreakdown
+  simulation: {
+    ok: boolean
+    err: unknown
+    unitsConsumed: number
+    logs: string[]
+  }
 }
