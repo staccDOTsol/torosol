@@ -144,20 +144,31 @@ const USDT_MINT_STR = 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB'
 const MAX_DAILY_BAIT_SOL = Number(process.env.MAX_DAILY_BAIT_SOL ?? '1000000') // Uncapped by default ("nocaps"); still honors env override & logs dailyBait telemetry
 const MAX_EQUITY_DRAWDOWN_SOL = Number(process.env.MAX_EQUITY_DRAWDOWN_SOL ?? '1000000') // Uncapped by default ("nocaps"); still honors env override & logs eq/highWater telemetry
 const MIN_SOL_RESERVE = Number(process.env.MIN_SOL_RESERVE ?? '0.18')
-const SOL_DEPLOY_FLOOR = Math.max(MIN_SOL_RESERVE, Number(process.env.SOL_DEPLOY_FLOOR ?? '0.50')) // Keeps 331 >= 0.50 SOL (protects Engine #3 0.25, Beat #5 0.30 & Drop-In Factory 0.30 floors!)
-const MAX_FLAGSHIP_SOL_DEPLOY_BASE = Math.max(0.05, Number(process.env.MAX_FLAGSHIP_SOL_DEPLOY ?? '0.28')) // Tier 1 (<1.0 SOL): 0.28 SOL
+const SOL_DEPLOY_FLOOR = Math.max(MIN_SOL_RESERVE, Number(process.env.SOL_DEPLOY_FLOOR ?? '0.25')) // Rock-solid 0.25 SOL operational safety floor (matches lib_fleet_to_floor & Deadzone 0.25 SOL floor!)
+const SOL_REPLENISH_TARGET_SOL = Math.max(
+  SOL_DEPLOY_FLOOR + 0.15,
+  Number(process.env.SOL_REPLENISH_TARGET_SOL ?? '0.65'),
+) // Top 331n liquid SOL up to ~0.65 SOL via fee-waived WithdrawSol whenever SOL inventory runs tight!
+const SOL_REPLENISH_TARGET_LAM = BigInt(Math.floor(SOL_REPLENISH_TARGET_SOL * LAMPORTS_PER_SOL))
+const SOL_REPLENISH_COOLDOWN_MS = Number(process.env.SOL_REPLENISH_COOLDOWN_MS ?? '45000')
+const MAX_FLAGSHIP_SOL_DEPLOY_LOW = Math.max(0.05, Number(process.env.MAX_FLAGSHIP_SOL_DEPLOY_LOW ?? '0.22')) // Tier 0 (<0.50 SOL): 0.22 SOL
+const MAX_FLAGSHIP_SOL_DEPLOY_BASE = Math.max(
+  MAX_FLAGSHIP_SOL_DEPLOY_LOW,
+  Number(process.env.MAX_FLAGSHIP_SOL_DEPLOY ?? '0.35'),
+) // Tier 1 (0.50..1.00 SOL): 0.35 SOL
 const MAX_FLAGSHIP_SOL_DEPLOY_MID = Math.max(
   MAX_FLAGSHIP_SOL_DEPLOY_BASE,
   Number(process.env.MAX_FLAGSHIP_SOL_DEPLOY_MID ?? '0.50'),
-) // Tier 2 (1.0..2.0 SOL): 0.50 SOL
+) // Tier 2 (1.00..2.00 SOL): 0.50 SOL
 const MAX_FLAGSHIP_SOL_DEPLOY_HIGH = Math.max(
   MAX_FLAGSHIP_SOL_DEPLOY_MID,
   Number(process.env.MAX_FLAGSHIP_SOL_DEPLOY_HIGH ?? '0.75'),
-) // Tier 3 (2.0..3.0 SOL): 0.75 SOL
+) // Tier 3 (2.00..3.00 SOL): 0.75 SOL
 const MAX_FLAGSHIP_SOL_DEPLOY_DEEP = Math.max(
   MAX_FLAGSHIP_SOL_DEPLOY_HIGH,
   Number(process.env.MAX_FLAGSHIP_SOL_DEPLOY_DEEP ?? '1.00'),
-) // Tier 4 (>=3.0 SOL): 1.00 SOL flagship LP depth while keeping multi-SOL warchest liquid in 331n!
+) // Tier 4 (>=3.00 SOL): 1.00 SOL flagship LP depth while keeping multi-SOL warchest liquid in 331n!
+const MAX_FLAGSHIP_SOL_DEPLOY_LOW_LAM = BigInt(Math.floor(MAX_FLAGSHIP_SOL_DEPLOY_LOW * LAMPORTS_PER_SOL))
 const MAX_FLAGSHIP_SOL_DEPLOY_BASE_LAM = BigInt(Math.floor(MAX_FLAGSHIP_SOL_DEPLOY_BASE * LAMPORTS_PER_SOL))
 const MAX_FLAGSHIP_SOL_DEPLOY_MID_LAM = BigInt(Math.floor(MAX_FLAGSHIP_SOL_DEPLOY_MID * LAMPORTS_PER_SOL))
 const MAX_FLAGSHIP_SOL_DEPLOY_HIGH_LAM = BigInt(Math.floor(MAX_FLAGSHIP_SOL_DEPLOY_HIGH * LAMPORTS_PER_SOL))
@@ -166,7 +177,8 @@ function dynamicMaxFlagshipSolDeployLam(nativeLamports: bigint): bigint {
   if (nativeLamports >= 3_000_000_000n) return MAX_FLAGSHIP_SOL_DEPLOY_DEEP_LAM
   if (nativeLamports >= 2_000_000_000n) return MAX_FLAGSHIP_SOL_DEPLOY_HIGH_LAM
   if (nativeLamports >= 1_000_000_000n) return MAX_FLAGSHIP_SOL_DEPLOY_MID_LAM
-  return MAX_FLAGSHIP_SOL_DEPLOY_BASE_LAM
+  if (nativeLamports >= 500_000_000n) return MAX_FLAGSHIP_SOL_DEPLOY_BASE_LAM
+  return MAX_FLAGSHIP_SOL_DEPLOY_LOW_LAM
 }
 const RESERVE_CUSHION_SOL = Number(process.env.RESERVE_CUSHION_SOL ?? '0.005') // Liquid cushion kept in ReserveStake (>2x above 0.00228 rent floor)
 const TARGET_MAX_STAKE_RATIO = Number(process.env.TARGET_MAX_STAKE_RATIO ?? '0.20') // Stacc 20/80 policy: max 20% staked on Holosol, >=80% liquid ReserveStake for holder exits!
@@ -587,6 +599,7 @@ async function main() {
   let lastIdleRedeemMs = 0
   let lastFullGpaBurnMs = 0
   let lastGasRefillMs = 0
+  let lastSolReplenishMs = 0
   let lastAutoDelegateMs = 0
   let lastDustRecoverMs = 0
   let lastSideRigCollectMs = 0
@@ -647,7 +660,7 @@ async function main() {
   }
 
   log(
-    `=== 03_keeper_service v2.68 — ${BURN_RATIO_PCT}% BURN / ${REDEEM_RATIO_PCT}% SOL REDEEM + 1% SPLIT→${PROCEEDS_SPLIT_RECIPIENT_STR.slice(0, 6)} + DYNAMIC LP CAP (floor=${SOL_DEPLOY_FLOOR}, lp=${MAX_FLAGSHIP_SOL_DEPLOY_BASE}/${MAX_FLAGSHIP_SOL_DEPLOY_MID}/${MAX_FLAGSHIP_SOL_DEPLOY_HIGH}/${MAX_FLAGSHIP_SOL_DEPLOY_DEEP}) (${DRY_RUN ? 'DRY-RUN' : 'LIVE'}) ===`,
+    `=== 03_keeper_service v2.70 — ${BURN_RATIO_PCT}% BURN / ${REDEEM_RATIO_PCT}% SOL REDEEM + 1% SPLIT→${PROCEEDS_SPLIT_RECIPIENT_STR.slice(0, 6)} + SOL-REPLENISH(${SOL_REPLENISH_TARGET_SOL}) + DYNAMIC LP CAP (floor=${SOL_DEPLOY_FLOOR}, lp=${MAX_FLAGSHIP_SOL_DEPLOY_LOW}/${MAX_FLAGSHIP_SOL_DEPLOY_BASE}/${MAX_FLAGSHIP_SOL_DEPLOY_MID}/${MAX_FLAGSHIP_SOL_DEPLOY_HIGH}/${MAX_FLAGSHIP_SOL_DEPLOY_DEEP}) (${DRY_RUN ? 'DRY-RUN' : 'LIVE'}) ===`,
   )
   log(`pool=${whirlpoolPk.toBase58()} | pos=${positionPk.toBase58()} | mint=${mint.toBase58()}`)
   const initBandTight = computeBandBounds(false)
@@ -2083,6 +2096,7 @@ async function main() {
       wsolWallet: ReturnType<typeof parseTokenBalanceAndWithheld>
       toroWallet: ReturnType<typeof parseTokenBalanceAndWithheld>
       reserveLamports: bigint
+      curEpoch?: number
     },
   ): Promise<boolean> {
     // Keep a 100% lock-free runway for external arber bots during an active Muleta snipe window!
@@ -2210,6 +2224,228 @@ async function main() {
         )
         lastGasRefillMs = Date.now()
         return true
+      }
+    }
+
+    // -0.25) 1-TX ZERO-LOSS SOL-INVENTORY REPLENISH (Principal Rebalance — NEVER taxed by 1% proceeds split!):
+    //        Prevents Muleta & Deadzone deadlocks when 331n hovers near SOL_DEPLOY_FLOOR (0.25 SOL) and Flagship LP
+    //        has been arbbed mostly into toroSOL (totalSolAvail < 0.22 SOL OR (native < 0.45 && lpSol < 0.15 SOL)).
+    //        Atomically pulls just enough toroSOL from wallet + Flagship LP (preserving >= 0.50 toroSOL ask when deep,
+    //        or >= max(35%, 0.12 toroSOL) when compact), recovers 100% own T22 fee in-tx (0% burn leak), and runs
+    //        fee-waived Sanctum WithdrawSol (epoch-cranked & <= ReserveStake safe cap) to top 331n up to ~0.65 SOL!
+    const freeSolForMuleta = nativeNow > resLam + 2_000_000n ? nativeNow - resLam - 2_000_000n : 0n
+    const estMuletaSolAvail = ((lpSol + wsolWallet.spendable + freeSolForMuleta) * 995n) / 1000n
+    const epochFreshForWithdraw =
+      snap.curEpoch === undefined || Number(poolState.lastUpdateEpoch) >= snap.curEpoch
+    const availToroInventory = lpToro + toroWallet.spendable
+    const solInventoryTight =
+      estMuletaSolAvail < 220_000_000n || (nativeNow < 450_000_000n && lpSol < 150_000_000n)
+    if (
+      solIsA &&
+      epochFreshForWithdraw &&
+      Date.now() - lastSolReplenishMs >= SOL_REPLENISH_COOLDOWN_MS &&
+      nativeNow + 50_000_000n < SOL_REPLENISH_TARGET_LAM &&
+      solInventoryTight &&
+      availToroInventory >= 250_000_000n &&
+      maxResTokens >= 15_000_000n &&
+      poolState.totalLamports > 0n
+    ) {
+      const needSolLam = SOL_REPLENISH_TARGET_LAM - nativeNow
+      const needToroTotal = (needSolLam * poolState.poolTokenSupply) / poolState.totalLamports + 2_000_000n
+      const keepWalletToro = 10_000_000n
+      const walletExcessToro =
+        toroWallet.spendable > keepWalletToro ? toroWallet.spendable - keepWalletToro : 0n
+      const needFromLp = needToroTotal > walletExcessToro ? needToroTotal - walletExcessToro : 0n
+      // Preserve >= 0.50 toroSOL ask when Flagship holds >= 0.70 toroSOL; when Flagship is smaller, preserve >= max(35%, 0.12 toroSOL) ask depth!
+      const pct35Ask = (lpToro * 35n) / 100n
+      const minAskToro =
+        lpToro >= 700_000_000n
+          ? 500_000_000n
+          : lpToro >= 300_000_000n
+            ? pct35Ask > 120_000_000n
+              ? pct35Ask
+              : 120_000_000n
+            : 100_000_000n
+      const maxFromLp = lpToro > minAskToro ? lpToro - minAskToro : 0n
+      const wantFromLp = needFromLp < maxFromLp ? needFromLp : maxFromLp
+
+      // Case 1: wallet alone covers the replenish (or LP is already at minAskToro floor — zero Orca touch needed!)
+      if ((needFromLp === 0n || wantFromLp < 15_000_000n) && walletExcessToro >= 15_000_000n) {
+        const rawRedeem = walletExcessToro < needToroTotal ? walletExcessToro : needToroTotal
+        const redeemTokens = rawRedeem < maxResTokens ? rawRedeem : maxResTokens
+        if (redeemTokens >= 15_000_000n) {
+          const redeemedSol = (redeemTokens * poolState.totalLamports) / poolState.poolTokenSupply
+          const postNativeSol = (Number(nativeNow + redeemedSol) / 1e9).toFixed(4)
+          log(
+            `[rebalance] SOL-INVENTORY REPLENISH (wallet-only, principal rebalance, 0% split): ` +
+              `native=${(Number(nativeNow) / 1e9).toFixed(4)}, lpSOL=${(Number(lpSol) / 1e9).toFixed(4)}, availSOL=${(Number(estMuletaSolAvail) / 1e9).toFixed(4)} → ` +
+              `redeem ${(Number(redeemTokens) / 1e9).toFixed(4)} toroSOL → +${(Number(redeemedSol) / 1e9).toFixed(4)} SOL (postNative≈${postNativeSol})`,
+          )
+          await simulateOrSendTx(
+            conn,
+            [
+              ixWithdrawSol({
+                stakePool,
+                reserveStake: poolState.reserveStake,
+                burner: manager.publicKey,
+                burnerTokenAccount: toroAta,
+                recipientSol: manager.publicKey,
+                managerFeeAccount: poolState.managerFeeAccount,
+                poolMint: mint,
+                poolTokens: redeemTokens,
+              }),
+            ],
+            manager,
+            [],
+            { cuLimit: 60_000, cuPriceMicroLamports: PRIO_FEE, dryRun: DRY_RUN, label: 'rebalance:sol-inventory-replenish-wallet' },
+          )
+          lastSolReplenishMs = Date.now()
+          lastIdleRedeemMs = Date.now()
+          return true
+        }
+      }
+
+      // Case 2: pull excess toroSOL from Flagship LP + recover 100% own T22 fee + fee-waived WithdrawSol in 1 atomic tx!
+      if (pos.liquidity > 0n && wantFromLp >= 15_000_000n) {
+        const maxAskTick = Math.min(
+          alignTickFloor(wp.tickCurrentIndex - tickSpacing, tickSpacing),
+          pos.tickUpperIndex - tickSpacing,
+        )
+        let newL = (pos.liquidity * 9995n) / 10000n
+        let newTickLow = pos.tickLowerIndex
+        let withdrawnToro = 0n
+        let newAmts = posAmts
+        if (maxAskTick > pos.tickLowerIndex) {
+          for (let cand = pos.tickLowerIndex + tickSpacing; cand <= maxAskTick; cand += tickSpacing) {
+            const probe = computeAmountsForLiquidity(wp.sqrtPrice, cand, pos.tickUpperIndex, newL)
+            if (probe.reqB < minAskToro) break
+            newTickLow = cand
+            newAmts = probe
+            withdrawnToro = posAmts.reqB > probe.reqB ? posAmts.reqB - probe.reqB : 0n
+            if (withdrawnToro >= wantFromLp) break
+          }
+        }
+        // If tightening tickLower alone wasn't enough (narrow LP band), gently scale newL so we still release wantFromLp while preserving >= minAskToro!
+        if (withdrawnToro < wantFromLp && newAmts.reqB > minAskToro) {
+          const targetKeep = lpToro - wantFromLp > minAskToro ? lpToro - wantFromLp : minAskToro
+          const scaledL = (newL * targetKeep) / newAmts.reqB
+          if (scaledL >= 1_000_000_000n) {
+            const probeScaled = computeAmountsForLiquidity(wp.sqrtPrice, newTickLow, pos.tickUpperIndex, scaledL)
+            if (probeScaled.reqB >= minAskToro && posAmts.reqB > probeScaled.reqB) {
+              newL = scaledL
+              newAmts = probeScaled
+              withdrawnToro = posAmts.reqB - probeScaled.reqB
+            }
+          }
+        }
+        const safeWithdrawn = (withdrawnToro * 995n) / 1000n
+        const rawRedeem =
+          safeWithdrawn + walletExcessToro < needToroTotal ? safeWithdrawn + walletExcessToro : needToroTotal
+        const redeemTokens = rawRedeem < maxResTokens ? rawRedeem : maxResTokens
+        if (withdrawnToro >= 15_000_000n && redeemTokens >= 15_000_000n && (newTickLow > pos.tickLowerIndex || newL < pos.liquidity)) {
+          const newLowSt = getStartTickIndex(newTickLow, tickSpacing)
+          const exLowSt = getStartTickIndex(pos.tickLowerIndex, tickSpacing)
+          const exHighSt = getStartTickIndex(pos.tickUpperIndex, tickSpacing)
+          const initReplenishRes = await initTickArraysSafely(
+            whirlpoolPk,
+            manager.publicKey,
+            [newLowSt],
+            wp.tickCurrentIndex,
+            tickSpacing,
+            nativeNow,
+            'rebalance:replenish-init-ta',
+          )
+          if (initReplenishRes === 'ok') {
+            const redeemedSol = (redeemTokens * poolState.totalLamports) / poolState.poolTokenSupply
+            const pulledSol = posAmts.reqA > newAmts.reqA ? posAmts.reqA - newAmts.reqA : 0n
+            const postNativeSol = (Number(nativeNow + redeemedSol + pulledSol) / 1e9).toFixed(4)
+            log(
+              `[rebalance] SOL-INVENTORY REPLENISH (1-tx 0% T22 loss, principal rebalance, 0% split): ` +
+                `native=${(Number(nativeNow) / 1e9).toFixed(4)}, lpSOL=${(Number(lpSol) / 1e9).toFixed(4)}, lpToro=${(Number(lpToro) / 1e9).toFixed(4)} → ` +
+                `pull ${(Number(withdrawnToro) / 1e9).toFixed(4)} toroSOL (keep ${(Number(newAmts.reqB) / 1e9).toFixed(4)} ask) → ` +
+                `WithdrawSol ${(Number(redeemTokens) / 1e9).toFixed(4)} toroSOL → +${(Number(redeemedSol) / 1e9).toFixed(4)} SOL (postNative≈${postNativeSol})`,
+            )
+            const wsolCreateIx = createAssociatedTokenAccountIdempotentInstruction(
+              manager.publicKey,
+              wsolAta,
+              manager.publicKey,
+              WSOL_MINT,
+              TOKEN_PROGRAM,
+            )
+            const wsolCloseIx = createCloseAccountInstruction(
+              wsolAta,
+              manager.publicKey,
+              manager.publicKey,
+              [],
+              TOKEN_PROGRAM,
+            )
+            const wsolPadIxs: TransactionInstruction[] =
+              wsolWallet.spendable < 50_000n && nativeNow > 10_000_000n
+                ? [
+                    SystemProgram.transfer({ fromPubkey: manager.publicKey, toPubkey: wsolAta, lamports: 50_000n }),
+                    createSyncNativeInstruction(wsolAta, TOKEN_PROGRAM),
+                  ]
+                : []
+            const replenishIxs: TransactionInstruction[] = [
+              ...(wsolWallet.exists ? [] : [wsolCreateIx]),
+              ...wsolPadIxs,
+              ixRepositionLiquidityV2({
+                whirlpool: whirlpoolPk,
+                tokenProgramA,
+                tokenProgramB,
+                positionAuthority: manager.publicKey,
+                funder: manager.publicKey,
+                position: positionPk,
+                positionTokenAccount: positionTokenAta,
+                tokenMintA: mintA,
+                tokenMintB: mintB,
+                tokenOwnerAccountA: ownerAtaA,
+                tokenOwnerAccountB: ownerAtaB,
+                tokenVaultA: wp.tokenVaultA,
+                tokenVaultB: wp.tokenVaultB,
+                existingTickArrayLower: deriveTickArrayPda(whirlpoolPk, exLowSt),
+                existingTickArrayUpper: deriveTickArrayPda(whirlpoolPk, exHighSt),
+                newTickArrayLower: deriveTickArrayPda(whirlpoolPk, newLowSt),
+                newTickArrayUpper: deriveTickArrayPda(whirlpoolPk, exHighSt),
+                newTickLowerIndex: newTickLow,
+                newTickUpperIndex: pos.tickUpperIndex,
+                newLiquidityAmount: newL,
+                existingRangeTokenMinA: 0n,
+                existingRangeTokenMinB: 0n,
+                newRangeTokenMaxA: posAmts.reqA * 2n + 50_000n,
+                newRangeTokenMaxB: newAmts.reqB * 2n + 50_000n,
+              }),
+              ixWithdrawWithheldFromAccounts({
+                mint,
+                destination: toroAta,
+                authority: manager.publicKey,
+                sources: [toroAta],
+              }),
+              ixWithdrawSol({
+                stakePool,
+                reserveStake: poolState.reserveStake,
+                burner: manager.publicKey,
+                burnerTokenAccount: toroAta,
+                recipientSol: manager.publicKey,
+                managerFeeAccount: poolState.managerFeeAccount,
+                poolMint: mint,
+                poolTokens: redeemTokens,
+              }),
+              wsolCloseIx,
+            ]
+            await simulateOrSendTx(conn, replenishIxs, manager, [], {
+              cuLimit: 190_000,
+              cuPriceMicroLamports: PRIO_FEE,
+              dryRun: DRY_RUN,
+              label: 'rebalance:sol-inventory-replenish',
+            })
+            lastSolReplenishMs = Date.now()
+            ks.lastRebalanceMs = Date.now()
+            ks.lastRepositionMs = Date.now()
+            saveKeeperState(ks)
+            return true
+          }
+        }
       }
     }
 
@@ -4166,7 +4402,7 @@ async function main() {
         deferIdleForAutoDelegate: shouldAutoDelegateNow(poolState, parsedValidators, reserveLamports),
         sideRigVaultKinds,
       }
-      const walletSnap = { nativeNow: nativeLamports, wsolWallet: wsolSnap, toroWallet: toroSnap, reserveLamports }
+      const walletSnap = { nativeNow: nativeLamports, wsolWallet: wsolSnap, toroWallet: toroSnap, reserveLamports, curEpoch }
       if (Number(poolState.lastUpdateEpoch) < curEpoch) {
         log(`[epoch-crank] Epoch ${curEpoch} rolled (pool=${poolState.lastUpdateEpoch}) — sending standalone epoch:crank FIRST!`)
         await runEpochCrank(poolState, curEpoch, valPairs)
