@@ -657,17 +657,41 @@ async function heliusGpaV2(
   programId: string,
   opts: Record<string, unknown>,
 ): Promise<{ pubkey: string; account?: { data?: [string, string] | string; lamports?: number } }[]> {
-  const res = await fetch(RPC_URL, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getProgramAccountsV2', params: [programId, opts] }),
-  })
-  const json = (await res.json()) as {
-    result?: { accounts?: { pubkey: string; account?: { data?: [string, string] | string; lamports?: number } }[] }
-    error?: unknown
+  let lastErr: unknown
+  for (let attempt = 0; attempt < 6; attempt++) {
+    try {
+      const res = await fetch(RPC_URL, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getProgramAccountsV2', params: [programId, opts] }),
+      })
+      const rawText = await res.text()
+      if (res.status === 429 || /^Too Many Requests/i.test(rawText.trim())) {
+        await sleep(500 * (attempt + 1))
+        continue
+      }
+      if (!res.ok) {
+        throw new Error(`getProgramAccountsV2 HTTP ${res.status}: ${rawText.slice(0, 120)}`)
+      }
+      const json = JSON.parse(rawText) as {
+        result?: { accounts?: { pubkey: string; account?: { data?: [string, string] | string; lamports?: number } }[] }
+        error?: unknown
+      }
+      if (json.error) {
+        const errStr = JSON.stringify(json.error)
+        if (/429|Too Many Requests|rate limit/i.test(errStr)) {
+          await sleep(500 * (attempt + 1))
+          continue
+        }
+        throw new Error(`getProgramAccountsV2 error: ${errStr}`)
+      }
+      return json.result?.accounts ?? []
+    } catch (err) {
+      lastErr = err
+      if (attempt < 5) await sleep(500 * (attempt + 1))
+    }
   }
-  if (json.error) throw new Error(`getProgramAccountsV2 error: ${JSON.stringify(json.error)}`)
-  return json.result?.accounts ?? []
+  throw lastErr instanceof Error ? lastErr : new Error(`getProgramAccountsV2 failed: ${String(lastErr)}`)
 }
 
 async function fetchSolUsdPrice(conn: Connection): Promise<number> {
@@ -908,8 +932,14 @@ export async function inspectMintOnChain(
     }
   }
 
-// Institutional fiat stablecoins (Circle USDC, Tether USDT) have freezeAuthority by design — allow them as quote legs!
-const ALLOWED_FREEZE_AUTH_MINTS = new Set<string>([USDC_MINT.toBase58(), USDT_MINT.toBase58()])
+  // Institutional fiat stablecoins (Circle USDC, Tether USDT) and blue-chip SPL wrappers/LPs (Coinbase cbBTC, Jupiter JLP)
+  // have freezeAuthority by design — allow them explicitly as high-volume bridge legs!
+  const ALLOWED_FREEZE_AUTH_MINTS = new Set<string>([
+    USDC_MINT.toBase58(),
+    USDT_MINT.toBase58(),
+    'cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij', // cbBTC (Coinbase Wrapped BTC, SPL)
+    '27G8MtK7VtTcCHkpASjSDdkWWYfoqT6ggEuKidVJidD4', // JLP (Jupiter Perps LP, SPL)
+  ])
 
   const rejectReasons: string[] = []
   if (hasFreezeAuthority && !ALLOWED_FREEZE_AUTH_MINTS.has(mintStr)) rejectReasons.push('ACTIVE_FREEZE_AUTHORITY')
