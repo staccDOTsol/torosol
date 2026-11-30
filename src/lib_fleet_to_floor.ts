@@ -64,6 +64,11 @@ import {
   log,
   parseTokenBalanceAndWithheld,
 } from './tx'
+import {
+  buildAtomicProceedsSplitIx,
+  claimPendingProceedsSplit,
+  PROCEEDS_SPLIT_RECIPIENT_STR,
+} from './lib_proceeds_split'
 
 // ------------------------------------------------------------------- constants & guardrails
 export const FLEET_TO_FLOOR_VERSION = '1.0.0'
@@ -540,6 +545,7 @@ async function buildAndVerifyAtomicSubsidyTx(args: {
   epoch: number
   cuLimit: number
   cuPriceMicroLamports: number
+  extraProceedsSplitIx?: TransactionInstruction | null
 }): Promise<VerifiedSimResult> {
   const ixs: TransactionInstruction[] = [
     ComputeBudgetProgram.setComputeUnitLimit({ units: args.cuLimit }),
@@ -575,6 +581,7 @@ async function buildAndVerifyAtomicSubsidyTx(args: {
       managerFeeAccount: args.managerFeeAccount,
       poolMint: args.mint,
     }),
+    ...(args.extraProceedsSplitIx ? [args.extraProceedsSplitIx] : []),
   ]
 
   const tx = new Transaction()
@@ -944,6 +951,19 @@ export async function maybeSubsidizeFloorFromFleet(
     )
   }
 
+  // Atomically carry any pending Fleet 1% proceeds split inside this ~701 B Beat #5 tx (ZERO double-taxing!
+  // Only drains already-accrued pendingLamports from state/proceeds_split_fleet.json while respecting MIN_SOL_POST_BURN = 0.25 SOL!)
+  const spareLamForPendingSplit =
+    BigInt(sol331Lamports) > subsidyLamports + minPostBurnLamports
+      ? BigInt(sol331Lamports) - subsidyLamports - minPostBurnLamports
+      : 0n
+  const carriedFleetSplitPlan = buildAtomicProceedsSplitIx(manager.publicKey, 0n, {
+    source: 'fleet',
+    includePending: true,
+    maxSendLamports: spareLamForPendingSplit,
+  })
+  const carriedFleetSplitLam = carriedFleetSplitPlan.sendLamports
+
   // Always simulate with sigVerify: true and verify exact post-tx account states
   const sim = await buildAndVerifyAtomicSubsidyTx({
     conn,
@@ -965,6 +985,7 @@ export async function maybeSubsidizeFloorFromFleet(
     epoch: epochInfo.epoch,
     cuLimit,
     cuPriceMicroLamports,
+    extraProceedsSplitIx: carriedFleetSplitPlan.ix,
   })
 
   if (!sim.simOk) {
@@ -1042,6 +1063,7 @@ export async function maybeSubsidizeFloorFromFleet(
     `[fleet-to-floor] SIM OK (sigVerify=true, ${dryRun ? 'DRY-RUN' : 'BROADCASTING'}) ` +
       `subsidy=${subsidySol.toFixed(6)} SOL burn=${(Number(mintedAtoms) / 1e9).toFixed(6)} toroSOL ` +
       `NAV ${sim.navBefore.toFixed(6)} -> ${sim.navAfter.toFixed(6)} (+${sim.navLiftBps.toFixed(2)} bps) ` +
+      `${carriedFleetSplitLam > 0n ? `splitCarried=${(Number(carriedFleetSplitLam) / 1e9).toFixed(6)} SOL -> ${PROCEEDS_SPLIT_RECIPIENT_STR.slice(0, 6)} ` : ''}` +
       `drift=${sim.supplyDrift} toroDelta=${sim.toroAtaDelta} cu=${sim.cu} bytes=${sim.txBytes} roi=${gasRoiMultiple.toFixed(0)}x`,
   )
 
@@ -1198,6 +1220,15 @@ export async function maybeSubsidizeFloorFromFleet(
 
   const prevBurned = parseBigIntSafe(state.totalBurnedToroAtoms, 0n)
   const nextBurned = prevBurned + mintedAtoms
+  if (carriedFleetSplitLam > 0n) {
+    claimPendingProceedsSplit({
+      source: 'fleet',
+      sentLamports: carriedFleetSplitLam,
+      signature: sig,
+      label: 'beat5:atomic-carry-fleet-pending',
+      dryRun: false,
+    })
+  }
   state.pendingSubsidySol = round(Math.max(0, state.pendingSubsidySol - subsidySol), 9)
   state.totalSubsidizedSol = round(state.totalSubsidizedSol + subsidySol, 9)
   state.totalBurnedToroAtoms = nextBurned.toString()

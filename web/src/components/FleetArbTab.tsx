@@ -16,6 +16,7 @@ import {
 } from 'lucide-react'
 import { CHAIN, formatUsd, shortAddr, timeAgo } from '../lib/constants'
 import type { ArenaState, FleetPoolStatus, FleetTelemetryPayload, RigRadar } from '../lib/types'
+import { EmpireEnginesPanel } from './EmpireEnginesPanel'
 import { NavCurveChart } from './NavCurveChart'
 
 function isoTimeAgo(ts: string | null | undefined): string {
@@ -81,7 +82,7 @@ export function FleetArbTab({
     .reduce((acc, s) => acc + s.sol, 0)
   const liveHolosolSol = stateHolosolSol > 0 ? stateHolosolSol : (sum?.holosolStakedSol ?? 8.4203)
   const liveRigCount = Math.max(
-    8,
+    fleet?.empireEngines?.keeper.activeToroRigs ?? 16,
     (fleet?.kingmaker.sidePoolTiers ?? []).filter((t) => t.status.includes('LIVE')).length,
   )
   const syncHolosolText = (txt: string) =>
@@ -235,7 +236,7 @@ export function FleetArbTab({
           <div className="pill pill-live fleet-source-pill" style={{ fontSize: 11 }}>
             <span className="pulse-dot" />
             <span>SOURCE: {(fleet?.source ?? 'loading').toUpperCase()}</span>
-            {sum && <span>| 331 SOL: {sum.operatorSol.toFixed(3)} (&gt;=0.183 GUARD)</span>}
+            {sum && <span>| 331 SOL: {sum.operatorSol.toFixed(3)} (&gt;=0.50 WAR-CHEST)</span>}
           </div>
         </div>
 
@@ -290,8 +291,8 @@ export function FleetArbTab({
 
           <div className="fleet-kpi-card">
             <div className="kpi-label"><span>Kingmaker Constellation</span><Crown size={13} className="gold" /></div>
-            <div className="fleet-kpi-big pos">{liveRigCount} / 8 LIVE</div>
-            <div className="kpi-sub">2–600bp · SOL×3 · USDC · USDT · JitoSOL · mSOL · INF · Holosol {liveHolosolSol.toFixed(4)} SOL</div>
+            <div className="fleet-kpi-big pos">{liveRigCount} RIGS LIVE</div>
+            <div className="kpi-sub">2-600bp · Core 8 + Graph Bridges + Tier-1 Drop-Ins · Holosol {liveHolosolSol.toFixed(4)} SOL</div>
           </div>
         </div>
       </section>
@@ -395,6 +396,15 @@ export function FleetArbTab({
           )}
         </div>
       </section>
+
+      {/* ================================================================= */}
+      {/* (A1.7) WAVE 11-12 AUTONOMOUS EMPIRE ENGINES (5 PRODUCTION ENGINES) */}
+      {/* ================================================================= */}
+      <EmpireEnginesPanel
+        engines={fleet?.empireEngines}
+        operatorSol={sum?.operatorSol}
+        liveNavSol={liveNavSol}
+      />
 
       {/* ================================================================= */}
       {/* (A2) MONOTONIC UP-ONLY NAV CURVE + LIVE FLEET ARB FILL STREAM     */}

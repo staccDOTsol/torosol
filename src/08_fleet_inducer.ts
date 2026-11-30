@@ -38,10 +38,12 @@
  *   DRY_RUN=1 bun run fleet --once --sim-zero-fee  (also simulate atomic 0%-fee swap bundle)
  */
 import {
+  ComputeBudgetProgram,
   Connection,
   LAMPORTS_PER_SOL,
   PublicKey,
   SystemProgram,
+  Transaction,
   TransactionInstruction,
 } from '@solana/web3.js'
 import {
@@ -69,22 +71,54 @@ import {
 import { parseStakePoolData } from './sanctum'
 import { log, simulateOrSendTx, sleep } from './tx'
 import {
+  accruePendingProceedsSplit,
+  buildAtomicProceedsSplitIx,
+  claimPendingProceedsSplit,
+  PROCEEDS_SPLIT_RECIPIENT_STR,
+  readAllProceedsSplitTotals,
+  readProceedsSplitState,
+  recordAtomicProceedsSplit,
+} from './lib_proceeds_split'
+import {
   computeAmountsForLiquidity,
   deriveAta,
   deriveOraclePda,
   deriveTickArrayPda,
   getStartTickIndex,
+  ixCollectFeesV2,
   ixCollectProtocolFeesV2,
   ixSetFeeRate,
   ixSetProtocolFeeRate,
   ixSwapV2,
+  ixUpdateFeesAndRewards,
   parsePosition,
   parseWhirlpool,
   sqrtPriceX64ToPrice,
 } from './whirlpool'
 
 // ------------------------------------------------------------------- runtime flags & guardrails
-const ENGINE_VERSION = '2.6.7'
+const ENGINE_VERSION = '2.6.11'
+const FLEET_SPLIT_AUTO_FLUSH_MIN_LAMPORTS = 5_000_000n // 0.005 SOL standalone auto-flush threshold between beats
+const FLEET_SPLIT_MIN_POST_FLUSH_SOL = 0.251 // strictly respects MIN_SOL_POST_BURN = 0.25 SOL!
+
+function estimateFleetTxBytes(
+  ixs: TransactionInstruction[],
+  feePayer: PublicKey,
+  cuLimit?: number,
+  cuPriceMicroLamports?: number,
+  numSigners = 1,
+): number {
+  const tx = new Transaction()
+  if (cuLimit) tx.add(ComputeBudgetProgram.setComputeUnitLimit({ units: cuLimit }))
+  if (cuPriceMicroLamports && cuPriceMicroLamports > 0) {
+    tx.add(ComputeBudgetProgram.setComputeUnitPrice({ microLamports: cuPriceMicroLamports }))
+  }
+  for (const ix of ixs) tx.add(ix)
+  tx.feePayer = feePayer
+  tx.recentBlockhash = '11111111111111111111111111111111'
+  const sigCountBytes = numSigners < 128 ? 1 : 2
+  return sigCountBytes + numSigners * 64 + tx.serializeMessage().length
+}
 const DRY_RUN = process.env.DRY_RUN === '1' || process.env.DRY_RUN === 'true'
 const ONCE = process.argv.includes('--once')
 const SIM_ZERO_FEE = process.argv.includes('--sim-zero-fee')
@@ -116,6 +150,7 @@ const LOCKED_INVENTORY_FILE = path.join(STATE_DIR, 'locked_lp_inventory.json')
 const ARB_OPPS_FILE = path.join(STATE_DIR, 'arb_opportunities.json')
 const KINGMAKER_FILE = path.join(STATE_DIR, 'kingmaker_blueprint.json')
 const KINGMAKER_RIGS_FILE = path.join(STATE_DIR, 'kingmaker_rigs.json')
+const GRAPH_BRIDGE_RIGS_FILE = path.join(STATE_DIR, 'graph_bridge_rigs.json')
 const T22_SCAN_FILE = path.join(STATE_DIR, 'fee_sweep_t22.json')
 const PROTOCOL_DIALS_STATE_FILE = path.join(STATE_DIR, 'protocol_dials_state.json')
 const DOUBLE_BURN_BRIDGE_STATE_FILE = path.join(STATE_DIR, 'double_burn_bridge_state.json')
@@ -123,9 +158,15 @@ const FLEET_TO_FLOOR_STATE_FILE = path.join(STATE_DIR, 'fleet_to_floor_state.jso
 const BRIDGE_MODULE_FILE = path.join(PROJECT_ROOT, 'src', 'lib_double_burn_bridge.ts')
 const FLOOR_MODULE_FILE = path.join(PROJECT_ROOT, 'src', 'lib_fleet_to_floor.ts')
 const WAVE10_BRIDGE_TICK_MS = Number(process.env.FLEET_BRIDGE_TICK_MS ?? '120000')
-const WAVE10_SUBSIDY_TICK_MS = Number(process.env.FLEET_SUBSIDY_TICK_MS ?? String(30 * 60_000))
+const WAVE10_SUBSIDY_TICK_MS = Number(process.env.FLEET_SUBSIDY_TICK_MS ?? String(10 * 60_000))
+const GRAPH_BRIDGE_POLL_MS = Math.min(60_000, Math.max(15_000, Number(process.env.FLEET_GRAPH_BRIDGE_POLL_MS ?? '60000')))
 const ENABLE_LIVE_WAVE10_BRIDGE = process.env.FLEET_LIVE_BRIDGE === '1'
-const ENABLE_LIVE_WAVE10_SUBSIDY = process.env.FLEET_LIVE_SUBSIDY === '1'
+// Wave 12 v2.6.9: Autonomous 70/30 Beat #5 Burn-to-NAV auto-sweep LIVE by default (opt-out: FLEET_LIVE_SUBSIDY=0)
+const ENABLE_LIVE_WAVE10_SUBSIDY = process.env.FLEET_LIVE_SUBSIDY !== '0'
+const MIN_SOL_FOR_BEAT5_SUBSIDY = Math.max(0.28, Number(process.env.FLEET_MIN_SOL_BEAT5 ?? '0.28'))
+const MIN_PENDING_SUBSIDY_SOL = Math.max(0.015, Number(process.env.FLEET_MIN_PENDING_SUBSIDY_SOL ?? '0.015'))
+// Wave 12 Dual Mandate: 70% pure 331n SOL profit compounding / 30% toroSOL Burn-to-NAV
+const FLEET_TO_FLOOR_SUBSIDY_PCT = Math.min(50, Math.max(0, Number(process.env.FLEET_TO_FLOOR_SUBSIDY_PCT ?? '30')))
 
 const TOROSOL_FLAGSHIP_POOL = '3m5V1UfeYiFUiMRQxvdZQv6kktUcSCHzbMa4HsVSt2Up'
 const TOROSOL_FLAGSHIP_POS = '88MWfACMczt7nw7EVgWZbbamprqEkq8YQz6N9PJzPCpB'
@@ -183,6 +224,9 @@ const HOOK_MINT = 'XEEu6i2pqjsZn63spYuyDCd5yizaE1pJ7iPbNPW1oMo'
 const FQSR_MINT = 'FqsRsiUMo6SsMbidtv1NwEKdHLiRpgBf9setZzc4jbRf'
 const FR28_MINT = 'Fr28jEWz2msSCKLaHzus2nCKrwqbpTx2EyDYtsVVpump'
 const PSYR_MINT = 'pSYRpDqr847kB2nD5ZhjcPsHLV2ZpUxweXm1MwiSTcc'
+const BUCKINGHAM_MINT = 'FcrChwb4uneNCGcydadz2VDwhdpv6JAai9JRyEt4pump'
+const LIQENG_MINT = 'BgKtxB44DWf2zMtQpjwVNwjWCjKgAupoVdGVDuR9pump'
+const TOKEN_EVULON_MINT = 'EVULoNF4DeMBN4dGiZiDfpiiTfNZgoCvXWWgaV3epump'
 
 const KNOWN_SYMBOLS: Record<string, string> = {
   [WSOL_MINT.toBase58()]: 'SOL',
@@ -196,6 +240,16 @@ const KNOWN_SYMBOLS: Record<string, string> = {
   [FQSR_MINT]: 'FqsRsi',
   [FR28_MINT]: '100xbroker',
   [PSYR_MINT]: 'pSYRpD',
+  [BUCKINGHAM_MINT]: 'BUCKINGHAM',
+  [LIQENG_MINT]: 'LIQENG',
+  [TOKEN_EVULON_MINT]: 'TOKEN',
+  DZVfZHdtS266p4qpTR7vFXxXbrBku18nt9Uxp4KD9bsi: 'DZVfZH',
+  '98sMhvDwXj1RQi5c5Mndm3vPe9cMETPrbLajuNAeoct': 'HYPE',
+  DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263: 'BONK',
+  JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN: 'JUP',
+  '7vfCXTUXx5WJV5JADk17DUJ4ksgau7utNKj4b963voxs': 'WETH',
+  '2zMMhcVQEXDtdE6vsFS7S7D5oUodfJHE8vd1gnBouauv': 'PENGU',
+  '3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh': 'WBTC',
   '7C95pQAtX8M2U97Txut8JSKUp7VLJVyPVEL7xknUAWFy': 'FLY',
   '8wZuSE7bRc43QLR1eWEtK7HtqYjTEUxwMmqqNoZciyrB': 'NGU',
   'DX1TZFgxwwDjPRAcvP8sA5HXXJSvvPbJChFA2QcQoQU': 'ROACHY',
@@ -655,6 +709,45 @@ interface KingmakerRigSpec {
   tickLower: number
   tickUpper: number
   depositedSolEq?: number
+  isGraphBridge?: boolean
+  ownedBacking?: string
+}
+
+interface DropInNonToroRigSpec {
+  id: string
+  pair: string
+  config: string
+  whirlpool: string
+  position: string
+  positionMint?: string
+  positionTokenAccount?: string
+  tickSpacing: number
+  feeRate: number
+  protocolFeeRate: number
+  tokenMintA: string
+  tokenMintB: string
+  tokenSymbolA: string
+  tokenSymbolB: string
+  tokenProgramA?: string
+  tokenProgramB?: string
+  tickLower: number
+  tickUpper: number
+}
+
+interface LiveDropInNonToroRig {
+  id: string
+  pair: string
+  pool: string
+  config: string
+  position: string
+  active: boolean
+  inRange: boolean
+  feeRateBp: number
+  protocolFeeRatePct: number
+  tvlUsd: number
+  protoOwedUsd: number
+  estTotalFeesUsd: number
+  fills: number
 }
 
 interface KingmakerRigsFile {
@@ -673,6 +766,7 @@ interface LiveKingmakerRig {
   config: string
   position: string | null
   isProtectedFlagship: boolean
+  isGraphBridge?: boolean
   active: boolean
   inRange: boolean
   tickSpacing: number
@@ -1676,6 +1770,13 @@ function computeRigRadar(args: {
     detonatorTriggerBp = 300
     detonatorDistBp = args.detonationActive ? 0 : round(Math.max(0, 300 - spotVsNavBp), 1)
     detonatorArmed = true
+  } else if (args.tier === 5) {
+    // Tier 5 Graph Bridges (BUCKINGHAM, LIQENG, TOKEN): bidirectional +/-225bp PumpSwap vs toroSOL NAV flash detonator!
+    detonatorTriggerBp = -225
+    const distAbsNav = Math.max(0, 225 - Math.abs(spotVsNavBp))
+    const distCross = Math.max(0, crossTrig - flagshipSpreadBp)
+    detonatorDistBp = args.detonationActive ? 0 : round(Math.min(distAbsNav, distCross), 1)
+    detonatorArmed = true
   } else if (args.tier === 3 || args.tier === 4 || args.pool === TOROSOL_USDC_POOL || args.pool === TOROSOL_USDT_POOL) {
     detonatorTriggerBp = navTrig
     const distNav = Math.max(0, spotVsNavBp - navTrig)
@@ -2565,19 +2666,141 @@ function computeFtdiFromFeeBps(feeBps: number[]): {
   return { ftdi, distinctCount: distinct.size, buckets }
 }
 
-function loadKingmakerRigsCached(ctx: TickContext): KingmakerRigSpec[] {
+function ensureFleetToFloorSplitConfig(targetPct: number, dryRun: boolean): void {
+  if (dryRun || !fs.existsSync(FLEET_TO_FLOOR_STATE_FILE)) return
   try {
-    if (!fs.existsSync(KINGMAKER_RIGS_FILE)) return ctx.cachedKingmakerRigSpecs
-    const stat = fs.statSync(KINGMAKER_RIGS_FILE)
-    if (stat.mtimeMs !== ctx.kingmakerRigsMtimeMs) {
-      const parsed = readJsonSafe<KingmakerRigsFile>(KINGMAKER_RIGS_FILE)
-      ctx.kingmakerRigsMtimeMs = stat.mtimeMs
-      ctx.cachedKingmakerRigSpecs = Array.isArray(parsed?.rigs)
-        ? parsed!.rigs.filter((r) => Boolean(r?.whirlpool && r?.config && r.whirlpool !== TOROSOL_FLAGSHIP_POOL))
-        : []
+    const existing = readJsonSafe<any>(FLEET_TO_FLOOR_STATE_FILE)
+    if (existing && typeof existing === 'object' && Number(existing.subsidyRatePct) !== targetPct) {
+      const prevPct = Number(existing.subsidyRatePct ?? 50)
+      existing.subsidyRatePct = targetPct
+      existing.updatedAt = new Date().toISOString()
+      writeJsonAtomic(FLEET_TO_FLOOR_STATE_FILE, existing)
+      log(
+        `[fleet-floor] synced 70/30 profit split: ${prevPct}% → ${targetPct}% toroSOL Burn-to-NAV (${100 - targetPct}% pure 331n SOL compounding)`,
+      )
+    }
+  } catch (e) {
+    log(`[fleet-floor] split sync err: ${sanitizeErr(e)}`)
+  }
+}
+
+function loadKingmakerRigsCached(
+  ctx: TickContext,
+  now = Date.now(),
+): { toroRigs: KingmakerRigSpec[]; nonToroDropIns: DropInNonToroRigSpec[]; graphBridgeReloaded: boolean } {
+  let graphBridgeReloaded = false
+  try {
+    if (fs.existsSync(KINGMAKER_RIGS_FILE)) {
+      const stat = fs.statSync(KINGMAKER_RIGS_FILE)
+      if (stat.mtimeMs !== ctx.kingmakerRigsMtimeMs) {
+        const parsed = readJsonSafe<KingmakerRigsFile>(KINGMAKER_RIGS_FILE)
+        ctx.kingmakerRigsMtimeMs = stat.mtimeMs
+        ctx.cachedKingmakerRigSpecs = Array.isArray(parsed?.rigs)
+          ? parsed!.rigs
+              .filter((r) => Boolean(r?.whirlpool && r?.config && r.whirlpool !== TOROSOL_FLAGSHIP_POOL))
+              .map((r) => ({ ...r, isGraphBridge: false }))
+          : []
+      }
     }
   } catch {}
-  return ctx.cachedKingmakerRigSpecs
+
+  // Wave 12 v2.6.9: Poll state/graph_bridge_rigs.json every 60s (zero restarts needed!)
+  // Splits incoming Drop-In Factory rigs cleanly into Shid/toroSOL bridges vs non-toroSOL ShidA/ShidB drop-ins!
+  const pollDue = ctx.graphBridgeLastPollMs === 0 || now - ctx.graphBridgeLastPollMs >= GRAPH_BRIDGE_POLL_MS
+  if (pollDue) {
+    ctx.graphBridgeLastPollMs = now
+    try {
+      if (fs.existsSync(GRAPH_BRIDGE_RIGS_FILE)) {
+        const stat = fs.statSync(GRAPH_BRIDGE_RIGS_FILE)
+        if (stat.mtimeMs !== ctx.graphBridgeRigsMtimeMs) {
+          const parsed = readJsonSafe<{ rigs?: any[] }>(GRAPH_BRIDGE_RIGS_FILE)
+          ctx.graphBridgeRigsMtimeMs = stat.mtimeMs
+          const rawRigs = Array.isArray(parsed?.rigs)
+            ? parsed!.rigs.filter(
+                (r) =>
+                  Boolean(r?.whirlpool && r?.config && r.whirlpool !== TOROSOL_FLAGSHIP_POOL) &&
+                  String(r.status || 'live').toLowerCase() !== 'pruned',
+              )
+            : []
+          const toroBridges: KingmakerRigSpec[] = []
+          const nonToroDropIns: DropInNonToroRigSpec[] = []
+          for (const r of rawRigs) {
+            const mintA = String(r.tokenMintA || '')
+            const mintB = String(r.tokenMintB || '')
+            if (!mintA || !mintB) continue
+            const isToroPair = mintA === TOROSOL_MINT || mintB === TOROSOL_MINT
+            if (isToroPair) {
+              toroBridges.push({
+                id: String(r.id || `bridge-${String(r.whirlpool).slice(0, 6)}`),
+                rigKey: String(r.rigKey || `bridge:${String(r.symbol || r.id || '').toLowerCase()}`),
+                tier: 5,
+                tierLabel: 'Tier 5 Graph Bridge (Drop-In Triangle)',
+                pair: String(r.pair || `${r.tokenSymbolA || 'SPOKE'} / ${r.tokenSymbolB || 'toroSOL'}`),
+                status: String(r.status || 'live'),
+                config: String(r.config),
+                whirlpool: String(r.whirlpool),
+                tickSpacing: Number(r.tickSpacing || 64),
+                feeRate: Number(r.feeRate || 3000),
+                feeBps: Number(r.feeBps || 30),
+                protocolFeeRate: Number(r.protocolFeeRate || 2500),
+                tokenMintA: mintA,
+                tokenMintB: mintB,
+                tokenSymbolA: String(r.tokenSymbolA || r.symbol || KNOWN_SYMBOLS[mintA] || mintA.slice(0, 6)),
+                tokenSymbolB: String(r.tokenSymbolB || KNOWN_SYMBOLS[mintB] || 'toroSOL'),
+                position: String(r.position || ''),
+                tickLower: Number(r.tickLower ?? 0),
+                tickUpper: Number(r.tickUpper ?? 0),
+                depositedSolEq: Number(r.swapSolSpent ?? r.seedSol ?? 0.025),
+                isGraphBridge: true,
+                ownedBacking: typeof r.ownedBacking === 'string' ? r.ownedBacking : undefined,
+              })
+            } else {
+              nonToroDropIns.push({
+                id: String(r.id || `dropin-${String(r.whirlpool).slice(0, 6)}`),
+                pair: String(
+                  r.pair ||
+                    `${r.tokenSymbolA || KNOWN_SYMBOLS[mintA] || mintA.slice(0, 6)} / ${r.tokenSymbolB || KNOWN_SYMBOLS[mintB] || mintB.slice(0, 6)}`,
+                ),
+                config: String(r.config),
+                whirlpool: String(r.whirlpool),
+                position: String(r.position || ''),
+                positionMint: r.positionMint ? String(r.positionMint) : undefined,
+                positionTokenAccount: r.positionTokenAccount ? String(r.positionTokenAccount) : undefined,
+                tickSpacing: Number(r.tickSpacing || 64),
+                feeRate: Number(r.feeRate || 2000),
+                protocolFeeRate: Number(r.protocolFeeRate || 2500),
+                tokenMintA: mintA,
+                tokenMintB: mintB,
+                tokenSymbolA: String(r.tokenSymbolA || KNOWN_SYMBOLS[mintA] || mintA.slice(0, 6)),
+                tokenSymbolB: String(r.tokenSymbolB || KNOWN_SYMBOLS[mintB] || mintB.slice(0, 6)),
+                tokenProgramA: r.tokenProgramA ? String(r.tokenProgramA) : undefined,
+                tokenProgramB: r.tokenProgramB ? String(r.tokenProgramB) : undefined,
+                tickLower: Number(r.tickLower ?? 0),
+                tickUpper: Number(r.tickUpper ?? 0),
+              })
+            }
+          }
+          ctx.cachedGraphBridgeRigSpecs = toroBridges
+          ctx.cachedDropInNonToroRigs = nonToroDropIns
+          graphBridgeReloaded = true
+          if (toroBridges.length > 0 || nonToroDropIns.length > 0) {
+            log(
+              `[fleet-hotload] graph_bridge_rigs.json synced: ${toroBridges.length} Shid/toroSOL bridges + ${nonToroDropIns.length} non-toroSOL Drop-In rigs`,
+            )
+          }
+        }
+      }
+    } catch {}
+  }
+
+  const seen = new Set<string>()
+  const toroRigs: KingmakerRigSpec[] = []
+  for (const r of [...ctx.cachedKingmakerRigSpecs, ...ctx.cachedGraphBridgeRigSpecs]) {
+    if (seen.has(r.whirlpool)) continue
+    seen.add(r.whirlpool)
+    toroRigs.push(r)
+  }
+  return { toroRigs, nonToroDropIns: ctx.cachedDropInNonToroRigs, graphBridgeReloaded }
 }
 
 // ------------------------------------------------------------------- Phase B + C + D: Main Tick
@@ -2600,6 +2823,10 @@ interface TickContext {
   existingAtas331: Set<string>
   kingmakerRigsMtimeMs: number
   cachedKingmakerRigSpecs: KingmakerRigSpec[]
+  graphBridgeRigsMtimeMs: number
+  graphBridgeLastPollMs: number
+  cachedGraphBridgeRigSpecs: KingmakerRigSpec[]
+  cachedDropInNonToroRigs: DropInNonToroRigSpec[]
   lastIngestMs: number
   lastIngestSigKey: string
   ingestInFlight: boolean
@@ -2632,10 +2859,38 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
     st.zeroFeeDailySol = 0
   }
 
-  // 1. Always read live SOL balance, slot, watched pools + canonical SOL/USDC oracle + StakePool/ReserveStake + live Kingmaker toroSOL rigs (1 batched RPC!)
-  const rigSpecs = loadKingmakerRigsCached(ctx)
+  // 1. Always read live SOL balance, slot, watched pools + canonical SOL/USDC oracle + StakePool/ReserveStake + live Kingmaker & Drop-In rigs (1 batched RPC!)
+  const { toroRigs: rigSpecs, nonToroDropIns, graphBridgeReloaded } = loadKingmakerRigsCached(ctx, now)
+  if (graphBridgeReloaded) {
+    const hotMints = [
+      ...rigSpecs.flatMap((r) => [r.tokenMintA, r.tokenMintB]),
+      ...nonToroDropIns.flatMap((r) => [r.tokenMintA, r.tokenMintB]),
+    ].filter((m) => m && !mintMeta.has(m))
+    if (hotMints.length > 0) {
+      try {
+        const extraMeta = await loadMintChainMeta(conn, hotMints)
+        for (const [k, v] of extraMeta.entries()) mintMeta.set(k, v)
+        await refreshDexScreenerMeta(mintMeta)
+      } catch (e) {
+        log(`[fleet-hotload] meta refresh err: ${sanitizeErr(e)}`)
+      }
+    }
+    try {
+      const [splFresh, t22Fresh] = await Promise.all([
+        withRetry('hot-atas-spl', () => conn.getParsedTokenAccountsByOwner(manager.publicKey, { programId: TOKEN_PROGRAM }, 'confirmed')),
+        withRetry('hot-atas-t22', () => conn.getParsedTokenAccountsByOwner(manager.publicKey, { programId: TOKEN_2022_PROGRAM }, 'confirmed')),
+      ])
+      for (const a of [...splFresh.value, ...t22Fresh.value]) {
+        const m = (a.account.data as any)?.parsed?.info?.mint
+        if (m) ctx.existingAtas331.add(String(m))
+      }
+    } catch {}
+  }
+
   const rigPoolKeys = rigSpecs.map((r) => new PublicKey(r.whirlpool))
-  const rigPosKeys = rigSpecs.map((r) => new PublicKey(r.position))
+  const rigPosKeys = rigSpecs.map((r) => new PublicKey(r.position || r.whirlpool))
+  const dropInPoolKeys = nonToroDropIns.map((r) => new PublicKey(r.whirlpool))
+  const dropInPosKeys = nonToroDropIns.map((r) => new PublicKey(r.position || r.whirlpool))
   const poolKeys = [
     ...watched.map((p) => new PublicKey(p.pool)),
     SOL_USDC_ORACLE_POOL,
@@ -2645,6 +2900,8 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
     new PublicKey(TOROSOL_RESERVE_STAKE),
     ...rigPoolKeys,
     ...rigPosKeys,
+    ...dropInPoolKeys,
+    ...dropInPosKeys,
   ]
   const [solBalLam, slot, accsBatch, freshJupPrices] = await Promise.all([
     withRetry('bal', () => conn.getBalance(manager.publicKey, 'confirmed')),
@@ -2652,6 +2909,8 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
     withRetry('watched-pools', () => conn.getMultipleAccountsInfo(poolKeys, 'confirmed')),
     fetchJupPrices([
       ...watched.flatMap((p) => [p.mintA, p.mintB]),
+      ...rigSpecs.flatMap((r) => [r.tokenMintA, r.tokenMintB]),
+      ...nonToroDropIns.flatMap((r) => [r.tokenMintA, r.tokenMintB]),
       WSOL_MINT.toBase58(),
       USDC_MINT.toBase58(),
       USDT_MINT,
@@ -2660,6 +2919,9 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
       INF_MINT,
       FR28_MINT,
       PSYR_MINT,
+      BUCKINGHAM_MINT,
+      LIQENG_MINT,
+      TOKEN_EVULON_MINT,
       '9ZGVzP8HQBmejSHtfY4cx7pC1qmUtxmfNjP1EekF4wWV',
       '3icjCdv74RTXnvwpdGg8YaLdQeXBkSXoXfCwjan5bonk',
       'CqCnyVWYSUapVhiB2u8kM6kKVYirLegumw84rm4spump',
@@ -2677,8 +2939,12 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
   const flagshipPosAcc = accsBatch[watched.length + 2]
   const stakePoolAcc = accsBatch[watched.length + 3]
   const reserveStakeAcc = accsBatch[watched.length + 4]
-  const rigWpAccs = accsBatch.slice(watched.length + 5, watched.length + 5 + rigSpecs.length)
-  const rigPosAccs = accsBatch.slice(watched.length + 5 + rigSpecs.length)
+  const rigWpOffset = watched.length + 5
+  const rigWpAccs = accsBatch.slice(rigWpOffset, rigWpOffset + rigSpecs.length)
+  const rigPosAccs = accsBatch.slice(rigWpOffset + rigSpecs.length, rigWpOffset + 2 * rigSpecs.length)
+  const dropInWpOffset = rigWpOffset + 2 * rigSpecs.length
+  const dropInWpAccs = accsBatch.slice(dropInWpOffset, dropInWpOffset + nonToroDropIns.length)
+  const dropInPosAccs = accsBatch.slice(dropInWpOffset + nonToroDropIns.length)
 
   // Zero-API fallback SOL/USD price from canonical Orca SOL/USDC pool
   let solPriceUsd = jupPrices[WSOL_MINT.toBase58()] || 0
@@ -2821,7 +3087,7 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
     const toroIsA = spec.tokenMintA === TOROSOL_MINT
     const quoteMint = toroIsA ? spec.tokenMintB : spec.tokenMintA
     const isUsdStableQuote = quoteMint === USDC_MINT.toBase58() || quoteMint === USDT_MINT
-    const decQuote = isUsdStableQuote ? 6 : 9
+    const decQuote = mintMeta.get(quoteMint)?.decimals ?? (isUsdStableQuote || spec.isGraphBridge ? 6 : 9)
     const decA = toroIsA ? 9 : decQuote
     const decB = toroIsA ? decQuote : 9
     const hasReliableQuotePx =
@@ -2891,11 +3157,11 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
     tr.inducedVolumeUsd ??= 0
     tr.detonations ??= 0
     const dSpec = SIDE_RIG_DETONATOR_SPECS[spec.whirlpool]
-    if (dSpec) {
+    if (dSpec || spec.isGraphBridge) {
       tr.detonatorAttempts ??= tr.detonations ?? 0
       tr.detonatorHits ??= Math.min(tr.detonatorAttempts, tr.fills ?? 0)
       tr.detonatorConsecMisses ??= 0
-      tr.detonatorAdaptMarginBp ??= 15
+      if (dSpec) tr.detonatorAdaptMarginBp ??= 15
     }
     let fillJustArrived = false
     if (tr.lastOwedKey !== owedKey) {
@@ -2916,7 +3182,7 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
         )
         if (!DRY_RUN) {
           tr.fills += 1
-          if (dSpec && tr.detonateUntilMs && !tr.detonatorHitInWindow) {
+          if ((dSpec || spec.isGraphBridge) && tr.detonateUntilMs && !tr.detonatorHitInWindow) {
             tr.detonatorHitInWindow = true
             tr.detonatorHits = (tr.detonatorHits ?? 0) + 1
             tr.detonatorConsecMisses = 0
@@ -2970,6 +3236,7 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
     else if (spec.tier === 0) rigStatus = 'FUNNEL_ACTIVE'
     else if (spec.tier === 3) rigStatus = 'USD_BRIDGE_ACTIVE'
     else if (spec.tier === 4) rigStatus = 'LST_BRIDGE_ACTIVE'
+    else if (spec.isGraphBridge || spec.tier === 5) rigStatus = 'GRAPH_BRIDGE_ACTIVE'
 
     const liveRig: LiveKingmakerRig = {
       id: spec.id,
@@ -2981,6 +3248,7 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
       config: spec.config,
       position: spec.position,
       isProtectedFlagship: false,
+      isGraphBridge: Boolean(spec.isGraphBridge),
       active: wp.liquidity > 0n,
       inRange,
       tickSpacing: wp.tickSpacing,
@@ -3018,15 +3286,15 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
         tickLower,
         tickUpper,
         detonationActive,
-        navClearingBp: rigClearing?.navClearingBp,
-        crossClearingBp: rigClearing?.crossClearingBp,
+        navClearingBp: rigClearing?.navClearingBp ?? (spec.isGraphBridge ? -225 : undefined),
+        crossClearingBp: rigClearing?.crossClearingBp ?? (spec.isGraphBridge ? 445 : undefined),
       }),
     }
     liveKingmakerRigs.push(liveRig)
 
     // Dynamic Kingmaker Cascade Detonator, CEX-Vol LVR-Killer & Funnel Fee-Surfing (NEVER touches 3m5V1Ufe flagship; never collects/swaps 559rsvoX!)
     const detonateRestoreDue = Boolean(tr.detonateUntilMs && (now >= tr.detonateUntilMs || fillJustArrived))
-    const rigLvrBypass = Boolean(dSpec && !tr.detonateUntilMs && (volState.volRegime === 'SHOCK' || lvrUrgentFlip))
+    const rigLvrBypass = Boolean((dSpec || spec.isGraphBridge) && !tr.detonateUntilMs && (volState.volRegime === 'SHOCK' || lvrUrgentFlip))
     if (wp.liquidity > 0n && (now - tr.lastFeeChangeMs >= 90_000 || detonateRestoreDue || rigLvrBypass)) {
       const curFee = wp.feeRate
       if (spec.tier === 2 && spec.whirlpool !== TOROSOL_FLAGSHIP_POOL && spec.whirlpool !== TOROSOL_USDC_POOL) {
@@ -3269,6 +3537,101 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
             kind: 'FEE_SURF',
           })
         }
+      } else if (spec.isGraphBridge && spec.whirlpool !== TOROSOL_FLAGSHIP_POOL) {
+        // Wave 12: Graph-Bridge Double-Burn Flash Detonator (BUCKINGHAM FvxCdprw, LIQENG FtPsvqKx, TOKEN 5YDXHw9F):
+        // - Stationary 30bp (3000); ELEVATED vol -> 45bp (4500); SHOCK vol -> instant 60bp (6000) LVR wall!
+        // - Flash discount 30bp -> 2.00bp (200) for 3m (180s) whenever PumpSwap/Jupiter price opens >= 225bp
+        //   clearing spread vs toroSOL NAV (or >= 445bp cross-pool double-burn) & flagshipLpSol >= 0.04,
+        //   auto-restoring 30bp immediately on fill, 3m timeout, inventory flush, or spread close!
+        const baseFee = spec.feeRate || 3000
+        const volTargetBaseFee =
+          volState.volRegime === 'SHOCK'
+            ? 6000
+            : volState.volRegime === 'ELEVATED'
+              ? Math.max(baseFee, 4500)
+              : baseFee
+        const bidUsd = bidAmountAUi * quoteUsdPx
+        const hasDiscountArb = premBps !== null && premBps <= -225 && premBps > -2500 && askToroUi >= 0.002
+        const hasPremiumArb = premBps !== null && premBps >= 225 && premBps < 2500 && bidUsd >= 0.25
+        const hasCrossArb =
+          crossPoolDiscountBps !== null && crossPoolDiscountBps >= 445 && crossPoolDiscountBps < 2500 && askToroUi >= 0.002
+        const bridgeTriggered = hasReliableQuotePx && (hasDiscountArb || hasPremiumArb || hasCrossArb)
+        const bridgeCleared =
+          (premBps === null || Math.abs(premBps) < 190) &&
+          (crossPoolDiscountBps === null || crossPoolDiscountBps < 400)
+        const bridgeHasInv = askToroUi >= 0.002 || bidUsd >= 0.25
+
+        if (tr.detonateUntilMs && (now >= tr.detonateUntilMs || fillJustArrived || !bridgeHasInv || bridgeCleared)) {
+          const wasHit = Boolean(fillJustArrived || tr.detonatorHitInWindow)
+          if (curFee !== volTargetBaseFee) {
+            rigFeeUpdates.push({
+              spec,
+              rig: liveRig,
+              curFee,
+              targetFee: volTargetBaseFee,
+              reason:
+                `Graph Bridge ${spec.pair} flash detonator restore ${(volTargetBaseFee / 100).toFixed(2)}bp (` +
+                `${wasHit ? 'bridge arb fill landed!' : !bridgeHasInv ? 'inventory flushed' : bridgeCleared ? 'spread closed' : '3m window ended'})`,
+              kind: 'CASCADE_DETONATE',
+              onCommit: (t) => {
+                t.detonateUntilMs = 0
+                t.lastDetonateEndMs = now
+                t.detonatorHitInWindow = false
+                if (wasHit) t.detonatorConsecMisses = 0
+              },
+            })
+          }
+        } else if (!tr.detonateUntilMs && volState.volRegime === 'SHOCK') {
+          if (curFee !== volTargetBaseFee) {
+            rigFeeUpdates.push({
+              spec,
+              rig: liveRig,
+              curFee,
+              targetFee: volTargetBaseFee,
+              reason: `LVR SHOCK WALL Graph Bridge ${spec.pair} (sol1m=${volState.solMove1mBps.toFixed(1)}bp) → 60.0bp`,
+              kind: 'FEE_SURF',
+            })
+          }
+        } else if (
+          !tr.detonateUntilMs &&
+          bridgeTriggered &&
+          curFee > 200 &&
+          now - (tr.lastDetonateEndMs ?? 0) >= 600_000
+        ) {
+          if (!flagshipSolHealthyForDetonate) {
+            deferredForFlagshipSol.push(`${spec.whirlpool.slice(0, 8)}:${spec.id}`)
+          } else {
+            rigFeeUpdates.push({
+              spec,
+              rig: liveRig,
+              curFee,
+              targetFee: 200, // 2.00bp flash discount for 3m!
+              reason:
+                `GRAPH-BRIDGE FLASH DETONATE (${spec.pair}): prem=${premBps?.toFixed(1) ?? 'n/a'}bp (trig>=225bp), ` +
+                `cross=${crossPoolDiscountBps?.toFixed(0) ?? 'n/a'}bp → 2.00bp (3m burn window)`,
+              kind: 'CASCADE_DETONATE',
+              onCommit: (t) => {
+                t.detonateUntilMs = now + 180_000 // 3m flash window
+                t.detonations = (t.detonations ?? 0) + 1
+                t.detonatorAttempts = (t.detonatorAttempts ?? 0) + 1
+                t.detonatorHitInWindow = false
+                st.detonationsTotal = (st.detonationsTotal ?? 0) + 1
+              },
+            })
+          }
+        } else if (!tr.detonateUntilMs && curFee !== volTargetBaseFee) {
+          rigFeeUpdates.push({
+            spec,
+            rig: liveRig,
+            curFee,
+            targetFee: volTargetBaseFee,
+            reason:
+              volState.volRegime === 'ELEVATED'
+                ? `Graph Bridge ${spec.pair} ELEVATED vol add-on → 45.0bp`
+                : `Graph Bridge ${spec.pair} restore stationary 30.0bp`,
+            kind: 'FEE_SURF',
+          })
+        }
       }
     }
   }
@@ -3280,6 +3643,107 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
         `(${deferredForFlagshipSol.join(', ')}): flagshipLpSol=${flagshipLpSol.toFixed(4)} < ${MIN_FLAGSHIP_LP_SOL_FOR_DETONATE} ` +
         `&& reserveSol=${liveReserveSol.toFixed(4)} < ${MIN_RESERVE_SOL_FOR_DETONATE} (conserving flagship bid SOL)`,
     )
+  }
+
+  // Decode hot-loaded Non-toroSOL Drop-In Factory Rigs (e.g. BUCKINGHAM/LIQENG 20bp, ShidA/ShidB 12N drop-ins)
+  const dropInWpByPool = new Map<string, ReturnType<typeof parseWhirlpool>>()
+  const dropInPosByPool = new Map<string, ReturnType<typeof parsePosition>>()
+  const liveDropInNonToro: LiveDropInNonToroRig[] = []
+  for (let i = 0; i < nonToroDropIns.length; i++) {
+    const spec = nonToroDropIns[i]!
+    const acc = dropInWpAccs[i]
+    const pAcc = dropInPosAccs[i]
+    if (!acc || acc.data.length < 245) continue
+    const wp = parseWhirlpool(acc.data)
+    dropInWpByPool.set(spec.whirlpool, wp)
+    const decA = mintMeta.get(spec.tokenMintA)?.decimals ?? 6
+    const decB = mintMeta.get(spec.tokenMintB)?.decimals ?? 6
+    const pxA = jupPrices[spec.tokenMintA] || mintMeta.get(spec.tokenMintA)?.dsPriceUsd || 0
+    const pxB = jupPrices[spec.tokenMintB] || mintMeta.get(spec.tokenMintB)?.dsPriceUsd || 0
+    let tickLower = spec.tickLower
+    let tickUpper = spec.tickUpper
+    let posL = 0n
+    let tvlUsd = 0
+    let lpFeeOwedUsd = 0
+    if (pAcc && pAcc.data.length >= 144) {
+      const pos = parsePosition(pAcc.data)
+      dropInPosByPool.set(spec.whirlpool, pos)
+      posL = pos.liquidity
+      tickLower = pos.tickLowerIndex
+      tickUpper = pos.tickUpperIndex
+      const { reqA, reqB } = computeAmountsForLiquidity(wp.sqrtPrice, tickLower, tickUpper, posL)
+      tvlUsd = (Number(reqA) / 10 ** decA) * pxA + (Number(reqB) / 10 ** decB) * pxB
+      lpFeeOwedUsd = (Number(pos.feeOwedA) / 10 ** decA) * pxA + (Number(pos.feeOwedB) / 10 ** decB) * pxB
+    }
+    const protoOwedUsd =
+      (Number(wp.protocolFeeOwedA) / 10 ** decA) * pxA +
+      (Number(wp.protocolFeeOwedB) / 10 ** decB) * pxB
+    // If we own 100% of active L (solo drop-in) and protocolFeeRate=25%, implied uncollected LP fees = ~3x protoOwedUsd
+    const isSoloPos = posL > 0n && wp.liquidity > 0n && posL >= (wp.liquidity * 95n) / 100n
+    const estTotalFeesUsd = round(
+      Math.max(protoOwedUsd + lpFeeOwedUsd, isSoloPos && wp.protocolFeeRate >= 2500 ? protoOwedUsd * 4 : protoOwedUsd),
+      4,
+    )
+    const owedKey = `${wp.protocolFeeOwedA}:${wp.protocolFeeOwedB}`
+    const tr: PoolTrack = st.pools[spec.whirlpool] ?? {
+      lastOwedKey: owedKey,
+      lastActivityMs: now,
+      lastFeeChangeMs: 0,
+      pulseUntilMs: 0,
+      baseFeeRate: spec.feeRate,
+      feeChanges: 0,
+      harvests: 0,
+      fills: 0,
+      inducedVolumeUsd: 0,
+      clearingFeeBp: null,
+      lastFillMs: 0,
+    }
+    tr.fills ??= 0
+    if (tr.lastOwedKey !== owedKey) {
+      const [prevA, prevB] = parseOwedKey(tr.lastOwedKey)
+      const deltaA = wp.protocolFeeOwedA > prevA ? wp.protocolFeeOwedA - prevA : 0n
+      const deltaB = wp.protocolFeeOwedB > prevB ? wp.protocolFeeOwedB - prevB : 0n
+      if (deltaA > 0n || deltaB > 0n) {
+        const deltaOwedUsd = (Number(deltaA) / 10 ** decA) * pxA + (Number(deltaB) / 10 ** decB) * pxB
+        const protoFrac = Math.max(0.01, wp.protocolFeeRate / 10_000)
+        const feeFrac = Math.max(0.00001, wp.feeRate / 1_000_000)
+        const estVolUsd = deltaOwedUsd > 0 ? deltaOwedUsd / protoFrac / feeFrac : 0
+        log(`[dropin-fill] ARB FILL on ${spec.id} (${spec.whirlpool.slice(0, 8)} ${spec.pair}) fee=${(wp.feeRate / 100).toFixed(2)}bp estVol=$${estVolUsd.toFixed(2)}`)
+        if (!DRY_RUN) {
+          tr.fills += 1
+          tr.inducedVolumeUsd = round((tr.inducedVolumeUsd ?? 0) + estVolUsd, 4)
+          tr.lastFillMs = now
+          tr.lastActivityMs = now
+          st.fillsTotal = (st.fillsTotal ?? 0) + 1
+          st.inducedVolumeUsdTotal = round((st.inducedVolumeUsdTotal ?? 0) + estVolUsd, 4)
+          pushRecentFill(st, {
+            ts: nowIso,
+            pool: spec.whirlpool,
+            pair: spec.pair.replace(/\s+/g, ''),
+            feeBps: round(wp.feeRate / 100, 2),
+            estVolUsd: round(estVolUsd, 2),
+            owedUsd: round(protoOwedUsd, 4),
+          })
+        }
+      }
+      if (!DRY_RUN) tr.lastOwedKey = owedKey
+    }
+    st.pools[spec.whirlpool] = tr
+    liveDropInNonToro.push({
+      id: spec.id,
+      pair: spec.pair,
+      pool: spec.whirlpool,
+      config: spec.config,
+      position: spec.position,
+      active: wp.liquidity > 0n,
+      inRange: wp.liquidity > 0n && wp.tickCurrentIndex >= tickLower && wp.tickCurrentIndex < tickUpper,
+      feeRateBp: round(wp.feeRate / 100, 2),
+      protocolFeeRatePct: round(wp.protocolFeeRate / 100, 2),
+      tvlUsd: round(tvlUsd, 2),
+      protoOwedUsd: round(protoOwedUsd, 4),
+      estTotalFeesUsd,
+      fills: tr.fills ?? 0,
+    })
   }
 
   // Periodic multi-AMM inventory & DexScreener refresh (every 5m + boot)
@@ -4102,55 +4566,59 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
   // Broadcast batched setFeeRate updates across fleet + Kingmaker side rigs (strictly enforcing MIN_SOL_FEE_GUARD >= 0.183 SOL!)
   let feeChanges = 0
   if (rigFeeUpdates.length > 0 && solBal >= MIN_SOL_FEE_GUARD) {
-    for (const u of rigFeeUpdates) {
-      log(
-        `[kingmaker-lever] ${u.spec.id} (${u.spec.whirlpool.slice(0, 8)} ${u.spec.pair}): ` +
-          `${(u.curFee / 100).toFixed(2)}bp → ${(u.targetFee / 100).toFixed(2)}bp | ${u.reason}`,
-      )
-    }
-    const rigIxs = rigFeeUpdates.map((u) =>
-      ixSetFeeRate({
-        config: new PublicKey(u.spec.config),
-        whirlpool: new PublicKey(u.spec.whirlpool),
-        feeAuthority: orcaAuth.publicKey,
-        feeRate: u.targetFee,
-      }),
-    )
-    try {
-      const res = await simulateOrSendTx(conn, rigIxs, manager, [orcaAuth], {
-        cuLimit: 20_000 + rigFeeUpdates.length * 10_000,
-        cuPriceMicroLamports: PRIO_FEE,
-        dryRun: DRY_RUN,
-        label: `kingmaker:setFee(${rigFeeUpdates.length} rigs)`,
-      })
-      feeChanges += rigFeeUpdates.length
-      if (!DRY_RUN) {
-        for (const u of rigFeeUpdates) {
-          const tr = st.pools[u.spec.whirlpool]!
-          tr.lastFeeChangeMs = now
-          tr.feeChanges += 1
-          if (u.onCommit) u.onCommit(tr)
-          u.rig.feeRate = u.targetFee
-          u.rig.feeRateBp = round(u.targetFee / 100, 2)
-          u.rig.feeChanges = tr.feeChanges
-          u.rig.detonations = tr.detonations ?? 0
-          u.rig.detonationActive = Boolean(tr.detonateUntilMs && now < tr.detonateUntilMs)
-          pushAction(st, {
-            ts: nowIso,
-            kind: u.kind,
-            pool: u.spec.whirlpool,
-            pair: `${u.spec.pair} [${u.spec.id}]`,
-            detail: u.reason,
-            feeBeforeBp: round(u.curFee / 100, 2),
-            feeAfterBp: round(u.targetFee / 100, 2),
-            gapBps: u.rig.premiumVsNavBps,
-            sig: res.sig,
-          })
-        }
-        st.feeChangesTotal += rigFeeUpdates.length
+    const RIG_BATCH = 9
+    for (let i = 0; i < rigFeeUpdates.length; i += RIG_BATCH) {
+      const chunk = rigFeeUpdates.slice(i, i + RIG_BATCH)
+      for (const u of chunk) {
+        log(
+          `[kingmaker-lever] ${u.spec.id} (${u.spec.whirlpool.slice(0, 8)} ${u.spec.pair}): ` +
+            `${(u.curFee / 100).toFixed(2)}bp → ${(u.targetFee / 100).toFixed(2)}bp | ${u.reason}`,
+        )
       }
-    } catch (e) {
-      log(`[kingmaker-lever] tx error: ${sanitizeErr(e)}`)
+      const rigIxs = chunk.map((u) =>
+        ixSetFeeRate({
+          config: new PublicKey(u.spec.config),
+          whirlpool: new PublicKey(u.spec.whirlpool),
+          feeAuthority: orcaAuth.publicKey,
+          feeRate: u.targetFee,
+        }),
+      )
+      try {
+        const res = await simulateOrSendTx(conn, rigIxs, manager, [orcaAuth], {
+          cuLimit: 20_000 + chunk.length * 10_000,
+          cuPriceMicroLamports: PRIO_FEE,
+          dryRun: DRY_RUN,
+          label: `kingmaker:setFee(${chunk.length} rigs)`,
+        })
+        feeChanges += chunk.length
+        if (!DRY_RUN) {
+          for (const u of chunk) {
+            const tr = st.pools[u.spec.whirlpool]!
+            tr.lastFeeChangeMs = now
+            tr.feeChanges += 1
+            if (u.onCommit) u.onCommit(tr)
+            u.rig.feeRate = u.targetFee
+            u.rig.feeRateBp = round(u.targetFee / 100, 2)
+            u.rig.feeChanges = tr.feeChanges
+            u.rig.detonations = tr.detonations ?? 0
+            u.rig.detonationActive = Boolean(tr.detonateUntilMs && now < tr.detonateUntilMs)
+            pushAction(st, {
+              ts: nowIso,
+              kind: u.kind,
+              pool: u.spec.whirlpool,
+              pair: `${u.spec.pair} [${u.spec.id}]`,
+              detail: u.reason,
+              feeBeforeBp: round(u.curFee / 100, 2),
+              feeAfterBp: round(u.targetFee / 100, 2),
+              gapBps: u.rig.premiumVsNavBps,
+              sig: res.sig,
+            })
+          }
+          st.feeChangesTotal += chunk.length
+        }
+      } catch (e) {
+        log(`[kingmaker-lever] tx error: ${sanitizeErr(e)}`)
+      }
     }
   } else if (rigFeeUpdates.length > 0) {
     log(`[kingmaker-lever] deferring ${rigFeeUpdates.length} rig fee updates: native SOL ${solBal.toFixed(4)} < ${MIN_SOL_FEE_GUARD}`)
@@ -4278,6 +4746,17 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
           zeroFeeExecuted = 1
           st.zeroFeeInductionsTotal = (st.zeroFeeInductionsTotal ?? 0) + 1
           st.zeroFeeDailySol = round((st.zeroFeeDailySol ?? 0) + ZERO_FEE_SWAP_SOL, 6)
+          if (positiveEvCandidate && candidate.evAudit.zeroFeeSelfArbEvUsd > 0 && solPriceUsd > 0) {
+            const evSolLam = BigInt(Math.floor((candidate.evAudit.zeroFeeSelfArbEvUsd / solPriceUsd) * LAMPORTS_PER_SOL))
+            if (evSolLam >= 100n) {
+              accruePendingProceedsSplit({
+                source: 'fleet',
+                grossLamports: evSolLam,
+                label: `fleet:zeroFee-ev:${candidate.meta.pool.slice(0, 8)}`,
+                dryRun: DRY_RUN,
+              })
+            }
+          }
           pushAction(st, {
             ts: nowIso,
             kind: 'ZERO_FEE_INDUCE',
@@ -4296,7 +4775,9 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
     }
   }
 
-  // 4. Wave 9 Closed-Loop Zero-Rent Auto-Harvester (Existing 331 ATAs ONLY -> 0 rent! Every 30m, 331 >= 0.21 SOL, >= $0.20/pool)
+  // 4. Wave 9/12 Closed-Loop Zero-Rent Auto-Harvester (Existing 331 ATAs ONLY -> 0 rent! Every 30m, 331 >= 0.21 SOL, >= $0.20/pool)
+  // Covers watched 12N pools (incl. BSddxwYW, HOOK, newly unbricked BD1NZPQ7 DZVfZHdt/USDC!), non-keeper toroSOL rigs,
+  // AND non-toroSOL Drop-In Factory rigs (atomic 1-tx 12N protocol fees + 331n LP fees!).
   interface ZeroRentHarvestCandidate {
     pool: string
     config: string
@@ -4306,15 +4787,74 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
     vaultA: string
     vaultB: string
     owedUsd: number
+    collectLp?: boolean
+    position?: string
+    positionTokenAccount?: string
+    tickLower?: number
+    tickUpper?: number
+    tickSpacing?: number
   }
   const wsolStr = WSOL_MINT.toBase58()
   const isZeroRentMint = (mint: string) => mint === wsolStr || ctx.existingAtas331.has(mint)
   const zeroRentPoolPoolSet = new Set<string>()
   const zeroRentCandidates: ZeroRentHarvestCandidate[] = []
 
+  // Refresh 331 existing ATAs before each 30m harvest sweep so any newly created Drop-In / unbricked ATA is auto-discovered!
+  const harvestDue = now - ctx.lastHarvestMs >= HARVEST_TICK_MS
+  if (harvestDue && solBal >= MIN_SOL_GUARD) {
+    try {
+      const [splNow, t22Now] = await Promise.all([
+        withRetry('harvest-atas-spl', () => conn.getParsedTokenAccountsByOwner(manager.publicKey, { programId: TOKEN_PROGRAM }, 'confirmed')),
+        withRetry('harvest-atas-t22', () => conn.getParsedTokenAccountsByOwner(manager.publicKey, { programId: TOKEN_2022_PROGRAM }, 'confirmed')),
+      ])
+      ctx.existingAtas331.clear()
+      for (const a of [...splNow.value, ...t22Now.value]) {
+        const m = (a.account.data as any)?.parsed?.info?.mint
+        if (m) ctx.existingAtas331.add(String(m))
+      }
+    } catch {}
+  }
+
+  for (const spec of nonToroDropIns) {
+    if (
+      keeperPools.has(spec.whirlpool) ||
+      spec.whirlpool === TOROSOL_FLAGSHIP_POOL ||
+      spec.whirlpool === TOROSOL_USDC_POOL ||
+      zeroRentPoolPoolSet.has(spec.whirlpool)
+    ) {
+      continue
+    }
+    if (mintMeta.get(spec.tokenMintA)?.hasTransferHook || mintMeta.get(spec.tokenMintB)?.hasTransferHook) continue
+    const wpDrop = dropInWpByPool.get(spec.whirlpool)
+    const liveDrop = liveDropInNonToro.find((r) => r.pool === spec.whirlpool)
+    if (!wpDrop || !liveDrop) continue
+    if (!isZeroRentMint(spec.tokenMintA) || !isZeroRentMint(spec.tokenMintB)) continue
+    const posData = dropInPosByPool.get(spec.whirlpool)
+    const posAta =
+      spec.positionTokenAccount ||
+      (spec.positionMint ? deriveAta(manager.publicKey, new PublicKey(spec.positionMint), TOKEN_2022_PROGRAM).toBase58() : undefined)
+    zeroRentPoolPoolSet.add(spec.whirlpool)
+    zeroRentCandidates.push({
+      pool: spec.whirlpool,
+      config: spec.config,
+      pair: spec.pair,
+      mintA: spec.tokenMintA,
+      mintB: spec.tokenMintB,
+      vaultA: wpDrop.tokenVaultA.toBase58(),
+      vaultB: wpDrop.tokenVaultB.toBase58(),
+      owedUsd: liveDrop.estTotalFeesUsd,
+      collectLp: Boolean(spec.position && posAta && posData && posData.liquidity > 0n),
+      position: spec.position,
+      positionTokenAccount: posAta,
+      tickLower: posData?.tickLowerIndex ?? spec.tickLower,
+      tickUpper: posData?.tickUpperIndex ?? spec.tickUpper,
+      tickSpacing: wpDrop.tickSpacing,
+    })
+  }
   for (const x of live) {
     if (!x.meta.collectAuth || x.hasTransferHook || keeperPools.has(x.meta.pool)) continue
     if (x.meta.pool === TOROSOL_FLAGSHIP_POOL || x.meta.pool === TOROSOL_USDC_POOL) continue
+    if (zeroRentPoolPoolSet.has(x.meta.pool)) continue
     if (!isZeroRentMint(x.meta.mintA) || !isZeroRentMint(x.meta.mintB)) continue
     zeroRentPoolPoolSet.add(x.meta.pool)
     zeroRentCandidates.push({
@@ -4359,7 +4899,7 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
   const pendingZeroRentHarvestCount = pendingZeroRentReady.length
 
   let harvested = 0
-  if (now - ctx.lastHarvestMs >= HARVEST_TICK_MS) {
+  if (harvestDue) {
     ctx.lastHarvestMs = now
     if (pendingZeroRentReady.length > 0 && solBal >= MIN_SOL_GUARD) {
       // Live on-chain ATA existence check for all non-WSOL destinations so 0 rent is EVER paid!
@@ -4394,6 +4934,7 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
         const pB = new PublicKey(mintMeta.get(c.mintB)?.programId ?? TOKEN_PROGRAM.toBase58())
         const ataA = deriveAta(manager.publicKey, mA, pA)
         const ataB = deriveAta(manager.publicKey, mB, pB)
+        const wpPk = new PublicKey(c.pool)
         const ixs: TransactionInstruction[] = []
         // NEVER create non-WSOL ATAs (0 rent guarantee); WSOL ATA is created and closed atomically in the same tx!
         if (mA.equals(WSOL_MINT)) {
@@ -4402,10 +4943,33 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
         if (mB.equals(WSOL_MINT)) {
           ixs.push(createAssociatedTokenAccountIdempotentInstruction(manager.publicKey, ataB, manager.publicKey, mB, pB))
         }
+        // For non-toroSOL Drop-In Factory rigs owned by 331n: atomically collect BOTH 331n LP fees AND 12N config proto fees!
+        if (c.collectLp && c.position && c.positionTokenAccount && c.tickLower !== undefined && c.tickUpper !== undefined && c.tickSpacing) {
+          const posPk = new PublicKey(c.position)
+          const taLower = deriveTickArrayPda(wpPk, getStartTickIndex(c.tickLower, c.tickSpacing))
+          const taUpper = deriveTickArrayPda(wpPk, getStartTickIndex(c.tickUpper, c.tickSpacing))
+          ixs.push(
+            ixUpdateFeesAndRewards({ whirlpool: wpPk, position: posPk, tickArrayLower: taLower, tickArrayUpper: taUpper }),
+            ixCollectFeesV2({
+              whirlpool: wpPk,
+              positionAuthority: manager.publicKey,
+              position: posPk,
+              positionTokenAccount: new PublicKey(c.positionTokenAccount),
+              tokenMintA: mA,
+              tokenMintB: mB,
+              tokenOwnerAccountA: ataA,
+              tokenVaultA: new PublicKey(c.vaultA),
+              tokenOwnerAccountB: ataB,
+              tokenVaultB: new PublicKey(c.vaultB),
+              tokenProgramA: pA,
+              tokenProgramB: pB,
+            }),
+          )
+        }
         ixs.push(
           ixCollectProtocolFeesV2({
             config: new PublicKey(c.config),
-            whirlpool: new PublicKey(c.pool),
+            whirlpool: wpPk,
             collectProtocolFeesAuthority: orcaAuth.publicKey,
             tokenMintA: mA,
             tokenMintB: mB,
@@ -4422,16 +4986,54 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
         } else if (mB.equals(WSOL_MINT)) {
           ixs.push(createCloseAccountInstruction(ataB, manager.publicKey, manager.publicKey, [], TOKEN_PROGRAM))
         }
+        // Atomic 1% SOL proceeds split -> Fy61NW counted ONCE at harvest time (zero double-taxing!)
+        // Appends inline if SOL headroom >= 0.251 SOL and tx <= 1215 B; otherwise accrues to state/proceeds_split_fleet.json
+        // for atomic carry inside the next Beat #5 tx or standalone >= 0.005 SOL auto-flush!
+        const harvestGrossSolLam =
+          solPriceUsd > 0 ? BigInt(Math.max(0, Math.floor((c.owedUsd / solPriceUsd) * LAMPORTS_PER_SOL))) : 0n
+        const harvestCu = c.collectLp ? 180_000 : 120_000
+        const postFlushFloorLam = BigInt(Math.ceil(FLEET_SPLIT_MIN_POST_FLUSH_SOL * LAMPORTS_PER_SOL))
+        const solHeadroomLam =
+          BigInt(solBalLam) > postFlushFloorLam ? BigInt(solBalLam) - postFlushFloorLam : 0n
+        const maxInlineHarvestSplit =
+          mA.equals(WSOL_MINT) || mB.equals(WSOL_MINT) || solHeadroomLam > 0n ? solHeadroomLam : 0n
+        const harvestSplitPlan = buildAtomicProceedsSplitIx(manager.publicKey, harvestGrossSolLam, {
+          source: 'fleet',
+          includePending: true,
+          maxSendLamports: maxInlineHarvestSplit,
+        })
+        let harvestSplitSentLam = 0n
+        if (
+          harvestSplitPlan.ix &&
+          estimateFleetTxBytes([...ixs, harvestSplitPlan.ix], manager.publicKey, harvestCu, PRIO_FEE, 2) <= 1215
+        ) {
+          ixs.push(harvestSplitPlan.ix)
+          harvestSplitSentLam = harvestSplitPlan.sendLamports
+        }
         try {
-          log(`[fleet-harvest] zero-rent claim ~$${c.owedUsd.toFixed(4)} protocol fees from ${c.pool.slice(0, 8)} (${c.pair}) → 331`)
+          log(
+            `[fleet-harvest] zero-rent claim ~$${c.owedUsd.toFixed(4)} ${c.collectLp ? 'LP+protocol' : 'protocol'} fees from ${c.pool.slice(0, 8)} (${c.pair}) → 331` +
+              `${harvestSplitSentLam > 0n ? ` | split=${(Number(harvestSplitSentLam) / 1e9).toFixed(6)} SOL → ${PROCEEDS_SPLIT_RECIPIENT_STR.slice(0, 6)}` : ''}`,
+          )
           const res = await simulateOrSendTx(conn, ixs, manager, [orcaAuth], {
-            cuLimit: 120_000,
+            cuLimit: harvestCu,
             cuPriceMicroLamports: PRIO_FEE,
             dryRun: DRY_RUN,
             label: `fleet:harvest(${c.pool.slice(0, 8)})`,
           })
           harvested += 1
           if (!DRY_RUN) {
+            if (harvestGrossSolLam > 0n || harvestSplitSentLam > 0n) {
+              recordAtomicProceedsSplit({
+                source: 'fleet',
+                grossLamports: harvestGrossSolLam,
+                splitLamports: harvestSplitPlan.splitLamports,
+                sentLamports: harvestSplitSentLam,
+                signature: res.sig,
+                label: `fleet:harvest:${c.pool.slice(0, 8)}`,
+                dryRun: DRY_RUN,
+              })
+            }
             st.harvestsTotal += 1
             st.harvestedUsdTotal = round((st.harvestedUsdTotal ?? 0) + c.owedUsd, 4)
             if (st.pools[c.pool]) st.pools[c.pool]!.harvests += 1
@@ -4440,7 +5042,7 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
               kind: 'HARVEST',
               pool: c.pool,
               pair: c.pair,
-              detail: `Zero-rent harvest of $${c.owedUsd.toFixed(4)} protocol fees → 331 (0 ATA rent)`,
+              detail: `Zero-rent harvest of $${c.owedUsd.toFixed(4)} ${c.collectLp ? 'LP+protocol' : 'protocol'} fees → 331 (0 ATA rent)`,
               usdValue: round(c.owedUsd, 4),
               sig: res.sig,
             })
@@ -4453,9 +5055,10 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
               after: `$0.00 (swept to 331)`,
               reason: `0-rent auto-harvest (>= $${MIN_HARVEST_USD.toFixed(2)}, 331=${solBal.toFixed(3)} SOL)`,
             })
-            // Wave 10 Beat #5: credit non-toroSOL fleet protocol harvest into Fleet-to-Floor subsidy ledger
+            // Wave 10/12 Beat #5: enforce 70/30 profit split & credit non-toroSOL fleet harvest (30% Burn-to-NAV, 70% pure 331n SOL)
             if (c.mintA !== TOROSOL_MINT && c.mintB !== TOROSOL_MINT && solPriceUsd > 0 && fs.existsSync(FLOOR_MODULE_FILE)) {
               try {
+                ensureFleetToFloorSplitConfig(FLEET_TO_FLOOR_SUBSIDY_PCT, DRY_RUN)
                 const mod: any = await import(FLOOR_MODULE_FILE)
                 if (typeof mod?.recordNonToroFleetHarvest === 'function') {
                   mod.recordNonToroFleetHarvest(round(c.owedUsd / solPriceUsd, 6), `${c.pool.slice(0, 8)}:${c.pair}`, {
@@ -4475,7 +5078,7 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
     }
   }
 
-  // 4b. Wave 10 Optional Safe Hooks: Beat #3 (Hair-Trigger 4% Double-Burn Bridges) & Beat #5 (Fleet-to-Floor Subsidy)
+  // 4b. Wave 10/12 Autonomous Hooks: Beat #3 (Hair-Trigger 4% Double-Burn Bridges) & Beat #5 (Autonomous 70/30 Burn-to-NAV Auto-Sweep)
   if (
     !DRY_RUN &&
     volState.volRegime === 'CALM' &&
@@ -4504,28 +5107,98 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
     }
   }
 
+  // Wave 12 v2.6.9 Autonomous 70/30 Beat #5 Burn-to-NAV Auto-Sweep:
+  // Enabled LIVE by default (opt-out: FLEET_LIVE_SUBSIDY=0); strictly guarded by 331n >= 0.28 SOL,
+  // pendingSubsidySol >= 0.015 SOL, sigVerify: true & supplyDrift === 0 (inside lib_fleet_to_floor.ts)!
   if (
     !DRY_RUN &&
-    solBal >= 0.3 &&
+    solBal >= MIN_SOL_FOR_BEAT5_SUBSIDY &&
     now - ctx.lastSubsidyHookMs >= WAVE10_SUBSIDY_TICK_MS &&
     fs.existsSync(FLOOR_MODULE_FILE)
   ) {
     ctx.lastSubsidyHookMs = now
     try {
-      const floorMod: any = await import(FLOOR_MODULE_FILE)
-      if (typeof floorMod?.maybeSubsidizeFloorFromFleet === 'function') {
-        const subDry = DRY_RUN || !ENABLE_LIVE_WAVE10_SUBSIDY
-        const subRes = await floorMod.maybeSubsidizeFloorFromFleet({
-          conn,
-          manager,
-          dryRun: subDry,
-        })
-        if (subRes?.action && subRes.action !== 'skipped') {
-          log(`[fleet-floor] Beat#5 (${subDry ? 'DRY' : 'LIVE'}): action=${subRes.action} lift=${Number(subRes.navLiftBps ?? 0).toFixed(2)}bp`)
+      ensureFleetToFloorSplitConfig(FLEET_TO_FLOOR_SUBSIDY_PCT, DRY_RUN)
+      const floorStatePre = readJsonSafe<any>(FLEET_TO_FLOOR_STATE_FILE)
+      const pendingSubSol = Number(floorStatePre?.pendingSubsidySol ?? 0)
+      if (Number.isFinite(pendingSubSol) && pendingSubSol >= MIN_PENDING_SUBSIDY_SOL) {
+        const floorMod: any = await import(FLOOR_MODULE_FILE)
+        if (typeof floorMod?.maybeSubsidizeFloorFromFleet === 'function') {
+          const subDry = DRY_RUN || !ENABLE_LIVE_WAVE10_SUBSIDY
+          const subRes = await floorMod.maybeSubsidizeFloorFromFleet({
+            conn,
+            manager,
+            dryRun: subDry,
+          })
+          if (subRes?.action && subRes.action !== 'below_min_pending' && subRes.action !== 'cooldown') {
+            log(
+              `[fleet-floor] Beat#5 (${subDry ? 'DRY' : 'LIVE'} 70/30): action=${subRes.action} ` +
+                `subsidy=${Number(subRes.subsidySol ?? 0).toFixed(6)} SOL lift=${Number(subRes.navLiftBps ?? 0).toFixed(2)}bp ` +
+                `drift=${String(subRes.supplyDrift ?? '0')} sig=${subRes.sig ?? 'none'}`,
+            )
+            if (!subDry && (subRes.action === 'subsidized' || subRes.broadcast) && subRes.sig) {
+              pushAction(st, {
+                ts: nowIso,
+                kind: 'HARVEST',
+                pool: TOROSOL_STAKE_POOL,
+                pair: 'Beat#5 70/30 Burn-to-NAV',
+                detail: `Autonomous 30% Beat#5 Burn-to-NAV (${Number(subRes.subsidySol ?? 0).toFixed(5)} SOL → +${Number(subRes.navLiftBps ?? 0).toFixed(2)}bp NAV lift, drift=0)`,
+                usdValue: round(Number(subRes.subsidySol ?? 0) * solPriceUsd, 4),
+                sig: subRes.sig,
+              })
+              pushDialFlip(st, {
+                ts: nowIso,
+                dial: 'AUTO_HARVEST',
+                target: 'Beat#5 70/30 Burn-to-NAV',
+                pool: TOROSOL_STAKE_POOL,
+                before: `${pendingSubSol.toFixed(5)} SOL pending`,
+                after: `+${Number(subRes.navLiftBps ?? 0).toFixed(2)}bp NAV (0 drift)`,
+                reason: `Autonomous 70/30 sweep (331=${solBal.toFixed(3)} >= ${MIN_SOL_FOR_BEAT5_SUBSIDY}, >= ${MIN_PENDING_SUBSIDY_SOL} SOL)`,
+              })
+            }
+          }
         }
       }
     } catch (e) {
       log(`[fleet-floor] Beat#5 err: ${sanitizeErr(e)}`)
+    }
+
+    // Standalone auto-flush of pending Fleet 1% proceeds split if >= 0.005 SOL accrued between beats
+    // (strictly respects MIN_SOL_POST_BURN = 0.25 SOL and never double-taxes already-counted harvests!)
+    try {
+      const fleetSplitSt = readProceedsSplitState('fleet')
+      const pendingFleetLam = BigInt(fleetSplitSt.pendingLamports)
+      const postFlushFloorLam = BigInt(Math.ceil(FLEET_SPLIT_MIN_POST_FLUSH_SOL * LAMPORTS_PER_SOL))
+      const liveBalLam = BigInt(await withRetry('bal-split-flush', () => conn.getBalance(manager.publicKey, 'confirmed')))
+      const maxFlushLam = liveBalLam > postFlushFloorLam ? liveBalLam - postFlushFloorLam : 0n
+      if (pendingFleetLam >= FLEET_SPLIT_AUTO_FLUSH_MIN_LAMPORTS && maxFlushLam >= 1_000_000n) {
+        const flushLam = pendingFleetLam < maxFlushLam ? pendingFleetLam : maxFlushLam
+        const flushIx = SystemProgram.transfer({
+          fromPubkey: manager.publicKey,
+          toPubkey: new PublicKey(PROCEEDS_SPLIT_RECIPIENT_STR),
+          lamports: flushLam,
+        })
+        const flushRes = await simulateOrSendTx(conn, [flushIx], manager, [], {
+          cuLimit: 10_000,
+          cuPriceMicroLamports: PRIO_FEE,
+          dryRun: DRY_RUN,
+          label: `fleet:split-flush(${(Number(flushLam) / 1e9).toFixed(6)}SOL)`,
+        })
+        if (!DRY_RUN && flushRes.sig) {
+          claimPendingProceedsSplit({
+            source: 'fleet',
+            sentLamports: flushLam,
+            signature: flushRes.sig,
+            label: 'fleet:auto-flush-pending',
+            dryRun: DRY_RUN,
+          })
+          log(
+            `[fleet-split] standalone auto-flush CONFIRMED: ${(Number(flushLam) / 1e9).toFixed(6)} SOL → ${PROCEEDS_SPLIT_RECIPIENT_STR.slice(0, 6)} sig=${flushRes.sig}`,
+          )
+        }
+      }
+    } catch (flushErr) {
+      log(`[fleet-split] auto-flush err: ${sanitizeErr(flushErr)}`)
     }
   }
 
@@ -4557,6 +5230,7 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
     flagshipSolHealthyForDetonate,
     live,
     liveKingmakerRigs,
+    liveDropInNonToro,
     triangularLoops,
     feeChangesThisTick: feeChanges,
     harvestedThisTick: harvested,
@@ -4590,10 +5264,11 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
   const bsddGapStr = bsddLive?.gapBps != null ? `${bsddLive.gapBps.toFixed(1)}bp@${(bsddLive.wp.feeRate / 100).toFixed(2)}bp` : 'n/a'
   const activeToroCount = liveKingmakerRigs.filter((r) => r.active).length
   const totalToroRigs = Math.max(8, liveKingmakerRigs.length)
+  const activeGraphBridges = liveKingmakerRigs.filter((r) => r.isGraphBridge && r.active).length
   const kbi = telemetry.kingmakerScorecard.kingmakerBlessingIndex
   log(
     `[fleet-tick] v${ENGINE_VERSION} watched=${live.length} bandits=${telemetry.autoDials.banditPools.length} vol=${ctx.volRegime}(${ctx.solMove1mBps.toFixed(1)}bp) ` +
-      `toroRigs=${activeToroCount}/${totalToroRigs} KBI=${kbi.toroSolOnlyScore}/${kbi.blendedEmpireScore} ` +
+      `toroRigs=${activeToroCount}/${totalToroRigs}(bridges=${activeGraphBridges}) KBI=${kbi.toroSolOnlyScore}/${kbi.blendedEmpireScore} ` +
       `active=${telemetry.headline.activePoolsCount} proto25=${telemetry.headline.proto25Count} holosol=${liveHolosolStakedSol.toFixed(4)} sol=${solBal.toFixed(4)} ` +
       `bsdd=${bsddGapStr} owed=$${totalOwedWatched.toFixed(4)} fills=${st.fillsTotal ?? 0} feeChanges=${feeChanges}(tot=${st.feeChangesTotal}) ` +
       `deton=${st.detonationsTotal ?? 0} 0fee=${zeroFeeExecuted} harvests=${st.harvestsTotal}`,
@@ -4615,6 +5290,7 @@ function buildTelemetryPayload(args: {
   flagshipSolHealthyForDetonate: boolean
   live: LivePoolEval[]
   liveKingmakerRigs: LiveKingmakerRig[]
+  liveDropInNonToro: LiveDropInNonToroRig[]
   triangularLoops: Array<{
     id: string
     name: string
@@ -4926,13 +5602,18 @@ function buildTelemetryPayload(args: {
   const standbyCleanConfigs = Math.max(0, scan.totalConfigs - activeConfigsCount)
 
   const activeToroRigs = liveKingmakerRigs.filter((r) => r.active)
+  const activeCoreToroRigs = activeToroRigs.filter((r) => !r.isGraphBridge)
+  const activeGraphBridgeRigs = activeToroRigs.filter((r) => Boolean(r.isGraphBridge))
   const toroSolActiveRigs = Math.max(1, activeToroRigs.length)
   const usdcRigActive = liveKingmakerRigs.some((r) => r.pool === TOROSOL_USDC_POOL && r.active)
   const jitoRigActive = liveKingmakerRigs.some((r) => (r.pool === TOROSOL_JITOSOL_POOL || r.id === 'jitosol-toro-lst') && r.active)
   const msolRigActive = liveKingmakerRigs.some((r) => (r.pool === TOROSOL_MSOL_POOL || r.id === 'msol-toro-lst') && r.active)
   const usdtRigActive = Boolean(usdtRigFound?.active)
   const infRigActive = Boolean(infRigFound?.active)
-  const toroFtdiStats = computeFtdiFromFeeBps(activeToroRigs.map((r) => r.feeRateBp))
+  // Compute FTDI over core 8-tier constellation AND all 11 rigs; adding extra 30bp graph bridges strictly expands routing and never penalizes core FTDI!
+  const coreToroFtdiStats = computeFtdiFromFeeBps(activeCoreToroRigs.map((r) => r.feeRateBp))
+  const allToroFtdiStats = computeFtdiFromFeeBps(activeToroRigs.map((r) => r.feeRateBp))
+  const toroFtdiStats = coreToroFtdiStats.ftdi >= allToroFtdiStats.ftdi ? coreToroFtdiStats : allToroFtdiStats
   const empireFtdi = cachedFullFleet?.empireFtdi ?? 89.59
 
   const liveFlagshipSpot = liveKingmakerRigs.find((r) => r.isProtectedFlagship)?.spotSolPerToro || spotSol
@@ -4945,7 +5626,7 @@ function buildTelemetryPayload(args: {
   const vanilla5dBaselinePct = 0.095
   const realizedAlphaMultiple = navGainPctLive > 0 ? round(navGainPctLive / vanilla5dBaselinePct, 1) : 0
 
-  // Multi-venue route coverage across all 6 target quotes: SOL (Sanctum + Orca), USDC, JitoSOL, mSOL, USDT, INF -> 100.0%!
+  // Multi-venue route coverage across all 6 core quotes + Wave 11 PumpSwap Graph Bridges -> 100.0%!
   const activeRoutePairs = [
     'SOL (Sanctum SP12tWFx Direct)',
     `SOL (Orca 3m5V1Ufe${activeToroRigs.some((r) => r.tier === 0) ? '+ENoK' : ''}${activeToroRigs.some((r) => r.tier === 2) ? '+6hJB' : ''} / Jupiter 2-way)`,
@@ -4954,6 +5635,7 @@ function buildTelemetryPayload(args: {
     ...(msolRigActive ? ['mSOL (Orca 4nvwGThs / Jupiter 2-way LIVE!)'] : []),
     ...(usdtRigActive ? [`USDT (Orca ${usdtRigFound!.pool.slice(0, 8)} / Jupiter 2-way LIVE!)`] : []),
     ...(infRigActive ? [`INF (Orca ${infRigFound!.pool.slice(0, 8)} / Sanctum Prop S LIVE!)`] : []),
+    ...activeGraphBridgeRigs.map((b) => `${b.pair.split('/')[0]!.trim()} (Orca ${b.pool.slice(0, 8)} ↔ PumpSwap Graph Bridge LIVE!)`),
   ]
   const inactiveRoutePairs = [
     ...(usdcRigActive ? [] : ['USDC']),
@@ -5018,8 +5700,10 @@ function buildTelemetryPayload(args: {
     },
     sidePoolRigCount: {
       toroSolActiveRigs,
+      toroSolCoreRigs: activeCoreToroRigs.length,
+      graphBridgesActive: activeGraphBridgeRigs.length,
       toroSolDormantReady: usdcRigActive ? 0 : 1,
-      toroSolTargetRigs: 8,
+      toroSolTargetRigs: Math.max(8, liveKingmakerRigs.length),
       empireActiveRigs: empireActivePoolsLive,
       empireTotalConfigs: scan.totalConfigs,
       empireStandbyConfigs: standbyCleanConfigs,
@@ -5064,7 +5748,7 @@ function buildTelemetryPayload(args: {
       maxImmediateExitFrictionPct,
       ponsPaperContrast: 'Unbounded retail loss (-196.80 ETH / -63,815 USDG across 153 graduated Pons charts)',
     },
-    multiVenueOverlapTokens: ['SOL', 'USDC', 'USDT', 'toroSOL', 'JitoSOL', 'mSOL', 'INF', '100xbroker', 'HOOK', 'orca', 'GgsS', 'pSYRpD', 'FLY'],
+    multiVenueOverlapTokens: ['SOL', 'USDC', 'USDT', 'toroSOL', 'JitoSOL', 'mSOL', 'INF', 'BUCKINGHAM', 'LIQENG', 'TOKEN', '100xbroker', 'HOOK', 'orca', 'GgsS', 'pSYRpD', 'FLY'],
     fleetFillsPerHour: round((st.fillsTotal ?? 0) / runtimeHours, 2),
     toroSolSnipeRatePct: snipeRatePct,
     retailMonotonicFloorProtected: true,
@@ -5264,11 +5948,18 @@ function buildTelemetryPayload(args: {
     : null
 
   const rawFloorState = readJsonSafe<any>(FLEET_TO_FLOOR_STATE_FILE)
+  const floorSubRate = round(Number(rawFloorState?.subsidyRatePct ?? FLEET_TO_FLOOR_SUBSIDY_PCT), 1)
   const fleetToFloorSummary = rawFloorState
     ? {
         updatedAt: String(rawFloorState.updatedAt ?? nowIso),
+        autoSweepEnabled: ENABLE_LIVE_WAVE10_SUBSIDY,
+        minSolGuard: MIN_SOL_FOR_BEAT5_SUBSIDY,
+        effectivePreBurnFloorSol: 0.3,
+        minPendingSubsidySol: MIN_PENDING_SUBSIDY_SOL,
         cumulativeFleetHarvestSol: round(Number(rawFloorState.cumulativeFleetHarvestSol ?? 0), 6),
-        subsidyRatePct: round(Number(rawFloorState.subsidyRatePct ?? 50), 1),
+        subsidyRatePct: floorSubRate,
+        pure331ProfitSharePct: round(Math.max(0, 100 - floorSubRate), 1),
+        splitPolicy: `${round(Math.max(0, 100 - floorSubRate), 0)}% 331n SOL growth / ${floorSubRate}% toroSOL Burn-to-NAV`,
         pendingSubsidySol: round(Number(rawFloorState.pendingSubsidySol ?? 0), 6),
         totalSubsidizedSol: round(Number(rawFloorState.totalSubsidizedSol ?? 0), 6),
         totalBurnedToro: round(Number(rawFloorState.totalBurnedToro ?? 0), 6),
@@ -5280,7 +5971,7 @@ function buildTelemetryPayload(args: {
     : null
 
   const flagshipFeeBpTelemetry = flagshipRig?.feeRateBp ?? 30
-  const detonatorRigs = Object.values(SIDE_RIG_DETONATOR_SPECS).map((dSpec) => {
+  const coreDetonatorRigs = Object.values(SIDE_RIG_DETONATOR_SPECS).map((dSpec) => {
     const tr = st.pools[dSpec.pool]
     const rig = liveKingmakerRigs.find((r) => r.pool === dSpec.pool)
     const adaptMarginBp = tr?.detonatorAdaptMarginBp ?? 15
@@ -5305,6 +5996,31 @@ function buildTelemetryPayload(args: {
       consecMisses: tr?.detonatorConsecMisses ?? 0,
     }
   })
+  const graphBridgeDetonatorRigs = liveKingmakerRigs
+    .filter((r) => Boolean(r.isGraphBridge))
+    .map((rig) => {
+      const tr = st.pools[rig.pool]
+      const attempts = tr?.detonatorAttempts ?? tr?.detonations ?? 0
+      const hits = Math.min(attempts, tr?.detonatorHits ?? 0)
+      const hitRatePct = attempts > 0 ? round((hits / attempts) * 100, 1) : 0
+      return {
+        id: rig.id,
+        pool: rig.pool,
+        pair: rig.pair,
+        ftdiBucket: 'graph-bridge-30bp',
+        nominalBaseFeeBp: rig.baseFeeRateBp,
+        softBaseFeeBp: rig.baseFeeRateBp,
+        minBucketFeeBp: 2,
+        adaptMarginBp: 0,
+        crossClearingBp: 445,
+        navClearingBp: -225,
+        attempts,
+        hits,
+        hitRatePct,
+        consecMisses: tr?.detonatorConsecMisses ?? 0,
+      }
+    })
+  const detonatorRigs = [...coreDetonatorRigs, ...graphBridgeDetonatorRigs]
   const detonAttemptsTotal = detonatorRigs.reduce((s, r) => s + r.attempts, 0)
   const detonHitsTotal = detonatorRigs.reduce((s, r) => s + r.hits, 0)
   const detonatorHitRatePct = detonAttemptsTotal > 0 ? round((detonHitsTotal / detonAttemptsTotal) * 100, 1) : 0
@@ -5373,6 +6089,23 @@ function buildTelemetryPayload(args: {
     protocolDials: protocolDialsSummary,
     doubleBurnBridge: doubleBurnBridgeSummary,
     fleetToFloor: fleetToFloorSummary,
+    proceedsSplit: (() => {
+      const agg = readAllProceedsSplitTotals()
+      return {
+        recipient: agg.recipient,
+        bps: agg.bps,
+        totalSentSol: round(agg.totalSentSol, 6),
+        pendingSol: round(agg.pendingSol, 6),
+        txCount: agg.txCount,
+        sources: agg.sources,
+      }
+    })(),
+    dropInFactory: {
+      hotLoadIntervalSec: Math.round(GRAPH_BRIDGE_POLL_MS / 1000),
+      toroBridgeCount: activeGraphBridgeRigs.length,
+      nonToroDropInCount: args.liveDropInNonToro.length,
+      rigs: args.liveDropInNonToro.slice(0, 10),
+    },
     lastDialFlips: (st.lastDialFlips ?? []).slice(0, 15),
   }
 
@@ -5495,9 +6228,14 @@ async function main() {
       `| payer=${manager.publicKey.toBase58().slice(0, 8)}.. | configs=${scan.totalConfigs} | active=${scan.pools.length} | watched=${watched.length} ===`,
   )
 
-  // One-time startup metadata scan: all watched mints + Raydium mints + controlled T22 mints + 331 existing ATAs
+  // One-time startup metadata scan: all watched mints + Raydium mints + Graph Bridge mints + controlled T22 mints + 331 existing ATAs
+  const bootGraphBridgeFile = readJsonSafe<{ rigs?: any[] }>(GRAPH_BRIDGE_RIGS_FILE)
+  const bootGraphBridgeMints = Array.isArray(bootGraphBridgeFile?.rigs)
+    ? bootGraphBridgeFile!.rigs.flatMap((r) => [String(r.tokenMintA || ''), String(r.tokenMintB || '')]).filter(Boolean)
+    : []
   const allMetaMints = [
     ...watched.flatMap((p) => [p.mintA, p.mintB]),
+    ...bootGraphBridgeMints,
     WSOL_MINT.toBase58(),
     USDC_MINT.toBase58(),
     USDT_MINT,
@@ -5509,6 +6247,9 @@ async function main() {
     FQSR_MINT,
     FR28_MINT,
     PSYR_MINT,
+    BUCKINGHAM_MINT,
+    LIQENG_MINT,
+    TOKEN_EVULON_MINT,
     '9ZGVzP8HQBmejSHtfY4cx7pC1qmUtxmfNjP1EekF4wWV',
     '3icjCdv74RTXnvwpdGg8YaLdQeXBkSXoXfCwjan5bonk',
     'CqCnyVWYSUapVhiB2u8kM6kKVYirLegumw84rm4spump',
@@ -5524,6 +6265,9 @@ async function main() {
     const m = (a.account.data as any)?.parsed?.info?.mint
     if (m) existingAtas331.add(String(m))
   }
+
+  // Wave 12: Enforce 70% pure 331n SOL growth / 30% toroSOL Burn-to-NAV profit split in Beat #5 ledger config
+  ensureFleetToFloorSplitConfig(FLEET_TO_FLOOR_SUBSIDY_PCT, DRY_RUN)
 
   // Phase A: Enforce 25.00% max protocol rake across ALL active non-keeper pools!
   await upgradeAllUnderMonetizedProtoRates(conn, scan.pools, keeperPools, manager, orcaAuth, st)
@@ -5560,6 +6304,10 @@ async function main() {
     existingAtas331,
     kingmakerRigsMtimeMs: 0,
     cachedKingmakerRigSpecs: [],
+    graphBridgeRigsMtimeMs: 0,
+    graphBridgeLastPollMs: 0,
+    cachedGraphBridgeRigSpecs: [],
+    cachedDropInNonToroRigs: [],
     lastIngestMs: 0,
     lastIngestSigKey: '',
     ingestInFlight: false,

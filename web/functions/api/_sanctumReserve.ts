@@ -18,17 +18,21 @@ import {
   ADDR,
   base64ToBytes,
   bytesToBase64,
+  computeLiquidReserveLamports,
   concatBytes,
   deriveAta,
   deriveTransientStakeAccount,
   deriveValidatorStakeAccount,
   deriveWithdrawAuthority,
   fetchSolUsd,
+  ixDepositSol,
   ixUpdateStakePoolBalance,
+  LEGACY_STAKE_RENT_LAMPORTS,
   parseStakePool,
   parseValidatorList,
   readU32LE,
   readU64LE,
+  RESERVE_SAFETY_CUSHION_LAMPORTS,
   rpcCall,
   writeU32LE,
   writeU64LE,
@@ -56,17 +60,21 @@ const SANCTUM_UNSTAKE_DISC = Uint8Array.from([90, 95, 107, 42, 205, 124, 50, 225
 export const STAKE_ACCOUNT_SPACE = 200
 // SPL StakePool & Solana StakeProgram delegation floors
 export const MIN_DELEGATION_LAMPORTS = 1_000_000_000n // 1.000000000 SOL
-export const LEGACY_STAKE_RENT_LAMPORTS = 2_282_880n // recorded rentExemptReserve in VSA/TSA headers
+export { LEGACY_STAKE_RENT_LAMPORTS, RESERVE_SAFETY_CUSHION_LAMPORTS }
 export const MIN_VALIDATOR_STAKE_LAMPORTS = MIN_DELEGATION_LAMPORTS + LEGACY_STAKE_RENT_LAMPORTS
-export const RESERVE_SAFETY_CUSHION_LAMPORTS = 5_000_000n // 0.005 SOL cushion
 export const ROUTE_B_MIN_SOL_OUT_LAMPORTS = 1_010_000_000n // 1.01 SOL safe margin above 1.00 SOL Stake Split min
+export const ROUTE_C_BRIDGE_TARGET_GROSS_LAMPORTS = 1_022_000_000n // ensures >= 1.015 SOL after 0.50% stake withdrawal fee
 
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
 
-export type InstantExitRoute = 'reserve_stake' | 'sanctum_reserve_atomic'
-export type SourceStakeKind = 'reserve' | 'validator_active' | 'validator_transient'
+export type InstantExitRoute =
+  | 'reserve_stake'
+  | 'sanctum_reserve_atomic'
+  | 'orca_jup_instant'
+  | 'sanctum_bridge_atomic'
+export type SourceStakeKind = 'reserve' | 'validator_active' | 'validator_transient' | 'dex_orca_jup'
 
 export interface PoolFeeRatio {
   numerator: bigint
@@ -116,6 +124,7 @@ export interface PrepareRedeemRequest {
 export interface PrepareRedeemResponse {
   mode: 'redeem'
   route: InstantExitRoute
+  routeLabel: string
   routeReason: string
   unsignedTxBase64: string
   txBase64: string
@@ -138,6 +147,9 @@ export interface PrepareRedeemResponse {
   transientHolosolSol: number
   withdrawableStakeSol: number
   sanctumReserveSol: number
+  bridgeTopUpSol?: number
+  bridgeNeedsSolBalance?: number | null
+  dexRouteLabels?: string[]
   feeBreakdown: ExitFeeBreakdown
   simulation: {
     ok: boolean
@@ -581,16 +593,80 @@ function selectWithdrawStakeSource(
   }
 }
 
-function getReserveRentFloor(reserveData: Uint8Array | null, currentRent: bigint): bigint {
-  if (reserveData && reserveData.length === STAKE_ACCOUNT_SPACE && readU32LE(reserveData, 0) === 1) {
-    const recorded = readU64LE(reserveData, 4)
-    return recorded > currentRent ? recorded : currentRent
+interface JupiterRouteQuote {
+  rawQuote: any
+  outLamports: bigint
+  outSol: number
+  routeLabels: string[]
+  priceImpactPct: number
+}
+
+async function fetchJupiterMidSizeQuote(toroAtoms: bigint): Promise<JupiterRouteQuote | null> {
+  try {
+    const qUrl =
+      `https://lite-api.jup.ag/swap/v1/quote` +
+      `?inputMint=${ADDR.TORO_MINT}` +
+      `&outputMint=${ADDR.WSOL_MINT}` +
+      `&amount=${toroAtoms.toString()}` +
+      `&slippageBps=200`
+    const res = await fetch(qUrl, {
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(5500),
+    })
+    if (!res.ok) return null
+    const rawQuote = (await res.json()) as any
+    const outStr = String(rawQuote?.outAmount ?? '')
+    if (!/^\d+$/.test(outStr)) return null
+    const outLamports = BigInt(outStr)
+    if (outLamports <= 0n) return null
+    const routeLabels: string[] = (rawQuote?.routePlan ?? []).map((p: any) => {
+      const label = p?.swapInfo?.label || 'Orca'
+      const key = typeof p?.swapInfo?.ammKey === 'string' ? p.swapInfo.ammKey.slice(0, 8) : ''
+      const pct = Number(p?.percent ?? 100)
+      return key ? `${label}:${key} (${pct}%)` : `${label} (${pct}%)`
+    })
+    const priceImpactPct = Number(rawQuote?.priceImpactPct ?? 0)
+    return {
+      rawQuote,
+      outLamports,
+      outSol: Number(outLamports) / 1e9,
+      routeLabels: routeLabels.length > 0 ? routeLabels : ['Orca Whirlpool'],
+      priceImpactPct: Number.isFinite(priceImpactPct) ? priceImpactPct : 0,
+    }
+  } catch {
+    return null
   }
-  return currentRent > LEGACY_STAKE_RENT_LAMPORTS ? currentRent : LEGACY_STAKE_RENT_LAMPORTS
+}
+
+async function buildJupiterSwapTx(rawQuote: any, payerStr: string): Promise<string | null> {
+  try {
+    const res = await fetch('https://lite-api.jup.ag/swap/v1/swap', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({
+        quoteResponse: rawQuote,
+        userPublicKey: payerStr,
+        wrapAndUnwrapSol: true,
+        dynamicComputeUnitLimit: true,
+        prioritizationFeeLamports: 10_000,
+      }),
+      signal: AbortSignal.timeout(6500),
+    })
+    if (!res.ok) return null
+    const j = (await res.json()) as { swapTransaction?: string }
+    return typeof j?.swapTransaction === 'string' && j.swapTransaction.length > 0 ? j.swapTransaction : null
+  } catch {
+    return null
+  }
 }
 
 // ---------------------------------------------------------------------------
-// Main 2-Way Infinite-Size Instant Exit Router (`handlePrepareRedeem`)
+// Main 3-Way Zero-Dead-Zone Infinite-Size Instant Exit Router (`handlePrepareRedeem`)
+//   Route A: ReserveStake WithdrawSol (<= liquidReserveSol)
+//   Route B: Sanctum Reserve 1-tx Atomic (>= 1.01 SOL up to withdrawableStakeSol / 620k+ SOL)
+//   Route C: Mid-Size (liquidReserveSol < out < 1.01 SOL):
+//            C1: Orca/Jupiter 1-tx Instant Swap (0 fronted SOL, often +bonus vs NAV!)
+//            C2: Sanctum 1-tx Atomic Top-Up Bridge (DepositSol + WithdrawStake + Sanctum Unstake, 0 DEX needed!)
 // ---------------------------------------------------------------------------
 
 export async function handlePrepareRedeem(
@@ -633,6 +709,7 @@ export async function handlePrepareRedeem(
           SANCTUM_RESERVE_ADDR.POOL_SOL_RESERVES,
           SANCTUM_RESERVE_ADDR.FEE_ACCOUNT,
           SANCTUM_RESERVE_ADDR.PROTOCOL_FEE_ACCOUNT,
+          payer.toBase58(),
         ],
         { encoding: 'base64', commitment: 'confirmed' },
       ],
@@ -658,11 +735,8 @@ export async function handlePrepareRedeem(
   const currentStakeRent = BigInt(Math.max(1_000_000, Math.round(Number(stakeRentResp))))
   const reserveBytes = accs[2].data?.[0] ? base64ToBytes(accs[2].data[0]) : null
   const reserveLamports = BigInt(Math.round(Number(accs[2].lamports ?? 0)))
-  const reserveRentFloor = getReserveRentFloor(reserveBytes, currentStakeRent)
-  const availableReserveLamports =
-    reserveLamports > reserveRentFloor + RESERVE_SAFETY_CUSHION_LAMPORTS
-      ? reserveLamports - reserveRentFloor - RESERVE_SAFETY_CUSHION_LAMPORTS
-      : 0n
+  const availableReserveLamports = computeLiquidReserveLamports(reserveLamports, reserveBytes, currentStakeRent)
+  const payerSolLamports = BigInt(Math.round(Number(accs[8]?.lamports ?? 0)))
 
   // Verify user balance when building a live signable tx
   const userAtaBytes = accs[3]?.data?.[0] ? base64ToBytes(accs[3].data[0]) : null
@@ -719,51 +793,172 @@ export async function handlePrepareRedeem(
     stakeSources.bestSource !== null &&
     routeBStakeLamports >= ROUTE_B_MIN_SOL_OUT_LAMPORTS &&
     routeBStakeLamports <= routeBCapLamports
+  const isMidSizeGap =
+    routeASolOutLamports > availableReserveLamports && routeBStakeLamports < ROUTE_B_MIN_SOL_OUT_LAMPORTS
+  const canUseBridgeRouteC2 =
+    stakeSources.bestSource !== null &&
+    routeBCapLamports >= ROUTE_C_BRIDGE_TARGET_GROSS_LAMPORTS &&
+    grossSolLamports > 0n &&
+    grossSolLamports < ROUTE_C_BRIDGE_TARGET_GROSS_LAMPORTS
+
+  interface PreparedJupiterExit {
+    quote: JupiterRouteQuote
+    swapBase64: string
+    sim: { ok: boolean; err: unknown; unitsConsumed: number; logs: string[] }
+  }
 
   let chosenRoute: InstantExitRoute
+  let routeLabel: string
   let routeReason: string
+  let preparedJup: PreparedJupiterExit | null = null
+
+  const tryPrepareJupiter = async (): Promise<PreparedJupiterExit | null> => {
+    const q = await fetchJupiterMidSizeQuote(toroAtoms)
+    if (!q || q.outSol < grossSol * 0.9) return null
+    if (quoteOnly) {
+      return { quote: q, swapBase64: '', sim: { ok: true, err: null, unitsConsumed: 0, logs: [] } }
+    }
+    const swapB64 = await buildJupiterSwapTx(q.rawQuote, payer.toBase58())
+    if (!swapB64) return null
+    const sim = await rpcCall<{ value: { err: unknown; unitsConsumed?: number; logs?: string[] } }>(
+      env,
+      'simulateTransaction',
+      [swapB64, { encoding: 'base64', sigVerify: false, replaceRecentBlockhash: true, commitment: 'confirmed' }],
+    )
+    if (sim?.value?.err !== null) return null
+    return {
+      quote: q,
+      swapBase64: swapB64,
+      sim: {
+        ok: true,
+        err: null,
+        unitsConsumed: Number(sim?.value?.unitsConsumed ?? 0),
+        logs: sim?.value?.logs ?? [],
+      },
+    }
+  }
 
   if (preferredRoute === 'reserve_stake') {
     if (!canUseRouteA) {
       throw new Error(
-        `Requested ${(Number(routeASolOutLamports) / 1e9).toFixed(4)} SOL exceeds liquid ReserveStake (${availableReserveSol.toFixed(4)} SOL). Use auto or sanctum_reserve_atomic route.`,
+        `Requested ${(Number(routeASolOutLamports) / 1e9).toFixed(4)} SOL exceeds liquid ReserveStake (${availableReserveSol.toFixed(4)} SOL). Switch to auto routing for 1-click instant exit.`,
       )
     }
     chosenRoute = 'reserve_stake'
+    routeLabel = 'RESERVE STAKE (INSTANT)'
     routeReason = 'Direct SP12tWFx::WithdrawSol from liquid ReserveStake (preferred)'
   } else if (preferredRoute === 'sanctum_reserve_atomic') {
     if (!canUseRouteB) {
       throw new Error(
-        `Sanctum Reserve atomic route requires 1.01..${withdrawableStakeSol.toFixed(4)} SOL stake exit (requested ${(Number(routeBStakeLamports) / 1e9).toFixed(4)} SOL).`,
+        `Sanctum Reserve direct route requires 1.01..${withdrawableStakeSol.toFixed(4)} SOL stake exit (requested ${(Number(routeBStakeLamports) / 1e9).toFixed(4)} SOL).`,
       )
     }
     chosenRoute = 'sanctum_reserve_atomic'
+    routeLabel = `SANCTUM RESERVE ${Math.floor(sanctumState.poolSolReservesSol / 1000)}k+ SOL (1-TX ATOMIC)`
     routeReason = `1-tx atomic WithdrawStake (${stakeSources.bestSource!.kind}) + Sanctum Reserve Unstake (preferred)`
+  } else if (preferredRoute === 'orca_jup_instant') {
+    preparedJup = await tryPrepareJupiter()
+    if (!preparedJup) {
+      throw new Error('Orca/Jupiter DEX depth is momentarily refilling for this size. Switch to auto routing.')
+    }
+    chosenRoute = 'orca_jup_instant'
+    routeLabel = 'ROUTE C · ORCA/JUP INSTANT (MID-SIZE)'
+    routeReason = `1-tx direct DEX exit via ${preparedJup.quote.routeLabels.join(' + ')}`
+  } else if (preferredRoute === 'sanctum_bridge_atomic') {
+    if (!canUseBridgeRouteC2) {
+      throw new Error('Sanctum 1-tx atomic bridge requires mid-size exit (< 1.02 SOL) and >= 1.03 SOL withdrawable stake.')
+    }
+    chosenRoute = 'sanctum_bridge_atomic'
+    routeLabel = 'ROUTE C · SANCTUM 1-TX BRIDGE (MID-SIZE)'
+    routeReason = '1-tx atomic DepositSol + WithdrawStake + Sanctum Reserve Unstake (preferred)'
   } else {
-    // Auto routing: Route A for any exit fitting inside liquid ReserveStake, else Route B via Sanctum Reserve!
+    // Auto routing: Route A -> Route B -> Route C1 (Orca/Jup) -> Route C2 (Sanctum 1-tx Bridge)
     if (canUseRouteA) {
       chosenRoute = 'reserve_stake'
+      routeLabel = 'RESERVE STAKE (INSTANT)'
       routeReason = `Fits inside liquid ReserveStake (${availableReserveSol.toFixed(4)} SOL available) -> zero Sanctum unstake fee`
     } else if (canUseRouteB) {
       chosenRoute = 'sanctum_reserve_atomic'
-      routeReason = `Exceeds liquid ReserveStake (${availableReserveSol.toFixed(4)} SOL) -> routed atomically via SP12tWFx::WithdrawStake (${stakeSources.bestSource!.kind}) + Sanctum Reserve (${Math.round(sanctumState.poolSolReservesSol).toLocaleString()} SOL liquid)`
-    } else {
-      const reqSol = Number(routeASolOutLamports) / 1e9
-      const maxReserveToro = navSol > 0 ? availableReserveSol / (navSol * (1 - solWdFeeBps / 10_000)) : 0
-      const minSanctumToro = navSol > 0 ? 1.015 / (navSol * (1 - stakeWdFeeBps / 10_000)) : 0
-      if (reqSol < 1.01 && withdrawableStakeSol >= 1.01) {
+      routeLabel = `SANCTUM RESERVE ${Math.floor(sanctumState.poolSolReservesSol / 1000)}k+ SOL (1-TX ATOMIC)`
+      routeReason = `Routed atomically via SP12tWFx::WithdrawStake (${stakeSources.bestSource!.kind}) + Sanctum Reserve (${Math.round(sanctumState.poolSolReservesSol).toLocaleString()} SOL liquid)`
+    } else if (isMidSizeGap) {
+      // Mid-size exit (liquidReserveSol < out < 1.01 SOL): try Orca/Jup first (0 fronted SOL, often +bonus over NAV!),
+      // then auto-fallback to 1-tx Atomic Sanctum Bridge (0 DEX liquidity needed)!
+      preparedJup = await tryPrepareJupiter()
+      if (preparedJup) {
+        chosenRoute = 'orca_jup_instant'
+        routeLabel = 'ROUTE C · ORCA/JUP INSTANT (MID-SIZE)'
+        routeReason = `1-tx direct Orca/Jupiter exit via ${preparedJup.quote.routeLabels.join(' + ')} (0 SOL bridge needed)`
+      } else if (canUseBridgeRouteC2) {
+        chosenRoute = 'sanctum_bridge_atomic'
+        routeLabel = 'ROUTE C · SANCTUM 1-TX BRIDGE (MID-SIZE)'
+        routeReason = `1-tx atomic DepositSol + WithdrawStake (${stakeSources.bestSource!.kind}) + Sanctum Reserve Unstake (zero DEX dependency)`
+      } else {
         throw new Error(
-          `Exit of ${reqSol.toFixed(4)} SOL exceeds liquid ReserveStake (${availableReserveSol.toFixed(4)} SOL) and is below Solana's 1.01 SOL stake-split minimum for Sanctum Reserve. Exit <= ${maxReserveToro.toFixed(4)} toroSOL via ReserveStake, >= ${minSanctumToro.toFixed(4)} toroSOL via Sanctum Reserve, or swap on Orca.`,
+          `Mid-size exit (${(Number(routeASolOutLamports) / 1e9).toFixed(4)} SOL) has no live DEX quote and insufficient stake backing (${withdrawableStakeSol.toFixed(4)} SOL).`,
         )
       }
+    } else {
+      const reqSol = Number(routeASolOutLamports) / 1e9
       throw new Error(
         `Requested ${reqSol.toFixed(4)} SOL exceeds current single-route instant exit cap (ReserveStake: ${availableReserveSol.toFixed(4)} SOL, Sanctum Stake Route: ${withdrawableStakeSol.toFixed(4)} SOL).`,
       )
     }
   }
 
-  // Build atomic 1-signer transaction
   const needsEpochCrank = sp.lastUpdateEpoch < epochInfo.epoch
+
+  // Fast return for Route C1 (Jupiter/Orca VersionedTransaction — already built & simulated!)
+  if (chosenRoute === 'orca_jup_instant' && preparedJup) {
+    const netSolOut = preparedJup.quote.outSol
+    const totalFeeSol = grossSol - netSolOut
+    const totalFeeBps = grossSol > 0 ? (totalFeeSol / grossSol) * 10_000 : 0
+    const feeBreakdown: ExitFeeBreakdown = {
+      grossSol,
+      stakePoolFeeBps: 0,
+      stakePoolFeeSol: 0,
+      sanctumUnstakeFeeBps: 0,
+      sanctumUnstakeFeeSol: 0,
+      stakeRentFrontedSol: 0,
+      stakeRentRecoveredInTx: true,
+      totalFeeBps: Math.round(totalFeeBps * 100) / 100,
+      totalFeeSol,
+      netSolOut,
+    }
+    const txB64 = quoteOnly ? '' : preparedJup.swapBase64
+    return {
+      mode: 'redeem',
+      route: 'orca_jup_instant',
+      routeLabel,
+      routeReason,
+      unsignedTxBase64: txB64,
+      txBase64: txB64,
+      userAta: userAta.toBase58(),
+      stakeAccount: null,
+      stakeAccountSeed: null,
+      sourceStakeAccount: ADDR.ORCA_SOL_POOL,
+      sourceStakeKind: 'dex_orca_jup',
+      signersRequired: 1,
+      needsEpochCrank: false,
+      toroAmount,
+      toroAtoms: toroAtoms.toString(),
+      navSol,
+      solUsd,
+      estSolOut: netSolOut,
+      estUsdOut: netSolOut * solUsd,
+      instantExitCapSol,
+      availableReserveSol,
+      activeHolosolSol,
+      transientHolosolSol,
+      withdrawableStakeSol,
+      sanctumReserveSol: sanctumState.poolSolReservesSol,
+      dexRouteLabels: preparedJup.quote.routeLabels,
+      feeBreakdown,
+      simulation: preparedJup.sim,
+    }
+  }
+
+  // Build atomic 1-signer legacy transaction (Route A, Route B, or Route C2)
   const tx = new Transaction({
     feePayer: payer,
     recentBlockhash: bhRes.value.blockhash,
@@ -771,7 +966,16 @@ export async function handlePrepareRedeem(
 
   tx.add(
     ComputeBudgetProgram.setComputeUnitLimit({
-      units: chosenRoute === 'sanctum_reserve_atomic' ? 320_000 : needsEpochCrank ? 220_000 : 120_000,
+      units:
+        chosenRoute === 'sanctum_bridge_atomic'
+          ? needsEpochCrank
+            ? 420_000
+            : 360_000
+          : chosenRoute === 'sanctum_reserve_atomic'
+            ? 320_000
+            : needsEpochCrank
+              ? 220_000
+              : 120_000,
     }),
     ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 4_000 }),
   )
@@ -809,6 +1013,8 @@ export async function handlePrepareRedeem(
   let sourceStakeAccount: string
   let sourceStakeKind: SourceStakeKind
   let feeBreakdown: ExitFeeBreakdown
+  let bridgeTopUpSol: number | undefined
+  let bridgeNeedsSolBalance: number | null | undefined
 
   if (chosenRoute === 'reserve_stake') {
     sourceStakeAccount = sp.reserveStake.toBase58()
@@ -837,6 +1043,110 @@ export async function handlePrepareRedeem(
       stakeRentRecoveredInTx: true,
       totalFeeBps: Math.round(solWdFeeBps * 100) / 100,
       totalFeeSol: spFeeSol,
+      netSolOut,
+    }
+  } else if (chosenRoute === 'sanctum_bridge_atomic') {
+    const src = stakeSources.bestSource!
+    sourceStakeAccount = src.pubkey.toBase58()
+    sourceStakeKind = src.kind
+
+    const topUpLamports =
+      ROUTE_C_BRIDGE_TARGET_GROSS_LAMPORTS > grossSolLamports
+        ? ROUTE_C_BRIDGE_TARGET_GROSS_LAMPORTS - grossSolLamports
+        : 0n
+    const requiredWalletSolLamports = topUpLamports + currentStakeRent + 5_000_000n
+    bridgeTopUpSol = Number(topUpLamports) / 1e9
+
+    if (payerStr && payerSolLamports < requiredWalletSolLamports) {
+      bridgeNeedsSolBalance = Number(requiredWalletSolLamports) / 1e9
+      if (!quoteOnly) {
+        throw new Error(
+          `Orca/Jupiter DEX depth is momentarily refilling; 1-tx Sanctum Atomic Bridge requires ${bridgeNeedsSolBalance.toFixed(3)} SOL temporary wallet balance (returned in same tx; wallet has ${(Number(payerSolLamports) / 1e9).toFixed(3)} SOL).`,
+        )
+      }
+    } else {
+      bridgeNeedsSolBalance = null
+    }
+
+    // Exact SPL StakePool DepositSol minted atoms (accounting for solDepositFee)
+    const rawMintedTopUp = sp.totalLamports > 0n ? (topUpLamports * sp.poolTokenSupply) / sp.totalLamports : 0n
+    const { afterFeeTokens: mintedTopUpAtoms } = applyPoolFee(rawMintedTopUp, spFees.solDepositFee)
+    const totalWithdrawAtoms = toroAtoms + mintedTopUpAtoms
+    const postDepositLamports = sp.totalLamports + topUpLamports
+    const postDepositSupply = sp.poolTokenSupply + rawMintedTopUp
+    const { afterFeeTokens: afterBridgeFeeTokens } = applyPoolFee(totalWithdrawAtoms, spFees.stakeWithdrawalFee)
+    const bridgeStakeLamports =
+      postDepositSupply > 0n ? (afterBridgeFeeTokens * postDepositLamports) / postDepositSupply : 0n
+    const bridgeSanctumFee = estimateSanctumUnstakeFee(sanctumState, bridgeStakeLamports + currentStakeRent)
+
+    const shortTs = Date.now().toString(36)
+    const randSuffix = Math.floor(Math.random() * 0xffff).toString(36)
+    const seed = `torobrg${shortTs}${randSuffix}`.slice(0, 24)
+    const destStakePk = createWithSeedSync(payer, seed, StakeProgram.programId)
+    stakeAccount = destStakePk.toBase58()
+    stakeAccountSeed = seed
+
+    tx.add(
+      ixDepositSol({
+        stakePool: stakePoolPk,
+        reserveStake: sp.reserveStake,
+        funder: payer,
+        destinationTokenAccount: userAta,
+        managerFeeAccount: sp.managerFeeAccount,
+        referrerTokenAccount: sp.managerFeeAccount,
+        poolMint: mintPk,
+        lamports: topUpLamports,
+      }),
+      ixCreateAccountWithSeed({
+        fromPubkey: payer,
+        newAccountPubkey: destStakePk,
+        basePubkey: payer,
+        seed,
+        lamports: currentStakeRent,
+        space: BigInt(STAKE_ACCOUNT_SPACE),
+        programId: StakeProgram.programId,
+      }),
+      ixWithdrawStake({
+        stakePool: stakePoolPk,
+        validatorList: sp.validatorList,
+        sourceStakeAccount: src.pubkey,
+        destinationStakeAccount: destStakePk,
+        destinationStakeAuthority: payer,
+        userTransferAuthority: payer,
+        burnFromTokenAccount: userAta,
+        managerFeeAccount: sp.managerFeeAccount,
+        poolMint: mintPk,
+        poolTokens: totalWithdrawAtoms,
+      }),
+      ixSanctumReserveUnstake({
+        unstaker: payer,
+        stakeAccount: destStakePk,
+        destination: payer,
+        protocolFeeDestination: sanctumState.protocolFeeDestination,
+      }),
+    )
+
+    // Net SOL gained by user = bridgeStakeLamports - bridgeSanctumFee - topUpLamports
+    // (currentStakeRent fronted in createAccountWithSeed is returned inside SanctumReserve::Unstake)
+    const totalOutBeforeTopUp =
+      bridgeStakeLamports > bridgeSanctumFee.feeLamports ? bridgeStakeLamports - bridgeSanctumFee.feeLamports : 0n
+    const netSolOutLamports = totalOutBeforeTopUp > topUpLamports ? totalOutBeforeTopUp - topUpLamports : 0n
+    const netSolOut = Number(netSolOutLamports) / 1e9
+    const sanctumFeeSol = Number(bridgeSanctumFee.feeLamports) / 1e9
+    const totalFeeSol = Math.max(0, grossSol - netSolOut)
+    const spFeeSol = Math.max(0, totalFeeSol - sanctumFeeSol)
+    const totalFeeBps = grossSol > 0 ? (totalFeeSol / grossSol) * 10_000 : stakeWdFeeBps + bridgeSanctumFee.feeBps
+
+    feeBreakdown = {
+      grossSol,
+      stakePoolFeeBps: Math.round((spFeeSol / Math.max(1e-9, grossSol)) * 10_000 * 100) / 100,
+      stakePoolFeeSol: spFeeSol,
+      sanctumUnstakeFeeBps: Math.round((sanctumFeeSol / Math.max(1e-9, grossSol)) * 10_000 * 100) / 100,
+      sanctumUnstakeFeeSol: sanctumFeeSol,
+      stakeRentFrontedSol: Number(currentStakeRent) / 1e9,
+      stakeRentRecoveredInTx: true,
+      totalFeeBps: Math.round(totalFeeBps * 100) / 100,
+      totalFeeSol,
       netSolOut,
     }
   } else {
@@ -882,9 +1192,6 @@ export async function handlePrepareRedeem(
       }),
     )
 
-    // User fronts `currentStakeRent` in ixCreateAccountWithSeed, and SanctumReserve::Unstake pays
-    // out `(routeBStakeLamports + currentStakeRent) - sanctumFee.feeLamports`, so net SOL received is:
-    // routeBStakeLamports - sanctumFee.feeLamports!
     const netSolOutLamports =
       routeBStakeLamports > sanctumFee.feeLamports ? routeBStakeLamports - sanctumFee.feeLamports : 0n
     const netSolOut = Number(netSolOutLamports) / 1e9
@@ -932,6 +1239,7 @@ export async function handlePrepareRedeem(
   return {
     mode: 'redeem',
     route: chosenRoute,
+    routeLabel,
     routeReason,
     unsignedTxBase64,
     txBase64: unsignedTxBase64,
@@ -954,6 +1262,8 @@ export async function handlePrepareRedeem(
     transientHolosolSol,
     withdrawableStakeSol,
     sanctumReserveSol: sanctumState.poolSolReservesSol,
+    ...(bridgeTopUpSol !== undefined ? { bridgeTopUpSol } : {}),
+    ...(bridgeNeedsSolBalance !== undefined ? { bridgeNeedsSolBalance } : {}),
     feeBreakdown,
     simulation,
   }

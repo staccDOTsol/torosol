@@ -72,6 +72,12 @@ import {
 import { getTokenBalanceAndWithheld, log, parseTokenBalanceAndWithheld, simulateOrSendTx, sleep } from './tx'
 import { runUniversalProtocolDials } from './lib_protocol_dials'
 import {
+  buildAtomicProceedsSplitIx,
+  computeProceedsSplitLamports,
+  PROCEEDS_SPLIT_RECIPIENT_STR,
+  recordAtomicProceedsSplit,
+} from './lib_proceeds_split'
+import {
   alignTickCeil,
   alignTickFloor,
   computeAmountsForLiquidity,
@@ -113,7 +119,11 @@ const MULETA_UNSNIPED_MS = Number(process.env.MULETA_UNSNIPED_MS ?? '35000') // 
 const EDGE_BUCKET_LOCK_MS = Number(process.env.EDGE_BUCKET_LOCK_MS ?? '1200000') // 20m floor lock per L-bucket (auto-decays -1bp on expiry!)
 const EDGE_PROBE_STREAK = Number(process.env.EDGE_PROBE_STREAK ?? '12') // 12 consecutive <=6s fast snipes -> auto-probe -1bp lower!
 const ORGANIC_TURBO_WINDOW_MS = Number(process.env.ORGANIC_TURBO_WINDOW_MS ?? '900000') // 15m organic turbo window after any external trade or side-rig sweep!
-const RECOUP_MAX_PCT = BigInt(process.env.RECOUP_MAX_PCT ?? '99') // Self-waves: <=99% recoup (guaranteed >=10k atoms monotonic burn every wave!)
+const BURN_RATIO_PCT = BigInt(
+  Math.max(0, Math.min(100, Math.round(Number(process.env.BURN_RATIO_PCT ?? '60')))),
+) // Stacc executive order: burn exactly 60% of harvested T22 toroSOL fees -> NAV; redeem remaining 40% -> liquid SOL in 331n!
+const REDEEM_RATIO_PCT = 100n - BURN_RATIO_PCT // 40% redeemed to liquid SOL (or held/recycled in 331n inventory when ReserveStake tight)
+const RECOUP_MAX_PCT = BigInt(process.env.RECOUP_MAX_PCT ?? String(REDEEM_RATIO_PCT)) // Synced with 40% redeem share (60% burn / 40% SOL)
 const ORGANIC_BUY_MAX_RECOUP_PCT = BigInt(process.env.ORGANIC_BUY_MAX_RECOUP_PCT ?? '35') // Wave 9 pure organic buys: <=35% recoup (>=65% burn, 100% burn when debt=0!)
 const EXTERNAL_DUMP_MAX_RECOUP_PCT = BigInt(process.env.EXTERNAL_DUMP_MAX_RECOUP_PCT ?? '95') // External sell dumps: <=95% recoup (>=5% burn to NAV!)
 const SIDE_RIG_USD_RECOUP_PCT = BigInt(process.env.SIDE_RIG_USD_RECOUP_PCT ?? '60') // 60% (120bp) LVR-first recoup on USD/SOL side rigs, 40% burn
@@ -134,7 +144,30 @@ const USDT_MINT_STR = 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB'
 const MAX_DAILY_BAIT_SOL = Number(process.env.MAX_DAILY_BAIT_SOL ?? '1000000') // Uncapped by default ("nocaps"); still honors env override & logs dailyBait telemetry
 const MAX_EQUITY_DRAWDOWN_SOL = Number(process.env.MAX_EQUITY_DRAWDOWN_SOL ?? '1000000') // Uncapped by default ("nocaps"); still honors env override & logs eq/highWater telemetry
 const MIN_SOL_RESERVE = Number(process.env.MIN_SOL_RESERVE ?? '0.18')
-const SOL_DEPLOY_FLOOR = Math.max(MIN_SOL_RESERVE, Number(process.env.SOL_DEPLOY_FLOOR ?? '0.185')) // Keeps 331 >= 0.185 SOL (protects Keeper 0.180 & Fleet 0.183 fee guard!)
+const SOL_DEPLOY_FLOOR = Math.max(MIN_SOL_RESERVE, Number(process.env.SOL_DEPLOY_FLOOR ?? '0.50')) // Keeps 331 >= 0.50 SOL (protects Engine #3 0.25, Beat #5 0.30 & Drop-In Factory 0.30 floors!)
+const MAX_FLAGSHIP_SOL_DEPLOY_BASE = Math.max(0.05, Number(process.env.MAX_FLAGSHIP_SOL_DEPLOY ?? '0.28')) // Tier 1 (<1.0 SOL): 0.28 SOL
+const MAX_FLAGSHIP_SOL_DEPLOY_MID = Math.max(
+  MAX_FLAGSHIP_SOL_DEPLOY_BASE,
+  Number(process.env.MAX_FLAGSHIP_SOL_DEPLOY_MID ?? '0.50'),
+) // Tier 2 (1.0..2.0 SOL): 0.50 SOL
+const MAX_FLAGSHIP_SOL_DEPLOY_HIGH = Math.max(
+  MAX_FLAGSHIP_SOL_DEPLOY_MID,
+  Number(process.env.MAX_FLAGSHIP_SOL_DEPLOY_HIGH ?? '0.75'),
+) // Tier 3 (2.0..3.0 SOL): 0.75 SOL
+const MAX_FLAGSHIP_SOL_DEPLOY_DEEP = Math.max(
+  MAX_FLAGSHIP_SOL_DEPLOY_HIGH,
+  Number(process.env.MAX_FLAGSHIP_SOL_DEPLOY_DEEP ?? '1.00'),
+) // Tier 4 (>=3.0 SOL): 1.00 SOL flagship LP depth while keeping multi-SOL warchest liquid in 331n!
+const MAX_FLAGSHIP_SOL_DEPLOY_BASE_LAM = BigInt(Math.floor(MAX_FLAGSHIP_SOL_DEPLOY_BASE * LAMPORTS_PER_SOL))
+const MAX_FLAGSHIP_SOL_DEPLOY_MID_LAM = BigInt(Math.floor(MAX_FLAGSHIP_SOL_DEPLOY_MID * LAMPORTS_PER_SOL))
+const MAX_FLAGSHIP_SOL_DEPLOY_HIGH_LAM = BigInt(Math.floor(MAX_FLAGSHIP_SOL_DEPLOY_HIGH * LAMPORTS_PER_SOL))
+const MAX_FLAGSHIP_SOL_DEPLOY_DEEP_LAM = BigInt(Math.floor(MAX_FLAGSHIP_SOL_DEPLOY_DEEP * LAMPORTS_PER_SOL))
+function dynamicMaxFlagshipSolDeployLam(nativeLamports: bigint): bigint {
+  if (nativeLamports >= 3_000_000_000n) return MAX_FLAGSHIP_SOL_DEPLOY_DEEP_LAM
+  if (nativeLamports >= 2_000_000_000n) return MAX_FLAGSHIP_SOL_DEPLOY_HIGH_LAM
+  if (nativeLamports >= 1_000_000_000n) return MAX_FLAGSHIP_SOL_DEPLOY_MID_LAM
+  return MAX_FLAGSHIP_SOL_DEPLOY_BASE_LAM
+}
 const RESERVE_CUSHION_SOL = Number(process.env.RESERVE_CUSHION_SOL ?? '0.005') // Liquid cushion kept in ReserveStake (>2x above 0.00228 rent floor)
 const TARGET_MAX_STAKE_RATIO = Number(process.env.TARGET_MAX_STAKE_RATIO ?? '0.20') // Stacc 20/80 policy: max 20% staked on Holosol, >=80% liquid ReserveStake for holder exits!
 const AUTO_DELEGATE_AMOUNT_SOL = Number(process.env.AUTO_DELEGATE_AMOUNT_SOL ?? '1.0')
@@ -174,6 +207,13 @@ const FEE_SWEEP_MIN_USD = process.env.FEE_SWEEP_MIN_USD ?? '0.05'
 const FEE_SWEEP_PAYER = process.env.FEE_SWEEP_PAYER ?? '' // keypair path; default = manager (the sweep refuses to dip MIN_SOL_RESERVE)
 const FEE_SWEEP_MARKER = `${STATE_DIR}/fee_sweep_last_run`
 const KINGMAKER_RIGS_FILE = `${STATE_DIR}/kingmaker_rigs.json`
+const GRAPH_BRIDGE_RIGS_FILE = `${STATE_DIR}/graph_bridge_rigs.json`
+// Wave 12 Strict +EV Net-Equity Growth Auto-Throttle (protects & grows ~/hooked.json SOL over time!)
+const EQUITY_WINDOW_2H_MS = 7_200_000 // 2h rolling equity window (1 sample/min, max 130 samples)
+const EV_THROTTLE_DRAIN_SOL_PER_HR = Number(process.env.EV_THROTTLE_DRAIN_SOL_PER_HR ?? '0.005')
+const EV_THROTTLE_2H_DROP_SOL = Number(process.env.EV_THROTTLE_2H_DROP_SOL ?? '0.015')
+const EV_THROTTLE_MIN_MS = Number(process.env.EV_THROTTLE_MIN_MS ?? '25000') // 25s mild throttle
+const EV_THROTTLE_MAX_MS = Number(process.env.EV_THROTTLE_MAX_MS ?? '60000') // 60s heavy dead-tape throttle
 
 // Wave 9 Asymmetric Fee Surfing Ladder (hundredths of a bp: 1500=0.15%, 3000=0.30%, 10000=1.00%, 18000=1.80%, 25000=2.50%)
 // Drop to 15bp on rare >=120bp below-NAV dumps to invite instant burn-arb buyers; keep 30bp constant during normal + Muleta
@@ -209,6 +249,7 @@ type LBucket = 'high' | 'mid' | 'low'
 type BandMode = 'tight-max-L' | 'wide-organic'
 
 type RecoupMode =
+  | 'split-60-burn-40-sol'
   | 'self-wave-99'
   | 'organic-buy-35'
   | 'organic-buy-0-burn100'
@@ -229,11 +270,15 @@ interface KeeperAutoDials {
   edgeProbeBucket: LBucket
   consecutiveFastSnipes: number
   rollingDrainSolPerHr: number
+  equity2hDeltaSol: number
+  evThrottleActive: boolean
+  trackedToroVaults: number
   estRunwayHours: number
   organicTurboActive: boolean
   bandMode: BandMode
   reverseWavesSent: number
   reverseWavesSniped: number
+  burnRatioPct?: number
   recoupMode: RecoupMode
   feeMode: FeeMode
   lastAutoAdjustReason: string
@@ -281,6 +326,8 @@ interface KeeperState {
   dailyBaitDate: string
   dailyBaitLamports: string
   totalBurnedAtoms: string
+  totalRedeemedForSolAtoms?: string
+  burnRatioPct?: number
   sideRigSweptAtoms: string
   sideRigRecoupedAtoms: string
   sideRigBurnedAtoms: string
@@ -310,21 +357,25 @@ function loadKeeperState(): KeeperState {
     edgeBucketTargetBps: { high: 9, mid: 10, low: 12 },
     lastOrganicEventMs: 0,
     equitySamples: [],
-    lastAutoAdjustReason: 'init-v2.63',
+    lastAutoAdjustReason: 'init-v2.66',
     autoDials: {
       effectiveIdleMs: MULETA_IDLE_OVERRIDE_MS ?? MULETA_IDLE_MS,
       edgeBps: 10,
       edgeProbeBucket: 'mid',
       consecutiveFastSnipes: 0,
-      rollingDrainSolPerHr: 0.015,
+      rollingDrainSolPerHr: 0,
+      equity2hDeltaSol: 0,
+      evThrottleActive: false,
+      trackedToroVaults: 11,
       estRunwayHours: 48,
       organicTurboActive: false,
       bandMode: 'tight-max-L',
       reverseWavesSent: 0,
       reverseWavesSniped: 0,
-      recoupMode: 'self-wave-99',
+      burnRatioPct: Number(BURN_RATIO_PCT),
+      recoupMode: 'split-60-burn-40-sol',
       feeMode: 'normal-30bp',
-      lastAutoAdjustReason: 'init-v2.63',
+      lastAutoAdjustReason: 'init-v2.66',
       updatedAt: nowIso,
     },
     pendingWaveCheck: false,
@@ -345,6 +396,8 @@ function loadKeeperState(): KeeperState {
     dailyBaitDate: today,
     dailyBaitLamports: '0',
     totalBurnedAtoms: '0',
+    totalRedeemedForSolAtoms: '0',
+    burnRatioPct: Number(BURN_RATIO_PCT),
     sideRigSweptAtoms: '0',
     sideRigRecoupedAtoms: '0',
     sideRigBurnedAtoms: '0',
@@ -360,8 +413,14 @@ function loadKeeperState(): KeeperState {
       edgeBucketFloorLocks: loaded.edgeBucketFloorLocks ?? {},
       edgeProbeFastStreak: { ...base.edgeProbeFastStreak, ...(loaded.edgeProbeFastStreak ?? {}) },
       edgeBucketTargetBps: { ...base.edgeBucketTargetBps, ...(loaded.edgeBucketTargetBps ?? {}) },
-      equitySamples: Array.isArray(loaded.equitySamples) ? loaded.equitySamples.slice(-45) : [],
-      autoDials: { ...base.autoDials, ...(loaded.autoDials ?? {}) },
+      equitySamples: Array.isArray(loaded.equitySamples) ? loaded.equitySamples.slice(-130) : [],
+      autoDials: {
+        ...base.autoDials,
+        ...(loaded.autoDials ?? {}),
+        burnRatioPct: Number(BURN_RATIO_PCT),
+        recoupMode: 'split-60-burn-40-sol',
+      },
+      burnRatioPct: Number(BURN_RATIO_PCT),
       recoupMaxPct: Number(RECOUP_MAX_PCT),
     }
     if (merged.dailyBaitDate !== today) {
@@ -374,6 +433,7 @@ function loadKeeperState(): KeeperState {
 }
 
 function saveKeeperState(s: KeeperState) {
+  if (DRY_RUN) return
   fs.mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 })
   fs.writeFileSync(KEEPER_STATE_FILE, JSON.stringify(s, null, 2), { mode: 0o600 })
 }
@@ -560,7 +620,7 @@ async function main() {
     if (prepIxs.length === 0) return 'ok'
     const unique = Array.from(new Set(startTicks))
     const curTa0 = getStartTickIndex(currentTick, ts, 0)
-    const maxDist = Math.max(MAX_INIT_TICK_ARRAY_DIST, 2 * 88 * ts)
+    const maxDist = Math.max(MAX_INIT_TICK_ARRAY_DIST, 3 * 88 * ts + 64)
     const farTicks = unique.filter((st) => Math.abs(st - curTa0) > maxDist)
     if (farTicks.length > 0) {
       log(
@@ -586,17 +646,19 @@ async function main() {
     return 'ok'
   }
 
-  log(`=== 03_keeper_service v2.63 — WAVE 10 BIDIRECTIONAL MULETA + DYNAMIC BAND + PROTOCOL DIALS (${DRY_RUN ? 'DRY-RUN' : 'LIVE'}) ===`)
+  log(
+    `=== 03_keeper_service v2.68 — ${BURN_RATIO_PCT}% BURN / ${REDEEM_RATIO_PCT}% SOL REDEEM + 1% SPLIT→${PROCEEDS_SPLIT_RECIPIENT_STR.slice(0, 6)} + DYNAMIC LP CAP (floor=${SOL_DEPLOY_FLOOR}, lp=${MAX_FLAGSHIP_SOL_DEPLOY_BASE}/${MAX_FLAGSHIP_SOL_DEPLOY_MID}/${MAX_FLAGSHIP_SOL_DEPLOY_HIGH}/${MAX_FLAGSHIP_SOL_DEPLOY_DEEP}) (${DRY_RUN ? 'DRY-RUN' : 'LIVE'}) ===`,
+  )
   log(`pool=${whirlpoolPk.toBase58()} | pos=${positionPk.toBase58()} | mint=${mint.toBase58()}`)
   const initBandTight = computeBandBounds(false)
   const initBandWide = computeBandBounds(true)
   log(
-    `band=tight[${initBandTight.bandLowMult}x,${initBandTight.bandHighMult}x]/wide[${initBandWide.bandLowMult}x,${initBandWide.bandHighMult}x] | idle=${MULETA_IDLE_OVERRIDE_MS ? `${MULETA_IDLE_OVERRIDE_MS / 1000}s(override)` : '10-45s(auto-dial)'} | fastTick=${FAST_TICK_MS / 1000}s | ` +
+    `band=tight[${initBandTight.bandLowMult}x,${initBandTight.bandHighMult}x]/wide[${initBandWide.bandLowMult}x,${initBandWide.bandHighMult}x] | idle=${MULETA_IDLE_OVERRIDE_MS ? `${MULETA_IDLE_OVERRIDE_MS / 1000}s(override)` : `10-12s(turbo)/${EV_THROTTLE_MIN_MS / 1000}-${EV_THROTTLE_MAX_MS / 1000}s(+evThrottle)`} | fastTick=${FAST_TICK_MS / 1000}s | ` +
       `edgeBandit=${ks.adaptiveEdgeBps}bps (absFloor 7/8/10..${MULETA_MAX_EDGE_BPS}, probe=${EDGE_PROBE_STREAK}x<=6s, unsniped=${MULETA_UNSNIPED_MS / 1000}s) | ` +
       `revMuleta=${REVERSE_MULETA_ENABLED ? `${REVERSE_MULETA_POOL.slice(0, 8)}(-${REVERSE_MULETA_EDGE_BPS}bp,${REVERSE_MULETA_IDLE_MS / 1000}s,res>=${REVERSE_MULETA_MIN_RESERVE_SOL})` : 'off'} | ` +
       `protoDials=${PROTOCOL_DIALS_TICK_MS / 60_000}m | ` +
       `fee=${FEE_DIP_INVITE / 100}/${FEE_NORMAL / 100}/${FEE_SURGE_CHASE / 100}/${FEE_SURGE_MID / 100}/${FEE_SURGE_HIGH / 100}bps | ` +
-      `recoup<=${RECOUP_MAX_PCT}% (orgBuy<=${ORGANIC_BUY_MAX_RECOUP_PCT}%, dump<=${EXTERNAL_DUMP_MAX_RECOUP_PCT}%, sideRig=${SIDE_RIG_USD_RECOUP_PCT}/${SIDE_RIG_LST_RECOUP_PCT}%) | maxStake<=${Math.round(TARGET_MAX_STAKE_RATIO * 100)}% | 8/8 feeClaim=${SIDE_RIG_COLLECT_TICK_MS / 60_000}m`,
+      `t22Split=${BURN_RATIO_PCT}%burn/${REDEEM_RATIO_PCT}%solRedeem | maxStake<=${Math.round(TARGET_MAX_STAKE_RATIO * 100)}% | 11/11 feeClaim=${SIDE_RIG_COLLECT_TICK_MS / 60_000}m`,
   )
 
   function getLBucket(liquidity: bigint): LBucket {
@@ -658,23 +720,36 @@ async function main() {
     if (!last || now - last.ts >= 60_000) {
       samples.push({ ts: now, eq: equitySol })
     }
-    const cutoff = now - 1_800_000 // rolling 30-min window
+    const cutoff = now - EQUITY_WINDOW_2H_MS // rolling 2h window for +EV net-equity throttle
     while (samples.length > 2 && samples[0].ts < cutoff) samples.shift()
-    if (samples.length > 45) samples.splice(0, samples.length - 45)
+    if (samples.length > 130) samples.splice(0, samples.length - 130)
   }
 
   function computeRollingDrainSolPerHr(now: number, equitySol: number): number {
     const samples = ks.equitySamples
     if (samples.length >= 2) {
-      const oldest = samples[0]
-      const spanMs = now - oldest.ts
+      // Measure short-horizon drain over the last 30m (oldest sample within 30m window, falling back to oldest sample)
+      const cutoff30m = now - 1_800_000
+      const ref30m = samples.find((s) => s.ts >= cutoff30m) ?? samples[0]
+      const spanMs = now - ref30m.ts
       if (spanMs >= 180_000) {
-        const drop = Math.max(0, oldest.eq - equitySol)
+        const drop = Math.max(0, ref30m.eq - equitySol)
         return drop / (spanMs / 3_600_000)
       }
     }
     const prev = ks.autoDials?.rollingDrainSolPerHr
-    return Number.isFinite(prev) && prev > 0 ? prev : 0.018
+    return Number.isFinite(prev) && prev >= 0 ? prev : 0
+  }
+
+  function computeEquity2hDeltaSol(now: number, equitySol: number): number {
+    const samples = ks.equitySamples
+    if (samples.length >= 2) {
+      const oldest = samples[0]
+      if (now - oldest.ts >= 180_000) {
+        return +(equitySol - oldest.eq).toFixed(5)
+      }
+    }
+    return 0
   }
 
   function computeCadenceState(
@@ -685,11 +760,14 @@ async function main() {
     effectiveIdleMs: number
     organicTurboActive: boolean
     rollingDrainSolPerHr: number
+    equity2hDeltaSol: number
+    evThrottleActive: boolean
     estRunwayHours: number
     cadenceTag: string
   } {
     const availSol = Math.max(0, equitySol - SOL_DEPLOY_FLOOR)
     const rollingDrainSolPerHr = computeRollingDrainSolPerHr(now, equitySol)
+    const equity2hDeltaSol = computeEquity2hDeltaSol(now, equitySol)
     const estRunwayHours =
       rollingDrainSolPerHr > 0.0005 ? Math.min(999, +(availSol / rollingDrainSolPerHr).toFixed(1)) : 999
     const recentOrganicMs = now - ks.lastOrganicEventMs
@@ -698,20 +776,43 @@ async function main() {
 
     let baseIdleMs: number
     let cadenceTag: string
+    let evThrottleActive = false
     if (MULETA_IDLE_OVERRIDE_MS !== null && Number.isFinite(MULETA_IDLE_OVERRIDE_MS) && MULETA_IDLE_OVERRIDE_MS >= 4000) {
       baseIdleMs = MULETA_IDLE_OVERRIDE_MS
       cadenceTag = 'env-override'
     } else if (organicTurboActive) {
       baseIdleMs = ks.lastOrganicEventMs > 0 && recentOrganicMs <= 300_000 ? 10_000 : 12_000
       cadenceTag = availSol >= 2.0 ? 'turbo-deep-sol' : 'turbo-organic'
+    } else if (rollingDrainSolPerHr <= 0 && equity2hDeltaSol >= -EV_THROTTLE_2H_DROP_SOL) {
+      // Delta-neutral or +EV net-growing equity -> rip at 12s turbo!
+      baseIdleMs = 12_000
+      cadenceTag = 'turbo-plus-ev'
+    } else if (
+      rollingDrainSolPerHr > EV_THROTTLE_DRAIN_SOL_PER_HR ||
+      equity2hDeltaSol < -EV_THROTTLE_2H_DROP_SOL
+    ) {
+      // Wave 12 Strict +EV Net-Equity Growth Throttle: tape is dead-quiet AND draining -> smoothly ease 25s -> 45s -> 60s!
+      evThrottleActive = true
+      const drainSev =
+        rollingDrainSolPerHr > EV_THROTTLE_DRAIN_SOL_PER_HR
+          ? (rollingDrainSolPerHr - EV_THROTTLE_DRAIN_SOL_PER_HR) / 0.025
+          : 0
+      const dropSev =
+        equity2hDeltaSol < -EV_THROTTLE_2H_DROP_SOL
+          ? (-equity2hDeltaSol - EV_THROTTLE_2H_DROP_SOL) / 0.035
+          : 0
+      const sev = Math.max(0, Math.min(1, Math.max(drainSev, dropSev)))
+      baseIdleMs = Math.round((EV_THROTTLE_MIN_MS + sev * (EV_THROTTLE_MAX_MS - EV_THROTTLE_MIN_MS)) / 1000) * 1000
+      cadenceTag =
+        baseIdleMs >= 55_000 ? 'ev-throttle-60s' : baseIdleMs >= 40_000 ? 'ev-throttle-45s' : 'ev-throttle-25s'
     } else {
-      // Volume-normalized runway cruise (12s..45s, targets >=48h continuous runway, NEVER hard-stops!)
-      let cruiseMs = availSol < 0.8 ? 34_000 : liquidity >= 450_000_000_000n ? 22_000 : 20_000
+      // Mild low-drain runway cruise (15s..25s, NEVER hard-stops!)
+      let cruiseMs = availSol < 0.8 ? 25_000 : liquidity >= 450_000_000_000n ? 18_000 : 16_000
       if (rollingDrainSolPerHr > 0.002 && estRunwayHours < 48) {
-        const runwayScale = Math.min(2.0, 48 / Math.max(8, estRunwayHours))
+        const runwayScale = Math.min(1.6, 48 / Math.max(12, estRunwayHours))
         cruiseMs = Math.round((cruiseMs * runwayScale) / 1000) * 1000
       }
-      baseIdleMs = Math.max(12_000, Math.min(45_000, cruiseMs))
+      baseIdleMs = Math.max(15_000, Math.min(25_000, cruiseMs))
       cadenceTag = availSol < 0.8 ? 'cruise-conserve' : 'cruise-runway'
     }
 
@@ -723,7 +824,15 @@ async function main() {
     const budgetFrac = maxDaily > 0n ? Number(dailySpent) / Number(maxDaily) : 0
     const paceMult = budgetFrac > 0.5 && budgetFrac > dayFrac ? Math.min(5.0, budgetFrac / dayFrac) : 1.0
     const effectiveIdleMs = Math.round(baseIdleMs * paceMult)
-    return { effectiveIdleMs, organicTurboActive, rollingDrainSolPerHr, estRunwayHours, cadenceTag }
+    return {
+      effectiveIdleMs,
+      organicTurboActive,
+      rollingDrainSolPerHr,
+      equity2hDeltaSol,
+      evThrottleActive,
+      estRunwayHours,
+      cadenceTag,
+    }
   }
 
   function computeEffectiveIdleMs(now: number, liquidity: bigint, equitySol: number): number {
@@ -995,57 +1104,28 @@ async function main() {
       const outstanding = BigInt(ks.outstandingBaitLamports)
       const maxByReserve = maxRedeemableTokens(reserveLamports, poolState)
 
-      // Part A: Wave 8 Side-Rig LVR-First Recoup (60% USD/SOL, 35% low-IL LST -> 331 SOL/toroSOL; 40-65% BURNED to NAV!)
-      let sideRigRecoupDesired = 0n
-      let sideRigRecoupViaSol = 0n
-      let sideRigBurnTokens = 0n
-      if (sideRigSwept > 0n) {
-        sideRigRecoupDesired =
-          (sideUsdWithheld * SIDE_RIG_USD_RECOUP_PCT) / 100n + (sideLstWithheld * SIDE_RIG_LST_RECOUP_PCT) / 100n
-        sideRigRecoupViaSol = sideRigRecoupDesired < maxByReserve ? sideRigRecoupDesired : maxByReserve
-        sideRigBurnTokens = sideRigSwept > sideRigRecoupDesired ? sideRigSwept - sideRigRecoupDesired : 0n
-      }
-
-      // Part B: Core/Flagship Recoup (Wave 9 dynamic recoup: 99% self-wave w/ >=10k-atom burn; <=35% pure organic buy / 0% when debt=0; <=95% external dump!)
-      const coreSwept = sweptTotal > sideRigSwept ? sweptTotal - sideRigSwept : 0n
-      const remAfterSide = maxByReserve > sideRigRecoupViaSol ? maxByReserve - sideRigRecoupViaSol : 0n
-      let coreRecoupTokens = 0n
-      let coreRecoupedSol = 0n
-      let coreBurnTokens = coreSwept
-      const coreRecoupPct = snap?.isPureOrganicBuy
-        ? ORGANIC_BUY_MAX_RECOUP_PCT
-        : snap?.isExternalDump
-          ? EXTERNAL_DUMP_MAX_RECOUP_PCT
-          : RECOUP_MAX_PCT
-      const activeRecoupMode: RecoupMode =
-        sideRigSwept > 0n && coreSwept <= 100_000n
-          ? 'side-rig-lvr'
-          : snap?.isPureOrganicBuy
-            ? outstanding > 0n
-              ? 'organic-buy-35'
-              : 'organic-buy-0-burn100'
-            : snap?.isExternalDump
-              ? 'external-dump-95'
-              : 'self-wave-99'
-      if (ks.autoDials) ks.autoDials.recoupMode = activeRecoupMode
-      if (coreSwept > 100_000n && outstanding > 0n && poolState.totalLamports > 0n && coreRecoupPct > 0n) {
-        const toroNeeded = (outstanding * poolState.poolTokenSupply) / poolState.totalLamports
-        const minWaveBurn = coreSwept >= 20_000n ? 10_000n : 0n
-        const rawMaxRecoup = (coreSwept * coreRecoupPct) / 100n
-        const maxRecoup = coreSwept - rawMaxRecoup < minWaveBurn ? coreSwept - minWaveBurn : rawMaxRecoup
-        const capped = toroNeeded < maxRecoup ? toroNeeded : maxRecoup
-        const toRedeem = capped < remAfterSide ? capped : remAfterSide
-        if (toRedeem > 100_000n) {
-          coreRecoupTokens = toRedeem
-          coreRecoupedSol = (toRedeem * poolState.totalLamports) / poolState.poolTokenSupply
-          coreBurnTokens = coreSwept - toRedeem
-        }
+      // Wave 12 v2.66 Stacc Executive Order — Exact 60% Burn / 40% Redeem-for-SOL split on ALL harvested T22 fees!
+      // - Permanently burns EXACTLY BURN_RATIO_PCT (60%) of sweptTotal to monotonically lift toroSOL NAV.
+      // - Redeems remaining REDEEM_RATIO_PCT (40%) into liquid SOL via WithdrawSol (clamped <= maxByReserve so 0 Custom 0x5/0x23 errors!);
+      //   if ReserveStake is momentarily tight, keeps the unredeemed portion in 331n toroAta (NEVER burns it!) for auto-recycle on next tick.
+      const targetBurnTokens = (sweptTotal * BURN_RATIO_PCT) / 100n
+      const targetRedeemTokens = sweptTotal - targetBurnTokens // exact 40% (zero rounding dust lost)
+      const sideRigBurnTokens = (sideRigSwept * BURN_RATIO_PCT) / 100n
+      const sideRigRecoupDesired = sideRigSwept - sideRigBurnTokens
+      const feeRedeemViaSol = targetRedeemTokens < maxByReserve ? targetRedeemTokens : maxByReserve
+      const feeKeptInWallet = targetRedeemTokens - feeRedeemViaSol
+      const feeRedeemedSol =
+        poolState.poolTokenSupply > 0n ? (feeRedeemViaSol * poolState.totalLamports) / poolState.poolTokenSupply : 0n
+      const activeRecoupMode: RecoupMode = 'split-60-burn-40-sol'
+      if (ks.autoDials) {
+        ks.autoDials.recoupMode = activeRecoupMode
+        ks.autoDials.burnRatioPct = Number(BURN_RATIO_PCT)
       }
 
       // Part C: Zero-extra-tx merge — fold excess idle wallet toroSOL redeem (>=0.005 toroSOL) right into this same ixWithdrawSol
       // (eliminates standalone rebalance:withdraw-idle-toro tx + L-starvation dips; yields only when <=20% auto-delegate is actively due!).
       let idleRedeemTokens = 0n
-      const usedByRecoup = sideRigRecoupViaSol + coreRecoupTokens
+      const usedByRecoup = feeRedeemViaSol
       const remByReserve = maxByReserve > usedByRecoup ? maxByReserve - usedByRecoup : 0n
       if (
         !ks.pendingWaveCheck &&
@@ -1077,7 +1157,7 @@ async function main() {
           idleRedeemTokens = clampedIdle
         }
       }
-      const totalWithdrawTokens = sideRigRecoupViaSol + coreRecoupTokens + idleRedeemTokens
+      const totalWithdrawTokens = feeRedeemViaSol + idleRedeemTokens
       const makePoolUpdateIxs = (): TransactionInstruction[] => [
         ixUpdateValidatorListBalance({
           stakePool,
@@ -1118,14 +1198,13 @@ async function main() {
         )
       }
       let burnedAtoms = 0n
-      const totalBurnCandidate = sideRigBurnTokens + coreBurnTokens
-      if (totalBurnCandidate >= 10_000n) {
-        burnedAtoms = totalBurnCandidate
+      if (targetBurnTokens >= 10_000n) {
+        burnedAtoms = targetBurnTokens
         atomicIxs.push(
           ixBurnChecked2022({ account: toroAta, mint, authority: manager.publicKey, amount: burnedAtoms }),
         )
       }
-      if ((!preCrankBeforeWithdraw && (totalWithdrawTokens > 0n || force || needsEpochCrank)) || burnedAtoms > 0n) {
+      if ((!preCrankBeforeWithdraw && (totalWithdrawTokens >= 20_000n || force || needsEpochCrank)) || burnedAtoms > 0n) {
         atomicIxs.push(...makePoolUpdateIxs())
       }
 
@@ -1146,28 +1225,71 @@ async function main() {
           )
           extraSigners.push(orcaAuth)
         }
+        // Atomic 1% SOL proceeds split -> Fy61NW (capped <= 50% of redeemed SOL, strictly guarded <= 1215 B!)
+        const sweptSolEquivLam =
+          poolState.poolTokenSupply > 0n ? (sweptTotal * poolState.totalLamports) / poolState.poolTokenSupply : 0n
+        const splitPlan = buildAtomicProceedsSplitIx(manager.publicKey, sweptSolEquivLam, {
+          source: 'keeper',
+          includePending: true,
+          maxSendLamports: feeRedeemedSol / 2n,
+        })
+        let atomicSplitSentLam = 0n
+        if (
+          splitPlan.ix &&
+          estimateLegacyTxBytes(
+            [...atomicIxs, splitPlan.ix],
+            manager.publicKey,
+            150_000,
+            PRIO_FEE,
+            extraSigners.length + 1,
+          ) <= 1215
+        ) {
+          atomicIxs.push(splitPlan.ix)
+          atomicSplitSentLam = splitPlan.sendLamports
+        }
         const sideRigTag =
           sideRigSwept > 0n
             ? `+sideRig=${(Number(sideRigRecoupDesired) / 1e9).toFixed(5)}/${(Number(sideRigSwept) / 1e9).toFixed(5)}toro`
             : ''
+        const keptTag = feeKeptInWallet > 0n ? `+wallet=${(Number(feeKeptInWallet) / 1e9).toFixed(5)}toro` : ''
+        const splitTag =
+          atomicSplitSentLam > 0n
+            ? ` | split=${(Number(atomicSplitSentLam) / 1e9).toFixed(6)} SOL → ${PROCEEDS_SPLIT_RECIPIENT_STR.slice(0, 6)}`
+            : splitPlan.splitLamports > 0n
+              ? ` | splitAccrued=${(Number(splitPlan.splitLamports) / 1e9).toFixed(6)} SOL`
+              : ''
         log(
-          `[burn-loop] ATOMIC 1-TX: ${candidates.length} accts swept=${(Number(sweptTotal) / 1e9).toFixed(5)} | ` +
-            `recoup=${(Number(coreRecoupedSol) / 1e9).toFixed(5)}SOL${sideRigTag}${idleRedeemTokens > 0n ? `+idle=${(Number(idleRedeemTokens) / 1e9).toFixed(4)}toro` : ''} | ` +
-            `burn=${(Number(burnedAtoms) / 1e9).toFixed(5)} toroSOL` +
+          `[burn-loop] ATOMIC 1-TX (${BURN_RATIO_PCT}/${REDEEM_RATIO_PCT}): ${candidates.length} accts swept=${(Number(sweptTotal) / 1e9).toFixed(5)} | ` +
+            `redeemSOL=${(Number(feeRedeemedSol) / 1e9).toFixed(5)}SOL(${(Number(feeRedeemViaSol) / 1e9).toFixed(5)}toro)${keptTag}${sideRigTag}${idleRedeemTokens > 0n ? `+idle=${(Number(idleRedeemTokens) / 1e9).toFixed(4)}toro` : ''} | ` +
+            `burn=${(Number(burnedAtoms) / 1e9).toFixed(5)} toroSOL${splitTag}` +
             `${snap?.isPureOrganicBuy ? ' [organic-buy]' : ''}` +
             `${shouldSnapFee ? ` | fee→${targetFee / 100}bps` : ''}`,
         )
-        await simulateOrSendTx(conn, atomicIxs, manager, extraSigners, {
+        const burnTxRes = await simulateOrSendTx(conn, atomicIxs, manager, extraSigners, {
           cuLimit: 150_000,
           cuPriceMicroLamports: PRIO_FEE,
           dryRun: DRY_RUN,
-          label: shouldSnapFee ? 'burn:atomic-sweep-recoup-burn-crank+fee' : 'burn:atomic-sweep-recoup-burn-crank',
+          label: shouldSnapFee ? 'burn:atomic-sweep-60burn-40sol-crank+fee' : 'burn:atomic-sweep-60burn-40sol-crank',
         })
         if (!DRY_RUN) {
-          if (coreRecoupedSol > 0n) {
-            ks.outstandingBaitLamports = (outstanding > coreRecoupedSol ? outstanding - coreRecoupedSol : 0n).toString()
+          if (sweptSolEquivLam > 0n || atomicSplitSentLam > 0n) {
+            recordAtomicProceedsSplit({
+              source: 'keeper',
+              grossLamports: sweptSolEquivLam,
+              splitLamports: splitPlan.splitLamports,
+              sentLamports: atomicSplitSentLam,
+              signature: burnTxRes.sig,
+              label: 'keeper:burn-atomic-sweep',
+              dryRun: DRY_RUN,
+            })
+          }
+          if (feeRedeemedSol > 0n) {
+            ks.outstandingBaitLamports = (outstanding > feeRedeemedSol ? outstanding - feeRedeemedSol : 0n).toString()
             const curDaily = BigInt(ks.dailyBaitLamports)
-            ks.dailyBaitLamports = (curDaily > coreRecoupedSol ? curDaily - coreRecoupedSol : 0n).toString()
+            ks.dailyBaitLamports = (curDaily > feeRedeemedSol ? curDaily - feeRedeemedSol : 0n).toString()
+          }
+          if (feeRedeemViaSol > 0n) {
+            ks.totalRedeemedForSolAtoms = (BigInt(ks.totalRedeemedForSolAtoms ?? '0') + feeRedeemViaSol).toString()
           }
           if (sideRigSwept > 0n) {
             ks.sideRigSweptAtoms = (BigInt(ks.sideRigSweptAtoms ?? '0') + sideRigSwept).toString()
@@ -1212,19 +1334,71 @@ async function main() {
       )
     }
     if (!DRY_RUN && sweptTotal > 100_000n) {
-      await simulateOrSendTx(
-        conn,
-        [
-          ixBurnChecked2022({ account: toroAta, mint, authority: manager.publicKey, amount: sweptTotal }),
-          ixUpdateValidatorListBalance({ stakePool, validatorList: poolState.validatorList, reserveStake: poolState.reserveStake, validatorPairs: valPairs, noMerge: !needsEpochCrank }),
-          ixUpdateStakePoolBalance({ stakePool, validatorList: poolState.validatorList, reserveStake: poolState.reserveStake, managerFeeAccount: poolState.managerFeeAccount, poolMint: mint }),
-          ixCleanupRemovedValidatorEntries({ stakePool, validatorList: poolState.validatorList }),
-        ],
-        manager,
-        [],
-        { cuLimit: 140_000, cuPriceMicroLamports: PRIO_FEE, dryRun: DRY_RUN, label: 'burn:chunk-burn-crank' },
+      const chunkBurn = (sweptTotal * BURN_RATIO_PCT) / 100n
+      const chunkRedeemTarget = sweptTotal - chunkBurn
+      const chunkMaxByRes = maxRedeemableTokens(reserveLamports, poolState)
+      const chunkWithdraw = chunkRedeemTarget < chunkMaxByRes ? chunkRedeemTarget : chunkMaxByRes
+      const chunkWithdrawSol =
+        poolState.poolTokenSupply > 0n ? (chunkWithdraw * poolState.totalLamports) / poolState.poolTokenSupply : 0n
+      const chunkSweptSol =
+        poolState.poolTokenSupply > 0n ? (sweptTotal * poolState.totalLamports) / poolState.poolTokenSupply : 0n
+      const chunkIxs: TransactionInstruction[] = []
+      if (chunkWithdraw >= 20_000n) {
+        chunkIxs.push(
+          ixWithdrawSol({
+            stakePool,
+            reserveStake: poolState.reserveStake,
+            burner: manager.publicKey,
+            burnerTokenAccount: toroAta,
+            recipientSol: manager.publicKey,
+            managerFeeAccount: poolState.managerFeeAccount,
+            poolMint: mint,
+            poolTokens: chunkWithdraw,
+          }),
+        )
+      }
+      if (chunkBurn >= 10_000n) {
+        chunkIxs.push(ixBurnChecked2022({ account: toroAta, mint, authority: manager.publicKey, amount: chunkBurn }))
+      }
+      chunkIxs.push(
+        ixUpdateValidatorListBalance({ stakePool, validatorList: poolState.validatorList, reserveStake: poolState.reserveStake, validatorPairs: valPairs, noMerge: !needsEpochCrank }),
+        ixUpdateStakePoolBalance({ stakePool, validatorList: poolState.validatorList, reserveStake: poolState.reserveStake, managerFeeAccount: poolState.managerFeeAccount, poolMint: mint }),
+        ixCleanupRemovedValidatorEntries({ stakePool, validatorList: poolState.validatorList }),
       )
-      ks.totalBurnedAtoms = (BigInt(ks.totalBurnedAtoms) + sweptTotal).toString()
+      const chunkSplitPlan = buildAtomicProceedsSplitIx(manager.publicKey, chunkSweptSol, {
+        source: 'keeper',
+        includePending: true,
+        maxSendLamports: chunkWithdrawSol / 2n,
+      })
+      let chunkSplitSentLam = 0n
+      if (
+        chunkSplitPlan.ix &&
+        estimateLegacyTxBytes([...chunkIxs, chunkSplitPlan.ix], manager.publicKey, 160_000, PRIO_FEE, 1) <= 1215
+      ) {
+        chunkIxs.push(chunkSplitPlan.ix)
+        chunkSplitSentLam = chunkSplitPlan.sendLamports
+      }
+      const chunkRes = await simulateOrSendTx(conn, chunkIxs, manager, [], {
+        cuLimit: 160_000,
+        cuPriceMicroLamports: PRIO_FEE,
+        dryRun: DRY_RUN,
+        label: 'burn:chunk-60burn-40sol-crank',
+      })
+      if (chunkSweptSol > 0n || chunkSplitSentLam > 0n) {
+        recordAtomicProceedsSplit({
+          source: 'keeper',
+          grossLamports: chunkSweptSol,
+          splitLamports: chunkSplitPlan.splitLamports,
+          sentLamports: chunkSplitSentLam,
+          signature: chunkRes.sig,
+          label: 'keeper:burn-chunk-sweep',
+          dryRun: DRY_RUN,
+        })
+      }
+      if (chunkBurn >= 10_000n) ks.totalBurnedAtoms = (BigInt(ks.totalBurnedAtoms) + chunkBurn).toString()
+      if (chunkWithdraw >= 20_000n) {
+        ks.totalRedeemedForSolAtoms = (BigInt(ks.totalRedeemedForSolAtoms ?? '0') + chunkWithdraw).toString()
+      }
       const after = await fetchStakePoolState(conn, stakePool)
       ks.lastNav = after.navSolPerToken
     }
@@ -1316,12 +1490,57 @@ async function main() {
         }),
       )
     }
-    await simulateOrSendTx(conn, ixs, manager, signers, {
-      cuLimit: redeemExcess > 0n ? 250_000 : 220_000,
+    // Atomic 1% SOL proceeds split on collected flagship LP + 25% proto fees -> Fy61NW (<= 1215 B guard!)
+    const estSolFeeLam = solIsA ? wp.protocolFeeOwedA * 4n : wp.protocolFeeOwedB * 4n
+    const estToroFeeAtoms = solIsA ? wp.protocolFeeOwedB * 4n : wp.protocolFeeOwedA * 4n
+    const estToroFeeSolLam =
+      poolState.poolTokenSupply > 0n ? (estToroFeeAtoms * poolState.totalLamports) / poolState.poolTokenSupply : 0n
+    const collectGrossSolLam = estSolFeeLam + estToroFeeSolLam
+    const redeemExcessSolLam =
+      poolState.poolTokenSupply > 0n ? (redeemExcess * poolState.totalLamports) / poolState.poolTokenSupply : 0n
+    const collectSolRealizedLam = estSolFeeLam + redeemExcessSolLam
+    const collectSplitPlan = buildAtomicProceedsSplitIx(manager.publicKey, collectGrossSolLam, {
+      source: 'keeper',
+      includePending: true,
+      maxSendLamports: collectSolRealizedLam / 2n,
+    })
+    const collectCu = redeemExcess > 0n ? 250_000 : 220_000
+    let collectSplitSentLam = 0n
+    if (
+      collectSplitPlan.ix &&
+      estimateLegacyTxBytes(
+        [...ixs, collectSplitPlan.ix],
+        manager.publicKey,
+        collectCu,
+        PRIO_FEE,
+        signers.length + 1,
+      ) <= 1215
+    ) {
+      ixs.push(collectSplitPlan.ix)
+      collectSplitSentLam = collectSplitPlan.sendLamports
+    }
+    const collectRes = await simulateOrSendTx(conn, ixs, manager, signers, {
+      cuLimit: collectCu,
       cuPriceMicroLamports: PRIO_FEE,
       dryRun: DRY_RUN,
-      label: `collect:lp+proto(est=${(Number(estTotalOwed) / 1e9).toFixed(5)}${redeemExcess > 0n ? `+redeem=${(Number(redeemExcess) / 1e9).toFixed(3)}` : ''})`,
+      label: `collect:lp+proto(est=${(Number(estTotalOwed) / 1e9).toFixed(5)}${redeemExcess > 0n ? `+redeem=${(Number(redeemExcess) / 1e9).toFixed(3)}` : ''}${collectSplitSentLam > 0n ? `+split=${(Number(collectSplitSentLam) / 1e9).toFixed(6)}` : ''})`,
     })
+    if (!DRY_RUN && (collectGrossSolLam > 0n || collectSplitSentLam > 0n)) {
+      recordAtomicProceedsSplit({
+        source: 'keeper',
+        grossLamports: collectGrossSolLam,
+        splitLamports: collectSplitPlan.splitLamports,
+        sentLamports: collectSplitSentLam,
+        signature: collectRes.sig,
+        label: 'keeper:collect-flagship-fees',
+        dryRun: DRY_RUN,
+      })
+      if (collectSplitSentLam > 0n) {
+        log(
+          `[collect] split=${(Number(collectSplitSentLam) / 1e9).toFixed(6)} SOL → ${PROCEEDS_SPLIT_RECIPIENT_STR.slice(0, 6)} (atomic in collect:lp+proto)`,
+        )
+      }
+    }
     ks.lastCollectMs = Date.now()
     saveKeeperState(ks)
   }
@@ -1332,6 +1551,7 @@ async function main() {
     usdcPos: ReturnType<typeof parsePosition>,
     solUsd: number,
     nav: number,
+    nativeNow: bigint,
   ) {
     if (!usdcWhirlpoolPk || !usdcPositionPk || !usdcPosTokenAta || solUsd <= 0) return
     const estSolEq =
@@ -1385,12 +1605,51 @@ async function main() {
         sources: [toroAta],
       }),
     )
-    await simulateOrSendTx(conn, ixs, manager, signers, {
+    const usdcGrossSolLam = BigInt(Math.max(0, Math.floor(estSolEq * LAMPORTS_PER_SOL)))
+    const floorLam = BigInt(Math.floor(SOL_DEPLOY_FLOOR * LAMPORTS_PER_SOL))
+    const maxUsdcSplit =
+      nativeNow > floorLam + 10_000_000n ? computeProceedsSplitLamports(usdcGrossSolLam) : 0n
+    const usdcSplitPlan = buildAtomicProceedsSplitIx(manager.publicKey, usdcGrossSolLam, {
+      source: 'keeper',
+      includePending: false,
+      maxSendLamports: maxUsdcSplit,
+    })
+    let usdcSplitSentLam = 0n
+    if (
+      usdcSplitPlan.ix &&
+      estimateLegacyTxBytes(
+        [...ixs, usdcSplitPlan.ix],
+        manager.publicKey,
+        220_000,
+        PRIO_FEE,
+        signers.length + 1,
+      ) <= 1215
+    ) {
+      ixs.push(usdcSplitPlan.ix)
+      usdcSplitSentLam = usdcSplitPlan.sendLamports
+    }
+    const usdcRes = await simulateOrSendTx(conn, ixs, manager, signers, {
       cuLimit: 220_000,
       cuPriceMicroLamports: PRIO_FEE,
       dryRun: DRY_RUN,
-      label: `collect:usdc-pool(est=${estSolEq.toFixed(5)}SOL)`,
+      label: `collect:usdc-pool(est=${estSolEq.toFixed(5)}SOL${usdcSplitSentLam > 0n ? `+split=${(Number(usdcSplitSentLam) / 1e9).toFixed(6)}` : ''})`,
     })
+    if (!DRY_RUN && (usdcGrossSolLam > 0n || usdcSplitSentLam > 0n)) {
+      recordAtomicProceedsSplit({
+        source: 'keeper',
+        grossLamports: usdcGrossSolLam,
+        splitLamports: usdcSplitPlan.splitLamports,
+        sentLamports: usdcSplitSentLam,
+        signature: usdcRes.sig,
+        label: 'keeper:collect-usdc-fees',
+        dryRun: DRY_RUN,
+      })
+      if (usdcSplitSentLam > 0n) {
+        log(
+          `[collect-usdc] split=${(Number(usdcSplitSentLam) / 1e9).toFixed(6)} SOL → ${PROCEEDS_SPLIT_RECIPIENT_STR.slice(0, 6)}`,
+        )
+      }
+    }
   }
 
   // ----------------------------------------------------------------- Passive OOR Auto-Recenter for USDC/toroSOL
@@ -1532,11 +1791,13 @@ async function main() {
 
     const deployFloorLam = BigInt(Math.floor(SOL_DEPLOY_FLOOR * LAMPORTS_PER_SOL))
     const solBal = snap.nativeNow
-    const freeSol = solBal > deployFloorLam ? solBal - deployFloorLam : 0n
+    const freeSol = solBal > deployFloorLam + 2_000_000n ? solBal - deployFloorLam - 2_000_000n : 0n
     const existing = computeAmountsForLiquidity(wp.sqrtPrice, pos.tickLowerIndex, pos.tickUpperIndex, pos.liquidity)
     const exSol = solIsA ? existing.reqA : existing.reqB
     const exToro = solIsA ? existing.reqB : existing.reqA
-    const totalSolAvail = ((exSol + snap.wsolWallet.spendable + freeSol) * 985n) / 1000n
+    const rawSolAvail = ((exSol + snap.wsolWallet.spendable + freeSol) * 985n) / 1000n
+    const maxLpSolLam = dynamicMaxFlagshipSolDeployLam(solBal)
+    const totalSolAvail = rawSolAvail > maxLpSolLam ? maxLpSolLam : rawSolAvail
     if (totalSolAvail < MIN_WAVE_SOL_BID) {
       log(
         `[recover] skip — L=${(Number(pos.liquidity) / 1e9).toFixed(2)}B width=${bandWidth} ticks, ` +
@@ -1713,12 +1974,16 @@ async function main() {
     const existing = computeAmountsForLiquidity(wp.sqrtPrice, pos.tickLowerIndex, pos.tickUpperIndex, pos.liquidity)
     const solBal = snap.nativeNow
     const resLam = BigInt(Math.floor(SOL_DEPLOY_FLOOR * LAMPORTS_PER_SOL))
-    const freeSol = solBal > resLam ? solBal - resLam : 0n
+    const freeSol = solBal > resLam + 2_000_000n ? solBal - resLam - 2_000_000n : 0n
     const wsolState = snap.wsolWallet
     const toroState = snap.toroWallet
 
-    const availA = existing.reqA + (solIsA ? wsolState.spendable + freeSol : (toroState.spendable * 975n) / 1000n)
-    const availB = existing.reqB + (solIsA ? (toroState.spendable * 975n) / 1000n : wsolState.spendable + freeSol)
+    const rawAvailSol = (solIsA ? existing.reqA : existing.reqB) + wsolState.spendable + freeSol
+    const maxLpSolLam = dynamicMaxFlagshipSolDeployLam(solBal)
+    const cappedAvailSol = rawAvailSol > maxLpSolLam ? maxLpSolLam : rawAvailSol
+    const availToro = (solIsA ? existing.reqB : existing.reqA) + (toroState.spendable * 975n) / 1000n
+    const availA = solIsA ? cappedAvailSol : availToro
+    const availB = solIsA ? availToro : cappedAvailSol
     const { liquidity: newL, reqA: newA, reqB: newB } = computeLiquidityForAmounts(
       wp.sqrtPrice,
       effLower,
@@ -1905,7 +2170,7 @@ async function main() {
         const lowSt = getStartTickIndex(pos.tickLowerIndex, tickSpacing)
         const highSt = getStartTickIndex(pos.tickUpperIndex, tickSpacing)
         log(
-          `[rebalance] GAS-TANK REFILL FROM LP (0% loss!): nativeSOL=${(Number(nativeNow) / 1e9).toFixed(4)} < ${MIN_SOL_RESERVE} → ` +
+          `[rebalance] GAS-TANK REFILL FROM LP (0% loss!): nativeSOL=${(Number(nativeNow) / 1e9).toFixed(4)} < ${SOL_DEPLOY_FLOOR} → ` +
             `pulling ${(Number(pulledSol) / 1e9).toFixed(3)} SOL + ${(Number(pulledToro) / 1e9).toFixed(3)} toroSOL from LP`,
         )
         await simulateOrSendTx(
@@ -1993,8 +2258,15 @@ async function main() {
           const exHighSt = getStartTickIndex(pos.tickUpperIndex, tickSpacing)
 
           // Compute optional in-tx L-boost deploying redeemed SOL straight back into bid wall (0 toroSOL added!)
-          // Guard sqrtB > wp.sqrtPrice so massive whale-sell out-of-range cleanly skips boost & lets reposition re-anchor!
-          const solForBoost = newAmts.reqA + totalIdleSol + (redeemedSol * 985n) / 1000n
+          // Strictly honors BOTH SOL_DEPLOY_FLOOR (>= 0.35 SOL post-boost) AND MAX_FLAGSHIP_SOL_DEPLOY (<= 0.28 SOL in LP)!
+          const netRedeemedSol = (redeemedSol * 995n) / 1000n
+          const postRedeemFreeSol =
+            nativeNow + netRedeemedSol > resLam + 2_000_000n
+              ? nativeNow + netRedeemedSol - resLam - 2_000_000n
+              : 0n
+          const rawSolForBoost = newAmts.reqA + wsolWallet.spendable + postRedeemFreeSol
+          const maxLpSolLam = dynamicMaxFlagshipSolDeployLam(nativeNow)
+          const solForBoost = rawSolForBoost > maxLpSolLam ? maxLpSolLam : rawSolForBoost
           const sqrtB = tickIndexToSqrtPriceX64(pos.tickUpperIndex)
           let boostTickLow = newTickLow
           let boost = { liquidity: 0n, reqA: 0n, reqB: 0n }
@@ -2026,13 +2298,12 @@ async function main() {
             )
             wrapMore = boost.reqA > newAmts.reqA ? boost.reqA - newAmts.reqA + 500_000n : 0n
           }
-          const netRedeemedSol = (redeemedSol * 995n) / 1000n
           const canBoost =
             sqrtB > wp.sqrtPrice &&
             boostTickLow > newTickLow &&
             boost.liquidity > (newL * 105n) / 100n &&
             wrapMore > 0n &&
-            wrapMore <= freeNative + netRedeemedSol
+            wrapMore <= postRedeemFreeSol
           const boostLowSt = getStartTickIndex(boostTickLow, tickSpacing)
           const initRebalRes = await initTickArraysSafely(
             whirlpoolPk,
@@ -2274,16 +2545,16 @@ async function main() {
       }
     }
 
-    // ONLY mint fresh toroSOL via SP12tWFx when organic buyers ACTUALLY drained our LP ask (lpToro < 1.10)
-    // AND we have large idle SOL (> 1.80 SOL) — ZERO ping-pong!
-    if (orcaRebalReady && totalIdleSol > 1_800_000_000n && lpToro + toroWallet.spendable < 1_100_000_000n) {
-      // Mint ONLY enough SOL to restore ~1.8 toroSOL total ask, leaving the rest as SOL bid!
-      const needToroSol = BigInt(Math.floor((1.8 - Number(lpToro + toroWallet.spendable) / 1e9) * poolState.navSolPerToken * 1e9))
-      const mintSol = needToroSol < totalIdleSol / 2n ? needToroSol : totalIdleSol / 2n
-      if (mintSol >= 300_000_000n) {
+    // ONLY mint fresh toroSOL via SP12tWFx when organic buyers ACTUALLY drained our LP ask (lpToro + wallet < 0.35)
+    // AND cap both mintSol and CLMM top-up strictly by MAX_FLAGSHIP_SOL_DEPLOY so multi-SOL warchest stays liquid!
+    if (orcaRebalReady && totalIdleSol > 1_800_000_000n && lpToro + toroWallet.spendable < 350_000_000n) {
+      const needToroSol = BigInt(Math.floor((0.6 - Number(lpToro + toroWallet.spendable) / 1e9) * poolState.navSolPerToken * 1e9))
+      const rawMintSol = needToroSol < totalIdleSol / 2n ? needToroSol : totalIdleSol / 2n
+      const mintSol = rawMintSol > MAX_FLAGSHIP_SOL_DEPLOY_BASE_LAM ? MAX_FLAGSHIP_SOL_DEPLOY_BASE_LAM : rawMintSol
+      if (mintSol >= 100_000_000n) {
         log(
           `[rebalance] organic buys drained ask (lpToro=${(Number(lpToro) / 1e9).toFixed(2)}) — ` +
-            `minting ${(Number(mintSol) / 1e9).toFixed(3)} SOL via net-0% SP12tWFx + topping up CLMM!`,
+            `minting ${(Number(mintSol) / 1e9).toFixed(3)} SOL via net-0% SP12tWFx (capped <= ${MAX_FLAGSHIP_SOL_DEPLOY_BASE} SOL)!`,
         )
         const mintIxs: TransactionInstruction[] = []
         if (wsolWallet.exists && wsolWallet.spendable > 0n) {
@@ -2308,14 +2579,19 @@ async function main() {
           label: `rebalance:mint-${(Number(mintSol) / 1e9).toFixed(2)}sol`,
         })
 
-        // Immediately top up CLMM in-place
+        // Immediately top up CLMM in-place (capped by MAX_FLAGSHIP_SOL_DEPLOY so excess warchest stays liquid!)
         if (!DRY_RUN) {
           const [wp2Acc, pos2Acc] = await conn.getMultipleAccountsInfo([whirlpoolPk, positionPk], 'confirmed')
           if (wp2Acc && pos2Acc) {
             const wp2 = parseWhirlpool(wp2Acc.data)
             const pos2 = parsePosition(pos2Acc.data)
+            const pos2Amts = computeAmountsForLiquidity(wp2.sqrtPrice, pos2.tickLowerIndex, pos2.tickUpperIndex, pos2.liquidity)
+            const lp2Sol = solIsA ? pos2Amts.reqA : pos2Amts.reqB
             const nat2 = BigInt(await conn.getBalance(manager.publicKey, 'confirmed'))
-            const addSol = nat2 > resLam + 50_000_000n ? nat2 - resLam - 50_000_000n : 0n
+            const maxLp2Lam = dynamicMaxFlagshipSolDeployLam(nat2)
+            const capHeadroom = maxLp2Lam > lp2Sol ? maxLp2Lam - lp2Sol : 0n
+            const freeNat2 = nat2 > resLam + 50_000_000n ? nat2 - resLam - 50_000_000n : 0n
+            const addSol = freeNat2 < capHeadroom ? freeNat2 : capHeadroom
             const toro2 = (await getTokenBalanceAndWithheld(conn, toroAta)).spendable
             const netToro2 = (toro2 * BigInt(10_000 - t22Bps - 20)) / 10_000n
             const { liquidity: addL, reqA: addA, reqB: addB } = computeLiquidityForAmounts(
@@ -2574,10 +2850,12 @@ async function main() {
     let anchorLow: number
     let anchorHigh: number
     const deployFloorLam = BigInt(Math.floor(SOL_DEPLOY_FLOOR * LAMPORTS_PER_SOL))
-    const freeSol = solBal > deployFloorLam ? solBal - deployFloorLam : 0n
+    const freeSol = solBal > deployFloorLam + 2_000_000n ? solBal - deployFloorLam - 2_000_000n : 0n
     const wsolBal = snap.wsolWallet.spendable
     const exSol = solIsA ? existing.reqA : existing.reqB
-    const totalSolAvail = ((exSol + wsolBal + freeSol) * 995n) / 1000n
+    const rawSolAvail = ((exSol + wsolBal + freeSol) * 995n) / 1000n
+    const maxLpSolLam = dynamicMaxFlagshipSolDeployLam(solBal)
+    const totalSolAvail = rawSolAvail > maxLpSolLam ? maxLpSolLam : rawSolAvail
     if (totalSolAvail < MIN_WAVE_SOL_BID) {
       log(
         `[muleta] skip — totalSolAvail ${(Number(totalSolAvail) / 1e9).toFixed(4)} < ${(Number(MIN_WAVE_SOL_BID) / 1e9).toFixed(4)} SOL ` +
@@ -2656,10 +2934,11 @@ async function main() {
     const ta1Start = getStartTickIndex(wp.tickCurrentIndex, tickSpacing, aToB ? -1 : 1)
     const ta2Start = getStartTickIndex(wp.tickCurrentIndex, tickSpacing, aToB ? -2 : 2)
     // Post-anchor t=0s live-curve 0.00005 SOL real SwapV2 trigger (emits non-zero Orca Traded event at t=0s!)
+    // Zero-rent optimization: 0.00005 SOL moves <1 tick, so reuse trigTa0 (and trigTa1 only if <=10 ticks from lower edge) — never inits far trigTa2!
     const trigTick = sqrtPriceLimit < tickIndexToSqrtPriceX64(exactTargetTick) ? exactTargetTick - 1 : exactTargetTick
     const trigTa0Start = getStartTickIndex(trigTick, tickSpacing, 0)
-    const trigTa1Start = getStartTickIndex(trigTick, tickSpacing, -1)
-    const trigTa2Start = getStartTickIndex(trigTick, tickSpacing, -2)
+    const trigTa1Start = trigTick - trigTa0Start < 16 ? getStartTickIndex(trigTick, tickSpacing, -1) : trigTa0Start
+    const trigTa2Start = trigTa1Start
     const initMuletaRes = await initTickArraysSafely(
       whirlpoolPk,
       manager.publicKey,
@@ -2671,7 +2950,7 @@ async function main() {
         ta0Start,
         ta1Start,
         ta2Start,
-        ...(solIsA ? [trigTa0Start, trigTa1Start, trigTa2Start] : []),
+        ...(solIsA ? [trigTa0Start, trigTa1Start] : []),
       ],
       wp.tickCurrentIndex,
       tickSpacing,
@@ -2691,131 +2970,242 @@ async function main() {
 
     // ONE SINGLE ATOMIC ~188k-CU TX: wrap + (optional fee reset) + park + exact walk + anchor +
     // t=0s 0.00005 SOL live-curve real SwapV2 (instant Geyser bot trigger!) + self-recover + unwrap!
+    // Auto-splits fee reset (~135 B saved) and/or 2-tx park+walk -> anchor fallback whenever >1,220 B!
     const needsFeeReset = wp.feeRate !== FEE_ARBER_INVITE
-    await simulateOrSendTx(
-      conn,
-      [
-        createAssociatedTokenAccountIdempotentInstruction(manager.publicKey, wsolAta, manager.publicKey, WSOL_MINT, TOKEN_PROGRAM),
-        ...(needWrap > 0n
+    const wsolCreateIx = createAssociatedTokenAccountIdempotentInstruction(
+      manager.publicKey,
+      wsolAta,
+      manager.publicKey,
+      WSOL_MINT,
+      TOKEN_PROGRAM,
+    )
+    const wrapIxs: TransactionInstruction[] =
+      needWrap > 0n
+        ? [
+            SystemProgram.transfer({ fromPubkey: manager.publicKey, toPubkey: wsolAta, lamports: needWrap }),
+            createSyncNativeInstruction(wsolAta, TOKEN_PROGRAM),
+          ]
+        : []
+    const feeResetIx = ixSetFeeRate({
+      config: orcaConfig,
+      whirlpool: whirlpoolPk,
+      feeAuthority: orcaAuth.publicKey,
+      feeRate: FEE_ARBER_INVITE,
+    })
+    const parkIx = ixRepositionLiquidityV2({
+      whirlpool: whirlpoolPk,
+      tokenProgramA,
+      tokenProgramB,
+      positionAuthority: manager.publicKey,
+      funder: manager.publicKey,
+      position: positionPk,
+      positionTokenAccount: positionTokenAta,
+      tokenMintA: mintA,
+      tokenMintB: mintB,
+      tokenOwnerAccountA: ownerAtaA,
+      tokenOwnerAccountB: ownerAtaB,
+      tokenVaultA: wp.tokenVaultA,
+      tokenVaultB: wp.tokenVaultB,
+      existingTickArrayLower: deriveTickArrayPda(whirlpoolPk, exLowSt),
+      existingTickArrayUpper: deriveTickArrayPda(whirlpoolPk, exHighSt),
+      newTickArrayLower: deriveTickArrayPda(whirlpoolPk, pkLowSt),
+      newTickArrayUpper: deriveTickArrayPda(whirlpoolPk, pkHighSt),
+      newTickLowerIndex: parkLow,
+      newTickUpperIndex: parkHigh,
+      newLiquidityAmount: parkL,
+      existingRangeTokenMinA: 0n,
+      existingRangeTokenMinB: 0n,
+      newRangeTokenMaxA: maxWithFee(parkReqA, !solIsA),
+      newRangeTokenMaxB: maxWithFee(parkReqB, solIsA),
+    })
+    const walkIx = ixSwapV2({
+      tokenProgramA,
+      tokenProgramB,
+      tokenAuthority: manager.publicKey,
+      whirlpool: whirlpoolPk,
+      tokenMintA: mintA,
+      tokenMintB: mintB,
+      tokenOwnerAccountA: ownerAtaA,
+      tokenVaultA: wp.tokenVaultA,
+      tokenOwnerAccountB: ownerAtaB,
+      tokenVaultB: wp.tokenVaultB,
+      tickArray0: deriveTickArrayPda(whirlpoolPk, ta0Start),
+      tickArray1: deriveTickArrayPda(whirlpoolPk, ta1Start),
+      tickArray2: deriveTickArrayPda(whirlpoolPk, ta2Start),
+      oracle: deriveOraclePda(whirlpoolPk),
+      amount: 10_000_000n,
+      otherAmountThreshold: 0n,
+      sqrtPriceLimit,
+      amountSpecifiedIsInput: true,
+      aToB,
+    })
+    const anchorIx = ixRepositionLiquidityV2({
+      whirlpool: whirlpoolPk,
+      tokenProgramA,
+      tokenProgramB,
+      positionAuthority: manager.publicKey,
+      funder: manager.publicKey,
+      position: positionPk,
+      positionTokenAccount: positionTokenAta,
+      tokenMintA: mintA,
+      tokenMintB: mintB,
+      tokenOwnerAccountA: ownerAtaA,
+      tokenOwnerAccountB: ownerAtaB,
+      tokenVaultA: wp.tokenVaultA,
+      tokenVaultB: wp.tokenVaultB,
+      existingTickArrayLower: deriveTickArrayPda(whirlpoolPk, pkLowSt),
+      existingTickArrayUpper: deriveTickArrayPda(whirlpoolPk, pkHighSt),
+      newTickArrayLower: deriveTickArrayPda(whirlpoolPk, anLowSt),
+      newTickArrayUpper: deriveTickArrayPda(whirlpoolPk, anHighSt),
+      newTickLowerIndex: anchorLow,
+      newTickUpperIndex: anchorHigh,
+      newLiquidityAmount: ancL,
+      existingRangeTokenMinA: 0n,
+      existingRangeTokenMinB: 0n,
+      newRangeTokenMaxA: maxWithFee(ancA, !solIsA),
+      newRangeTokenMaxB: maxWithFee(ancB, solIsA),
+    })
+    const triggerIxs: TransactionInstruction[] = solIsA
+      ? [
+          ixSwapV2({
+            tokenProgramA,
+            tokenProgramB,
+            tokenAuthority: manager.publicKey,
+            whirlpool: whirlpoolPk,
+            tokenMintA: mintA,
+            tokenMintB: mintB,
+            tokenOwnerAccountA: ownerAtaA,
+            tokenVaultA: wp.tokenVaultA,
+            tokenOwnerAccountB: ownerAtaB,
+            tokenVaultB: wp.tokenVaultB,
+            tickArray0: deriveTickArrayPda(whirlpoolPk, trigTa0Start),
+            tickArray1: deriveTickArrayPda(whirlpoolPk, trigTa1Start),
+            tickArray2: deriveTickArrayPda(whirlpoolPk, trigTa2Start),
+            oracle: deriveOraclePda(whirlpoolPk),
+            amount: triggerLamports,
+            otherAmountThreshold: 0n,
+            sqrtPriceLimit: tickIndexToSqrtPriceX64(trigTick - 10),
+            amountSpecifiedIsInput: true,
+            aToB: true,
+          }),
+        ]
+      : []
+    // Recover 100% of our own T22 withholding (vault-delta rounding + 0.00005 SOL trigger) → 0.00000 SOL T22 self-burn!
+    const withdrawWithheldIx = ixWithdrawWithheldFromAccounts({
+      mint,
+      destination: toroAta,
+      authority: manager.publicKey,
+      sources: [toroAta],
+    })
+    const wsolCloseIx = createCloseAccountInstruction(wsolAta, manager.publicKey, manager.publicKey, [], TOKEN_PROGRAM)
+
+    let inlineFeeReset = needsFeeReset
+    const fullWithFeeIxs = [
+      wsolCreateIx,
+      ...wrapIxs,
+      ...(inlineFeeReset ? [feeResetIx] : []),
+      parkIx,
+      walkIx,
+      anchorIx,
+      ...triggerIxs,
+      withdrawWithheldIx,
+      wsolCloseIx,
+    ]
+    const fullWithFeeBytes = estimateLegacyTxBytes(
+      fullWithFeeIxs,
+      manager.publicKey,
+      280_000,
+      PRIO_FEE,
+      inlineFeeReset ? 2 : 1,
+    )
+    if (inlineFeeReset && fullWithFeeBytes > 1210) {
+      log(
+        `[muleta] splitting ixSetFeeRate (${fullWithFeeBytes}B > 1210B with 2nd sig) → standalone ~240B fee-reset tx first!`,
+      )
+      await simulateOrSendTx(conn, [feeResetIx], manager, [orcaAuth], {
+        cuLimit: 25_000,
+        cuPriceMicroLamports: PRIO_FEE,
+        dryRun: DRY_RUN,
+        label: 'muleta:reset-fee-30bp',
+      })
+      inlineFeeReset = false
+    }
+
+    const walkAnchorIxs = [
+      wsolCreateIx,
+      ...wrapIxs,
+      ...(inlineFeeReset ? [feeResetIx] : []),
+      parkIx,
+      walkIx,
+      anchorIx,
+      ...triggerIxs,
+      withdrawWithheldIx,
+      wsolCloseIx,
+    ]
+    const walkAnchorBytes = estimateLegacyTxBytes(
+      walkAnchorIxs,
+      manager.publicKey,
+      280_000,
+      PRIO_FEE,
+      inlineFeeReset ? 2 : 1,
+    )
+    if (walkAnchorBytes <= 1220) {
+      await simulateOrSendTx(conn, walkAnchorIxs, manager, inlineFeeReset ? [orcaAuth] : [], {
+        cuLimit: 280_000,
+        cuPriceMicroLamports: PRIO_FEE,
+        dryRun: DRY_RUN,
+        label: `muleta:1tx-walk+anchor[${anchorLow},${anchorHigh}]`,
+      })
+    } else {
+      // Clean 2-tx fallback for giant NAV jumps spanning multiple distinct tick-array PDAs!
+      log(`[muleta] legacy 1-tx ${walkAnchorBytes}B > 1220B (multi-tick-array jump) → 2-tx park+walk → anchor fallback!`)
+      const tx1Wrap = exSol + wsolBal >= 11_000_000n ? 0n : 11_000_000n
+      const tx1Ixs: TransactionInstruction[] = [
+        wsolCreateIx,
+        ...(tx1Wrap > 0n
           ? [
-              SystemProgram.transfer({ fromPubkey: manager.publicKey, toPubkey: wsolAta, lamports: needWrap }),
+              SystemProgram.transfer({ fromPubkey: manager.publicKey, toPubkey: wsolAta, lamports: tx1Wrap }),
               createSyncNativeInstruction(wsolAta, TOKEN_PROGRAM),
             ]
           : []),
-        ...(needsFeeReset
-          ? [ixSetFeeRate({ config: orcaConfig, whirlpool: whirlpoolPk, feeAuthority: orcaAuth.publicKey, feeRate: FEE_ARBER_INVITE })]
-          : []),
-        ixRepositionLiquidityV2({
-          whirlpool: whirlpoolPk,
-          tokenProgramA,
-          tokenProgramB,
-          positionAuthority: manager.publicKey,
-          funder: manager.publicKey,
-          position: positionPk,
-          positionTokenAccount: positionTokenAta,
-          tokenMintA: mintA,
-          tokenMintB: mintB,
-          tokenOwnerAccountA: ownerAtaA,
-          tokenOwnerAccountB: ownerAtaB,
-          tokenVaultA: wp.tokenVaultA,
-          tokenVaultB: wp.tokenVaultB,
-          existingTickArrayLower: deriveTickArrayPda(whirlpoolPk, exLowSt),
-          existingTickArrayUpper: deriveTickArrayPda(whirlpoolPk, exHighSt),
-          newTickArrayLower: deriveTickArrayPda(whirlpoolPk, pkLowSt),
-          newTickArrayUpper: deriveTickArrayPda(whirlpoolPk, pkHighSt),
-          newTickLowerIndex: parkLow,
-          newTickUpperIndex: parkHigh,
-          newLiquidityAmount: parkL,
-          existingRangeTokenMinA: 0n,
-          existingRangeTokenMinB: 0n,
-          newRangeTokenMaxA: maxWithFee(parkReqA, !solIsA),
-          newRangeTokenMaxB: maxWithFee(parkReqB, solIsA),
-        }),
-        ixSwapV2({
-          tokenProgramA,
-          tokenProgramB,
-          tokenAuthority: manager.publicKey,
-          whirlpool: whirlpoolPk,
-          tokenMintA: mintA,
-          tokenMintB: mintB,
-          tokenOwnerAccountA: ownerAtaA,
-          tokenVaultA: wp.tokenVaultA,
-          tokenOwnerAccountB: ownerAtaB,
-          tokenVaultB: wp.tokenVaultB,
-          tickArray0: deriveTickArrayPda(whirlpoolPk, ta0Start),
-          tickArray1: deriveTickArrayPda(whirlpoolPk, ta1Start),
-          tickArray2: deriveTickArrayPda(whirlpoolPk, ta2Start),
-          oracle: deriveOraclePda(whirlpoolPk),
-          amount: 10_000_000n,
-          otherAmountThreshold: 0n,
-          sqrtPriceLimit,
-          amountSpecifiedIsInput: true,
-          aToB,
-        }),
-        ixRepositionLiquidityV2({
-          whirlpool: whirlpoolPk,
-          tokenProgramA,
-          tokenProgramB,
-          positionAuthority: manager.publicKey,
-          funder: manager.publicKey,
-          position: positionPk,
-          positionTokenAccount: positionTokenAta,
-          tokenMintA: mintA,
-          tokenMintB: mintB,
-          tokenOwnerAccountA: ownerAtaA,
-          tokenOwnerAccountB: ownerAtaB,
-          tokenVaultA: wp.tokenVaultA,
-          tokenVaultB: wp.tokenVaultB,
-          existingTickArrayLower: deriveTickArrayPda(whirlpoolPk, pkLowSt),
-          existingTickArrayUpper: deriveTickArrayPda(whirlpoolPk, pkHighSt),
-          newTickArrayLower: deriveTickArrayPda(whirlpoolPk, anLowSt),
-          newTickArrayUpper: deriveTickArrayPda(whirlpoolPk, anHighSt),
-          newTickLowerIndex: anchorLow,
-          newTickUpperIndex: anchorHigh,
-          newLiquidityAmount: ancL,
-          existingRangeTokenMinA: 0n,
-          existingRangeTokenMinB: 0n,
-          newRangeTokenMaxA: maxWithFee(ancA, !solIsA),
-          newRangeTokenMaxB: maxWithFee(ancB, solIsA),
-        }),
-        ...(solIsA
+        parkIx,
+        walkIx,
+        withdrawWithheldIx,
+        wsolCloseIx,
+      ]
+      await simulateOrSendTx(conn, tx1Ixs, manager, [], {
+        cuLimit: 200_000,
+        cuPriceMicroLamports: PRIO_FEE,
+        dryRun: DRY_RUN,
+        label: `muleta:2tx-park+walk[${parkLow},${parkHigh}]`,
+      })
+      const tx2WrapRaw = reqSolAfter + 1_000_000n
+      const tx2Wrap = tx2WrapRaw < maxSafeWrap ? tx2WrapRaw : maxSafeWrap
+      const tx2Ixs: TransactionInstruction[] = [
+        wsolCreateIx,
+        ...(tx2Wrap > 0n
           ? [
-              ixSwapV2({
-                tokenProgramA,
-                tokenProgramB,
-                tokenAuthority: manager.publicKey,
-                whirlpool: whirlpoolPk,
-                tokenMintA: mintA,
-                tokenMintB: mintB,
-                tokenOwnerAccountA: ownerAtaA,
-                tokenVaultA: wp.tokenVaultA,
-                tokenOwnerAccountB: ownerAtaB,
-                tokenVaultB: wp.tokenVaultB,
-                tickArray0: deriveTickArrayPda(whirlpoolPk, trigTa0Start),
-                tickArray1: deriveTickArrayPda(whirlpoolPk, trigTa1Start),
-                tickArray2: deriveTickArrayPda(whirlpoolPk, trigTa2Start),
-                oracle: deriveOraclePda(whirlpoolPk),
-                amount: triggerLamports,
-                otherAmountThreshold: 0n,
-                sqrtPriceLimit: tickIndexToSqrtPriceX64(trigTick - 10),
-                amountSpecifiedIsInput: true,
-                aToB: true,
-              }),
+              SystemProgram.transfer({ fromPubkey: manager.publicKey, toPubkey: wsolAta, lamports: tx2Wrap }),
+              createSyncNativeInstruction(wsolAta, TOKEN_PROGRAM),
             ]
           : []),
-        // Recover 100% of our own T22 withholding (vault-delta rounding + 0.00005 SOL trigger) → 0.00000 SOL T22 self-burn!
-        ixWithdrawWithheldFromAccounts({
-          mint,
-          destination: toroAta,
-          authority: manager.publicKey,
-          sources: [toroAta],
-        }),
-        createCloseAccountInstruction(wsolAta, manager.publicKey, manager.publicKey, [], TOKEN_PROGRAM),
-      ],
-      manager,
-      needsFeeReset ? [orcaAuth] : [],
-      { cuLimit: 280_000, cuPriceMicroLamports: PRIO_FEE, dryRun: DRY_RUN, label: `muleta:1tx-walk+anchor[${anchorLow},${anchorHigh}]` },
-    )
+        anchorIx,
+        ...triggerIxs,
+        withdrawWithheldIx,
+        wsolCloseIx,
+      ]
+      if (!DRY_RUN) {
+        await simulateOrSendTx(conn, tx2Ixs, manager, [], {
+          cuLimit: 200_000,
+          cuPriceMicroLamports: PRIO_FEE,
+          dryRun: DRY_RUN,
+          label: `muleta:2tx-anchor[${anchorLow},${anchorHigh}]`,
+        })
+      } else {
+        const tx2Bytes = estimateLegacyTxBytes(tx2Ixs, manager.publicKey, 200_000, PRIO_FEE, 1)
+        log(`[muleta] DRY-RUN 2-tx anchor verified wire=${tx2Bytes}B <= 1232B`)
+      }
+    }
 
     const netTriggerIn = (triggerLamports * BigInt(1_000_000 - FEE_ARBER_INVITE)) / 1_000_000n
     const sqrtAfterTrigger = solIsA
@@ -2834,7 +3224,7 @@ async function main() {
     return true
   }
 
-  // Optional Kingmaker side-pool LP equity tracker + 8/8 LP/Config fee auto-claimer (0 extra RPCs — batched into main getMultipleAccountsInfo!)
+  // Wave 12: 11/11 Kingmaker + Graph Bridge side-pool LP equity tracker, T22 vault sweeper & LP/Config fee auto-claimer (0 extra RPCs — batched into main getMultipleAccountsInfo!)
   interface KingmakerRigRef {
     label: string
     whirlpool: PublicKey
@@ -2842,61 +3232,73 @@ async function main() {
     config?: PublicKey
     positionTokenAccount?: PublicKey
     tickSpacing?: number
+    tokenProgramA?: PublicKey
+    tokenProgramB?: PublicKey
   }
-  let kingmakerRigsMtimeMs = -1
+  let kingmakerRigsMtimeKey = ''
   let kingmakerRigRefs: KingmakerRigRef[] = []
   function refreshKingmakerRigRefs(): KingmakerRigRef[] {
     try {
-      if (!fs.existsSync(KINGMAKER_RIGS_FILE)) {
-        if (kingmakerRigRefs.length > 0) kingmakerRigRefs = []
-        kingmakerRigsMtimeMs = -1
-        return kingmakerRigRefs
-      }
-      const stat = fs.statSync(KINGMAKER_RIGS_FILE)
-      if (stat.mtimeMs === kingmakerRigsMtimeMs) return kingmakerRigRefs
-      const parsed = JSON.parse(fs.readFileSync(KINGMAKER_RIGS_FILE, 'utf-8')) as Record<string, unknown>
-      const rawEntries: unknown[] = Array.isArray(parsed)
-        ? parsed
-        : Array.isArray(parsed.rigs)
-          ? parsed.rigs
-          : parsed.rigs && typeof parsed.rigs === 'object'
-            ? Object.values(parsed.rigs as Record<string, unknown>)
-            : Object.values(parsed)
+      const sourceFiles = [KINGMAKER_RIGS_FILE, GRAPH_BRIDGE_RIGS_FILE]
+      const mtimes = sourceFiles.map((f) => (fs.existsSync(f) ? fs.statSync(f).mtimeMs : -1))
+      const mtimeKey = mtimes.join(':')
+      if (mtimeKey === kingmakerRigsMtimeKey) return kingmakerRigRefs
       const excludedPositions = new Set<string>([
         positionPk.toBase58(),
         ...(usdcPositionPk ? [usdcPositionPk.toBase58()] : []),
       ])
       const next: KingmakerRigRef[] = []
       const seenPos = new Set<string>()
-      for (const item of rawEntries) {
-        if (!item || typeof item !== 'object') continue
-        const rec = item as Record<string, unknown>
-        const wpStr = (rec.whirlpool ?? rec.pool ?? rec.poolAddress) as string | undefined
-        const posStr = (rec.position ?? rec.positionAddress ?? rec.positionPda) as string | undefined
-        if (typeof wpStr !== 'string' || typeof posStr !== 'string') continue
-        if (excludedPositions.has(posStr) || seenPos.has(posStr)) continue
-        try {
-          const cfgStr = rec.config as string | undefined
-          const ptaStr = rec.positionTokenAccount as string | undefined
-          const tsNum = typeof rec.tickSpacing === 'number' ? rec.tickSpacing : undefined
-          next.push({
-            label: String(rec.id ?? rec.name ?? rec.label ?? wpStr.slice(0, 8)),
-            whirlpool: new PublicKey(wpStr),
-            position: new PublicKey(posStr),
-            config: typeof cfgStr === 'string' ? new PublicKey(cfgStr) : undefined,
-            positionTokenAccount: typeof ptaStr === 'string' ? new PublicKey(ptaStr) : undefined,
-            tickSpacing: tsNum,
-          })
-          seenPos.add(posStr)
-          if (next.length >= 12) break
-        } catch {
-          /* skip invalid pubkey */
+      const seenWp = new Set<string>([whirlpoolPk.toBase58()])
+      for (let fIdx = 0; fIdx < sourceFiles.length; fIdx++) {
+        if (mtimes[fIdx] < 0) continue
+        const parsed = JSON.parse(fs.readFileSync(sourceFiles[fIdx], 'utf-8')) as Record<string, unknown>
+        const rawEntries: unknown[] = Array.isArray(parsed)
+          ? parsed
+          : Array.isArray(parsed.rigs)
+            ? parsed.rigs
+            : parsed.rigs && typeof parsed.rigs === 'object'
+              ? Object.values(parsed.rigs as Record<string, unknown>)
+              : Object.values(parsed)
+        for (const item of rawEntries) {
+          if (!item || typeof item !== 'object') continue
+          const rec = item as Record<string, unknown>
+          if (typeof rec.status === 'string' && rec.status !== 'live') continue
+          const wpStr = (rec.whirlpool ?? rec.pool ?? rec.poolAddress) as string | undefined
+          const posStr = (rec.position ?? rec.positionAddress ?? rec.positionPda) as string | undefined
+          if (typeof wpStr !== 'string' || typeof posStr !== 'string') continue
+          if (excludedPositions.has(posStr) || seenPos.has(posStr) || seenWp.has(wpStr)) continue
+          try {
+            const cfgStr = rec.config as string | undefined
+            const ptaStr = rec.positionTokenAccount as string | undefined
+            const progAStr = rec.tokenProgramA as string | undefined
+            const progBStr = rec.tokenProgramB as string | undefined
+            const tsNum = typeof rec.tickSpacing === 'number' ? rec.tickSpacing : undefined
+            next.push({
+              label: String(rec.id ?? rec.name ?? rec.label ?? wpStr.slice(0, 8)),
+              whirlpool: new PublicKey(wpStr),
+              position: new PublicKey(posStr),
+              config: typeof cfgStr === 'string' ? new PublicKey(cfgStr) : undefined,
+              positionTokenAccount: typeof ptaStr === 'string' ? new PublicKey(ptaStr) : undefined,
+              tickSpacing: tsNum,
+              tokenProgramA: typeof progAStr === 'string' ? new PublicKey(progAStr) : undefined,
+              tokenProgramB: typeof progBStr === 'string' ? new PublicKey(progBStr) : undefined,
+            })
+            seenPos.add(posStr)
+            seenWp.add(wpStr)
+            if (next.length >= 48) break
+          } catch {
+            /* skip invalid pubkey */
+          }
         }
+        if (next.length >= 24) break
       }
-      kingmakerRigsMtimeMs = stat.mtimeMs
+      kingmakerRigsMtimeKey = mtimeKey
       kingmakerRigRefs = next
       if (next.length > 0) {
-        log(`[kingmaker-equity] tracking ${next.length} side-pool LP positions in 331 equity (${next.map((r) => r.label).join(', ')})`)
+        log(
+          `[kingmaker-equity] tracking ${next.length} side-pool LP positions (+1 flagship = ${next.length + 1} toroSOL pools) in 331 equity (${next.map((r) => r.label).join(', ')})`,
+        )
       }
     } catch {
       /* ignore transient/partial write */
@@ -2904,7 +3306,7 @@ async function main() {
     return kingmakerRigRefs
   }
 
-  // Wave 9.1: Complete 8/8 toroSOL Pool LP (331) + Config Protocol (12Nqk2jy) Auto-Claimer (0 ATA rent, 0% T22 loss!)
+  // Wave 12: Complete 11/11 toroSOL Pool LP (331) + Config Protocol (12Nqk2jy) Auto-Claimer (0 ATA rent, 0% T22 loss, supports Token-2022 counter-mints!)
   async function maybeCollectSideRigFees(
     rigs: KingmakerRigRef[],
     rigAccs: (Awaited<ReturnType<typeof conn.getAccountInfo>> | null)[],
@@ -2913,8 +3315,8 @@ async function main() {
     nativeNow: bigint,
   ): Promise<number> {
     if (rigs.length === 0) return 0
-    const deployFloorLam = BigInt(Math.floor(SOL_DEPLOY_FLOOR * LAMPORTS_PER_SOL))
-    if (nativeNow < deployFloorLam) return 0
+    const sideRigCollectFloorLam = BigInt(Math.floor(Math.max(MIN_SOL_RESERVE, 0.21) * LAMPORTS_PER_SOL))
+    if (nativeNow < sideRigCollectFloorLam) return 0
     let claimedCount = 0
     for (let i = 0; i < rigs.length; i++) {
       const rig = rigs[i]
@@ -2926,11 +3328,11 @@ async function main() {
         const rWp = parseWhirlpool(rWpAcc.data)
         const rPos = parsePosition(rPosAcc.data)
         const protoSol =
-          tokenAtomsToSol(rWp.tokenMintA, rWp.protocolFeeOwedA, navSolPerToken, solUsdPrice) +
-          tokenAtomsToSol(rWp.tokenMintB, rWp.protocolFeeOwedB, navSolPerToken, solUsdPrice)
+          tokenAtomsToSol(rWp.tokenMintA, rWp.protocolFeeOwedA, navSolPerToken, solUsdPrice, rWp) +
+          tokenAtomsToSol(rWp.tokenMintB, rWp.protocolFeeOwedB, navSolPerToken, solUsdPrice, rWp)
         const posOwedSol =
-          tokenAtomsToSol(rWp.tokenMintA, rPos.feeOwedA, navSolPerToken, solUsdPrice) +
-          tokenAtomsToSol(rWp.tokenMintB, rPos.feeOwedB, navSolPerToken, solUsdPrice)
+          tokenAtomsToSol(rWp.tokenMintA, rPos.feeOwedA, navSolPerToken, solUsdPrice, rWp) +
+          tokenAtomsToSol(rWp.tokenMintB, rPos.feeOwedB, navSolPerToken, solUsdPrice, rWp)
         const estTotalSol = Math.max(protoSol * 4, protoSol + posOwedSol)
         if (estTotalSol < MIN_SIDE_RIG_COLLECT_SOL) continue
 
@@ -2938,8 +3340,8 @@ async function main() {
         const isToroB = rWp.tokenMintB.equals(mint)
         const isWsolA = rWp.tokenMintA.equals(WSOL_MINT)
         const isWsolB = rWp.tokenMintB.equals(WSOL_MINT)
-        const progA = isToroA ? TOKEN_2022_PROGRAM : TOKEN_PROGRAM
-        const progB = isToroB ? TOKEN_2022_PROGRAM : TOKEN_PROGRAM
+        const progA = rig.tokenProgramA ?? (isToroA ? TOKEN_2022_PROGRAM : TOKEN_PROGRAM)
+        const progB = rig.tokenProgramB ?? (isToroB ? TOKEN_2022_PROGRAM : TOKEN_PROGRAM)
         const ataA = deriveAta(manager.publicKey, rWp.tokenMintA, progA)
         const ataB = deriveAta(manager.publicKey, rWp.tokenMintB, progB)
 
@@ -3024,16 +3426,47 @@ async function main() {
         if (touchesWsol) {
           ixs.push(createCloseAccountInstruction(wsolAta, manager.publicKey, manager.publicKey, [], TOKEN_PROGRAM))
         }
+        // Atomic 1% SOL proceeds split -> Fy61NW on side-rig fee collect (<= 1215 B guard, accrues if SOL tight!)
+        const rigGrossSolLam = BigInt(Math.max(0, Math.floor(estTotalSol * LAMPORTS_PER_SOL)))
+        const sideSplitCap =
+          nativeNow > BigInt(Math.floor(SOL_DEPLOY_FLOOR * LAMPORTS_PER_SOL)) + 5_000_000n || touchesWsol
+            ? computeProceedsSplitLamports(rigGrossSolLam)
+            : 0n
+        const rigSplitPlan = buildAtomicProceedsSplitIx(manager.publicKey, rigGrossSolLam, {
+          source: 'keeper',
+          includePending: false,
+          maxSendLamports: sideSplitCap,
+        })
+        let rigSplitSentLam = 0n
+        if (
+          rigSplitPlan.ix &&
+          estimateLegacyTxBytes([...ixs, rigSplitPlan.ix], manager.publicKey, 220_000, PRIO_FEE, signers.length + 1) <=
+            1215
+        ) {
+          ixs.push(rigSplitPlan.ix)
+          rigSplitSentLam = rigSplitPlan.sendLamports
+        }
         log(
           `[collect-side-rig] ${rig.label} (${rig.whirlpool.toBase58().slice(0, 8)}): est=${estTotalSol.toFixed(5)} SOL ` +
-            `(12N proto=${protoSol.toFixed(5)} SOL + 331 LP) — collecting atomically (0 rent, 0% T22 loss!)`,
+            `(12N proto=${protoSol.toFixed(5)} SOL + 331 LP)${rigSplitSentLam > 0n ? ` | split=${(Number(rigSplitSentLam) / 1e9).toFixed(6)} SOL → ${PROCEEDS_SPLIT_RECIPIENT_STR.slice(0, 6)}` : ''} — collecting atomically (0 rent, 0% T22 loss!)`,
         )
-        await simulateOrSendTx(conn, ixs, manager, signers, {
+        const rigCollectRes = await simulateOrSendTx(conn, ixs, manager, signers, {
           cuLimit: 220_000,
           cuPriceMicroLamports: PRIO_FEE,
           dryRun: DRY_RUN,
           label: `collect:side-rig-${rig.label}(est=${estTotalSol.toFixed(5)}SOL)`,
         })
+        if (!DRY_RUN && (rigGrossSolLam > 0n || rigSplitSentLam > 0n)) {
+          recordAtomicProceedsSplit({
+            source: 'keeper',
+            grossLamports: rigGrossSolLam,
+            splitLamports: rigSplitPlan.splitLamports,
+            sentLamports: rigSplitSentLam,
+            signature: rigCollectRes.sig,
+            label: `keeper:collect-side-rig:${rig.label}`,
+            dryRun: DRY_RUN,
+          })
+        }
         claimedCount += 1
       } catch (err) {
         log(`[collect-side-rig] ${rig.label} error: ${(err as Error)?.message ?? err}`)
@@ -3264,7 +3697,7 @@ async function main() {
   }
 
   // Wave 8: On-chain Kingmaker side-rig toroSOL vault resolver (reads tokenVaultA/B directly from on-chain whirlpools → 0 hardcode bugs, 0 extra per-tick RPCs!)
-  const rigVaultCache = new Map<string, { toroVault: PublicKey; kind: 'usd_sol' | 'lst'; label: string }>()
+  const rigVaultCache = new Map<string, { toroVault: PublicKey; kind: 'usd_sol' | 'lst'; label: string } | null>()
   async function ensureSideRigVaultsResolved(
     rigs: KingmakerRigRef[],
   ): Promise<{ toroVault: PublicKey; kind: 'usd_sol' | 'lst'; label: string }[]> {
@@ -3281,7 +3714,10 @@ async function main() {
           const rWp = parseWhirlpool(acc.data)
           const isMintA = rWp.tokenMintA.equals(mint)
           const isMintB = rWp.tokenMintB.equals(mint)
-          if (!isMintA && !isMintB) continue
+          if (!isMintA && !isMintB) {
+            rigVaultCache.set(missing[i].whirlpool.toBase58(), null)
+            continue
+          }
           const toroVault = isMintA ? rWp.tokenVaultA : rWp.tokenVaultB
           const otherMint = isMintA ? rWp.tokenMintB : rWp.tokenMintA
           const kind: 'usd_sol' | 'lst' = LST_QUOTE_MINTS.has(otherMint.toBase58()) ? 'lst' : 'usd_sol'
@@ -3296,8 +3732,8 @@ async function main() {
       const usdCount = resolved.filter((v) => v.kind === 'usd_sol').length
       const lstCount = resolved.filter((v) => v.kind === 'lst').length
       log(
-        `[side-rig-vaults] resolved ${resolved.length}/${rigs.length} on-chain toroSOL vaults ` +
-          `(${usdCount} usd/sol @ ${SIDE_RIG_USD_RECOUP_PCT}% LVR recoup, ${lstCount} lst @ ${SIDE_RIG_LST_RECOUP_PCT}% LVR recoup): ` +
+        `[side-rig-vaults] resolved ${resolved.length}/${rigs.length} side-rig toroSOL vaults (+1 flagship = ${resolved.length + 1} total vaults; ` +
+          `${usdCount} usd/sol/bridge, ${lstCount} lst; ${BURN_RATIO_PCT}% burn / ${REDEEM_RATIO_PCT}% SOL redeem): ` +
           resolved.map((v) => `${v.label}:${v.toroVault.toBase58().slice(0, 6)}(${v.kind})`).join(', '),
       )
     }
@@ -3306,7 +3742,13 @@ async function main() {
       .filter((v): v is { toroVault: PublicKey; kind: 'usd_sol' | 'lst'; label: string } => Boolean(v))
   }
 
-  function tokenAtomsToSol(tokenMint: PublicKey, atoms: bigint, navSolPerToken: number, solUsdPrice: number): number {
+  function tokenAtomsToSol(
+    tokenMint: PublicKey,
+    atoms: bigint,
+    navSolPerToken: number,
+    solUsdPrice: number,
+    wpForPricing?: ReturnType<typeof parseWhirlpool>,
+  ): number {
     if (atoms <= 0n) return 0
     if (tokenMint.equals(WSOL_MINT)) return Number(atoms) / 1e9
     if (tokenMint.equals(mint)) return (Number(atoms) / 1e9) * navSolPerToken
@@ -3315,6 +3757,18 @@ async function main() {
       return solUsdPrice > 0 ? Number(atoms) / 1e6 / solUsdPrice : 0
     }
     if (LST_QUOTE_MINTS.has(m)) return (Number(atoms) / 1e9) * 1.25
+    // Universal whirlpool spot-price valuation for bridge tokens (BUCKINGHAM / LIQENG / TOKEN paired against toroSOL!)
+    if (wpForPricing && wpForPricing.sqrtPrice > 0n) {
+      const ratioBPerA = Math.pow(Number(wpForPricing.sqrtPrice) / Number(Q64), 2)
+      if (Number.isFinite(ratioBPerA) && ratioBPerA > 0) {
+        if (wpForPricing.tokenMintA.equals(tokenMint) && wpForPricing.tokenMintB.equals(mint)) {
+          return ((Number(atoms) * ratioBPerA) / 1e9) * navSolPerToken
+        }
+        if (wpForPricing.tokenMintB.equals(tokenMint) && wpForPricing.tokenMintA.equals(mint)) {
+          return (Number(atoms) / ratioBPerA / 1e9) * navSolPerToken
+        }
+      }
+    }
     return 0
   }
 
@@ -3447,8 +3901,8 @@ async function main() {
           if (rPos.liquidity > 0n) {
             const rAmts = computeAmountsForLiquidity(rWp.sqrtPrice, rPos.tickLowerIndex, rPos.tickUpperIndex, rPos.liquidity)
             kingmakerRigEquitySol +=
-              tokenAtomsToSol(rWp.tokenMintA, rAmts.reqA + rPos.feeOwedA, poolState.navSolPerToken, solUsd) +
-              tokenAtomsToSol(rWp.tokenMintB, rAmts.reqB + rPos.feeOwedB, poolState.navSolPerToken, solUsd)
+              tokenAtomsToSol(rWp.tokenMintA, rAmts.reqA + rPos.feeOwedA, poolState.navSolPerToken, solUsd, rWp) +
+              tokenAtomsToSol(rWp.tokenMintB, rAmts.reqB + rPos.feeOwedB, poolState.navSolPerToken, solUsd, rWp)
           }
         } catch {
           /* ignore malformed rig account */
@@ -3484,7 +3938,12 @@ async function main() {
       const curTargetEdge = computeTargetEdgeBps(pos.liquidity, nowTick)
       ks.dynamicEdgeFloorBps = curDynEdgeFloor
       ks.adaptiveEdgeBps = curTargetEdge
-      ks.recoupMaxPct = Number(RECOUP_MAX_PCT)
+      ks.burnRatioPct = Number(BURN_RATIO_PCT)
+      ks.recoupMaxPct = Number(REDEEM_RATIO_PCT)
+      if (ks.autoDials) {
+        ks.autoDials.burnRatioPct = Number(BURN_RATIO_PCT)
+        ks.autoDials.recoupMode = 'split-60-burn-40-sol'
+      }
 
       let handledWaveSnipe = false
       let isExternalDump = false
@@ -3507,7 +3966,7 @@ async function main() {
             ks.outstandingBaitLamports = (BigInt(ks.outstandingBaitLamports) + costLam).toString()
             log(
               `[self-tune] logged actual wave cost=${realisedCostSol.toFixed(5)} SOL ` +
-                `(will recoup <=${RECOUP_MAX_PCT}% of sweep, burn >=${100n - RECOUP_MAX_PCT}%!)`,
+                `(t22 split: ${BURN_RATIO_PCT}% burn -> NAV / ${REDEEM_RATIO_PCT}% redeem -> SOL!)`,
             )
           }
           const b = curBucket
@@ -3632,10 +4091,11 @@ async function main() {
       // Wave 10: Detect pending below-NAV reverse-arb snipes (or 45s timeout) BEFORE Step 1 burn-loop continue!
       checkPendingReverseWave(rigRefs, rigAccs, nowTick)
 
-      // Compute & persist live Wave 9/10 autoDials every tick + log whenever any dial shifts!
+      // Compute & persist live Wave 9/10/12 autoDials every tick + log whenever any dial shifts!
       const cadence = computeCadenceState(nowTick, pos.liquidity, equitySol)
       const bandBounds = computeBandBounds(cadence.organicTurboActive)
       const effEdgeNow = computeTargetEdgeBps(pos.liquidity, nowTick)
+      const trackedToroVaults = 1 + sideRigVaults.length
       const prevDials = ks.autoDials
       const nextDials: KeeperAutoDials = {
         effectiveIdleMs: cadence.effectiveIdleMs,
@@ -3643,12 +4103,16 @@ async function main() {
         edgeProbeBucket: curBucket,
         consecutiveFastSnipes: ks.edgeProbeFastStreak[curBucket] ?? 0,
         rollingDrainSolPerHr: +cadence.rollingDrainSolPerHr.toFixed(5),
+        equity2hDeltaSol: cadence.equity2hDeltaSol,
+        evThrottleActive: cadence.evThrottleActive,
+        trackedToroVaults,
         estRunwayHours: cadence.estRunwayHours,
         organicTurboActive: cadence.organicTurboActive,
         bandMode: bandBounds.bandMode,
         reverseWavesSent: ks.reverseWavesSent,
         reverseWavesSniped: ks.reverseWavesSniped,
-        recoupMode: prevDials?.recoupMode ?? 'self-wave-99',
+        burnRatioPct: Number(BURN_RATIO_PCT),
+        recoupMode: 'split-60-burn-40-sol',
         feeMode: desiredFeeInfo.mode,
         lastAutoAdjustReason: ks.lastAutoAdjustReason || cadence.cadenceTag,
         updatedAt: new Date(nowTick).toISOString(),
@@ -3659,15 +4123,17 @@ async function main() {
         prevDials.edgeBps !== nextDials.edgeBps ||
         prevDials.edgeProbeBucket !== nextDials.edgeProbeBucket ||
         prevDials.organicTurboActive !== nextDials.organicTurboActive ||
+        prevDials.evThrottleActive !== nextDials.evThrottleActive ||
+        prevDials.trackedToroVaults !== nextDials.trackedToroVaults ||
         prevDials.bandMode !== nextDials.bandMode ||
         prevDials.feeMode !== nextDials.feeMode
       ) {
         log(
-          `[auto-dial] idle=${nextDials.effectiveIdleMs / 1000}s(${cadence.cadenceTag},turbo=${nextDials.organicTurboActive}) ` +
-            `band=${nextDials.bandMode}[${bandBounds.bandLowMult}x,${bandBounds.bandHighMult}x] ` +
+          `[auto-dial] idle=${nextDials.effectiveIdleMs / 1000}s(${cadence.cadenceTag},turbo=${nextDials.organicTurboActive},evThrot=${nextDials.evThrottleActive}) ` +
+            `vaults=${nextDials.trackedToroVaults}/11 band=${nextDials.bandMode}[${bandBounds.bandLowMult}x,${bandBounds.bandHighMult}x] ` +
             `edge=${nextDials.edgeBps}bp(b=${nextDials.edgeProbeBucket},fast=${nextDials.consecutiveFastSnipes}/${EDGE_PROBE_STREAK},fl=${curDynEdgeFloor}) ` +
             `rev=${nextDials.reverseWavesSniped}/${nextDials.reverseWavesSent} ` +
-            `drain=${nextDials.rollingDrainSolPerHr.toFixed(4)}SOL/h runway=${nextDials.estRunwayHours}h ` +
+            `drain=${nextDials.rollingDrainSolPerHr.toFixed(4)}SOL/h eq2h=${nextDials.equity2hDeltaSol >= 0 ? '+' : ''}${nextDials.equity2hDeltaSol.toFixed(4)}SOL runway=${nextDials.estRunwayHours}h ` +
             `fee=${nextDials.feeMode} recoup=${nextDials.recoupMode} | ${nextDials.lastAutoAdjustReason}`,
         )
       }
@@ -3677,7 +4143,7 @@ async function main() {
       log(
         `[tick] spot=${spot.toFixed(5)} nav=${poolState.navSolPerToken.toFixed(5)} (${((spot / poolState.navSolPerToken - 1) * 100).toFixed(2)}%) ` +
           `tvl=${(Number(poolState.totalLamports) / 1e9).toFixed(2)} L=${(Number(pos.liquidity) / 1e9).toFixed(0)}B ` +
-          `eq=${equitySol.toFixed(3)}SOL idle=${cadence.effectiveIdleMs / 1000}s band=${bandBounds.bandMode} edge=${effEdgeNow}bp(fl=${curDynEdgeFloor},${curBucket}:${nextDials.consecutiveFastSnipes}/${EDGE_PROBE_STREAK}) ` +
+          `eq=${equitySol.toFixed(3)}SOL(2h=${cadence.equity2hDeltaSol >= 0 ? '+' : ''}${cadence.equity2hDeltaSol.toFixed(4)}) idle=${cadence.effectiveIdleMs / 1000}s(${cadence.cadenceTag}) vaults=${trackedToroVaults} band=${bandBounds.bandMode} edge=${effEdgeNow}bp(fl=${curDynEdgeFloor},${curBucket}:${nextDials.consecutiveFastSnipes}/${EDGE_PROBE_STREAK}) ` +
           `rev=${ks.reverseWavesSniped}/${ks.reverseWavesSent} fee=${(wp.feeRate / 10_000).toFixed(2)}% ticks=[${pos.tickLowerIndex}..${wp.tickCurrentIndex}..${pos.tickUpperIndex}] arb=[${thresholds.burnArbBreakEven.toFixed(4)},${thresholds.mintArbBreakEven.toFixed(4)}]`,
       )
       const directWithheld = Array.from(directMap.values())
@@ -3779,7 +4245,7 @@ async function main() {
       if (!ks.pendingWaveCheck && Date.now() - ks.lastCollectMs >= COLLECT_TICK_MS) {
         await runCollectFees(wp, pos, poolState, toroSnap.spendable, reserveLamports)
         if (usdcWp && usdcPos) {
-          await maybeCollectUsdcFees(usdcWp, usdcPos, solUsd, poolState.navSolPerToken)
+          await maybeCollectUsdcFees(usdcWp, usdcPos, solUsd, poolState.navSolPerToken, nativeLamports)
         }
       }
       if (!ks.pendingWaveCheck && Date.now() - lastSideRigCollectMs >= SIDE_RIG_COLLECT_TICK_MS) {

@@ -1,4 +1,8 @@
 import {
+  DROPIN_FACTORY_RIGS_SEED,
+  EMPIRE_ENGINES_SEED,
+} from './_empireEnginesSeed'
+import {
   ADDR,
   base64ToBytes,
   jsonResponse,
@@ -294,6 +298,10 @@ export async function buildLiveFleetFallback(env: WorkerEnv) {
     recentFills: [],
     captureModel: sanitizeCaptureModel(null, 8.4203),
     autoDials: sanitizeAutoDials(null),
+    empireEngines: {
+      ...EMPIRE_ENGINES_SEED,
+      keeper: { ...EMPIRE_ENGINES_SEED.keeper, operatorSol: Number(operatorSol.toFixed(4)) },
+    },
     recentActions: [
       { ts: new Date().toISOString(), kind: 'ARB_FILL', pool: 'BSddxwYW', summary: 'Live arber fill on SOL/USDC @ 2.00bp clearing fee (25% proto rake)' },
       { ts: new Date().toISOString(), kind: 'PROTO_UPGRADE', pool: 'FLEET', summary: 'Enforced 25.00% max protocolFeeRate across 137+ active Orca pools' },
@@ -304,7 +312,7 @@ export async function buildLiveFleetFallback(env: WorkerEnv) {
 
 const FLEET_LIVE_TTL_MS = 15_000
 const FLEET_BASE_TTL_MS = 60_000
-const FLEET_CACHE_KEY = 'https://torosol.fun/__internal_cache/fleet_live_v6'
+const FLEET_CACHE_KEY = 'https://torosol.fun/__internal_cache/fleet_live_v7'
 const KNOWN_DECIMALS: Record<string, number> = {
   [ADDR.WSOL_MINT]: 9,
   [ADDR.TORO_MINT]: 9,
@@ -465,6 +473,7 @@ export async function hydrateFleetOnChain(env: WorkerEnv, base: any, rawFleet: a
   const poolKeys: string[] = Array.from(
     new Set([
       ...rigPoolSet,
+      ...DROPIN_FACTORY_RIGS_SEED.map((r) => r.pool),
       ...watchedPools.map((p) => p?.pool).filter(isPubkey),
     ]),
   )
@@ -789,6 +798,59 @@ export async function hydrateFleetOnChain(env: WorkerEnv, base: any, rawFleet: a
   base.recentFills = sanitizeRecentFills(base?.recentFills ?? rawFleet?.recentFills)
   base.captureModel = sanitizeCaptureModel(base?.captureModel ?? rawFleet?.captureModel, holosolStakedSol)
   base.autoDials = sanitizeAutoDials(base?.autoDials ?? rawFleet?.autoDials)
+
+  // Hydrate Autonomous Empire Engines (Wave 11-12) with live on-chain RPC + autoDials telemetry (0 KV writes)
+  const rawAd = rawFleet?.autoDials ?? base?.autoDials ?? {}
+  const liveFactoryRigs = DROPIN_FACTORY_RIGS_SEED.map((rig) => {
+    const wp = wpMap.get(rig.pool)
+    if (!wp) return rig
+    const activeOnChain = wp.liquidity > 0n
+    return {
+      ...rig,
+      feeBps: rNum(wp.feeRate / 100, 1),
+      activeOnChain,
+      status: activeOnChain ? ('live' as const) : rig.status,
+    }
+  })
+  const liveFactoryToroCount = liveFactoryRigs.filter((r) => r.kind === 'toro_bridge' && r.status === 'live').length
+  const liveFactoryCount = liveFactoryRigs.filter((r) => r.status === 'live').length
+  const f2fRaw = rawAd?.fleetToFloor
+  const dropRaw = rawAd?.dropInFactory
+  base.empireEngines = {
+    ...EMPIRE_ENGINES_SEED,
+    updatedAt: nowIso,
+    keeper: {
+      ...EMPIRE_ENGINES_SEED.keeper,
+      activeToroRigs: Math.max(EMPIRE_ENGINES_SEED.keeper.activeToroRigs, 8 + liveFactoryToroCount),
+      operatorSol: rNum(operatorSol, 4),
+      bandMode: typeof rawAd?.bandMode === 'string' && rawAd.bandMode ? rawAd.bandMode : EMPIRE_ENGINES_SEED.keeper.bandMode,
+      reverseWavesSniped: Math.max(
+        EMPIRE_ENGINES_SEED.keeper.reverseWavesSniped,
+        Number(rawAd?.reverseWavesSniped ?? 0) || 0,
+      ),
+    },
+    harvesterAndJackpots: {
+      ...EMPIRE_ENGINES_SEED.harvesterAndJackpots,
+      burnToNavTotalSol: Math.max(
+        EMPIRE_ENGINES_SEED.harvesterAndJackpots.burnToNavTotalSol,
+        Number(f2fRaw?.totalSubsidizedSol ?? 0) || 0,
+      ),
+      burnToNavPendingSol: Math.max(
+        EMPIRE_ENGINES_SEED.harvesterAndJackpots.burnToNavPendingSol,
+        Number(f2fRaw?.pendingSubsidySol ?? 0) || 0,
+      ),
+      burnToNavTotalBps: Math.max(
+        EMPIRE_ENGINES_SEED.harvesterAndJackpots.burnToNavTotalBps,
+        Number(f2fRaw?.totalNavLiftBps ?? 0) || 0,
+      ),
+    },
+    dropInFactory: {
+      ...EMPIRE_ENGINES_SEED.dropInFactory,
+      hotLoadIntervalSec: Number(dropRaw?.hotLoadIntervalSec ?? EMPIRE_ENGINES_SEED.dropInFactory.hotLoadIntervalSec) || 60,
+      liveCount: liveFactoryCount,
+      rigs: liveFactoryRigs,
+    },
+  }
   return base
 }
 

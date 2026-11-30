@@ -171,6 +171,7 @@ export interface ArenaState {
     mintSupply: number
     supplyDrift: number
     reserveSol: number
+    liquidReserveSol?: number
     operatorSol: number
     transferFeeBps: number
     freezeAuthority: string | null
@@ -554,9 +555,96 @@ export interface FleetTelemetryPayload {
     summary: string
     signature?: string
   }>
+  empireEngines?: EmpireEnginesPayload
 }
 
-export type InstantExitRoute = 'reserve_stake' | 'sanctum_reserve_atomic'
+export interface EmpireReceiptLink {
+  label: string
+  amount: string
+  detail: string
+  signature?: string
+  pool?: string
+  badge?: string
+}
+
+export interface DropInFactoryRig {
+  id: string
+  pair: string
+  pool: string
+  feeBps: number
+  kind: 'toro_bridge' | 'shid_pair'
+  status: 'live' | 'pruned' | 'standby'
+  activeOnChain?: boolean
+  note?: string
+}
+
+export interface EmpireEnginesPayload {
+  updatedAt: string
+  totalJackpotHarvestedSol: number
+  totalJackpotPendingSol: number
+  keeper: {
+    version: string
+    burnRatioPct: number
+    redeemRatioPct: number
+    activeToroRigs: number
+    warChestFloorSol: number
+    operatorSol: number
+    bidirectionalMuleta: boolean
+    bandMode: string
+    reverseWavesSniped: number
+  }
+  meteoraDeadzone: {
+    status: string
+    daemonName: string
+    txVersion: string
+    pools: Array<{ pool: string; pair: string; feeAbsorptionPct: number; spreadBps?: number }>
+    ticks: number
+    deadzoneHits: number
+    liveConfirmed: number
+    totalNetProfitLamports: number
+    recentSig?: string
+  }
+  harvesterAndJackpots: {
+    splitLabel: string
+    burnToNavTotalSol: number
+    burnToNavPendingSol: number
+    burnToNavTotalBps: number
+    altDeactivated: number
+    altClosed: number
+    altTargetCount: number
+    altTargetSol: number
+    receipts: EmpireReceiptLink[]
+  }
+  dropInFactory: {
+    hotLoadIntervalSec: number
+    sunkRentUsd: number
+    dormantReactivateUsd: number
+    pruneHours: number
+    soloLpPct: number
+    protoRakePct: number
+    liveCount: number
+    prunedCount: number
+    rigs: DropInFactoryRig[]
+  }
+  unbrickAndDislocation: {
+    unbrickedPool: string
+    unbrickedPair: string
+    unbrickedTvlUsd: number
+    unbrickedMintCount: number
+    banditPoolCount: number
+    lstDislocationPool: string
+    lstDislocationTxBytes: number
+    lstDislocationCu: number
+    lstDislocationProfitLamports: number
+    lstDislocationSig?: string
+  }
+}
+
+export type InstantExitRoute =
+  | 'reserve_stake'
+  | 'sanctum_reserve_atomic'
+  | 'orca_jup_instant'
+  | 'sanctum_bridge_atomic'
 
 export interface ExitFeeBreakdown {
   grossSol: number
@@ -574,6 +662,7 @@ export interface ExitFeeBreakdown {
 export interface PrepareRedeemResponse {
   mode: 'redeem'
   route: InstantExitRoute
+  routeLabel?: string
   routeReason: string
   unsignedTxBase64: string
   txBase64: string
@@ -581,7 +670,7 @@ export interface PrepareRedeemResponse {
   stakeAccount: string | null
   stakeAccountSeed: string | null
   sourceStakeAccount: string
-  sourceStakeKind: 'reserve' | 'validator_active' | 'validator_transient'
+  sourceStakeKind: 'reserve' | 'validator_active' | 'validator_transient' | 'dex_orca_jup'
   signersRequired: 1
   needsEpochCrank: boolean
   toroAmount: number
@@ -596,6 +685,9 @@ export interface PrepareRedeemResponse {
   transientHolosolSol: number
   withdrawableStakeSol: number
   sanctumReserveSol: number
+  bridgeTopUpSol?: number
+  bridgeNeedsSolBalance?: number | null
+  dexRouteLabels?: string[]
   feeBreakdown: ExitFeeBreakdown
   simulation: {
     ok: boolean

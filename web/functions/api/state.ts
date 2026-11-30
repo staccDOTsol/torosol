@@ -13,6 +13,7 @@ import {
 import {
   ADDR,
   base64ToBytes,
+  computeLiquidReserveLamports,
   deriveTransientStakeAccount,
   deriveValidatorStakeAccount,
   fetchDeterministicVol24h,
@@ -191,7 +192,9 @@ export async function buildArenaState(env: WorkerEnv) {
   const spBytes = accs[0]?.data?.[0] ? base64ToBytes(accs[0].data[0]) : null
   const mintBytes = accs[1]?.data?.[0] ? base64ToBytes(accs[1].data[0]) : null
   const vlBytes = accs[2]?.data?.[0] ? base64ToBytes(accs[2].data[0]) : null
+  const reserveBytes = accs[3]?.data?.[0] ? base64ToBytes(accs[3].data[0]) : null
   const reserveLamports = Number(accs[3]?.lamports ?? 0)
+  const liquidReserveSol = Number(computeLiquidReserveLamports(BigInt(Math.round(reserveLamports)), reserveBytes)) / 1e9
   const operatorLamports = Number(accs[4]?.lamports ?? 0)
   const solPoolBytes = accs[5]?.data?.[0] ? base64ToBytes(accs[5].data[0]) : null
   const usdcPoolBytes = accs[6]?.data?.[0] ? base64ToBytes(accs[6].data[0]) : null
@@ -266,7 +269,26 @@ export async function buildArenaState(env: WorkerEnv) {
 
   // Parse holders & pending withheld T22 fees + merge live on-chain balances with verified cost-basis ledger
   let pendingWithheldAtoms = mint?.withheldInMint ?? 0n
-  const vaultOwnerSet = new Set<string>(ALL_ORCA_VAULT_OWNERS)
+  const extraBridgeVaultLabels: Record<string, string> = {
+    [ADDR.ORCA_BRIDGE_BUCKINGHAM_POOL]: 'Orca BUCKINGHAM/toroSOL (30bp Bridge)',
+    [ADDR.ORCA_BRIDGE_LIQENG_POOL]: 'Orca LIQENG/toroSOL (30bp Bridge)',
+    [ADDR.ORCA_BRIDGE_TOKEN_POOL]: 'Orca TOKEN/toroSOL (30bp Bridge)',
+    [ADDR.ORCA_DROPIN_HYPE_POOL]: 'Orca HYPE/toroSOL (30bp Drop-In)',
+    [ADDR.ORCA_DROPIN_WETH_POOL]: 'Orca WETH/toroSOL (25bp Drop-In)',
+    [ADDR.ORCA_DROPIN_JUP_POOL]: 'Orca JUP/toroSOL (30bp Drop-In)',
+    [ADDR.ORCA_DROPIN_BONK_POOL]: 'Orca BONK/toroSOL (30bp Drop-In)',
+    [ADDR.ORCA_DROPIN_CARDS_POOL]: 'Orca CARDS/toroSOL (30bp Drop-In)',
+    [ADDR.ORCA_DROPIN_WBTC_POOL]: 'Orca WBTC/toroSOL (25bp Drop-In)',
+    [ADDR.ORCA_DROPIN_GRIFFAIN_POOL]: 'Orca GRIFFAIN/toroSOL (30bp Drop-In)',
+    [ADDR.ORCA_DROPIN_PENGU_POOL]: 'Orca PENGU/toroSOL (30bp Drop-In)',
+    [ADDR.ORCA_DROPIN_MET_POOL]: 'Orca MET/toroSOL (30bp Drop-In)',
+    [ADDR.ORCA_DROPIN_RAY_POOL]: 'Orca RAY/toroSOL (30bp Drop-In)',
+    [ADDR.ORCA_DROPIN_TRUMP_POOL]: 'Orca TRUMP/toroSOL (30bp Drop-In)',
+    [ADDR.ORCA_DROPIN_KMNO_POOL]: 'Orca KMNO/toroSOL (30bp Drop-In)',
+    [ADDR.ORCA_DROPIN_ORCA_POOL]: 'Orca ORCA/toroSOL (30bp Drop-In)',
+    [ADDR.ORCA_DROPIN_WIF_POOL]: 'Orca $WIF/toroSOL (30bp Drop-In)',
+  }
+  const vaultOwnerSet = new Set<string>([...ALL_ORCA_VAULT_OWNERS, ...Object.keys(extraBridgeVaultLabels)])
   const operatorOwnerSet = new Set<string>(OPERATOR_OWNERS)
   const liveByOwner = new Map<string, { owner: string; ata: string; amount: number; isPool: boolean; isOperator: boolean }>()
   let historicalAccounts = 0
@@ -346,7 +368,7 @@ export async function buildArenaState(env: WorkerEnv) {
     const usdValue = rN(solValue * solUsd, 2)
 
     if (role === 'vault') {
-      const vaultLabel = ORCA_VAULT_LABELS[owner] ?? seed?.label ?? 'Orca Vault'
+      const vaultLabel = ORCA_VAULT_LABELS[owner] ?? extraBridgeVaultLabels[owner] ?? seed?.label ?? 'Orca Vault'
       leaderboardEntries.push({
         owner,
         ata,
@@ -719,6 +741,7 @@ export async function buildArenaState(env: WorkerEnv) {
       mintSupply,
       supplyDrift: mintSupply - poolTokenSupply,
       reserveSol: reserveLamports / 1e9,
+      liquidReserveSol,
       operatorSol: operatorLamports / 1e9,
       transferFeeBps: mint?.transferFeeBps ?? 200,
       freezeAuthority: mint?.freezeAuthority ?? null,

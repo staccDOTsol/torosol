@@ -159,7 +159,11 @@ export function App() {
     setRedeemTx(null)
   }, [redeemInput, wallet.connected?.address])
 
-  // Debounced live Instant Redeem quote (ReserveStake vs SanctumReserve 620k+ SOL)
+  // Sync live quote whenever amount, connected wallet, or on-chain liquid ReserveStake shifts
+  const liveLiquidReserveBucket = Math.round(
+    (live.state?.backing.liquidReserveSol ?? Math.max(0, (live.state?.backing.reserveSol ?? 0) - 0.0073)) * 100,
+  )
+
   useEffect(() => {
     if (actionTab !== 'mint' || mintSubTab !== 'redeem') return
     const num = Number(redeemInput)
@@ -181,6 +185,7 @@ export function App() {
           signal: ctrl.signal,
           body: JSON.stringify({
             mode: 'redeem',
+            ...(wallet.connected?.address ? { payer: wallet.connected.address } : {}),
             toroAmount: num,
             quoteOnly: true,
           }),
@@ -202,7 +207,7 @@ export function App() {
       window.clearTimeout(timer)
       ctrl.abort()
     }
-  }, [actionTab, mintSubTab, redeemInput])
+  }, [actionTab, mintSubTab, redeemInput, wallet.connected?.address, liveLiquidReserveBucket])
 
   useEffect(() => {
     const syncFromUrl = () => {
@@ -352,7 +357,14 @@ export function App() {
         blockTime: Math.floor(Date.now() / 1000),
         slot: live.liveSlot,
         kind: 'REDEEM_NAV',
-        label: json.route === 'sanctum_reserve_atomic' ? 'SANCTUM 1-TX REDEEM' : 'INSTANT NAV REDEEM',
+        label:
+          json.route === 'sanctum_reserve_atomic'
+            ? 'SANCTUM 1-TX REDEEM'
+            : json.route === 'orca_jup_instant'
+              ? 'ROUTE C · ORCA/JUP REDEEM'
+              : json.route === 'sanctum_bridge_atomic'
+                ? 'ROUTE C · SANCTUM BRIDGE'
+                : 'INSTANT NAV REDEEM',
         detail: `${num.toFixed(4)} toroSOL -> ${json.estSolOut.toFixed(4)} SOL (${json.feeBreakdown.totalFeeBps.toFixed(1)}bp)`,
         toroDelta: -num,
         solDelta: json.estSolOut,
@@ -385,16 +397,19 @@ export function App() {
     .filter((s) => s.status === 'COOLED_DOWN' || s.status === 'DEACTIVATING')
     .reduce((acc, s) => acc + s.sol, 0)
   const reserveSol = state?.backing.reserveSol ?? 0
+  const liquidReserveSol = state?.backing.liquidReserveSol ?? Math.max(0, reserveSol - 0.0073)
   const totalStakeBar = Math.max(1e-4, holoSol + coolSol + reserveSol)
 
   const vol24hUsd = state?.prices.vol24hUsd ?? 0
   const volBreakdown = state?.prices.vol24hBreakdown
-  const volTrackedCount = Math.max(8, volBreakdown?.trackedPoolCount ?? 8)
+  const volTrackedCount = volBreakdown?.trackedPoolCount ?? 11
   const volSourceRaw = (volBreakdown?.source ?? state?.prices.vol24hSource ?? '').toLowerCase()
   const volSourceLabel =
     volSourceRaw === 'geckoterminal-multi' ||
     volSourceRaw === 'geckoterminal-cached' ||
     volSourceRaw === 'gecko-cached' ||
+    volSourceRaw === 'jupiter-pools' ||
+    volSourceRaw === 'jupiter-token' ||
     volSourceRaw === 'jupiter-cached' ||
     volSourceRaw === 'jupiter-live'
       ? `${volTrackedCount}-RIG LIVE`
@@ -696,7 +711,7 @@ export function App() {
                               : ''}
                           </>
                         ) : (
-                          '8-Rig Orca CLMM (locked)'
+                          `${volTrackedCount}-Rig Orca CLMM (locked)`
                         )}
                       </div>
                     </div>
@@ -915,7 +930,7 @@ export function App() {
                               <span className="token-pill">toroSOL</span>
                             </div>
                             <div className="preset-row">
-                              {['0.05', '0.25', '1.10'].map((p) => (
+                              {['0.05', '0.15', '1.10'].map((p) => (
                                 <button
                                   key={p}
                                   type="button"
@@ -945,16 +960,26 @@ export function App() {
                             {redeemQuote ? (
                               <span
                                 className={`redeem-route-pill ${
-                                  redeemQuote.route === 'sanctum_reserve_atomic' ? 'sanctum' : 'reserve'
+                                  redeemQuote.route === 'sanctum_reserve_atomic'
+                                    ? 'sanctum'
+                                    : redeemQuote.route === 'orca_jup_instant' ||
+                                        redeemQuote.route === 'sanctum_bridge_atomic'
+                                      ? 'midsize'
+                                      : 'reserve'
                                 }`}
                               >
-                                {redeemQuote.route === 'sanctum_reserve_atomic'
-                                  ? `SANCTUM RESERVE ${Math.floor(redeemQuote.sanctumReserveSol / 1000)}k+ SOL (1-TX ATOMIC)`
-                                  : 'RESERVE STAKE (INSTANT)'}
+                                {redeemQuote.routeLabel ||
+                                  (redeemQuote.route === 'sanctum_reserve_atomic'
+                                    ? `SANCTUM RESERVE ${Math.floor(redeemQuote.sanctumReserveSol / 1000)}k+ SOL (1-TX ATOMIC)`
+                                    : redeemQuote.route === 'orca_jup_instant'
+                                      ? 'ROUTE C · ORCA/JUP INSTANT (MID-SIZE)'
+                                      : redeemQuote.route === 'sanctum_bridge_atomic'
+                                        ? 'ROUTE C · SANCTUM 1-TX BRIDGE (MID-SIZE)'
+                                        : 'RESERVE STAKE (INSTANT)')}
                               </span>
                             ) : (
                               <span className="redeem-route-pill reserve">
-                                {redeemQuoteLoading ? 'ROUTING LIVE EXIT...' : '2-WAY AUTO ROUTER (1-TX)'}
+                                {redeemQuoteLoading ? 'ROUTING LIVE EXIT...' : '3-WAY AUTO ROUTER (1-TX)'}
                               </span>
                             )}
                             <span className="redeem-signer-tag">1 SIGNATURE</span>
@@ -974,24 +999,53 @@ export function App() {
                             <div className="quote-row">
                               <span style={{ color: 'var(--muted)' }}>ALL-IN EXIT FEE</span>
                               <span>
-                                {redeemQuote
-                                  ? `${redeemQuote.feeBreakdown.totalFeeBps.toFixed(1)} bps (${redeemQuote.feeBreakdown.stakePoolFeeBps.toFixed(0)}bp pool${
+                                {redeemQuote ? (
+                                  redeemQuote.route === 'orca_jup_instant' ? (
+                                    redeemQuote.feeBreakdown.totalFeeBps < 0 ? (
+                                      <strong className="pos">
+                                        +{Math.abs(redeemQuote.feeBreakdown.totalFeeBps).toFixed(1)} bps BONUS vs NAV
+                                      </strong>
+                                    ) : (
+                                      `${redeemQuote.feeBreakdown.totalFeeBps.toFixed(1)} bps vs NAV (Orca/Jup)`
+                                    )
+                                  ) : (
+                                    `${redeemQuote.feeBreakdown.totalFeeBps.toFixed(1)} bps (${redeemQuote.feeBreakdown.stakePoolFeeBps.toFixed(0)}bp pool${
                                       redeemQuote.feeBreakdown.sanctumUnstakeFeeBps > 0
                                         ? ` + ${redeemQuote.feeBreakdown.sanctumUnstakeFeeBps.toFixed(1)}bp Sanctum`
                                         : ''
                                     })`
-                                  : '50.0 bps (0.50% pool)'}
+                                  )
+                                ) : (
+                                  '50.0 bps (0.50% pool)'
+                                )}
                               </span>
                             </div>
+                            {redeemQuote?.route === 'sanctum_bridge_atomic' &&
+                              redeemQuote.bridgeTopUpSol !== undefined && (
+                                <div className="quote-row">
+                                  <span style={{ color: 'var(--muted)' }}>ATOMIC BRIDGE TOP-UP</span>
+                                  <span style={{ color: 'var(--gold)' }}>
+                                    {redeemQuote.bridgeTopUpSol.toFixed(3)} SOL (returned in same tx)
+                                  </span>
+                                </div>
+                              )}
                             <div className="quote-row">
                               <span style={{ color: 'var(--muted)' }}>INSTANT EXIT CAP</span>
                               <span className="cyan">
                                 {redeemQuote
-                                  ? `${redeemQuote.instantExitCapSol.toFixed(2)} SOL (Reserve ${redeemQuote.availableReserveSol.toFixed(2)} · Sanctum ${Math.floor(redeemQuote.sanctumReserveSol / 1000)}k+)`
-                                  : `Reserve ${(state?.backing.reserveSol ?? 0).toFixed(2)} SOL + Sanctum 620k+ SOL`}
+                                  ? `${redeemQuote.instantExitCapSol.toFixed(2)} SOL (Reserve ${redeemQuote.availableReserveSol.toFixed(3)} · Sanctum ${Math.floor(redeemQuote.sanctumReserveSol / 1000)}k+)`
+                                  : `Reserve ${liquidReserveSol.toFixed(3)} SOL + Sanctum 620k+ SOL`}
                               </span>
                             </div>
                           </div>
+
+                          {redeemQuote?.bridgeNeedsSolBalance ? (
+                            <div className="sim-box bad">
+                              Orca DEX depth is momentarily refilling; 1-tx Sanctum Atomic Bridge needs{' '}
+                              {redeemQuote.bridgeNeedsSolBalance.toFixed(3)} SOL temporary wallet balance (returned in
+                              same tx).
+                            </div>
+                          ) : null}
 
                           {redeemQuoteErr && <div className="sim-box bad">{redeemQuoteErr}</div>}
                           {redeemErr && <div className="sim-box bad">{redeemErr}</div>}
@@ -1013,7 +1067,12 @@ export function App() {
                           <button
                             type="button"
                             className="cta-primary cta-redeem"
-                            disabled={redeemBusy || redeemQuoteLoading || Boolean(redeemQuoteErr)}
+                            disabled={
+                              redeemBusy ||
+                              redeemQuoteLoading ||
+                              Boolean(redeemQuoteErr) ||
+                              Boolean(wallet.connected && redeemQuote?.bridgeNeedsSolBalance)
+                            }
                             onClick={() => void executeRedeem()}
                           >
                             <ArrowRightLeft size={17} />
