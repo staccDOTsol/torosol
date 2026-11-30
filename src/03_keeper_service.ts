@@ -358,7 +358,7 @@ async function main() {
   let lastGasRefillMs = 0
   let lastAutoDelegateMs = 0
 
-  log(`=== 03_keeper_service v2.55 — SELF-TUNING MATADOR (${DRY_RUN ? 'DRY-RUN' : 'LIVE'}) ===`)
+  log(`=== 03_keeper_service v2.56 — SELF-TUNING MATADOR (${DRY_RUN ? 'DRY-RUN' : 'LIVE'}) ===`)
   log(`pool=${whirlpoolPk.toBase58()} | pos=${positionPk.toBase58()} | mint=${mint.toBase58()}`)
   log(
     `band=[${BAND_LOW_MULT}x,${BAND_HIGH_MULT}x] | idle=${MULETA_IDLE_MS / 1000}s | fastTick=${FAST_TICK_MS / 1000}s | ` +
@@ -561,8 +561,8 @@ async function main() {
           budget -= toRedeem
         }
       }
-      // v2.55 zero-extra-tx merge: fold excess idle wallet toroSOL redeem right into this same ixWithdrawSol
-      // (eliminates standalone rebalance:withdraw-idle-toro tx + 2s wait; yields to auto-delegate when ReserveStake >= trigger!).
+      // v2.56 zero-extra-tx merge: fold excess idle wallet toroSOL redeem (>=0.02 toroSOL) right into this same ixWithdrawSol
+      // (eliminates standalone rebalance:withdraw-idle-toro tx + L-starvation dips; yields to auto-delegate when ReserveStake >= trigger!).
       const autoDelTriggerLam = BigInt(Math.floor(AUTO_DELEGATE_TRIGGER_SOL * LAMPORTS_PER_SOL))
       const reserveAvailLam = reserveLamports > reserveFloor ? reserveLamports - reserveFloor : 0n
       const remByReserve = maxByReserve > recoupTokens ? maxByReserve - recoupTokens : 0n
@@ -573,8 +573,8 @@ async function main() {
         snap.lpToroAtoms !== undefined &&
         snap.nativeLamports !== undefined &&
         poolState.totalLamports > 0n &&
-        snap.toroSpendable >= 150_000_000n &&
-        remByReserve >= 60_000_000n
+        snap.toroSpendable >= 40_000_000n &&
+        remByReserve >= 20_000_000n
       ) {
         const resLam = BigInt(Math.floor(MIN_SOL_RESERVE * LAMPORTS_PER_SOL))
         const lowNativeReserve = snap.nativeLamports < resLam
@@ -583,13 +583,13 @@ async function main() {
           : snap.lpToroAtoms < 1_000_000_000n
             ? 1_000_000_000n - snap.lpToroAtoms
             : 20_000_000n
-        const minRedeem = lowNativeReserve ? 60_000_000n : 70_000_000n
+        const minRedeem = 20_000_000n
         const emergTargetLam = resLam + 80_000_000n - snap.nativeLamports
         const emergTokensNeed =
           lowNativeReserve && poolState.totalLamports > 0n
             ? (emergTargetLam * poolState.poolTokenSupply) / poolState.totalLamports + 10_000_000n
             : snap.toroSpendable
-        const rawExcess = snap.toroSpendable > keepInWallet + minRedeem ? snap.toroSpendable - keepInWallet : 0n
+        const rawExcess = snap.toroSpendable >= keepInWallet + minRedeem ? snap.toroSpendable - keepInWallet : 0n
         const rawIdle = lowNativeReserve && rawExcess > emergTokensNeed ? emergTokensNeed : rawExcess
         const clampedIdle = rawIdle < remByReserve ? rawIdle : remByReserve
         if (clampedIdle >= minRedeem) {
