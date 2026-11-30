@@ -1,23 +1,23 @@
 {
-  "updatedAt": "2026-11-30T00:25:11.373Z",
-  "totalArbFillsObserved": 194,
+  "updatedAt": "2026-11-30T02:08:36.968Z",
+  "totalArbFillsObserved": 307,
   "meta": {
     "engine": "08_fleet_inducer",
-    "version": "2.6.0",
+    "version": "2.6.1",
     "mode": "live",
-    "updatedAt": "2026-11-30T00:25:11.373Z",
-    "slot": 475559211,
-    "tickCount": 524,
-    "solPriceUsd": 71.18,
+    "updatedAt": "2026-11-30T02:08:36.968Z",
+    "slot": 475588217,
+    "tickCount": 730,
+    "solPriceUsd": 71.08,
     "authority12N": "12Nqk2jyA3XNe3rPxAaLFixytmohnMrBfCsdwrCfWNm2",
     "manager331": "331nEBz4i3XjyaUHVyHnpw9xBoW7D6P1qMPnUPd76Mth",
     "guardrails": {
-      "solBalance331": 0.279847,
+      "solBalance331": 0.261018,
       "minSolFeeGuard": 0.183,
       "minSolHarvestGuard": 0.205,
       "keeperReserveSol": 0.18,
-      "feeGuardHeadroomSol": 0.0968,
-      "harvestGuardHeadroomSol": 0.0748,
+      "feeGuardHeadroomSol": 0.078,
+      "harvestGuardHeadroomSol": 0.056,
       "keeperPoolsExcluded": [
         "3m5V1UfeYiFUiMRQxvdZQv6kktUcSCHzbMa4HsVSt2Up",
         "559rsvoXtSiwdXZJX6rYhvanz7frfrCb7V1HHSfEXAd3"
@@ -26,7 +26,7 @@
       "sigVerifyEnforced": true,
       "zeroFeeDailySolUsed": 0,
       "zeroFeeDailySolCap": 0.003,
-      "kvIngestDailyCount": 12,
+      "kvIngestDailyCount": 50,
       "kvIngestDailyCap": 850
     }
   },
@@ -36,15 +36,15 @@
     "activePoolsCount": 137,
     "watchedPoolsCount": 29,
     "toroSolActivePoolsCount": 8,
-    "totalActiveTvlUsd": 2515.75,
+    "totalActiveTvlUsd": 2515.78,
     "proto25Count": 137,
     "proto25CoveragePct": 100,
-    "totalFleetProtocolOwedUsd": 0.0775,
-    "totalArbFillsObserved": 194,
-    "totalInducedVolumeUsd": 32.34,
-    "totalFeeLeverFlips": 115,
+    "totalFleetProtocolOwedUsd": 0.0784,
+    "totalArbFillsObserved": 307,
+    "totalInducedVolumeUsd": 45.58,
+    "totalFeeLeverFlips": 119,
     "totalProtoUpgrades": 86,
-    "totalCascadeDetonations": 1,
+    "totalCascadeDetonations": 3,
     "totalHarvests": 1,
     "totalHarvestedUsd": 0,
     "zeroFeeInductionsExecuted": 0,
@@ -64,17 +64,17 @@
     "usdtPool": "Acke3PCDWN34D9KEVps4dQ6LggW69Jj5ibsd3G9JbXQM",
     "infPool": "G4Az8rND3pNy4tC3JaZdn57ZvhUEFZQ9oxwqzMHsyX6u",
     "isolatedFromFleet": true,
-    "navSolPerToro": 1.325365,
-    "navGainPct": 32.54,
-    "spotSolPerToro": 1.356467,
-    "totalArbWaves": 1979,
-    "snipedWaves": 1952,
+    "navSolPerToro": 1.330052,
+    "navGainPct": 33.01,
+    "spotSolPerToro": 1.361718,
+    "totalArbWaves": 2318,
+    "snipedWaves": 2291,
     "unsnipedWaves": 19,
-    "snipeRatePct": 99.04,
+    "snipeRatePct": 99.18,
     "adaptiveEdgeBps": 12,
-    "totalBurnedToro": 1.5036,
-    "dailyBaitSol": 0.0192,
-    "equitySol": 2.7602,
+    "totalBurnedToro": 1.5262,
+    "dailyBaitSol": 0.0689,
+    "equitySol": 2.7162,
     "highWaterSol": 3.1099,
     "holosolStakedSol": 8.4203
   },
@@ -90,12 +90,12 @@
       "median": 30,
       "p90": 600,
       "max": 600,
-      "stddev": 172.61
+      "stddev": 172.32
     },
     "feeBuckets": {
-      "0_to_5bp": 36,
+      "0_to_5bp": 33,
       "5_to_25bp": 2,
-      "25_to_50bp": 57,
+      "25_to_50bp": 60,
       "50_to_150bp": 22,
       "150_to_600bp": 13
     },
@@ -131,18 +131,18 @@
     "feeTierDispersionIndex": {
       "toroSolFtdi": 98.12,
       "toroSolDistinctTiers": 7,
-      "empireFtdi": 88.92,
+      "empireFtdi": 88.46,
       "empireDistinctTiers": 19,
       "targetToroFtdi": 93.8
     },
     "arberCascadeVelocity": {
-      "toroSolTotalWaves": 1979,
-      "toroSolSnipedWaves": 1952,
-      "toroSolSnipeRatePct": 99.04,
+      "toroSolTotalWaves": 2318,
+      "toroSolSnipedWaves": 2291,
+      "toroSolSnipeRatePct": 99.18,
       "clearingEdgeBps": 12,
-      "fleetFillsObserved": 194,
-      "fleetFillsPerHour": 44.48,
-      "detonationsTotal": 1,
+      "fleetFillsObserved": 307,
+      "fleetFillsPerHour": 50.45,
+      "detonationsTotal": 3,
       "liveFillingFleetPools": [
         "BSddxwYW (SOL/USDC @ 2.96bp)",
         "CdvDD8WM (orca/USDC @ 42bp)",
@@ -154,18 +154,18 @@
       "cascadeMultiplier": 2.75
     },
     "floorCompoundingVsBaseline": {
-      "navSolPerToro": 1.325365,
-      "navGainSinceLaunchPct": 32.54,
-      "totalBurnedToro": 1.5036,
+      "navSolPerToro": 1.330052,
+      "navGainSinceLaunchPct": 33.01,
+      "totalBurnedToro": 1.5262,
       "vanillaStakingApyPct": 7,
       "vanilla5dBaselinePct": 0.095,
-      "realizedAlphaMultiple": 342.5
+      "realizedAlphaMultiple": 347.5
     },
     "retailProtectionGuarantee": {
       "solBackingRatioPct": 100,
       "unboundedLossEliminated": true,
-      "hardRedemptionFloorSol": 1.292363,
-      "maxImmediateExitFrictionPct": 4.73,
+      "hardRedemptionFloorSol": 1.296933,
+      "maxImmediateExitFrictionPct": 4.76,
       "ponsPaperContrast": "Unbounded retail loss (-196.80 ETH / -63,815 USDG across 153 graduated Pons charts)"
     },
     "multiVenueOverlapTokens": [
@@ -183,8 +183,8 @@
       "pSYRpD",
       "FLY"
     ],
-    "fleetFillsPerHour": 44.48,
-    "toroSolSnipeRatePct": 99.04,
+    "fleetFillsPerHour": 50.45,
+    "toroSolSnipeRatePct": 99.18,
     "retailMonotonicFloorProtected": true,
     "inversionThesis": "External Kingmaker liquidity rigs raise breakout probability (+6.4pp empirically) with unbounded retail loss on memecoins; toroSOL inverts this via unmodified Sanctum SP12tWFx backing + 2% T22 burn so every side-pool arb cascade permanently compounds SOL/toroSOL NAV floor.",
     "blueprintAvailable": true
@@ -203,35 +203,35 @@
       "active": true,
       "inRange": true,
       "tickSpacing": 8,
-      "tickCurrent": -3049,
+      "tickCurrent": -3088,
       "tickLower": null,
       "tickUpper": null,
       "feeRate": 3000,
       "feeRateBp": 30,
       "baseFeeRateBp": 30,
       "protocolFeeRatePct": 25,
-      "liquidity": "141789454403",
-      "spotSolPerToro": 1.356467,
-      "spotUsdcPerToro": 96.5549,
-      "premiumVsNavBps": 234.7,
-      "bidAmountAUi": 0.0736,
-      "askToroUi": 1.4073,
-      "tvlUsd": 138.01,
-      "owedA": "111",
-      "owedB": "165792",
-      "owedUsd": 0.0156,
-      "arbFills": 1952,
+      "liquidity": "158682188745",
+      "spotSolPerToro": 1.361718,
+      "spotUsdcPerToro": 96.7976,
+      "premiumVsNavBps": 238.1,
+      "bidAmountAUi": 0.0568,
+      "askToroUi": 1.3978,
+      "tvlUsd": 136.19,
+      "owedA": "370",
+      "owedB": "474153",
+      "owedUsd": 0.0449,
+      "arbFills": 2291,
       "inducedVolumeUsd": 0,
       "feeChanges": 0,
       "detonations": 0,
       "detonationActive": false,
       "status": "PROTECTED_KEEPER_ACTIVE",
       "radar": {
-        "spotVsNavBp": 234.7,
+        "spotVsNavBp": 238.1,
         "flagshipSpreadBp": 0,
         "detonatorTriggerBp": 235,
-        "detonatorDistBp": 0.3,
-        "volPer100bpUsd": 215.64,
+        "detonatorDistBp": 0,
+        "volPer100bpUsd": 212.8,
         "detonatorArmed": true
       }
     },
@@ -256,28 +256,28 @@
       "baseFeeRateBp": 30,
       "protocolFeeRatePct": 25,
       "liquidity": "636754012",
-      "spotSolPerToro": 1.312372,
-      "spotUsdcPerToro": 93.4161,
-      "premiumVsNavBps": -98,
+      "spotSolPerToro": 1.314078,
+      "spotUsdcPerToro": 93.4111,
+      "premiumVsNavBps": -120.1,
       "bidAmountAUi": 4.078484,
       "askToroUi": 0.042108,
-      "tvlUsd": 8.05,
+      "tvlUsd": 8.06,
       "owedA": "7909",
       "owedB": "83675",
       "owedUsd": 0.0158,
       "arbFills": 1,
       "inducedVolumeUsd": 3.19,
-      "feeChanges": 0,
-      "detonations": 0,
+      "feeChanges": 2,
+      "detonations": 1,
       "detonationActive": false,
       "status": "USD_BRIDGE_ACTIVE",
       "radar": {
-        "spotVsNavBp": -98,
-        "flagshipSpreadBp": 336,
+        "spotVsNavBp": -120.1,
+        "flagshipSpreadBp": 362.5,
         "detonatorTriggerBp": -202,
-        "detonatorDistBp": 64,
+        "detonatorDistBp": 37.5,
         "volPer100bpUsd": 0.93,
-        "detonatorArmed": false
+        "detonatorArmed": true
       }
     },
     {
@@ -302,8 +302,8 @@
       "protocolFeeRatePct": 25,
       "liquidity": "1308598763",
       "spotSolPerToro": 1.323075,
-      "spotUsdcPerToro": 94.178,
-      "premiumVsNavBps": -17.3,
+      "spotUsdcPerToro": 94.0506,
+      "premiumVsNavBps": -52.5,
       "bidAmountAUi": 0.016743,
       "askToroUi": 0.009757,
       "tvlUsd": 2.11,
@@ -317,10 +317,10 @@
       "detonationActive": false,
       "status": "FUNNEL_ACTIVE",
       "radar": {
-        "spotVsNavBp": -17.3,
-        "flagshipSpreadBp": 252.4,
+        "spotVsNavBp": -52.5,
+        "flagshipSpreadBp": 292.1,
         "detonatorTriggerBp": -202,
-        "detonatorDistBp": 147.6,
+        "detonatorDistBp": 107.9,
         "volPer100bpUsd": 0.52,
         "detonatorArmed": false
       }
@@ -347,8 +347,8 @@
       "protocolFeeRatePct": 25,
       "liquidity": "323276373",
       "spotSolPerToro": 1.334005,
-      "spotUsdcPerToro": 94.956,
-      "premiumVsNavBps": 65.2,
+      "spotUsdcPerToro": 94.8275,
+      "premiumVsNavBps": 29.7,
       "bidAmountAUi": 0.000037,
       "askToroUi": 0.019,
       "tvlUsd": 1.8,
@@ -362,10 +362,10 @@
       "detonationActive": false,
       "status": "FOMO_SHIELD_ARMED",
       "radar": {
-        "spotVsNavBp": 65.2,
-        "flagshipSpreadBp": 168.4,
+        "spotVsNavBp": 29.7,
+        "flagshipSpreadBp": 207.7,
         "detonatorTriggerBp": 300,
-        "detonatorDistBp": 234.8,
+        "detonatorDistBp": 270.3,
         "volPer100bpUsd": 0.12,
         "detonatorArmed": true
       }
@@ -391,26 +391,26 @@
       "baseFeeRateBp": 10,
       "protocolFeeRatePct": 25,
       "liquidity": "4002086148",
-      "spotSolPerToro": 1.311364,
-      "spotUsdcPerToro": 93.3444,
-      "premiumVsNavBps": -105.6,
+      "spotSolPerToro": 1.310983,
+      "spotUsdcPerToro": 93.191,
+      "premiumVsNavBps": -143.4,
       "bidAmountAUi": 0.038161,
       "askToroUi": 0.043067,
-      "tvlUsd": 7.63,
+      "tvlUsd": 7.64,
       "owedA": "0",
       "owedB": "0",
       "owedUsd": 0,
       "arbFills": 0,
       "inducedVolumeUsd": 0,
-      "feeChanges": 0,
-      "detonations": 0,
+      "feeChanges": 2,
+      "detonations": 1,
       "detonationActive": false,
       "status": "LST_BRIDGE_ACTIVE",
       "radar": {
-        "spotVsNavBp": -105.6,
-        "flagshipSpreadBp": 343.9,
+        "spotVsNavBp": -143.4,
+        "flagshipSpreadBp": 387,
         "detonatorTriggerBp": -202,
-        "detonatorDistBp": 56.1,
+        "detonatorDistBp": 13,
         "volPer100bpUsd": 1.83,
         "detonatorArmed": true
       }
@@ -436,9 +436,9 @@
       "baseFeeRateBp": 75,
       "protocolFeeRatePct": 25,
       "liquidity": "1721350949",
-      "spotSolPerToro": 1.318163,
-      "spotUsdcPerToro": 93.8283,
-      "premiumVsNavBps": -54.3,
+      "spotSolPerToro": 1.317526,
+      "spotUsdcPerToro": 93.6561,
+      "premiumVsNavBps": -94.2,
       "bidAmountAUi": 0.021022,
       "askToroUi": 0.015725,
       "tvlUsd": 3.61,
@@ -452,10 +452,10 @@
       "detonationActive": false,
       "status": "LST_BRIDGE_ACTIVE",
       "radar": {
-        "spotVsNavBp": -54.3,
-        "flagshipSpreadBp": 290.6,
+        "spotVsNavBp": -94.2,
+        "flagshipSpreadBp": 335.4,
         "detonatorTriggerBp": -202,
-        "detonatorDistBp": 109.4,
+        "detonatorDistBp": 64.6,
         "volPer100bpUsd": 0.82,
         "detonatorArmed": true
       }
@@ -481,12 +481,12 @@
       "baseFeeRateBp": 4,
       "protocolFeeRatePct": 25,
       "liquidity": "328562520",
-      "spotSolPerToro": 1.320056,
-      "spotUsdcPerToro": 93.9631,
-      "premiumVsNavBps": -40.1,
+      "spotSolPerToro": 1.321838,
+      "spotUsdcPerToro": 93.9627,
+      "premiumVsNavBps": -61.8,
       "bidAmountAUi": 2.055311,
       "askToroUi": 0.020994,
-      "tvlUsd": 4.03,
+      "tvlUsd": 4.04,
       "owedA": "0",
       "owedB": "0",
       "owedUsd": 0,
@@ -497,10 +497,10 @@
       "detonationActive": false,
       "status": "USD_BRIDGE_ACTIVE",
       "radar": {
-        "spotVsNavBp": -40.1,
-        "flagshipSpreadBp": 275.8,
+        "spotVsNavBp": -61.8,
+        "flagshipSpreadBp": 301.7,
         "detonatorTriggerBp": -202,
-        "detonatorDistBp": 124.2,
+        "detonatorDistBp": 98.3,
         "volPer100bpUsd": 0.48,
         "detonatorArmed": false
       }
@@ -526,9 +526,9 @@
       "baseFeeRateBp": 15,
       "protocolFeeRatePct": 25,
       "liquidity": "2299397890",
-      "spotSolPerToro": 1.326214,
-      "spotUsdcPerToro": 94.4014,
-      "premiumVsNavBps": 6.4,
+      "spotSolPerToro": 1.321618,
+      "spotUsdcPerToro": 93.947,
+      "premiumVsNavBps": -63.4,
       "bidAmountAUi": 0.020385,
       "askToroUi": 0.021742,
       "tvlUsd": 4.18,
@@ -542,10 +542,10 @@
       "detonationActive": false,
       "status": "LST_BRIDGE_ACTIVE",
       "radar": {
-        "spotVsNavBp": 6.4,
-        "flagshipSpreadBp": 228.1,
+        "spotVsNavBp": -63.4,
+        "flagshipSpreadBp": 303.4,
         "detonatorTriggerBp": -202,
-        "detonatorDistBp": 171.9,
+        "detonatorDistBp": 96.6,
         "volPer100bpUsd": 1.12,
         "detonatorArmed": true
       }
@@ -560,7 +560,7 @@
       "currentSetting": "Dynamic across 22 watched pools (BSdd=2.96bp)",
       "constraint": "331 SOL >= 0.183 SOL, 90s anti-thrash cooldown, sigVerify: true",
       "status": "ACTIVE_24_7",
-      "actionsTotal": 115
+      "actionsTotal": 119
     },
     {
       "id": "orca-proto-rake",
@@ -587,7 +587,7 @@
       "lever": "Cross-Pool Triangular Gap Unlocking",
       "authority": "12Nqk2jy + 331nEBz4 Multi-AMM Graph",
       "range": "12 active loops (SOL/HOOK/USDC, 4-tier orca/HgUBLL, Raydium Fr28jE & pSYRpD)",
-      "currentSetting": "1 loops open/unlockable",
+      "currentSetting": "2 loops open/unlockable",
       "constraint": "Coordinated multi-leg fee drop only when |triGap| >= 10bp & non-hook",
       "status": "ACTIVE_24_7",
       "actionsTotal": 0
@@ -610,7 +610,7 @@
       "currentSetting": "5 controlled T22 mints (toroSOL owned exclusively by keeper)",
       "constraint": "Never revoke transferFeeConfigAuthority; keeper owns toroSOL burn loop",
       "status": "MONITORED_ISOLATED",
-      "actionsTotal": 1979
+      "actionsTotal": 2318
     },
     {
       "id": "kingmaker-cascade-detonator",
@@ -620,7 +620,7 @@
       "currentSetting": "8/8 live toroSOL tiers (Flagship 3m5V1Ufe isolated!)",
       "constraint": "331 SOL >= 0.183 SOL, T2 FOMO & T4 discount/cross-pool double-burn detonator (<= -202bp or >= 400bp spread → 2bp/2m)",
       "status": "ARMED_8_TIERS_LIVE",
-      "actionsTotal": 1
+      "actionsTotal": 3
     },
     {
       "id": "locked-multi-amm-lps",
@@ -648,16 +648,16 @@
       "optimalFeeBps": 3,
       "protocolFeeRatePct": 25,
       "liquidity": "1026380348",
-      "poolPrice": 71.2013,
-      "refPrice": 71.2069,
+      "poolPrice": 71.1165,
+      "refPrice": 71.1145,
       "refSource": "jupiter",
-      "gapBps": -0.8,
+      "gapBps": 0.3,
       "fExtBps": 1,
       "netSurplusBps": 0,
       "triGapBps": null,
-      "owedUsd": 0.0021,
-      "owedA": "16313",
-      "owedB": "943",
+      "owedUsd": 0.0031,
+      "owedA": "23730",
+      "owedB": "1390",
       "status": "LIVE_FILLING",
       "routeClass": "BLUE_CHIP_TITAN_LIVE",
       "ourLpSharePct": 0,
@@ -667,12 +667,12 @@
       "hasTransferHook": false,
       "transferFeeBps": 0,
       "jupRoutable": true,
-      "arbFills": 176,
-      "inducedVolumeUsd": 27.47,
+      "arbFills": 283,
+      "inducedVolumeUsd": 40.65,
       "feeChanges": 5,
       "harvests": 1,
       "clearingFeeBp": 2.97,
-      "lastFillAt": "2026-11-30T00:23:40.356Z",
+      "lastFillAt": "2026-11-30T02:08:06.876Z",
       "lastFeeChangeAt": "2026-11-29T22:33:00.531Z",
       "evAudit": {
         "ourFeeCaptureAlpha": 0.25,
@@ -703,7 +703,7 @@
       "gapBps": 0,
       "fExtBps": 1,
       "netSurplusBps": 0,
-      "triGapBps": -6724.5,
+      "triGapBps": -6747.1,
       "owedUsd": 0,
       "owedA": "0",
       "owedB": "0",
@@ -747,9 +747,9 @@
       "protocolFeeRatePct": 25,
       "liquidity": "1130082074103",
       "poolPrice": 0.00000338635,
-      "refPrice": 0.00000340105,
+      "refPrice": 0.00000340124,
       "refSource": "jupiter",
-      "gapBps": -43.2,
+      "gapBps": -43.8,
       "fExtBps": 100,
       "netSurplusBps": 0,
       "triGapBps": null,
@@ -776,7 +776,7 @@
         "ourFeeCaptureAlpha": 0.25,
         "selfNudgeEvPer100Usd": -0.2187,
         "selfNudgeVerdict": "NEGATIVE_EV_BLOCKED",
-        "zeroFeeSelfArbEvUsd": -0.00059,
+        "zeroFeeSelfArbEvUsd": -0.00058,
         "zeroFeeEligible": false,
         "note": "Pure self-nudge is negative-EV ($-0.2187/$100 @ 50bp, alpha=25.0%); rely on exogenous gap surfing + 0%-fee self-arb only when EV>0."
       }
@@ -796,12 +796,12 @@
       "protocolFeeRatePct": 25,
       "liquidity": "8109950081",
       "poolPrice": 4106.7,
-      "refPrice": 2456.39,
+      "refPrice": 2453.2,
       "refSource": "triangular",
-      "gapBps": 6718.4,
+      "gapBps": 6740.2,
       "fExtBps": 1,
-      "netSurplusBps": 6716.4,
-      "triGapBps": 6724.5,
+      "netSurplusBps": 6738.2,
+      "triGapBps": 6747.1,
       "owedUsd": 0.0001,
       "owedA": "796",
       "owedB": "0",
@@ -1090,11 +1090,11 @@
       "protocolFeeRatePct": 25,
       "liquidity": "181690449251",
       "poolPrice": 0.00000485109,
-      "refPrice": 0.00000492184,
+      "refPrice": 0.0000049221,
       "refSource": "jupiter",
-      "gapBps": -143.7,
+      "gapBps": -144.3,
       "fExtBps": 100,
-      "netSurplusBps": 42.7,
+      "netSurplusBps": 43.3,
       "triGapBps": null,
       "owedUsd": 0.0003,
       "owedA": "59210253217",
@@ -1187,16 +1187,16 @@
       "optimalFeeBps": 3.5,
       "protocolFeeRatePct": 25,
       "liquidity": "164705794111",
-      "poolPrice": 0.0000166351,
-      "refPrice": 0.0000166351,
+      "poolPrice": 0.0000166624,
+      "refPrice": 0.0000166624,
       "refSource": "triangular",
       "gapBps": 0,
       "fExtBps": 1,
       "netSurplusBps": 0,
-      "triGapBps": 2.9,
+      "triGapBps": -52.7,
       "owedUsd": 0,
-      "owedA": "16685078466",
-      "owedB": "14",
+      "owedA": "16849070442",
+      "owedB": "17",
       "status": "LIVE_FILLING",
       "routeClass": "COORDINATED_TRIANGLE_LIVE",
       "ourLpSharePct": 0,
@@ -1206,12 +1206,12 @@
       "hasTransferHook": false,
       "transferFeeBps": 0,
       "jupRoutable": false,
-      "arbFills": 5,
-      "inducedVolumeUsd": 0.03,
+      "arbFills": 8,
+      "inducedVolumeUsd": 0.07,
       "feeChanges": 3,
       "harvests": 0,
       "clearingFeeBp": 3.5,
-      "lastFillAt": "2026-11-29T23:44:50.133Z",
+      "lastFillAt": "2026-11-30T01:48:24.771Z",
       "lastFeeChangeAt": "2026-11-29T21:49:53.145Z",
       "evAudit": {
         "ourFeeCaptureAlpha": 0.25,
@@ -1530,16 +1530,16 @@
       "optimalFeeBps": 3.5,
       "protocolFeeRatePct": 25,
       "liquidity": "370171646579",
-      "poolPrice": 4278920,
-      "refPrice": 4280520,
+      "poolPrice": 4290590,
+      "refPrice": 4267960,
       "refSource": "triangular",
-      "gapBps": -3.7,
+      "gapBps": 53,
       "fExtBps": 1,
-      "netSurplusBps": 1.7,
-      "triGapBps": -2.9,
+      "netSurplusBps": 51,
+      "triGapBps": 52.7,
       "owedUsd": 0.0069,
-      "owedA": "97539",
-      "owedB": "443113484166",
+      "owedA": "97577",
+      "owedB": "443368919110",
       "status": "LIVE_FILLING",
       "routeClass": "COORDINATED_TRIANGLE_LIVE",
       "ourLpSharePct": 0,
@@ -1549,12 +1549,12 @@
       "hasTransferHook": false,
       "transferFeeBps": 0,
       "jupRoutable": false,
-      "arbFills": 5,
-      "inducedVolumeUsd": 0.09,
+      "arbFills": 8,
+      "inducedVolumeUsd": 0.12,
       "feeChanges": 7,
       "harvests": 0,
       "clearingFeeBp": 3.5,
-      "lastFillAt": "2026-11-29T23:44:50.133Z",
+      "lastFillAt": "2026-11-30T01:48:24.771Z",
       "lastFeeChangeAt": "2026-11-29T21:49:53.145Z",
       "evAudit": {
         "ourFeeCaptureAlpha": 0.25,
@@ -1722,10 +1722,10 @@
         "FnfJEV3FgH3H2kxYkvhJLkywXF8dvXJZCYBp4LHGV4jr",
         "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ"
       ],
-      "gapBps": -2.9,
+      "gapBps": 52.7,
       "sumFeeBp": 9.96,
-      "netUnlockableBps": -7,
-      "status": "EQUILIBRIUM"
+      "netUnlockableBps": 42.8,
+      "status": "ARB_OPEN"
     },
     {
       "id": "sol-fly-usdc",
@@ -1735,9 +1735,9 @@
         "FqQesD6AyRCQz9bpdHyaKbfg7sbQeEMnwkwwp9hPy273",
         "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ"
       ],
-      "gapBps": 6724.5,
+      "gapBps": 6747.1,
       "sumFeeBp": 1204,
-      "netUnlockableBps": 5520.5,
+      "netUnlockableBps": 5543.1,
       "status": "HOOK_GATED"
     },
     {
@@ -1762,9 +1762,9 @@
         "cmjPwV9UZ2NetwqzLybsmQkNMCMUktnNnEP3t4YQaNU",
         "38B3MdYY4hQVU82BQxJYJuDF6uiyxcJisvYFaYYKAr1j"
       ],
-      "gapBps": -8153.3,
+      "gapBps": -8150.8,
       "sumFeeBp": 403,
-      "netUnlockableBps": 7750.3,
+      "netUnlockableBps": 7747.8,
       "status": "RAYDIUM_OVERLAP"
     },
     {
@@ -1799,9 +1799,9 @@
         "3X1zrKG6mkWPrbKNuBckNEwUKeQkEB3FEcbSAUdzzAfp",
         "559rsvoXtSiwdXZJX6rYhvanz7frfrCb7V1HHSfEXAd3"
       ],
-      "gapBps": -98,
+      "gapBps": -120.1,
       "sumFeeBp": 232.96,
-      "netUnlockableBps": -331,
+      "netUnlockableBps": -353.1,
       "status": "LIVE_ACTIVE"
     },
     {
@@ -1812,9 +1812,9 @@
         "3m5V1UfeYiFUiMRQxvdZQv6kktUcSCHzbMa4HsVSt2Up",
         "6hJBEo9zAQTa9pxJXQrpaH9qPjgWWmT4ZrJwTduq1rEi"
       ],
-      "gapBps": 65.2,
+      "gapBps": 29.7,
       "sumFeeBp": 802,
-      "netUnlockableBps": -139.8,
+      "netUnlockableBps": -175.3,
       "status": "LIVE_ACTIVE"
     },
     {
@@ -1825,9 +1825,9 @@
         "8zudQbYNr1vbVVcGNxTNUQFiH9rRTMXvJWeVVC8gJib1",
         "3X1zrKG6mkWPrbKNuBckNEwUKeQkEB3FEcbSAUdzzAfp"
       ],
-      "gapBps": -105.6,
+      "gapBps": -143.4,
       "sumFeeBp": 211,
-      "netUnlockableBps": -105.4,
+      "netUnlockableBps": -67.6,
       "status": "LIVE_ACTIVE"
     },
     {
@@ -1838,9 +1838,9 @@
         "4nvwGThsRNmWLE1sREmse7tKcK94HVHXHhecVmsnoLXu",
         "3X1zrKG6mkWPrbKNuBckNEwUKeQkEB3FEcbSAUdzzAfp"
       ],
-      "gapBps": -54.3,
+      "gapBps": -94.2,
       "sumFeeBp": 276,
-      "netUnlockableBps": -221.7,
+      "netUnlockableBps": -181.8,
       "status": "LIVE_ACTIVE"
     },
     {
@@ -1852,9 +1852,9 @@
         "559rsvoXtSiwdXZJX6rYhvanz7frfrCb7V1HHSfEXAd3",
         "3X1zrKG6mkWPrbKNuBckNEwUKeQkEB3FEcbSAUdzzAfp"
       ],
-      "gapBps": -40.1,
+      "gapBps": -61.8,
       "sumFeeBp": 206,
-      "netUnlockableBps": -165.9,
+      "netUnlockableBps": -144.2,
       "status": "LIVE_ACTIVE"
     },
     {
@@ -1865,9 +1865,9 @@
         "G4Az8rND3pNy4tC3JaZdn57ZvhUEFZQ9oxwqzMHsyX6u",
         "3X1zrKG6mkWPrbKNuBckNEwUKeQkEB3FEcbSAUdzzAfp"
       ],
-      "gapBps": 6.4,
+      "gapBps": -63.4,
       "sumFeeBp": 215.6,
-      "netUnlockableBps": -209.2,
+      "netUnlockableBps": -152.2,
       "status": "LIVE_ACTIVE"
     }
   ],
@@ -1888,12 +1888,12 @@
       "amount0Ui": 0,
       "amount1Ui": 29476917.5809,
       "positionTvlUsd": 86.13,
-      "poolTvlUsd": 461.78,
+      "poolTvlUsd": 461.77,
       "tradeFeeBp": 400,
       "protocolFeePct": 12,
       "poolPrice": 4498860,
-      "refPrice": 24350500,
-      "gapBps": -8152.5,
+      "refPrice": 24328000,
+      "gapBps": -8150.8,
       "staleOwed0Ui": 0,
       "staleOwed1Ui": 0,
       "uncollectedFeeUsd": 0,
@@ -1918,12 +1918,12 @@
       "amount0Ui": 0,
       "amount1Ui": 112670853.1014,
       "positionTvlUsd": 329.22,
-      "poolTvlUsd": 461.78,
+      "poolTvlUsd": 461.77,
       "tradeFeeBp": 400,
       "protocolFeePct": 12,
       "poolPrice": 4498860,
-      "refPrice": 24350500,
-      "gapBps": -8152.5,
+      "refPrice": 24328000,
+      "gapBps": -8150.8,
       "staleOwed0Ui": 0,
       "staleOwed1Ui": 0,
       "uncollectedFeeUsd": 0,
@@ -1948,12 +1948,12 @@
       "amount0Ui": 0,
       "amount1Ui": 5950861.9875,
       "positionTvlUsd": 17.39,
-      "poolTvlUsd": 461.78,
+      "poolTvlUsd": 461.77,
       "tradeFeeBp": 400,
       "protocolFeePct": 12,
       "poolPrice": 4498860,
-      "refPrice": 24350500,
-      "gapBps": -8152.5,
+      "refPrice": 24328000,
+      "gapBps": -8150.8,
       "staleOwed0Ui": 0,
       "staleOwed1Ui": 0,
       "uncollectedFeeUsd": 0,
@@ -1978,12 +1978,12 @@
       "amount0Ui": 0,
       "amount1Ui": 7741881.4246,
       "positionTvlUsd": 22.62,
-      "poolTvlUsd": 461.78,
+      "poolTvlUsd": 461.77,
       "tradeFeeBp": 400,
       "protocolFeePct": 12,
       "poolPrice": 4498860,
-      "refPrice": 24350500,
-      "gapBps": -8152.5,
+      "refPrice": 24328000,
+      "gapBps": -8150.8,
       "staleOwed0Ui": 0,
       "staleOwed1Ui": 0,
       "uncollectedFeeUsd": 0,
@@ -2041,8 +2041,8 @@
       "tradeFeeBp": 400,
       "protocolFeePct": 12,
       "poolPrice": 0.0000292545,
-      "refPrice": 0.00000249138,
-      "gapBps": 107422.6,
+      "refPrice": 0.00000249142,
+      "gapBps": 107420.7,
       "staleOwed0Ui": 0,
       "staleOwed1Ui": 0,
       "uncollectedFeeUsd": 0,
@@ -2308,194 +2308,166 @@
       "label": "Launch 1.00"
     },
     {
-      "ts": "2026-11-24T19:47:55Z",
-      "navSol": 1.01971,
-      "pctFloor": 1.97,
-      "tvlSol": 4.5,
-      "fills": 128
-    },
-    {
-      "ts": "2026-11-24T20:00:00Z",
-      "navSol": 1.02719,
-      "pctFloor": 2.72,
-      "tvlSol": 4.5,
-      "fills": 176
-    },
-    {
       "ts": "2026-11-24T20:37:19Z",
       "navSol": 1.101187,
       "pctFloor": 10.12,
       "tvlSol": 4.5,
-      "fills": 655,
+      "fills": 736,
       "label": "+10%"
-    },
-    {
-      "ts": "2026-11-24T21:00:17Z",
-      "navSol": 1.11991,
-      "pctFloor": 11.99,
-      "tvlSol": 13.77,
-      "fills": 776
-    },
-    {
-      "ts": "2026-11-24T22:00:04Z",
-      "navSol": 1.12325,
-      "pctFloor": 12.33,
-      "tvlSol": 13.08,
-      "fills": 798
     },
     {
       "ts": "2026-11-24T23:00:08Z",
       "navSol": 1.12568,
       "pctFloor": 12.57,
       "tvlSol": 12.17,
-      "fills": 813
+      "fills": 914
     },
     {
       "ts": "2026-11-25T00:00:03Z",
       "navSol": 1.12995,
       "pctFloor": 13,
       "tvlSol": 7.08,
-      "fills": 841
+      "fills": 946
     },
     {
       "ts": "2026-11-25T01:00:09Z",
       "navSol": 1.14921,
       "pctFloor": 14.92,
       "tvlSol": 4.97,
-      "fills": 966
+      "fills": 1086
     },
     {
       "ts": "2026-11-25T02:00:06Z",
       "navSol": 1.15164,
       "pctFloor": 15.16,
       "tvlSol": 5.21,
-      "fills": 981
+      "fills": 1103
     },
     {
       "ts": "2026-11-25T03:00:05Z",
       "navSol": 1.15412,
       "pctFloor": 15.41,
       "tvlSol": 5.57,
-      "fills": 997
+      "fills": 1121
     },
     {
       "ts": "2026-11-25T04:00:06Z",
       "navSol": 1.15587,
       "pctFloor": 15.59,
       "tvlSol": 6.47,
-      "fills": 1009
+      "fills": 1134
     },
     {
       "ts": "2026-11-25T05:00:03Z",
       "navSol": 1.15587,
       "pctFloor": 15.59,
       "tvlSol": 6.47,
-      "fills": 1009
+      "fills": 1134
     },
     {
       "ts": "2026-11-25T06:00:04Z",
       "navSol": 1.15589,
       "pctFloor": 15.59,
       "tvlSol": 6.47,
-      "fills": 1009
+      "fills": 1134
     },
     {
       "ts": "2026-11-25T07:00:09Z",
       "navSol": 1.15589,
       "pctFloor": 15.59,
       "tvlSol": 6.47,
-      "fills": 1009
+      "fills": 1134
     },
     {
       "ts": "2026-11-25T08:00:00Z",
       "navSol": 1.15589,
       "pctFloor": 15.59,
       "tvlSol": 6.47,
-      "fills": 1009
+      "fills": 1134
     },
     {
       "ts": "2026-11-25T09:00:09Z",
       "navSol": 1.15589,
       "pctFloor": 15.59,
       "tvlSol": 6.47,
-      "fills": 1009
+      "fills": 1134
     },
     {
       "ts": "2026-11-25T10:00:00Z",
       "navSol": 1.15589,
       "pctFloor": 15.59,
       "tvlSol": 6.52,
-      "fills": 1009
+      "fills": 1134
     },
     {
       "ts": "2026-11-25T11:00:04Z",
       "navSol": 1.15589,
       "pctFloor": 15.59,
       "tvlSol": 6.52,
-      "fills": 1009
+      "fills": 1134
     },
     {
       "ts": "2026-11-25T12:00:07Z",
       "navSol": 1.15589,
       "pctFloor": 15.59,
       "tvlSol": 6.52,
-      "fills": 1009
+      "fills": 1134
     },
     {
       "ts": "2026-11-25T13:00:07Z",
       "navSol": 1.15589,
       "pctFloor": 15.59,
       "tvlSol": 6.52,
-      "fills": 1009
+      "fills": 1134
     },
     {
       "ts": "2026-11-25T14:00:05Z",
       "navSol": 1.15589,
       "pctFloor": 15.59,
       "tvlSol": 6.52,
-      "fills": 1009
+      "fills": 1134
     },
     {
       "ts": "2026-11-25T15:00:07Z",
       "navSol": 1.15606,
       "pctFloor": 15.61,
       "tvlSol": 5.89,
-      "fills": 1010
+      "fills": 1135
     },
     {
       "ts": "2026-11-25T16:00:05Z",
       "navSol": 1.15673,
       "pctFloor": 15.67,
       "tvlSol": 4.3,
-      "fills": 1014
+      "fills": 1140
     },
     {
       "ts": "2026-11-25T17:00:02Z",
       "navSol": 1.183622,
       "pctFloor": 18.36,
       "tvlSol": 4.38,
-      "fills": 1188
+      "fills": 1336
     },
     {
       "ts": "2026-11-25T18:00:02Z",
       "navSol": 1.19578,
       "pctFloor": 19.58,
       "tvlSol": 5.45,
-      "fills": 1267
+      "fills": 1424
     },
     {
       "ts": "2026-11-25T19:00:04Z",
       "navSol": 1.19896,
       "pctFloor": 19.9,
       "tvlSol": 5.59,
-      "fills": 1288
+      "fills": 1448
     },
     {
       "ts": "2026-11-25T19:12:35Z",
       "navSol": 1.20343,
       "pctFloor": 20.34,
       "tvlSol": 6.44,
-      "fills": 1317,
+      "fills": 1480,
       "label": "+20%"
     },
     {
@@ -2503,287 +2475,287 @@
       "navSol": 1.20559,
       "pctFloor": 20.56,
       "tvlSol": 5.76,
-      "fills": 1330
+      "fills": 1496
     },
     {
       "ts": "2026-11-25T21:01:25Z",
       "navSol": 1.2082,
       "pctFloor": 20.82,
       "tvlSol": 6.15,
-      "fills": 1347
+      "fills": 1515
     },
     {
       "ts": "2026-11-25T22:00:00Z",
       "navSol": 1.2094,
       "pctFloor": 20.94,
       "tvlSol": 6.2,
-      "fills": 1355
+      "fills": 1524
     },
     {
       "ts": "2026-11-25T23:00:01Z",
       "navSol": 1.21199,
       "pctFloor": 21.2,
       "tvlSol": 5.82,
-      "fills": 1372
+      "fills": 1542
     },
     {
       "ts": "2026-11-26T00:00:07Z",
       "navSol": 1.21403,
       "pctFloor": 21.4,
       "tvlSol": 5.29,
-      "fills": 1385
+      "fills": 1557
     },
     {
       "ts": "2026-11-26T01:00:06Z",
       "navSol": 1.21661,
       "pctFloor": 21.66,
       "tvlSol": 5.36,
-      "fills": 1402
+      "fills": 1576
     },
     {
       "ts": "2026-11-26T02:00:04Z",
       "navSol": 1.21897,
       "pctFloor": 21.9,
       "tvlSol": 6.07,
-      "fills": 1417
+      "fills": 1593
     },
     {
       "ts": "2026-11-26T03:05:39Z",
       "navSol": 1.22122,
       "pctFloor": 22.12,
       "tvlSol": 5.74,
-      "fills": 1432
+      "fills": 1610
     },
     {
       "ts": "2026-11-26T04:00:02Z",
       "navSol": 1.22313,
       "pctFloor": 22.31,
       "tvlSol": 4.48,
-      "fills": 1444
+      "fills": 1623
     },
     {
       "ts": "2026-11-26T05:10:08Z",
       "navSol": 1.22411,
       "pctFloor": 22.41,
       "tvlSol": 4.93,
-      "fills": 1450
+      "fills": 1631
     },
     {
       "ts": "2026-11-26T06:00:08Z",
       "navSol": 1.22571,
       "pctFloor": 22.57,
       "tvlSol": 4.34,
-      "fills": 1461
+      "fills": 1642
     },
     {
       "ts": "2026-11-26T07:00:01Z",
       "navSol": 1.22702,
       "pctFloor": 22.7,
       "tvlSol": 4.79,
-      "fills": 1469
+      "fills": 1652
     },
     {
       "ts": "2026-11-26T08:00:00Z",
       "navSol": 1.22809,
       "pctFloor": 22.81,
       "tvlSol": 4.3,
-      "fills": 1476
+      "fills": 1660
     },
     {
       "ts": "2026-11-26T09:00:04Z",
       "navSol": 1.22931,
       "pctFloor": 22.93,
       "tvlSol": 4.91,
-      "fills": 1484
+      "fills": 1668
     },
     {
       "ts": "2026-11-26T10:00:02Z",
       "navSol": 1.23055,
       "pctFloor": 23.06,
       "tvlSol": 4.77,
-      "fills": 1492
+      "fills": 1677
     },
     {
       "ts": "2026-11-26T11:00:01Z",
       "navSol": 1.23148,
       "pctFloor": 23.15,
       "tvlSol": 4.66,
-      "fills": 1498
+      "fills": 1684
     },
     {
       "ts": "2026-11-26T12:00:08Z",
       "navSol": 1.23258,
       "pctFloor": 23.26,
       "tvlSol": 4.97,
-      "fills": 1505
+      "fills": 1692
     },
     {
       "ts": "2026-11-26T13:00:09Z",
       "navSol": 1.23389,
       "pctFloor": 23.39,
       "tvlSol": 5.02,
-      "fills": 1514
+      "fills": 1702
     },
     {
       "ts": "2026-11-26T14:00:02Z",
       "navSol": 1.2351,
       "pctFloor": 23.51,
       "tvlSol": 4.86,
-      "fills": 1521
+      "fills": 1711
     },
     {
       "ts": "2026-11-26T15:07:38Z",
       "navSol": 1.235994,
       "pctFloor": 23.6,
       "tvlSol": 4.31,
-      "fills": 1527
+      "fills": 1717
     },
     {
       "ts": "2026-11-26T16:00:04Z",
       "navSol": 1.23713,
       "pctFloor": 23.71,
       "tvlSol": 4.6,
-      "fills": 1535
+      "fills": 1725
     },
     {
       "ts": "2026-11-26T17:00:03Z",
       "navSol": 1.23852,
       "pctFloor": 23.85,
       "tvlSol": 4.52,
-      "fills": 1544
+      "fills": 1735
     },
     {
       "ts": "2026-11-26T18:00:04Z",
       "navSol": 1.23877,
       "pctFloor": 23.88,
       "tvlSol": 4.3,
-      "fills": 1545
+      "fills": 1737
     },
     {
       "ts": "2026-11-26T19:00:03Z",
       "navSol": 1.23877,
       "pctFloor": 23.88,
       "tvlSol": 4.3,
-      "fills": 1545
+      "fills": 1737
     },
     {
       "ts": "2026-11-26T20:00:07Z",
       "navSol": 1.23877,
       "pctFloor": 23.88,
       "tvlSol": 4.3,
-      "fills": 1545
+      "fills": 1737
     },
     {
       "ts": "2026-11-26T21:00:00Z",
       "navSol": 1.23877,
       "pctFloor": 23.88,
       "tvlSol": 4.3,
-      "fills": 1545
+      "fills": 1737
     },
     {
       "ts": "2026-11-26T22:17:58Z",
       "navSol": 1.23877,
       "pctFloor": 23.88,
       "tvlSol": 4.3,
-      "fills": 1545
+      "fills": 1737
     },
     {
       "ts": "2026-11-26T23:00:07Z",
       "navSol": 1.23877,
       "pctFloor": 23.88,
       "tvlSol": 4.3,
-      "fills": 1545
+      "fills": 1737
     },
     {
       "ts": "2026-11-27T00:03:04Z",
       "navSol": 1.23949,
       "pctFloor": 23.95,
       "tvlSol": 4.78,
-      "fills": 1550
+      "fills": 1743
     },
     {
       "ts": "2026-11-27T01:00:07Z",
       "navSol": 1.24036,
       "pctFloor": 24.04,
       "tvlSol": 4.4,
-      "fills": 1556
+      "fills": 1749
     },
     {
       "ts": "2026-11-27T02:00:00Z",
       "navSol": 1.24129,
       "pctFloor": 24.13,
       "tvlSol": 4.63,
-      "fills": 1562
+      "fills": 1756
     },
     {
       "ts": "2026-11-27T03:04:19Z",
       "navSol": 1.24191,
       "pctFloor": 24.19,
       "tvlSol": 4.63,
-      "fills": 1566
+      "fills": 1760
     },
     {
       "ts": "2026-11-27T04:00:05Z",
       "navSol": 1.24333,
       "pctFloor": 24.33,
       "tvlSol": 5.25,
-      "fills": 1575
+      "fills": 1770
     },
     {
       "ts": "2026-11-27T05:00:03Z",
       "navSol": 1.24427,
       "pctFloor": 24.43,
       "tvlSol": 5.11,
-      "fills": 1581
+      "fills": 1777
     },
     {
       "ts": "2026-11-27T06:00:09Z",
       "navSol": 1.24512,
       "pctFloor": 24.51,
       "tvlSol": 5.58,
-      "fills": 1586
+      "fills": 1783
     },
     {
       "ts": "2026-11-27T07:00:08Z",
       "navSol": 1.2459,
       "pctFloor": 24.59,
       "tvlSol": 5,
-      "fills": 1591
+      "fills": 1789
     },
     {
       "ts": "2026-11-27T08:00:08Z",
       "navSol": 1.24677,
       "pctFloor": 24.68,
       "tvlSol": 5.56,
-      "fills": 1597
+      "fills": 1795
     },
     {
       "ts": "2026-11-27T09:00:00Z",
       "navSol": 1.24828,
       "pctFloor": 24.83,
       "tvlSol": 8.86,
-      "fills": 1607
+      "fills": 1806
     },
     {
       "ts": "2026-11-27T10:00:05Z",
       "navSol": 1.24891,
       "pctFloor": 24.89,
       "tvlSol": 8.53,
-      "fills": 1611
+      "fills": 1811
     },
     {
       "ts": "2026-11-27T11:00:04Z",
       "navSol": 1.249552,
       "pctFloor": 24.96,
       "tvlSol": 8.25,
-      "fills": 1615
+      "fills": 1816
     },
     {
       "ts": "2026-11-27T11:32:21Z",
       "navSol": 1.25001,
       "pctFloor": 25,
       "tvlSol": 8.95,
-      "fills": 1618,
+      "fills": 1819,
       "label": "+25%"
     },
     {
@@ -2791,357 +2763,259 @@
       "navSol": 1.25026,
       "pctFloor": 25.03,
       "tvlSol": 8.72,
-      "fills": 1620
+      "fills": 1821
     },
     {
       "ts": "2026-11-27T13:00:09Z",
       "navSol": 1.25086,
       "pctFloor": 25.09,
       "tvlSol": 9.19,
-      "fills": 1623
+      "fills": 1825
     },
     {
       "ts": "2026-11-27T14:00:03Z",
       "navSol": 1.25145,
       "pctFloor": 25.14,
       "tvlSol": 8.73,
-      "fills": 1627
+      "fills": 1830
     },
     {
       "ts": "2026-11-27T15:00:01Z",
       "navSol": 1.25212,
       "pctFloor": 25.21,
       "tvlSol": 8.78,
-      "fills": 1632
+      "fills": 1834
     },
     {
       "ts": "2026-11-27T16:00:05Z",
       "navSol": 1.25272,
       "pctFloor": 25.27,
       "tvlSol": 8.45,
-      "fills": 1635
+      "fills": 1839
     },
     {
       "ts": "2026-11-27T17:00:05Z",
       "navSol": 1.25337,
       "pctFloor": 25.34,
       "tvlSol": 8.63,
-      "fills": 1640
+      "fills": 1844
     },
     {
       "ts": "2026-11-27T18:00:04Z",
       "navSol": 1.25432,
       "pctFloor": 25.43,
       "tvlSol": 9.28,
-      "fills": 1646
+      "fills": 1850
     },
     {
       "ts": "2026-11-27T19:00:06Z",
       "navSol": 1.25489,
       "pctFloor": 25.49,
       "tvlSol": 9.41,
-      "fills": 1650
+      "fills": 1855
     },
     {
       "ts": "2026-11-27T20:16:18Z",
       "navSol": 1.255463,
       "pctFloor": 25.55,
       "tvlSol": 8.24,
-      "fills": 1653
+      "fills": 1859
     },
     {
       "ts": "2026-11-27T21:00:07Z",
       "navSol": 1.25578,
       "pctFloor": 25.58,
       "tvlSol": 7.96,
-      "fills": 1655
+      "fills": 1861
     },
     {
       "ts": "2026-11-27T22:00:06Z",
       "navSol": 1.25578,
       "pctFloor": 25.58,
       "tvlSol": 7.96,
-      "fills": 1655
+      "fills": 1861
     },
     {
       "ts": "2026-11-27T23:00:08Z",
       "navSol": 1.25578,
       "pctFloor": 25.58,
       "tvlSol": 7.96,
-      "fills": 1655
+      "fills": 1861
     },
     {
       "ts": "2026-11-28T00:00:03Z",
       "navSol": 1.25594,
       "pctFloor": 25.59,
       "tvlSol": 7.97,
-      "fills": 1656
+      "fills": 1862
     },
     {
       "ts": "2026-11-28T01:00:01Z",
       "navSol": 1.25613,
       "pctFloor": 25.61,
       "tvlSol": 8.21,
-      "fills": 1658
+      "fills": 1864
     },
     {
       "ts": "2026-11-28T02:00:06Z",
       "navSol": 1.256291,
       "pctFloor": 25.63,
       "tvlSol": 8.38,
-      "fills": 1659
+      "fills": 1865
     },
     {
       "ts": "2026-11-28T03:00:08Z",
       "navSol": 1.25652,
       "pctFloor": 25.65,
       "tvlSol": 8.09,
-      "fills": 1660
+      "fills": 1866
     },
     {
       "ts": "2026-11-28T04:00:00Z",
       "navSol": 1.25654,
       "pctFloor": 25.65,
       "tvlSol": 8.21,
-      "fills": 1660
+      "fills": 1867
     },
     {
       "ts": "2026-11-28T05:00:00Z",
       "navSol": 1.25656,
       "pctFloor": 25.66,
       "tvlSol": 8.26,
-      "fills": 1660
+      "fills": 1867
     },
     {
       "ts": "2026-11-28T13:08:11Z",
       "navSol": 1.25656,
       "pctFloor": 25.66,
       "tvlSol": 8.26,
-      "fills": 1660
+      "fills": 1867
     },
     {
       "ts": "2026-11-28T14:00:10Z",
       "navSol": 1.2566,
       "pctFloor": 25.66,
       "tvlSol": 8.36,
-      "fills": 1661
+      "fills": 1867
     },
     {
       "ts": "2026-11-28T15:01:16Z",
       "navSol": 1.2566,
       "pctFloor": 25.66,
       "tvlSol": 8.36,
-      "fills": 1661
+      "fills": 1867
     },
     {
       "ts": "2026-11-28T16:00:05Z",
       "navSol": 1.256661,
       "pctFloor": 25.67,
       "tvlSol": 8.57,
-      "fills": 1661
+      "fills": 1867
     },
     {
       "ts": "2026-11-28T17:00:10Z",
       "navSol": 1.256661,
       "pctFloor": 25.67,
       "tvlSol": 8.57,
-      "fills": 1661
+      "fills": 1867
     },
     {
       "ts": "2026-11-28T18:00:01Z",
       "navSol": 1.256661,
       "pctFloor": 25.67,
       "tvlSol": 8.57,
-      "fills": 1661
+      "fills": 1867
     },
     {
       "ts": "2026-11-28T19:20:43Z",
       "navSol": 1.256661,
       "pctFloor": 25.67,
       "tvlSol": 8.37,
-      "fills": 1661
+      "fills": 1867
     },
     {
       "ts": "2026-11-29T15:27:48Z",
       "navSol": 1.26454,
       "pctFloor": 26.45,
       "tvlSol": 7.67,
-      "fills": 1712
+      "fills": 1925
     },
     {
       "ts": "2026-11-29T16:00:03Z",
       "navSol": 1.2655,
       "pctFloor": 26.55,
       "tvlSol": 6.42,
-      "fills": 1718
+      "fills": 1932
     },
     {
       "ts": "2026-11-29T17:00:00Z",
       "navSol": 1.26659,
       "pctFloor": 26.66,
       "tvlSol": 6.42,
-      "fills": 1725
+      "fills": 1940
     },
     {
       "ts": "2026-11-29T18:00:05Z",
       "navSol": 1.26899,
       "pctFloor": 26.9,
       "tvlSol": 6.42,
-      "fills": 1741
+      "fills": 1957
     },
     {
       "ts": "2026-11-29T19:00:02Z",
       "navSol": 1.27094,
       "pctFloor": 27.09,
       "tvlSol": 6.42,
-      "fills": 1753
+      "fills": 1971
     },
     {
       "ts": "2026-11-29T20:00:00Z",
       "navSol": 1.28232,
       "pctFloor": 28.23,
       "tvlSol": 6.62,
-      "fills": 1827
-    },
-    {
-      "ts": "2026-11-29T20:09:31Z",
-      "navSol": 1.28429,
-      "pctFloor": 28.43,
-      "tvlSol": 6.42,
-      "fills": 1840
-    },
-    {
-      "ts": "2026-11-29T20:10:01Z",
-      "navSol": 1.28442,
-      "pctFloor": 28.44,
-      "tvlSol": 7.13,
-      "fills": 1841
-    },
-    {
-      "ts": "2026-11-29T20:15:02Z",
-      "navSol": 1.28546,
-      "pctFloor": 28.55,
-      "tvlSol": 7.13,
-      "fills": 1847
-    },
-    {
-      "ts": "2026-11-29T20:20:01Z",
-      "navSol": 1.28651,
-      "pctFloor": 28.65,
-      "tvlSol": 7.13,
-      "fills": 1854
-    },
-    {
-      "ts": "2026-11-29T20:25:27Z",
-      "navSol": 1.28744,
-      "pctFloor": 28.74,
-      "tvlSol": 6.42,
-      "fills": 1860
-    },
-    {
-      "ts": "2026-11-29T20:30:07Z",
-      "navSol": 1.28842,
-      "pctFloor": 28.84,
-      "tvlSol": 6.42,
-      "fills": 1867
-    },
-    {
-      "ts": "2026-11-29T20:35:00Z",
-      "navSol": 1.29413,
-      "pctFloor": 29.41,
-      "tvlSol": 7.82,
-      "fills": 1903
-    },
-    {
-      "ts": "2026-11-29T20:40:06Z",
-      "navSol": 1.29413,
-      "pctFloor": 29.41,
-      "tvlSol": 7.42,
-      "fills": 1903
-    },
-    {
-      "ts": "2026-11-29T20:45:02Z",
-      "navSol": 1.29413,
-      "pctFloor": 29.41,
-      "tvlSol": 7.42,
-      "fills": 1903
-    },
-    {
-      "ts": "2026-11-29T20:50:04Z",
-      "navSol": 1.29535,
-      "pctFloor": 29.54,
-      "tvlSol": 7.79,
-      "fills": 1911
-    },
-    {
-      "ts": "2026-11-29T20:55:00Z",
-      "navSol": 1.29541,
-      "pctFloor": 29.54,
-      "tvlSol": 7.57,
-      "fills": 1912
+      "fills": 2054
     },
     {
       "ts": "2026-11-29T21:00:01Z",
       "navSol": 1.29562,
       "pctFloor": 29.56,
       "tvlSol": 7.57,
-      "fills": 1913
+      "fills": 2151
     },
     {
-      "ts": "2026-11-29T21:05:05Z",
-      "navSol": 1.29583,
-      "pctFloor": 29.58,
-      "tvlSol": 7.57,
-      "fills": 1914
-    },
-    {
-      "ts": "2026-11-29T21:10:04Z",
-      "navSol": 1.29599,
-      "pctFloor": 29.6,
-      "tvlSol": 7.57,
-      "fills": 1916
-    },
-    {
-      "ts": "2026-11-29T21:15:06Z",
-      "navSol": 1.29614,
-      "pctFloor": 29.61,
-      "tvlSol": 7.68,
-      "fills": 1916
-    },
-    {
-      "ts": "2026-11-29T21:20:05Z",
-      "navSol": 1.2963,
-      "pctFloor": 29.63,
-      "tvlSol": 7.44,
-      "fills": 1918
+      "ts": "2026-11-29T21:23:14Z",
+      "navSol": 1.297134,
+      "pctFloor": 29.71,
+      "tvlSol": 8.36,
+      "fills": 2162
     },
     {
       "ts": "2026-11-29T21:25:00Z",
       "navSol": 1.29758,
       "pctFloor": 29.76,
       "tvlSol": 8.75,
-      "fills": 1926
+      "fills": 2165
     },
     {
       "ts": "2026-11-29T21:30:06Z",
       "navSol": 1.29862,
       "pctFloor": 29.86,
       "tvlSol": 8.93,
-      "fills": 1933
+      "fills": 2173
     },
     {
       "ts": "2026-11-29T21:35:00Z",
       "navSol": 1.29956,
       "pctFloor": 29.96,
       "tvlSol": 8.23,
-      "fills": 1939
+      "fills": 2180
     },
     {
       "ts": "2026-11-29T21:37:29Z",
       "navSol": 1.30013,
       "pctFloor": 30.01,
       "tvlSol": 8.37,
-      "fills": 1942,
+      "fills": 2184,
       "label": "+30%"
     },
     {
@@ -3149,77 +3023,77 @@
       "navSol": 1.30057,
       "pctFloor": 30.06,
       "tvlSol": 8.23,
-      "fills": 1945
+      "fills": 2187
     },
     {
       "ts": "2026-11-29T21:45:07Z",
       "navSol": 1.30159,
       "pctFloor": 30.16,
       "tvlSol": 8.29,
-      "fills": 1952
+      "fills": 2194
     },
     {
       "ts": "2026-11-29T21:50:02Z",
       "navSol": 1.30247,
       "pctFloor": 30.25,
       "tvlSol": 7.54,
-      "fills": 1957
+      "fills": 2201
     },
     {
       "ts": "2026-11-29T21:55:01Z",
       "navSol": 1.3035,
       "pctFloor": 30.35,
       "tvlSol": 8.29,
-      "fills": 1964
+      "fills": 2208
     },
     {
       "ts": "2026-11-29T22:00:03Z",
       "navSol": 1.30457,
       "pctFloor": 30.46,
       "tvlSol": 8.09,
-      "fills": 1971
+      "fills": 2216
     },
     {
       "ts": "2026-11-29T22:05:06Z",
       "navSol": 1.30551,
       "pctFloor": 30.55,
       "tvlSol": 7.44,
-      "fills": 1977
+      "fills": 2223
     },
     {
       "ts": "2026-11-29T22:10:05Z",
       "navSol": 1.30659,
       "pctFloor": 30.66,
       "tvlSol": 8.76,
-      "fills": 1984
+      "fills": 2231
     },
     {
       "ts": "2026-11-29T22:15:04Z",
       "navSol": 1.30759,
       "pctFloor": 30.76,
       "tvlSol": 8.96,
-      "fills": 1991
+      "fills": 2238
     },
     {
       "ts": "2026-11-29T22:20:01Z",
       "navSol": 1.30857,
       "pctFloor": 30.86,
       "tvlSol": 8.29,
-      "fills": 1997
+      "fills": 2245
     },
     {
       "ts": "2026-11-29T22:25:04Z",
       "navSol": 1.30959,
       "pctFloor": 30.96,
       "tvlSol": 8.32,
-      "fills": 2004
+      "fills": 2253
     },
     {
       "ts": "2026-11-29T22:27:00Z",
       "navSol": 1.31,
       "pctFloor": 31,
       "tvlSol": 8.73,
-      "fills": 2006,
+      "fills": 2256,
       "label": "+31%"
     },
     {
@@ -3227,98 +3101,98 @@
       "navSol": 1.31065,
       "pctFloor": 31.07,
       "tvlSol": 8.19,
-      "fills": 2010
+      "fills": 2260
     },
     {
       "ts": "2026-11-29T22:35:02Z",
       "navSol": 1.312892,
       "pctFloor": 31.29,
       "tvlSol": 8.68,
-      "fills": 2025
+      "fills": 2277
     },
     {
       "ts": "2026-11-29T22:40:00Z",
       "navSol": 1.31391,
       "pctFloor": 31.39,
       "tvlSol": 9.14,
-      "fills": 2031
+      "fills": 2284
     },
     {
       "ts": "2026-11-29T22:45:02Z",
       "navSol": 1.31477,
       "pctFloor": 31.48,
       "tvlSol": 9.64,
-      "fills": 2037
+      "fills": 2290
     },
     {
       "ts": "2026-11-29T22:50:00Z",
       "navSol": 1.31555,
       "pctFloor": 31.56,
       "tvlSol": 9.02,
-      "fills": 2042
+      "fills": 2296
     },
     {
       "ts": "2026-11-29T22:55:03Z",
       "navSol": 1.31629,
       "pctFloor": 31.63,
       "tvlSol": 8.53,
-      "fills": 2047
+      "fills": 2301
     },
     {
       "ts": "2026-11-29T23:00:03Z",
       "navSol": 1.31688,
       "pctFloor": 31.69,
       "tvlSol": 8.45,
-      "fills": 2051
+      "fills": 2306
     },
     {
       "ts": "2026-11-29T23:05:02Z",
       "navSol": 1.31734,
       "pctFloor": 31.73,
       "tvlSol": 8.45,
-      "fills": 2054
+      "fills": 2309
     },
     {
       "ts": "2026-11-29T23:10:00Z",
       "navSol": 1.317833,
       "pctFloor": 31.78,
       "tvlSol": 8.45,
-      "fills": 2057
+      "fills": 2313
     },
     {
       "ts": "2026-11-29T23:15:00Z",
       "navSol": 1.31831,
       "pctFloor": 31.83,
       "tvlSol": 8.46,
-      "fills": 2060
+      "fills": 2316
     },
     {
       "ts": "2026-11-29T23:20:02Z",
       "navSol": 1.31886,
       "pctFloor": 31.89,
       "tvlSol": 8.45,
-      "fills": 2064
+      "fills": 2320
     },
     {
       "ts": "2026-11-29T23:25:06Z",
       "navSol": 1.31933,
       "pctFloor": 31.93,
       "tvlSol": 8.45,
-      "fills": 2067
+      "fills": 2323
     },
     {
       "ts": "2026-11-29T23:30:07Z",
       "navSol": 1.31988,
       "pctFloor": 31.99,
       "tvlSol": 8.45,
-      "fills": 2070
+      "fills": 2327
     },
     {
       "ts": "2026-11-29T23:31:30Z",
       "navSol": 1.32005,
       "pctFloor": 32,
       "tvlSol": 8.81,
-      "fills": 2071,
+      "fills": 2329,
       "label": "+32%"
     },
     {
@@ -3326,28 +3200,28 @@
       "navSol": 1.32036,
       "pctFloor": 32.04,
       "tvlSol": 8.77,
-      "fills": 2073
+      "fills": 2331
     },
     {
       "ts": "2026-11-29T23:40:01Z",
       "navSol": 1.32084,
       "pctFloor": 32.08,
       "tvlSol": 8.45,
-      "fills": 2076
+      "fills": 2334
     },
     {
       "ts": "2026-11-29T23:45:00Z",
       "navSol": 1.32131,
       "pctFloor": 32.13,
       "tvlSol": 8.45,
-      "fills": 2079
+      "fills": 2338
     },
     {
       "ts": "2026-11-29T23:47:37Z",
       "navSol": 1.32148,
       "pctFloor": 32.15,
       "tvlSol": 8.45,
-      "fills": 2080,
+      "fills": 2339,
       "label": "8/8 KBI 98.8"
     },
     {
@@ -3355,620 +3229,772 @@
       "navSol": 1.32173,
       "pctFloor": 32.17,
       "tvlSol": 8.8,
-      "fills": 2082
+      "fills": 2341
     },
     {
       "ts": "2026-11-29T23:55:05Z",
       "navSol": 1.32211,
       "pctFloor": 32.21,
       "tvlSol": 8.45,
-      "fills": 2085
+      "fills": 2344
     },
     {
       "ts": "2026-11-30T00:00:06Z",
       "navSol": 1.3225,
       "pctFloor": 32.25,
       "tvlSol": 8.45,
-      "fills": 2087
+      "fills": 2347
     },
     {
-      "ts": "2026-11-30T00:10:01.480Z",
-      "navSol": 1.323307,
+      "ts": "2026-11-30T00:05:02Z",
+      "navSol": 1.3229,
+      "pctFloor": 32.29,
+      "tvlSol": 8.45,
+      "fills": 2349
+    },
+    {
+      "ts": "2026-11-30T00:10:07Z",
+      "navSol": 1.32331,
       "pctFloor": 32.33,
       "tvlSol": 8.45,
-      "fills": 2093
+      "fills": 2352
     },
     {
-      "ts": "2026-11-30T00:15:05.570Z",
-      "navSol": 1.323723,
+      "ts": "2026-11-30T00:15:03Z",
+      "navSol": 1.32367,
       "pctFloor": 32.37,
-      "tvlSol": 8.81,
-      "fills": 2105
+      "tvlSol": 8.45,
+      "fills": 2355
     },
     {
-      "ts": "2026-11-30T00:20:07.969Z",
-      "navSol": 1.325104,
+      "ts": "2026-11-30T00:20:01Z",
+      "navSol": 1.32509,
       "pctFloor": 32.51,
-      "tvlSol": 8.55,
-      "fills": 2125
+      "tvlSol": 8.45,
+      "fills": 2365
     },
     {
-      "ts": "2026-11-30T00:25:11.373Z",
-      "navSol": 1.325365,
+      "ts": "2026-11-30T00:25:01Z",
+      "navSol": 1.32535,
       "pctFloor": 32.54,
       "tvlSol": 8.45,
-      "fills": 2146
+      "fills": 2367
+    },
+    {
+      "ts": "2026-11-30T00:30:03Z",
+      "navSol": 1.32557,
+      "pctFloor": 32.56,
+      "tvlSol": 8.45,
+      "fills": 2369
+    },
+    {
+      "ts": "2026-11-30T00:35:02Z",
+      "navSol": 1.32577,
+      "pctFloor": 32.58,
+      "tvlSol": 8.45,
+      "fills": 2370
+    },
+    {
+      "ts": "2026-11-30T00:40:01Z",
+      "navSol": 1.32607,
+      "pctFloor": 32.61,
+      "tvlSol": 8.45,
+      "fills": 2372
+    },
+    {
+      "ts": "2026-11-30T00:45:02Z",
+      "navSol": 1.32633,
+      "pctFloor": 32.63,
+      "tvlSol": 8.59,
+      "fills": 2374
+    },
+    {
+      "ts": "2026-11-30T00:50:01Z",
+      "navSol": 1.32658,
+      "pctFloor": 32.66,
+      "tvlSol": 8.47,
+      "fills": 2376
+    },
+    {
+      "ts": "2026-11-30T00:55:04Z",
+      "navSol": 1.3268,
+      "pctFloor": 32.68,
+      "tvlSol": 8.45,
+      "fills": 2378
+    },
+    {
+      "ts": "2026-11-30T01:00:01Z",
+      "navSol": 1.327071,
+      "pctFloor": 32.71,
+      "tvlSol": 8.49,
+      "fills": 2380
+    },
+    {
+      "ts": "2026-11-30T01:05:02Z",
+      "navSol": 1.32735,
+      "pctFloor": 32.74,
+      "tvlSol": 8.45,
+      "fills": 2382
+    },
+    {
+      "ts": "2026-11-30T01:10:02Z",
+      "navSol": 1.32759,
+      "pctFloor": 32.76,
+      "tvlSol": 8.45,
+      "fills": 2384
+    },
+    {
+      "ts": "2026-11-30T01:15:00Z",
+      "navSol": 1.32779,
+      "pctFloor": 32.78,
+      "tvlSol": 8.56,
+      "fills": 2385
+    },
+    {
+      "ts": "2026-11-30T01:24:42.599Z",
+      "navSol": 1.32779,
+      "pctFloor": 32.78,
+      "tvlSol": 8.59,
+      "fills": 2386
+    },
+    {
+      "ts": "2026-11-30T01:29:44.661Z",
+      "navSol": 1.328076,
+      "pctFloor": 32.81,
+      "tvlSol": 8.45,
+      "fills": 2411
+    },
+    {
+      "ts": "2026-11-30T01:34:46.866Z",
+      "navSol": 1.328353,
+      "pctFloor": 32.84,
+      "tvlSol": 8.48,
+      "fills": 2435
+    },
+    {
+      "ts": "2026-11-30T01:39:49.189Z",
+      "navSol": 1.328604,
+      "pctFloor": 32.86,
+      "tvlSol": 8.53,
+      "fills": 2459
+    },
+    {
+      "ts": "2026-11-30T01:44:53.809Z",
+      "navSol": 1.328847,
+      "pctFloor": 32.88,
+      "tvlSol": 8.45,
+      "fills": 2484
+    },
+    {
+      "ts": "2026-11-30T01:49:55.795Z",
+      "navSol": 1.329114,
+      "pctFloor": 32.91,
+      "tvlSol": 8.45,
+      "fills": 2512
+    },
+    {
+      "ts": "2026-11-30T01:55:00.618Z",
+      "navSol": 1.329391,
+      "pctFloor": 32.94,
+      "tvlSol": 8.45,
+      "fills": 2536
+    },
+    {
+      "ts": "2026-11-30T02:00:02.971Z",
+      "navSol": 1.329641,
+      "pctFloor": 32.96,
+      "tvlSol": 8.45,
+      "fills": 2560
+    },
+    {
+      "ts": "2026-11-30T02:05:05.910Z",
+      "navSol": 1.32988,
+      "pctFloor": 32.99,
+      "tvlSol": 8.45,
+      "fills": 2581
+    },
+    {
+      "ts": "2026-11-30T02:07:36.680Z",
+      "navSol": 1.329992,
+      "pctFloor": 33,
+      "tvlSol": 8.45,
+      "fills": 2593
+    },
+    {
+      "ts": "2026-11-30T02:08:06.876Z",
+      "navSol": 1.330021,
+      "pctFloor": 33,
+      "tvlSol": 8.45,
+      "fills": 2596,
+      "label": "+33%"
     }
   ],
   "recentFills": [
     {
-      "ts": "2026-11-30T00:23:40.356Z",
-      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
-      "pair": "SOL/USDC",
-      "feeBps": 2.96,
-      "estVolUsd": 0.1,
-      "owedUsd": 0.0021
-    },
-    {
-      "ts": "2026-11-30T00:22:40.155Z",
-      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
-      "pair": "SOL/USDC",
-      "feeBps": 2.96,
-      "estVolUsd": 0.21,
-      "owedUsd": 0.0021
-    },
-    {
-      "ts": "2026-11-30T00:21:38.749Z",
-      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
-      "pair": "SOL/USDC",
-      "feeBps": 2.96,
-      "estVolUsd": 0.06,
-      "owedUsd": 0.0021
-    },
-    {
-      "ts": "2026-11-30T00:17:36.289Z",
-      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
-      "pair": "SOL/USDC",
-      "feeBps": 2.96,
-      "estVolUsd": 0.1,
-      "owedUsd": 0.0021
-    },
-    {
-      "ts": "2026-11-30T00:15:35.730Z",
-      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
-      "pair": "SOL/USDC",
-      "feeBps": 2.96,
-      "estVolUsd": 0.07,
-      "owedUsd": 0.0021
-    },
-    {
-      "ts": "2026-11-30T00:12:33.247Z",
-      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
-      "pair": "SOL/USDC",
-      "feeBps": 2.96,
-      "estVolUsd": 0.08,
-      "owedUsd": 0.0021
-    },
-    {
-      "ts": "2026-11-30T00:11:31.896Z",
-      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
-      "pair": "SOL/USDC",
-      "feeBps": 2.96,
-      "estVolUsd": 0.14,
-      "owedUsd": 0.0021
-    },
-    {
-      "ts": "2026-11-30T00:09:11Z",
-      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
-      "pair": "SOL/USDC",
-      "feeBps": 2.96,
-      "estVolUsd": 0.08,
-      "owedUsd": 0.0021
-    },
-    {
-      "ts": "2026-11-30T00:08:11Z",
-      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
-      "pair": "SOL/USDC",
-      "feeBps": 2.96,
-      "estVolUsd": 0.14,
-      "owedUsd": 0.002
-    },
-    {
-      "ts": "2026-11-30T00:06:09Z",
-      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
-      "pair": "SOL/USDC",
-      "feeBps": 2.96,
-      "estVolUsd": 0.22,
-      "owedUsd": 0.002
-    },
-    {
-      "ts": "2026-11-30T00:05:39Z",
+      "ts": "2026-11-30T02:08:06.876Z",
       "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
       "pair": "SOL/USDC",
       "feeBps": 2.96,
       "estVolUsd": 0.01,
-      "owedUsd": 0.002
+      "owedUsd": 0.0031
     },
     {
-      "ts": "2026-11-30T00:04:39Z",
-      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
-      "pair": "SOL/USDC",
-      "feeBps": 2.96,
-      "estVolUsd": 0.08,
-      "owedUsd": 0.002
-    },
-    {
-      "ts": "2026-11-30T00:04:09Z",
-      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
-      "pair": "SOL/USDC",
-      "feeBps": 2.96,
-      "estVolUsd": 0.22,
-      "owedUsd": 0.002
-    },
-    {
-      "ts": "2026-11-30T00:03:39Z",
+      "ts": "2026-11-30T02:07:06.565Z",
       "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
       "pair": "SOL/USDC",
       "feeBps": 2.96,
       "estVolUsd": 0.23,
-      "owedUsd": 0.002
+      "owedUsd": 0.0031
     },
     {
-      "ts": "2026-11-30T00:03:08Z",
+      "ts": "2026-11-30T02:06:36.396Z",
       "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
       "pair": "SOL/USDC",
       "feeBps": 2.96,
-      "estVolUsd": 0.24,
-      "owedUsd": 0.002
+      "estVolUsd": 0.38,
+      "owedUsd": 0.0031
     },
     {
-      "ts": "2026-11-30T00:02:38Z",
+      "ts": "2026-11-30T02:06:06.312Z",
       "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
       "pair": "SOL/USDC",
       "feeBps": 2.96,
-      "estVolUsd": 0.07,
-      "owedUsd": 0.002
+      "estVolUsd": 0.01,
+      "owedUsd": 0.003
     },
     {
-      "ts": "2026-11-30T00:01:38Z",
+      "ts": "2026-11-30T02:01:33.577Z",
       "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
       "pair": "SOL/USDC",
       "feeBps": 2.96,
-      "estVolUsd": 0.26,
-      "owedUsd": 0.002
+      "estVolUsd": 0.01,
+      "owedUsd": 0.003
     },
     {
-      "ts": "2026-11-30T00:01:07Z",
+      "ts": "2026-11-30T02:01:03.371Z",
       "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
       "pair": "SOL/USDC",
       "feeBps": 2.96,
       "estVolUsd": 0.05,
-      "owedUsd": 0.0019
+      "owedUsd": 0.003
     },
     {
-      "ts": "2026-11-30T00:00:37Z",
+      "ts": "2026-11-30T02:00:02.971Z",
+      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
+      "pair": "SOL/USDC",
+      "feeBps": 2.96,
+      "estVolUsd": 0.07,
+      "owedUsd": 0.003
+    },
+    {
+      "ts": "2026-11-30T01:59:02.643Z",
+      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
+      "pair": "SOL/USDC",
+      "feeBps": 2.96,
+      "estVolUsd": 0.23,
+      "owedUsd": 0.003
+    },
+    {
+      "ts": "2026-11-30T01:58:31.915Z",
+      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
+      "pair": "SOL/USDC",
+      "feeBps": 2.96,
+      "estVolUsd": 0.09,
+      "owedUsd": 0.003
+    },
+    {
+      "ts": "2026-11-30T01:57:31.626Z",
+      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
+      "pair": "SOL/USDC",
+      "feeBps": 2.96,
+      "estVolUsd": 0.13,
+      "owedUsd": 0.003
+    },
+    {
+      "ts": "2026-11-30T01:56:01.173Z",
+      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
+      "pair": "SOL/USDC",
+      "feeBps": 2.96,
+      "estVolUsd": 0.14,
+      "owedUsd": 0.003
+    },
+    {
+      "ts": "2026-11-30T01:55:30.830Z",
+      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
+      "pair": "SOL/USDC",
+      "feeBps": 2.96,
+      "estVolUsd": 0.1,
+      "owedUsd": 0.003
+    },
+    {
+      "ts": "2026-11-30T01:55:00.618Z",
+      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
+      "pair": "SOL/USDC",
+      "feeBps": 2.96,
+      "estVolUsd": 0.09,
+      "owedUsd": 0.003
+    },
+    {
+      "ts": "2026-11-30T01:54:30.531Z",
+      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
+      "pair": "SOL/USDC",
+      "feeBps": 2.96,
+      "estVolUsd": 0.03,
+      "owedUsd": 0.003
+    },
+    {
+      "ts": "2026-11-30T01:52:57.941Z",
+      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
+      "pair": "SOL/USDC",
+      "feeBps": 2.96,
+      "estVolUsd": 0.07,
+      "owedUsd": 0.003
+    },
+    {
+      "ts": "2026-11-30T01:52:27.842Z",
+      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
+      "pair": "SOL/USDC",
+      "feeBps": 2.96,
+      "estVolUsd": 0.11,
+      "owedUsd": 0.003
+    },
+    {
+      "ts": "2026-11-30T01:51:57.639Z",
       "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
       "pair": "SOL/USDC",
       "feeBps": 2.96,
       "estVolUsd": 0.02,
-      "owedUsd": 0.0019
+      "owedUsd": 0.003
     },
     {
-      "ts": "2026-11-29T23:57:36Z",
+      "ts": "2026-11-30T01:49:25.684Z",
       "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
       "pair": "SOL/USDC",
       "feeBps": 2.96,
-      "estVolUsd": 0.12,
-      "owedUsd": 0.0019
+      "estVolUsd": 0.11,
+      "owedUsd": 0.003
+    },
+    {
+      "ts": "2026-11-30T01:48:55.443Z",
+      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
+      "pair": "SOL/USDC",
+      "feeBps": 2.96,
+      "estVolUsd": 0.15,
+      "owedUsd": 0.0029
+    },
+    {
+      "ts": "2026-11-30T01:48:24.771Z",
+      "pool": "9zST8JLNeJXH518mDmAQRiKfYtoG8AymytyoEK8pkdfa",
+      "pair": "SOL/HOOK",
+      "feeBps": 3.5,
+      "estVolUsd": 0,
+      "owedUsd": 0.0069
     }
   ],
   "recentActions": [
     {
-      "ts": "2026-11-30T00:23:40.356Z",
-      "kind": "ARB_FILL",
-      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
-      "pair": "SOL/USDC",
-      "detail": "Arb fill at 2.96bp (+$0.00001 proto rake, ~$0.10 vol)",
-      "feeAfterBp": 2.96,
-      "gapBps": -1.6,
-      "usdValue": 0.1
-    },
-    {
-      "ts": "2026-11-30T00:22:40.155Z",
-      "kind": "ARB_FILL",
-      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
-      "pair": "SOL/USDC",
-      "detail": "Arb fill at 2.96bp (+$0.00002 proto rake, ~$0.21 vol)",
-      "feeAfterBp": 2.96,
-      "gapBps": 2.2,
-      "usdValue": 0.21
-    },
-    {
-      "ts": "2026-11-30T00:21:38.749Z",
-      "kind": "FEE_SURF",
-      "pool": "DSsdDoR6QUCybgEiEpJoqh9fV7f4XDoBVjpzkvrBCiCt",
-      "pair": "USDC/SCAT",
-      "detail": "High-T22-fee mint (400bp tax): hold lean 3.0bp Orca fee so AMM never blocks arbs",
-      "feeBeforeBp": 30,
-      "feeAfterBp": 3,
-      "gapBps": 0,
-      "sig": "AdDkUT8JaREEbJ2y6gD54K1T1cHUx6Bxzsq1BGUE6tmpaWUghj4vfpVjqA79SoDPu13xkFq3VAoNwaqTqwPaZvx"
-    },
-    {
-      "ts": "2026-11-30T00:21:38.749Z",
-      "kind": "FEE_SURF",
-      "pool": "38B3MdYY4hQVU82BQxJYJuDF6uiyxcJisvYFaYYKAr1j",
-      "pair": "ROACHY/100xbroker",
-      "detail": "High-T22-fee mint (4990bp tax): hold lean 3.0bp Orca fee so AMM never blocks arbs",
-      "feeBeforeBp": 30,
-      "feeAfterBp": 3,
-      "gapBps": 0,
-      "sig": "AdDkUT8JaREEbJ2y6gD54K1T1cHUx6Bxzsq1BGUE6tmpaWUghj4vfpVjqA79SoDPu13xkFq3VAoNwaqTqwPaZvx"
-    },
-    {
-      "ts": "2026-11-30T00:21:38.749Z",
-      "kind": "FEE_SURF",
-      "pool": "cmjPwV9UZ2NetwqzLybsmQkNMCMUktnNnEP3t4YQaNU",
-      "pair": "NGU/100xbroker",
-      "detail": "High-T22-fee mint (690bp tax): hold lean 3.0bp Orca fee so AMM never blocks arbs",
-      "feeBeforeBp": 30,
-      "feeAfterBp": 3,
-      "gapBps": 0,
-      "sig": "AdDkUT8JaREEbJ2y6gD54K1T1cHUx6Bxzsq1BGUE6tmpaWUghj4vfpVjqA79SoDPu13xkFq3VAoNwaqTqwPaZvx"
-    },
-    {
-      "ts": "2026-11-30T00:21:38.749Z",
-      "kind": "ARB_FILL",
-      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
-      "pair": "SOL/USDC",
-      "detail": "Arb fill at 2.96bp (+$0.00000 proto rake, ~$0.06 vol)",
-      "feeAfterBp": 2.96,
-      "gapBps": 5.1,
-      "usdValue": 0.06
-    },
-    {
-      "ts": "2026-11-30T00:17:36.289Z",
-      "kind": "ARB_FILL",
-      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
-      "pair": "SOL/USDC",
-      "detail": "Arb fill at 2.96bp (+$0.00001 proto rake, ~$0.10 vol)",
-      "feeAfterBp": 2.96,
-      "gapBps": 6.4,
-      "usdValue": 0.1
-    },
-    {
-      "ts": "2026-11-30T00:15:35.730Z",
-      "kind": "ARB_FILL",
-      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
-      "pair": "SOL/USDC",
-      "detail": "Arb fill at 2.96bp (+$0.00000 proto rake, ~$0.07 vol)",
-      "feeAfterBp": 2.96,
-      "gapBps": 1.6,
-      "usdValue": 0.07
-    },
-    {
-      "ts": "2026-11-30T00:13:33.531Z",
-      "kind": "CASCADE_DETONATE",
-      "pool": "G4Az8rND3pNy4tC3JaZdn57ZvhUEFZQ9oxwqzMHsyX6u",
-      "pair": "INF / toroSOL [inf-toro-lst]",
-      "detail": "Tier 4 discount detonator restore 15.00bp (spread closed)",
-      "feeBeforeBp": 2,
-      "feeAfterBp": 15,
-      "gapBps": -35.5,
-      "sig": "3voLPQva2scbB2S7dNKkzdWKjT3LiWfQenkUrKeQmqXnCeRJZdvaAW9FhZYrvYwYjui2JXdzEK6nPAr1AKgQ2xdk"
-    },
-    {
-      "ts": "2026-11-30T00:12:33.247Z",
-      "kind": "ARB_FILL",
-      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
-      "pair": "SOL/USDC",
-      "detail": "Arb fill at 2.96bp (+$0.00001 proto rake, ~$0.08 vol)",
-      "feeAfterBp": 2.96,
-      "gapBps": 0.7,
-      "usdValue": 0.08
-    },
-    {
-      "ts": "2026-11-30T00:12:01.995Z",
-      "kind": "CASCADE_DETONATE",
-      "pool": "G4Az8rND3pNy4tC3JaZdn57ZvhUEFZQ9oxwqzMHsyX6u",
-      "pair": "INF / toroSOL [inf-toro-lst]",
-      "detail": "DOUBLE-BURN DISCOUNT DETONATE (inf-toro-lst): prem=-208.9bp, cross=453bp → 2.00bp (2m burn window)",
-      "feeBeforeBp": 15,
-      "feeAfterBp": 2,
-      "gapBps": -208.9,
-      "sig": "1xuLrVnipuzBB9CdEEBWk6xCCL29chtttnS8JTNxSnkdPMMXPtWWgmQyJfqCxSFTesu61jzFsZ19PWwia3oQiNJ"
-    },
-    {
-      "ts": "2026-11-30T00:11:31.896Z",
-      "kind": "ARB_FILL",
-      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
-      "pair": "SOL/USDC",
-      "detail": "Arb fill at 2.96bp (+$0.00001 proto rake, ~$0.14 vol)",
-      "feeAfterBp": 2.96,
-      "gapBps": -3.3,
-      "usdValue": 0.14
-    },
-    {
-      "ts": "2026-11-30T00:09:11.623Z",
-      "kind": "ARB_FILL",
-      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
-      "pair": "SOL/USDC",
-      "detail": "Arb fill at 2.96bp (+$0.00001 proto rake, ~$0.08 vol)",
-      "feeAfterBp": 2.96,
-      "gapBps": -3.5,
-      "usdValue": 0.08
-    },
-    {
-      "ts": "2026-11-30T00:08:11.326Z",
-      "kind": "ARB_FILL",
-      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
-      "pair": "SOL/USDC",
-      "detail": "Arb fill at 2.96bp (+$0.00001 proto rake, ~$0.14 vol)",
-      "feeAfterBp": 2.96,
-      "gapBps": 2.3,
-      "usdValue": 0.14
-    },
-    {
-      "ts": "2026-11-30T00:06:09.675Z",
-      "kind": "ARB_FILL",
-      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
-      "pair": "SOL/USDC",
-      "detail": "Arb fill at 2.96bp (+$0.00002 proto rake, ~$0.22 vol)",
-      "feeAfterBp": 2.96,
-      "gapBps": 1.3,
-      "usdValue": 0.22
-    },
-    {
-      "ts": "2026-11-30T00:05:39.582Z",
+      "ts": "2026-11-30T02:08:06.876Z",
       "kind": "ARB_FILL",
       "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
       "pair": "SOL/USDC",
       "detail": "Arb fill at 2.96bp (+$0.00000 proto rake, ~$0.01 vol)",
       "feeAfterBp": 2.96,
-      "gapBps": -6.2,
+      "gapBps": 3.5,
       "usdValue": 0.01
     },
     {
-      "ts": "2026-11-30T00:04:39.278Z",
-      "kind": "ARB_FILL",
-      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
-      "pair": "SOL/USDC",
-      "detail": "Arb fill at 2.96bp (+$0.00001 proto rake, ~$0.08 vol)",
-      "feeAfterBp": 2.96,
-      "gapBps": -5.1,
-      "usdValue": 0.08
-    },
-    {
-      "ts": "2026-11-30T00:04:09.075Z",
-      "kind": "ARB_FILL",
-      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
-      "pair": "SOL/USDC",
-      "detail": "Arb fill at 2.96bp (+$0.00002 proto rake, ~$0.22 vol)",
-      "feeAfterBp": 2.96,
-      "gapBps": -2.6,
-      "usdValue": 0.22
-    },
-    {
-      "ts": "2026-11-30T00:03:38.980Z",
+      "ts": "2026-11-30T02:07:06.565Z",
       "kind": "ARB_FILL",
       "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
       "pair": "SOL/USDC",
       "detail": "Arb fill at 2.96bp (+$0.00002 proto rake, ~$0.23 vol)",
       "feeAfterBp": 2.96,
-      "gapBps": -2.6,
+      "gapBps": 5.5,
       "usdValue": 0.23
     },
     {
-      "ts": "2026-11-30T00:03:08.731Z",
+      "ts": "2026-11-30T02:06:36.396Z",
       "kind": "ARB_FILL",
       "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
       "pair": "SOL/USDC",
-      "detail": "Arb fill at 2.96bp (+$0.00002 proto rake, ~$0.24 vol)",
-      "feeAfterBp": 2.96,
-      "gapBps": 11.7,
-      "usdValue": 0.24
-    },
-    {
-      "ts": "2026-11-30T00:02:38.638Z",
-      "kind": "ARB_FILL",
-      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
-      "pair": "SOL/USDC",
-      "detail": "Arb fill at 2.96bp (+$0.00000 proto rake, ~$0.07 vol)",
-      "feeAfterBp": 2.96,
-      "gapBps": -3,
-      "usdValue": 0.07
-    },
-    {
-      "ts": "2026-11-30T00:01:37.739Z",
-      "kind": "ARB_FILL",
-      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
-      "pair": "SOL/USDC",
-      "detail": "Arb fill at 2.96bp (+$0.00002 proto rake, ~$0.26 vol)",
-      "feeAfterBp": 2.96,
-      "gapBps": -4.2,
-      "usdValue": 0.26
-    },
-    {
-      "ts": "2026-11-30T00:01:07.561Z",
-      "kind": "ARB_FILL",
-      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
-      "pair": "SOL/USDC",
-      "detail": "Arb fill at 2.96bp (+$0.00000 proto rake, ~$0.05 vol)",
-      "feeAfterBp": 2.96,
-      "gapBps": 10.6,
-      "usdValue": 0.05
-    },
-    {
-      "ts": "2026-11-30T00:00:37.443Z",
-      "kind": "ARB_FILL",
-      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
-      "pair": "SOL/USDC",
-      "detail": "Arb fill at 2.96bp (+$0.00000 proto rake, ~$0.02 vol)",
-      "feeAfterBp": 2.96,
-      "gapBps": 0.4,
-      "usdValue": 0.02
-    },
-    {
-      "ts": "2026-11-29T23:57:36.570Z",
-      "kind": "ARB_FILL",
-      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
-      "pair": "SOL/USDC",
-      "detail": "Arb fill at 2.96bp (+$0.00001 proto rake, ~$0.12 vol)",
-      "feeAfterBp": 2.96,
-      "gapBps": -0.3,
-      "usdValue": 0.12
-    },
-    {
-      "ts": "2026-11-29T23:54:34.649Z",
-      "kind": "ARB_FILL",
-      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
-      "pair": "SOL/USDC",
-      "detail": "Arb fill at 2.96bp (+$0.00000 proto rake, ~$0.05 vol)",
-      "feeAfterBp": 2.96,
-      "gapBps": 4.1,
-      "usdValue": 0.05
-    },
-    {
-      "ts": "2026-11-29T23:53:34.356Z",
-      "kind": "ARB_FILL",
-      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
-      "pair": "SOL/USDC",
-      "detail": "Arb fill at 2.96bp (+$0.00001 proto rake, ~$0.15 vol)",
-      "feeAfterBp": 2.96,
-      "gapBps": 4.5,
-      "usdValue": 0.15
-    },
-    {
-      "ts": "2026-11-29T23:52:03.852Z",
-      "kind": "ARB_FILL",
-      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
-      "pair": "SOL/USDC",
-      "detail": "Arb fill at 2.96bp (+$0.00000 proto rake, ~$0.07 vol)",
+      "detail": "Arb fill at 2.96bp (+$0.00003 proto rake, ~$0.38 vol)",
       "feeAfterBp": 2.96,
       "gapBps": -6.7,
-      "usdValue": 0.07
+      "usdValue": 0.38
     },
     {
-      "ts": "2026-11-29T23:50:32.509Z",
-      "kind": "ARB_FILL",
-      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
-      "pair": "SOL/USDC",
-      "detail": "Arb fill at 2.96bp (+$0.00001 proto rake, ~$0.11 vol)",
-      "feeAfterBp": 2.96,
-      "gapBps": -7,
-      "usdValue": 0.11
-    },
-    {
-      "ts": "2026-11-29T23:47:30.254Z",
-      "kind": "FEE_SURF",
-      "pool": "G4Az8rND3pNy4tC3JaZdn57ZvhUEFZQ9oxwqzMHsyX6u",
-      "pair": "INF / toroSOL [inf-toro-lst]",
-      "detail": "Tier 4 correlated-LST bridge restore 15.00bp",
-      "feeBeforeBp": 30,
-      "feeAfterBp": 15,
-      "gapBps": -46.4,
-      "sig": "1aNqJe1DManC95oASyMcmVp5VA7tvTDBX95qiExLDeovCh3L9Lh5vU3vRJP6uMKYxkNYUhsrFzLhdzwzdaDNJ7V"
-    },
-    {
-      "ts": "2026-11-29T23:47:30.254Z",
-      "kind": "ARB_FILL",
-      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
-      "pair": "SOL/USDC",
-      "detail": "Arb fill at 2.96bp (+$0.00006 proto rake, ~$0.81 vol)",
-      "feeAfterBp": 2.96,
-      "gapBps": -2.8,
-      "usdValue": 0.81
-    },
-    {
-      "ts": "2026-11-29T23:45:50.591Z",
-      "kind": "FEE_SURF",
-      "pool": "G4Az8rND3pNy4tC3JaZdn57ZvhUEFZQ9oxwqzMHsyX6u",
-      "pair": "INF / toroSOL [inf-toro-lst]",
-      "detail": "Tier 4 LST bridge surge (-3172bp vs NAV) → 30.00bp",
-      "feeBeforeBp": 15,
-      "feeAfterBp": 30,
-      "gapBps": -3171.6,
-      "sig": "2p2iLdGrrqw38DYQfExUPJaLHEt8dStPHa2KAApaDenEgDzFcm4eiCWZi9csFz41GTMQbcaFD7ASxSZbLddMiC4X"
-    },
-    {
-      "ts": "2026-11-29T23:45:20.227Z",
-      "kind": "ARB_FILL",
-      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
-      "pair": "SOL/USDC",
-      "detail": "Arb fill at 2.96bp (+$0.00000 proto rake, ~$0.07 vol)",
-      "feeAfterBp": 2.96,
-      "gapBps": 0,
-      "usdValue": 0.07
-    },
-    {
-      "ts": "2026-11-29T23:44:50.133Z",
-      "kind": "ARB_FILL",
-      "pool": "9zST8JLNeJXH518mDmAQRiKfYtoG8AymytyoEK8pkdfa",
-      "pair": "SOL/HOOK",
-      "detail": "Arb fill at 3.50bp (+$0.00000 proto rake, ~$0.00 vol)",
-      "feeAfterBp": 3.5,
-      "gapBps": -1.8,
-      "usdValue": 0
-    },
-    {
-      "ts": "2026-11-29T23:44:50.133Z",
-      "kind": "ARB_FILL",
-      "pool": "FnfJEV3FgH3H2kxYkvhJLkywXF8dvXJZCYBp4LHGV4jr",
-      "pair": "HOOK/USDC",
-      "detail": "Arb fill at 3.50bp (+$0.00000 proto rake, ~$0.03 vol)",
-      "feeAfterBp": 3.5,
-      "gapBps": 0,
-      "usdValue": 0.03
-    },
-    {
-      "ts": "2026-11-29T23:44:50.133Z",
+      "ts": "2026-11-30T02:06:06.312Z",
       "kind": "ARB_FILL",
       "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
       "pair": "SOL/USDC",
       "detail": "Arb fill at 2.96bp (+$0.00000 proto rake, ~$0.01 vol)",
       "feeAfterBp": 2.96,
-      "gapBps": -6.7,
+      "gapBps": 22.5,
       "usdValue": 0.01
     },
     {
-      "ts": "2026-11-29T23:41:48.378Z",
+      "ts": "2026-11-30T02:01:33.577Z",
       "kind": "ARB_FILL",
       "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
       "pair": "SOL/USDC",
-      "detail": "Arb fill at 2.96bp (+$0.00001 proto rake, ~$0.18 vol)",
+      "detail": "Arb fill at 2.96bp (+$0.00000 proto rake, ~$0.01 vol)",
       "feeAfterBp": 2.96,
-      "gapBps": -3.1,
-      "usdValue": 0.18
+      "gapBps": -10.5,
+      "usdValue": 0.01
     },
     {
-      "ts": "2026-11-29T23:40:48.126Z",
+      "ts": "2026-11-30T02:01:03.371Z",
       "kind": "ARB_FILL",
       "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
       "pair": "SOL/USDC",
-      "detail": "Arb fill at 2.96bp (+$0.00001 proto rake, ~$0.16 vol)",
+      "detail": "Arb fill at 2.96bp (+$0.00000 proto rake, ~$0.05 vol)",
       "feeAfterBp": 2.96,
-      "gapBps": -4.3,
-      "usdValue": 0.16
+      "gapBps": 0,
+      "usdValue": 0.05
     },
     {
-      "ts": "2026-11-29T23:39:17.743Z",
+      "ts": "2026-11-30T02:00:02.971Z",
       "kind": "ARB_FILL",
       "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
       "pair": "SOL/USDC",
-      "detail": "Arb fill at 2.96bp (+$0.00001 proto rake, ~$0.08 vol)",
+      "detail": "Arb fill at 2.96bp (+$0.00000 proto rake, ~$0.07 vol)",
       "feeAfterBp": 2.96,
-      "gapBps": -7.5,
-      "usdValue": 0.08
+      "gapBps": -1.2,
+      "usdValue": 0.07
     },
     {
-      "ts": "2026-11-29T23:38:16.686Z",
+      "ts": "2026-11-30T01:59:02.643Z",
+      "kind": "ARB_FILL",
+      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
+      "pair": "SOL/USDC",
+      "detail": "Arb fill at 2.96bp (+$0.00002 proto rake, ~$0.23 vol)",
+      "feeAfterBp": 2.96,
+      "gapBps": -0.1,
+      "usdValue": 0.23
+    },
+    {
+      "ts": "2026-11-30T01:58:31.915Z",
       "kind": "ARB_FILL",
       "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
       "pair": "SOL/USDC",
       "detail": "Arb fill at 2.96bp (+$0.00001 proto rake, ~$0.09 vol)",
       "feeAfterBp": 2.96,
-      "gapBps": -7.6,
+      "gapBps": 4.7,
       "usdValue": 0.09
+    },
+    {
+      "ts": "2026-11-30T01:57:31.626Z",
+      "kind": "ARB_FILL",
+      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
+      "pair": "SOL/USDC",
+      "detail": "Arb fill at 2.96bp (+$0.00001 proto rake, ~$0.13 vol)",
+      "feeAfterBp": 2.96,
+      "gapBps": -1.2,
+      "usdValue": 0.13
+    },
+    {
+      "ts": "2026-11-30T01:56:01.173Z",
+      "kind": "ARB_FILL",
+      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
+      "pair": "SOL/USDC",
+      "detail": "Arb fill at 2.96bp (+$0.00001 proto rake, ~$0.14 vol)",
+      "feeAfterBp": 2.96,
+      "gapBps": -1.1,
+      "usdValue": 0.14
+    },
+    {
+      "ts": "2026-11-30T01:55:30.830Z",
+      "kind": "ARB_FILL",
+      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
+      "pair": "SOL/USDC",
+      "detail": "Arb fill at 2.96bp (+$0.00001 proto rake, ~$0.10 vol)",
+      "feeAfterBp": 2.96,
+      "gapBps": -3.7,
+      "usdValue": 0.1
+    },
+    {
+      "ts": "2026-11-30T01:55:00.618Z",
+      "kind": "ARB_FILL",
+      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
+      "pair": "SOL/USDC",
+      "detail": "Arb fill at 2.96bp (+$0.00001 proto rake, ~$0.09 vol)",
+      "feeAfterBp": 2.96,
+      "gapBps": 5.1,
+      "usdValue": 0.09
+    },
+    {
+      "ts": "2026-11-30T01:54:30.531Z",
+      "kind": "ARB_FILL",
+      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
+      "pair": "SOL/USDC",
+      "detail": "Arb fill at 2.96bp (+$0.00000 proto rake, ~$0.03 vol)",
+      "feeAfterBp": 2.96,
+      "gapBps": -2.8,
+      "usdValue": 0.03
+    },
+    {
+      "ts": "2026-11-30T01:53:28.141Z",
+      "kind": "CASCADE_DETONATE",
+      "pool": "559rsvoXtSiwdXZJX6rYhvanz7frfrCb7V1HHSfEXAd3",
+      "pair": "USDC / toroSOL [usdc-toro-bridge]",
+      "detail": "Tier 3A USDC discount detonator restore 30.00bp (2m window ended)",
+      "feeBeforeBp": 2,
+      "feeAfterBp": 30,
+      "gapBps": -136.4,
+      "sig": "v4Rp61gAbSiLhNvuLkUv4hY7SJsePzPUApcCfU52jf8WEdYcNWbEW563Tgt5eRriQHxYCaJGcRwud4zeZQStVMn"
+    },
+    {
+      "ts": "2026-11-30T01:52:57.941Z",
+      "kind": "ARB_FILL",
+      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
+      "pair": "SOL/USDC",
+      "detail": "Arb fill at 2.96bp (+$0.00001 proto rake, ~$0.07 vol)",
+      "feeAfterBp": 2.96,
+      "gapBps": -1,
+      "usdValue": 0.07
+    },
+    {
+      "ts": "2026-11-30T01:52:27.842Z",
+      "kind": "ARB_FILL",
+      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
+      "pair": "SOL/USDC",
+      "detail": "Arb fill at 2.96bp (+$0.00001 proto rake, ~$0.11 vol)",
+      "feeAfterBp": 2.96,
+      "gapBps": 2,
+      "usdValue": 0.11
+    },
+    {
+      "ts": "2026-11-30T01:51:57.639Z",
+      "kind": "ARB_FILL",
+      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
+      "pair": "SOL/USDC",
+      "detail": "Arb fill at 2.96bp (+$0.00000 proto rake, ~$0.02 vol)",
+      "feeAfterBp": 2.96,
+      "gapBps": 9.1,
+      "usdValue": 0.02
+    },
+    {
+      "ts": "2026-11-30T01:50:56.094Z",
+      "kind": "CASCADE_DETONATE",
+      "pool": "559rsvoXtSiwdXZJX6rYhvanz7frfrCb7V1HHSfEXAd3",
+      "pair": "USDC / toroSOL [usdc-toro-bridge]",
+      "detail": "DOUBLE-BURN DISCOUNT DETONATE (559rsvoX USDC/toroSOL): prem=-164.5bp, cross=406bp → 2.00bp (2m burn window)",
+      "feeBeforeBp": 30,
+      "feeAfterBp": 2,
+      "gapBps": -164.5,
+      "sig": "3qjisFtH1sjkycMSUWG8AeCBfdVMCpXMFddMzW9W5Yn9kj3R6o3Y1eNVnzG95HTpdti8bB5aBVTifQZfJCsQtX53"
+    },
+    {
+      "ts": "2026-11-30T01:49:25.684Z",
+      "kind": "ARB_FILL",
+      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
+      "pair": "SOL/USDC",
+      "detail": "Arb fill at 2.96bp (+$0.00001 proto rake, ~$0.11 vol)",
+      "feeAfterBp": 2.96,
+      "gapBps": -0.7,
+      "usdValue": 0.11
+    },
+    {
+      "ts": "2026-11-30T01:48:55.443Z",
+      "kind": "ARB_FILL",
+      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
+      "pair": "SOL/USDC",
+      "detail": "Arb fill at 2.96bp (+$0.00001 proto rake, ~$0.15 vol)",
+      "feeAfterBp": 2.96,
+      "gapBps": -4.1,
+      "usdValue": 0.15
+    },
+    {
+      "ts": "2026-11-30T01:48:24.771Z",
+      "kind": "ARB_FILL",
+      "pool": "9zST8JLNeJXH518mDmAQRiKfYtoG8AymytyoEK8pkdfa",
+      "pair": "SOL/HOOK",
+      "detail": "Arb fill at 3.50bp (+$0.00000 proto rake, ~$0.00 vol)",
+      "feeAfterBp": 3.5,
+      "gapBps": 34.7,
+      "usdValue": 0
+    },
+    {
+      "ts": "2026-11-30T01:48:24.771Z",
+      "kind": "ARB_FILL",
+      "pool": "FnfJEV3FgH3H2kxYkvhJLkywXF8dvXJZCYBp4LHGV4jr",
+      "pair": "HOOK/USDC",
+      "detail": "Arb fill at 3.50bp (+$0.00000 proto rake, ~$0.02 vol)",
+      "feeAfterBp": 3.5,
+      "gapBps": 0,
+      "usdValue": 0.02
+    },
+    {
+      "ts": "2026-11-30T01:48:24.771Z",
+      "kind": "ARB_FILL",
+      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
+      "pair": "SOL/USDC",
+      "detail": "Arb fill at 2.96bp (+$0.00000 proto rake, ~$0.02 vol)",
+      "feeAfterBp": 2.96,
+      "gapBps": -4.6,
+      "usdValue": 0.02
+    },
+    {
+      "ts": "2026-11-30T01:47:54.622Z",
+      "kind": "ARB_FILL",
+      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
+      "pair": "SOL/USDC",
+      "detail": "Arb fill at 2.96bp (+$0.00001 proto rake, ~$0.18 vol)",
+      "feeAfterBp": 2.96,
+      "gapBps": 3.8,
+      "usdValue": 0.18
+    },
+    {
+      "ts": "2026-11-30T01:46:24.192Z",
+      "kind": "ARB_FILL",
+      "pool": "9zST8JLNeJXH518mDmAQRiKfYtoG8AymytyoEK8pkdfa",
+      "pair": "SOL/HOOK",
+      "detail": "Arb fill at 3.50bp (+$0.00000 proto rake, ~$0.03 vol)",
+      "feeAfterBp": 3.5,
+      "gapBps": -48.2,
+      "usdValue": 0.03
+    },
+    {
+      "ts": "2026-11-30T01:46:24.192Z",
+      "kind": "ARB_FILL",
+      "pool": "FnfJEV3FgH3H2kxYkvhJLkywXF8dvXJZCYBp4LHGV4jr",
+      "pair": "HOOK/USDC",
+      "detail": "Arb fill at 3.50bp (+$0.00000 proto rake, ~$0.00 vol)",
+      "feeAfterBp": 3.5,
+      "gapBps": 0,
+      "usdValue": 0
+    },
+    {
+      "ts": "2026-11-30T01:46:24.192Z",
+      "kind": "ARB_FILL",
+      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
+      "pair": "SOL/USDC",
+      "detail": "Arb fill at 2.96bp (+$0.00001 proto rake, ~$0.15 vol)",
+      "feeAfterBp": 2.96,
+      "gapBps": -13,
+      "usdValue": 0.15
+    },
+    {
+      "ts": "2026-11-30T01:45:54.099Z",
+      "kind": "ARB_FILL",
+      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
+      "pair": "SOL/USDC",
+      "detail": "Arb fill at 2.96bp (+$0.00001 proto rake, ~$0.09 vol)",
+      "feeAfterBp": 2.96,
+      "gapBps": -1.2,
+      "usdValue": 0.09
+    },
+    {
+      "ts": "2026-11-30T01:43:52.397Z",
+      "kind": "CASCADE_DETONATE",
+      "pool": "8zudQbYNr1vbVVcGNxTNUQFiH9rRTMXvJWeVVC8gJib1",
+      "pair": "JitoSOL / toroSOL [jitosol-toro-lst]",
+      "detail": "Tier 4 discount detonator restore 10.00bp (2m window ended)",
+      "feeBeforeBp": 2,
+      "feeAfterBp": 10,
+      "gapBps": -159.7,
+      "sig": "EhdiH31tBnYBoYWvrqRED5TiBUkeutAco3VE6eq8CbowDpyZuWW4myRFUu5eKUwJDQCvN57CUB6nhUReEfG5MEz"
+    },
+    {
+      "ts": "2026-11-30T01:43:52.397Z",
+      "kind": "ARB_FILL",
+      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
+      "pair": "SOL/USDC",
+      "detail": "Arb fill at 2.96bp (+$0.00000 proto rake, ~$0.05 vol)",
+      "feeAfterBp": 2.96,
+      "gapBps": -9.8,
+      "usdValue": 0.05
+    },
+    {
+      "ts": "2026-11-30T01:43:21.518Z",
+      "kind": "ARB_FILL",
+      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
+      "pair": "SOL/USDC",
+      "detail": "Arb fill at 2.96bp (+$0.00001 proto rake, ~$0.08 vol)",
+      "feeAfterBp": 2.96,
+      "gapBps": -6.2,
+      "usdValue": 0.08
+    },
+    {
+      "ts": "2026-11-30T01:42:51.399Z",
+      "kind": "ARB_FILL",
+      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
+      "pair": "SOL/USDC",
+      "detail": "Arb fill at 2.96bp (+$0.00003 proto rake, ~$0.45 vol)",
+      "feeAfterBp": 2.96,
+      "gapBps": -1,
+      "usdValue": 0.45
+    },
+    {
+      "ts": "2026-11-30T01:42:21.225Z",
+      "kind": "ARB_FILL",
+      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
+      "pair": "SOL/USDC",
+      "detail": "Arb fill at 2.96bp (+$0.00001 proto rake, ~$0.20 vol)",
+      "feeAfterBp": 2.96,
+      "gapBps": -5.7,
+      "usdValue": 0.2
+    },
+    {
+      "ts": "2026-11-30T01:41:49.808Z",
+      "kind": "CASCADE_DETONATE",
+      "pool": "8zudQbYNr1vbVVcGNxTNUQFiH9rRTMXvJWeVVC8gJib1",
+      "pair": "JitoSOL / toroSOL [jitosol-toro-lst]",
+      "detail": "DOUBLE-BURN DISCOUNT DETONATE (jitosol-toro-lst): prem=-161.6bp, cross=403bp → 2.00bp (2m burn window)",
+      "feeBeforeBp": 10,
+      "feeAfterBp": 2,
+      "gapBps": -161.6,
+      "sig": "5o1C6yATuDe28qrMgmm1jLtb8sskArDJePwkVC1u9Xe98iXcW2319RDvQZYgvq5MhsbJD9VMTyryA2yGtkbfpphZ"
+    },
+    {
+      "ts": "2026-11-30T01:41:49.808Z",
+      "kind": "ARB_FILL",
+      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
+      "pair": "SOL/USDC",
+      "detail": "Arb fill at 2.96bp (+$0.00000 proto rake, ~$0.01 vol)",
+      "feeAfterBp": 2.96,
+      "gapBps": -5.8,
+      "usdValue": 0.01
+    },
+    {
+      "ts": "2026-11-30T01:41:19.570Z",
+      "kind": "ARB_FILL",
+      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
+      "pair": "SOL/USDC",
+      "detail": "Arb fill at 2.96bp (+$0.00002 proto rake, ~$0.24 vol)",
+      "feeAfterBp": 2.96,
+      "gapBps": 0.3,
+      "usdValue": 0.24
+    },
+    {
+      "ts": "2026-11-30T01:40:49.483Z",
+      "kind": "ARB_FILL",
+      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
+      "pair": "SOL/USDC",
+      "detail": "Arb fill at 2.96bp (+$0.00000 proto rake, ~$0.01 vol)",
+      "feeAfterBp": 2.96,
+      "gapBps": -9.9,
+      "usdValue": 0.01
+    },
+    {
+      "ts": "2026-11-30T01:39:49.189Z",
+      "kind": "ARB_FILL",
+      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
+      "pair": "SOL/USDC",
+      "detail": "Arb fill at 2.96bp (+$0.00004 proto rake, ~$0.50 vol)",
+      "feeAfterBp": 2.96,
+      "gapBps": 4.1,
+      "usdValue": 0.5
+    },
+    {
+      "ts": "2026-11-30T01:39:18.986Z",
+      "kind": "ARB_FILL",
+      "pool": "BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ",
+      "pair": "SOL/USDC",
+      "detail": "Arb fill at 2.96bp (+$0.00000 proto rake, ~$0.03 vol)",
+      "feeAfterBp": 2.96,
+      "gapBps": 15.2,
+      "usdValue": 0.03
     }
   ]
 }

@@ -84,7 +84,7 @@ import {
 } from './whirlpool'
 
 // ------------------------------------------------------------------- runtime flags & guardrails
-const ENGINE_VERSION = '2.6.0'
+const ENGINE_VERSION = '2.6.1'
 const DRY_RUN = process.env.DRY_RUN === '1' || process.env.DRY_RUN === 'true'
 const ONCE = process.argv.includes('--once')
 const SIM_ZERO_FEE = process.argv.includes('--sim-zero-fee')
@@ -1020,6 +1020,7 @@ function updateNavHistoryLive(
 function computeRigRadar(args: {
   isProtectedFlagship: boolean
   tier: number
+  pool?: string
   spotSolPerToro: number
   flagshipSpotSol: number
   premBps: number | null
@@ -1053,14 +1054,14 @@ function computeRigRadar(args: {
     detonatorTriggerBp = 300
     detonatorDistBp = args.detonationActive ? 0 : round(Math.max(0, 300 - spotVsNavBp), 1)
     detonatorArmed = true
-  } else if (args.tier === 4) {
+  } else if (args.tier === 4 || args.pool === TOROSOL_USDC_POOL) {
     detonatorTriggerBp = -202
     const distNav = Math.max(0, spotVsNavBp - -202)
     const distCross = Math.max(0, 400 - flagshipSpreadBp)
     detonatorDistBp = args.detonationActive ? 0 : round(Math.min(distNav, distCross), 1)
     detonatorArmed = true
   } else {
-    // Tier 0 funnel / Tier 3 USD bridges: nearest distance to double-burn (-202 / 400 cross) or upper mint-arb
+    // Tier 0 funnel / Tier 3B USDT bridge: nearest distance to double-burn (-202 / 400 cross) or upper mint-arb
     const upperClear = args.tier === 0 ? 206 : 235
     detonatorTriggerBp = -202
     const distNav = Math.max(0, spotVsNavBp - -202)
@@ -2324,6 +2325,7 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
       radar: computeRigRadar({
         isProtectedFlagship: false,
         tier: spec.tier,
+        pool: spec.whirlpool,
         spotSolPerToro,
         flagshipSpotSol,
         premBps,
@@ -2335,8 +2337,9 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
     }
     liveKingmakerRigs.push(liveRig)
 
-    // Dynamic Kingmaker Cascade Detonator & Funnel Fee-Surfing (NEVER touches 3m5V1Ufe flagship; keeps 559rsvoX stationary 30bp!)
-    if (wp.liquidity > 0n && now - tr.lastFeeChangeMs >= 90_000) {
+    // Dynamic Kingmaker Cascade Detonator & Funnel Fee-Surfing (NEVER touches 3m5V1Ufe flagship; never collects/swaps 559rsvoX!)
+    const detonateRestoreDue = Boolean(tr.detonateUntilMs && (now >= tr.detonateUntilMs || fillJustArrived))
+    if (wp.liquidity > 0n && (now - tr.lastFeeChangeMs >= 90_000 || detonateRestoreDue)) {
       const curFee = wp.feeRate
       if (spec.tier === 2 && spec.whirlpool !== TOROSOL_FLAGSHIP_POOL && spec.whirlpool !== TOROSOL_USDC_POOL) {
         // Tier 2 FOMO Capture & Fee-Flip Detonator (6hJBEo9z, base 600bp = 60000 Orca max for 98.16 FTDI!):
@@ -2411,6 +2414,63 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
             curFee,
             targetFee: 200,
             reason: `Tier 0 ultra-tight funnel restore 2.00bp`,
+            kind: 'FEE_SURF',
+          })
+        }
+      } else if (spec.whirlpool === TOROSOL_USDC_POOL) {
+        // Tier 3A Macro USD Volatility Bridge (559rsvoX USDC / toroSOL, base 30.00bp = 3000):
+        // Arm 2m Discount / Cross-Pool Double-Burn Detonator: drop 30bp -> 2.00bp (200) for 2m whenever
+        // premBps <= -202bp OR flagshipSpot - rigSpot >= 400bp (with >=0.005 toroSOL ask, 10m cooldown),
+        // auto-restoring 30.00bp on fill, 2m expiry, ask flush, or spread close! (Zero collects/swaps!)
+        const baseFee = spec.feeRate || 3000
+        const hasAskForBurn = askToroUi >= 0.005
+        const discountTriggered =
+          (premBps !== null && premBps <= -202) || (crossPoolDiscountBps !== null && crossPoolDiscountBps >= 400)
+        const discountCleared =
+          (premBps === null || premBps > -185) && (crossPoolDiscountBps === null || crossPoolDiscountBps < 370)
+
+        if (tr.detonateUntilMs && (now >= tr.detonateUntilMs || fillJustArrived || !hasAskForBurn || discountCleared)) {
+          if (curFee !== baseFee) {
+            rigFeeUpdates.push({
+              spec,
+              rig: liveRig,
+              curFee,
+              targetFee: baseFee,
+              reason: `Tier 3A USDC discount detonator restore ${(baseFee / 100).toFixed(2)}bp (${fillJustArrived ? 'double-burn fill landed!' : !hasAskForBurn ? 'toroSOL ask flushed' : discountCleared ? 'spread closed' : '2m window ended'})`,
+              kind: 'CASCADE_DETONATE',
+              onCommit: (t) => {
+                t.detonateUntilMs = 0
+                t.lastDetonateEndMs = now
+              },
+            })
+          }
+        } else if (
+          !tr.detonateUntilMs &&
+          hasAskForBurn &&
+          discountTriggered &&
+          curFee > 200 &&
+          now - (tr.lastDetonateEndMs ?? 0) >= 600_000
+        ) {
+          rigFeeUpdates.push({
+            spec,
+            rig: liveRig,
+            curFee,
+            targetFee: 200, // 2.00bp -> shaves 28bp off 559rsvoX double-burn / Sanctum redeem threshold!
+            reason: `DOUBLE-BURN DISCOUNT DETONATE (559rsvoX USDC/toroSOL): prem=${premBps?.toFixed(1) ?? 'n/a'}bp, cross=${crossPoolDiscountBps?.toFixed(0) ?? 'n/a'}bp → 2.00bp (2m burn window)`,
+            kind: 'CASCADE_DETONATE',
+            onCommit: (t) => {
+              t.detonateUntilMs = now + 120_000
+              t.detonations = (t.detonations ?? 0) + 1
+              st.detonationsTotal = (st.detonationsTotal ?? 0) + 1
+            },
+          })
+        } else if (!tr.detonateUntilMs && curFee !== baseFee) {
+          rigFeeUpdates.push({
+            spec,
+            rig: liveRig,
+            curFee,
+            targetFee: baseFee,
+            reason: `Tier 3A USDC bridge restore stationary ${(baseFee / 100).toFixed(2)}bp`,
             kind: 'FEE_SURF',
           })
         }

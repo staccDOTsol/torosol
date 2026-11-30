@@ -21,10 +21,12 @@
  */
 
 import {
+  ComputeBudgetProgram,
   Connection,
   LAMPORTS_PER_SOL,
   PublicKey,
   SystemProgram,
+  Transaction,
   TransactionInstruction,
 } from '@solana/web3.js'
 import {
@@ -235,6 +237,26 @@ function spotSolPerToro(sqrtPrice: bigint, solIsA: boolean): number {
   return solIsA ? 1.0 / bPerA : bPerA
 }
 
+function estimateLegacyTxBytes(
+  ixs: TransactionInstruction[],
+  feePayer: PublicKey,
+  cuLimit?: number,
+  cuPriceMicroLamports?: number,
+  numSigners = 1,
+): number {
+  const tx = new Transaction()
+  if (cuLimit) tx.add(ComputeBudgetProgram.setComputeUnitLimit({ units: cuLimit }))
+  if (cuPriceMicroLamports && cuPriceMicroLamports > 0) {
+    tx.add(ComputeBudgetProgram.setComputeUnitPrice({ microLamports: cuPriceMicroLamports }))
+  }
+  for (const ix of ixs) tx.add(ix)
+  tx.feePayer = feePayer
+  tx.recentBlockhash = '11111111111111111111111111111111'
+  // Use serializeMessage() instead of tx.serialize() because web3.js throws "Transaction too large" inside tx.serialize()!
+  const sigCountBytes = numSigners < 128 ? 1 : 2
+  return sigCountBytes + numSigners * 64 + tx.serializeMessage().length
+}
+
 function computeArbThresholds(args: {
   nav: number
   t22Bps: number
@@ -358,7 +380,7 @@ async function main() {
   let lastGasRefillMs = 0
   let lastAutoDelegateMs = 0
 
-  log(`=== 03_keeper_service v2.56 — SELF-TUNING MATADOR (${DRY_RUN ? 'DRY-RUN' : 'LIVE'}) ===`)
+  log(`=== 03_keeper_service v2.57 — SELF-TUNING MATADOR (${DRY_RUN ? 'DRY-RUN' : 'LIVE'}) ===`)
   log(`pool=${whirlpoolPk.toBase58()} | pos=${positionPk.toBase58()} | mint=${mint.toBase58()}`)
   log(
     `band=[${BAND_LOW_MULT}x,${BAND_HIGH_MULT}x] | idle=${MULETA_IDLE_MS / 1000}s | fastTick=${FAST_TICK_MS / 1000}s | ` +
@@ -1158,7 +1180,7 @@ async function main() {
   ): Promise<boolean> {
     // Keep a 100% lock-free runway for external arber bots during an active Muleta snipe window!
     if (ks.pendingWaveCheck && Date.now() - ks.pendingWaveSentMs < 90_000) return false
-    const orcaRebalReady = Date.now() - ks.lastRebalanceMs >= 45_000
+    const orcaRebalReady = Date.now() - ks.lastRebalanceMs >= 25_000
 
     const { toroWallet, wsolWallet, nativeNow, reserveLamports } = snap
     const maxResTokens = maxRedeemableTokens(reserveLamports, poolState)
@@ -1293,7 +1315,7 @@ async function main() {
     const lpToroValSol = Number(lpToro) * poolState.navSolPerToken
     const lpTotalValSol = Number(lpSol) + lpToroValSol
     const lpToroShare = lpTotalValSol > 0 ? lpToroValSol / lpTotalValSol : 0
-    if (orcaRebalReady && solIsA && lpToroShare > 0.30 && lpToro > 400_000_000n && maxResTokens >= 90_000_000n) {
+    if (orcaRebalReady && solIsA && lpToroShare > 0.30 && lpToro > 400_000_000n && maxResTokens >= 45_000_000n) {
       // Scale-invariant Step 1: recycle every sub-minimum reserve inflow back into concentrated SOL bid while keeping
       // a dynamic ask floor (16% of LP value, clamped 0.20..0.52 toroSOL) & strictly obeying maxRedeemableTokens!
       const MIN_POST_BOOST_TORO = BigInt(
@@ -1315,7 +1337,7 @@ async function main() {
         const withdrawnToro = posAmts.reqB > newAmts.reqB ? posAmts.reqB - newAmts.reqB : 0n
         const rawRedeem = (withdrawnToro * 999n) / 1000n
         const redeemTokens = rawRedeem < maxResTokens ? rawRedeem : maxResTokens
-        if (redeemTokens >= 90_000_000n) {
+        if (redeemTokens >= 45_000_000n) {
           const redeemedSol = (redeemTokens * poolState.totalLamports) / poolState.poolTokenSupply
           const newLowSt = getStartTickIndex(newTickLow, tickSpacing)
           const exLowSt = getStartTickIndex(pos.tickLowerIndex, tickSpacing)
@@ -1353,14 +1375,15 @@ async function main() {
               solForBoost,
               (newAmts.reqB * 9998n) / 10000n,
             )
-            wrapMore = boost.reqA > newAmts.reqA ? boost.reqA - newAmts.reqA + 2_000_000n : 0n
+            wrapMore = boost.reqA > newAmts.reqA ? boost.reqA - newAmts.reqA + 500_000n : 0n
           }
+          const netRedeemedSol = (redeemedSol * 995n) / 1000n
           const canBoost =
             sqrtB > wp.sqrtPrice &&
             boostTickLow > newTickLow &&
             boost.liquidity > (newL * 105n) / 100n &&
             wrapMore > 0n &&
-            wrapMore <= freeNative + redeemedSol
+            wrapMore <= freeNative + netRedeemedSol
           const boostLowSt = getStartTickIndex(boostTickLow, tickSpacing)
           const prepIxs = await ensureTickArrays(
             whirlpoolPk,
@@ -1380,8 +1403,7 @@ async function main() {
               `lpSOL=${(Number(lpSol) / 1e9).toFixed(2)}, lpToro=${(Number(lpToro) / 1e9).toFixed(2)} → ` +
               `redeem ${(Number(redeemTokens) / 1e9).toFixed(3)} toroSOL → +${(Number(redeemedSol) / 1e9).toFixed(2)} SOL (0% loss!)`,
           )
-          const rebalIxs: TransactionInstruction[] = [
-            createAssociatedTokenAccountIdempotentInstruction(manager.publicKey, wsolAta, manager.publicKey, WSOL_MINT, TOKEN_PROGRAM),
+          const step1CoreIxs: TransactionInstruction[] = [
             ixRepositionLiquidityV2({
               whirlpool: whirlpoolPk,
               tokenProgramA,
@@ -1425,51 +1447,100 @@ async function main() {
               poolTokens: redeemTokens,
             }),
           ]
-          if (canBoost) {
-            rebalIxs.push(
-              SystemProgram.transfer({ fromPubkey: manager.publicKey, toPubkey: wsolAta, lamports: wrapMore }),
-              createSyncNativeInstruction(wsolAta, TOKEN_PROGRAM),
-              ixRepositionLiquidityV2({
-                whirlpool: whirlpoolPk,
-                tokenProgramA,
-                tokenProgramB,
-                positionAuthority: manager.publicKey,
-                funder: manager.publicKey,
-                position: positionPk,
-                positionTokenAccount: positionTokenAta,
-                tokenMintA: mintA,
-                tokenMintB: mintB,
-                tokenOwnerAccountA: ownerAtaA,
-                tokenOwnerAccountB: ownerAtaB,
-                tokenVaultA: wp.tokenVaultA,
-                tokenVaultB: wp.tokenVaultB,
-                existingTickArrayLower: deriveTickArrayPda(whirlpoolPk, newLowSt),
-                existingTickArrayUpper: deriveTickArrayPda(whirlpoolPk, exHighSt),
-                newTickArrayLower: deriveTickArrayPda(whirlpoolPk, boostLowSt),
-                newTickArrayUpper: deriveTickArrayPda(whirlpoolPk, exHighSt),
-                newTickLowerIndex: boostTickLow,
-                newTickUpperIndex: pos.tickUpperIndex,
-                newLiquidityAmount: boost.liquidity,
-                existingRangeTokenMinA: 0n,
-                existingRangeTokenMinB: 0n,
-                newRangeTokenMaxA: boost.reqA * 2n + 50_000n,
-                newRangeTokenMaxB: boost.reqB * 2n + 50_000n,
-              }),
-              ixWithdrawWithheldFromAccounts({
-                mint,
-                destination: toroAta,
-                authority: manager.publicKey,
-                sources: [toroAta],
-              }),
+          const step2CoreIxs: TransactionInstruction[] = canBoost
+            ? [
+                SystemProgram.transfer({ fromPubkey: manager.publicKey, toPubkey: wsolAta, lamports: wrapMore }),
+                createSyncNativeInstruction(wsolAta, TOKEN_PROGRAM),
+                ixRepositionLiquidityV2({
+                  whirlpool: whirlpoolPk,
+                  tokenProgramA,
+                  tokenProgramB,
+                  positionAuthority: manager.publicKey,
+                  funder: manager.publicKey,
+                  position: positionPk,
+                  positionTokenAccount: positionTokenAta,
+                  tokenMintA: mintA,
+                  tokenMintB: mintB,
+                  tokenOwnerAccountA: ownerAtaA,
+                  tokenOwnerAccountB: ownerAtaB,
+                  tokenVaultA: wp.tokenVaultA,
+                  tokenVaultB: wp.tokenVaultB,
+                  existingTickArrayLower: deriveTickArrayPda(whirlpoolPk, newLowSt),
+                  existingTickArrayUpper: deriveTickArrayPda(whirlpoolPk, exHighSt),
+                  newTickArrayLower: deriveTickArrayPda(whirlpoolPk, boostLowSt),
+                  newTickArrayUpper: deriveTickArrayPda(whirlpoolPk, exHighSt),
+                  newTickLowerIndex: boostTickLow,
+                  newTickUpperIndex: pos.tickUpperIndex,
+                  newLiquidityAmount: boost.liquidity,
+                  existingRangeTokenMinA: 0n,
+                  existingRangeTokenMinB: 0n,
+                  newRangeTokenMaxA: boost.reqA * 2n + 50_000n,
+                  newRangeTokenMaxB: boost.reqB * 2n + 50_000n,
+                }),
+                ixWithdrawWithheldFromAccounts({
+                  mint,
+                  destination: toroAta,
+                  authority: manager.publicKey,
+                  sources: [toroAta],
+                }),
+              ]
+            : []
+          const wsolCreateIx = createAssociatedTokenAccountIdempotentInstruction(
+            manager.publicKey,
+            wsolAta,
+            manager.publicKey,
+            WSOL_MINT,
+            TOKEN_PROGRAM,
+          )
+          const wsolCloseIx = createCloseAccountInstruction(
+            wsolAta,
+            manager.publicKey,
+            manager.publicKey,
+            [],
+            TOKEN_PROGRAM,
+          )
+          const rebalIxs: TransactionInstruction[] = [
+            ...(wsolWallet.exists ? [] : [wsolCreateIx]),
+            ...step1CoreIxs,
+            ...step2CoreIxs,
+            wsolCloseIx,
+          ]
+          const cuCombined = canBoost ? 240_000 : 180_000
+          const combinedBytes = estimateLegacyTxBytes(rebalIxs, manager.publicKey, cuCombined, PRIO_FEE)
+          if (canBoost && combinedBytes > 1232) {
+            log(
+              `[rebalance] legacy 1-tx ${combinedBytes}B > 1232B (extra tick array) → 2-tx zero-loss fallback!`,
             )
+            const tx1Ixs = [...(wsolWallet.exists ? [] : [wsolCreateIx]), ...step1CoreIxs, wsolCloseIx]
+            await simulateOrSendTx(conn, tx1Ixs, manager, [], {
+              cuLimit: 180_000,
+              cuPriceMicroLamports: PRIO_FEE,
+              dryRun: DRY_RUN,
+              label: 'rebalance:2tx-lp-to-sol',
+            })
+            if (!DRY_RUN) {
+              const tx2Ixs = [wsolCreateIx, ...step2CoreIxs, wsolCloseIx]
+              try {
+                await simulateOrSendTx(conn, tx2Ixs, manager, [], {
+                  cuLimit: 180_000,
+                  cuPriceMicroLamports: PRIO_FEE,
+                  dryRun: DRY_RUN,
+                  label: 'rebalance:2tx-boost-l',
+                })
+              } catch (boostErr) {
+                log(
+                  `[rebalance] 2tx-boost-l deferred (${(boostErr as Error)?.message ?? boostErr}); +SOL already in wallet for next tick`,
+                )
+              }
+            }
+          } else {
+            await simulateOrSendTx(conn, rebalIxs, manager, [], {
+              cuLimit: cuCombined,
+              cuPriceMicroLamports: PRIO_FEE,
+              dryRun: DRY_RUN,
+              label: canBoost ? 'rebalance:atomic-lp-to-sol-boost' : 'rebalance:atomic-zero-loss-lp-to-sol',
+            })
           }
-          rebalIxs.push(createCloseAccountInstruction(wsolAta, manager.publicKey, manager.publicKey, [], TOKEN_PROGRAM))
-          await simulateOrSendTx(conn, rebalIxs, manager, [], {
-            cuLimit: canBoost ? 240_000 : 180_000,
-            cuPriceMicroLamports: PRIO_FEE,
-            dryRun: DRY_RUN,
-            label: canBoost ? 'rebalance:atomic-lp-to-sol-boost' : 'rebalance:atomic-zero-loss-lp-to-sol',
-          })
           ks.lastRebalanceMs = Date.now()
           ks.lastRepositionMs = Date.now()
           saveKeeperState(ks)
