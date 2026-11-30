@@ -126,14 +126,20 @@ const MIN_COLLECT_LAMPORTS = BigInt(process.env.MIN_COLLECT_LAMPORTS ?? '1000000
 const MAX_DAILY_BAIT_SOL = Number(process.env.MAX_DAILY_BAIT_SOL ?? '1000000') // Uncapped by default ("nocaps"); still honors env override & logs dailyBait telemetry
 const MAX_EQUITY_DRAWDOWN_SOL = Number(process.env.MAX_EQUITY_DRAWDOWN_SOL ?? '1000000') // Uncapped by default ("nocaps"); still honors env override & logs eq/highWater telemetry
 const MIN_SOL_RESERVE = Number(process.env.MIN_SOL_RESERVE ?? '0.18')
-const RESERVE_CUSHION_SOL = Number(process.env.RESERVE_CUSHION_SOL ?? '0.025') // Liquid cushion kept in ReserveStake (~11x above 0.00228 rent floor)
+const SOL_DEPLOY_FLOOR = Math.max(MIN_SOL_RESERVE, Number(process.env.SOL_DEPLOY_FLOOR ?? '0.185')) // Keeps 331 >= 0.185 SOL (protects Keeper 0.180 & Fleet 0.183 fee guard!)
+const RESERVE_CUSHION_SOL = Number(process.env.RESERVE_CUSHION_SOL ?? '0.005') // Liquid cushion kept in ReserveStake (>2x above 0.00228 rent floor)
 const AUTO_DELEGATE_TRIGGER_SOL = Number(process.env.AUTO_DELEGATE_TRIGGER_SOL ?? '2.40') // Auto-delegate 1.0 SOL -> Holosol at >= 2.40 SOL (leaving >= 1.40 SOL liquid for 1.1T-1.6T L!)
 const AUTO_DELEGATE_AMOUNT_SOL = Number(process.env.AUTO_DELEGATE_AMOUNT_SOL ?? '1.0')
-const REDEEM_CEILING_SOL = Number(process.env.REDEEM_CEILING_SOL ?? '2.50') // Allow LP->SOL->BOOST smoothly across 0.025..2.50 SOL while auto-delegating at >= 2.40 SOL
+const REDEEM_CEILING_SOL = Number(process.env.REDEEM_CEILING_SOL ?? '2.50') // Allow LP->SOL->BOOST smoothly across 0.005..2.50 SOL while auto-delegating at >= 2.40 SOL
 const BAND_LOW_MULT = Number(process.env.BAND_LOW_MULT ?? '1.02335') // ~3-10 tick cushion below arbLine (+15-20% higher L while keeping >=0.16 SOL Jupiter bid depth!)
 const BAND_HIGH_MULT = Number(process.env.BAND_HIGH_MULT ?? '1.030')
 const DUST_MOVE_FILTER_BPS = Number(process.env.DUST_MOVE_FILTER_BPS ?? '8')
-const MIN_CLAIM_ATOMS = BigInt(process.env.MIN_CLAIM_ATOMS ?? '500000')
+const MIN_CLAIM_ATOMS = BigInt(process.env.MIN_CLAIM_ATOMS ?? '150000') // 0.00015 toroSOL so small-bid waves sweep/burn every cycle
+const MIN_WAVE_SOL_BID = BigInt(process.env.MIN_WAVE_SOL_BID ?? '10000000') // 0.010 SOL min bid for Muleta/recovery (prevents 0.0003 SOL dust waves!)
+const MIN_WAVE_LIQUIDITY = BigInt(process.env.MIN_WAVE_LIQUIDITY ?? '8000000000') // 8B min active L (blocks L=0B blown-band waves & bogus edge locks!)
+const MAX_ANCHOR_BELOW_TICKS = Number(process.env.MAX_ANCHOR_BELOW_TICKS ?? '600') // Hard anchorLow clamp (prevents -16984/-7192 tick-array rent blowups!)
+const MAX_POSITION_WIDTH_TICKS = Number(process.env.MAX_POSITION_WIDTH_TICKS ?? '1200') // Auto-heal position if width > 1200 ticks
+const MAX_INIT_TICK_ARRAY_DIST = Number(process.env.MAX_INIT_TICK_ARRAY_DIST ?? '1500') // Refuse dynamic tick-array init >2 arrays away from spot
 // Config-wide Orca protocol-fee sweep (src/07_fee_sweep.ts): every pool under EVERY WhirlpoolsConfig we are the
 // collect authority on, not just the two toroSOL pools collected in step 6. OFF unless FEE_SWEEP_TICK_MS is set
 // (86400000 = daily). Runs as a detached child process so it can never stall the tick loop.
@@ -411,8 +417,48 @@ async function main() {
   let lastFullGpaBurnMs = 0
   let lastGasRefillMs = 0
   let lastAutoDelegateMs = 0
+  let lastDustRecoverMs = 0
 
-  log(`=== 03_keeper_service v2.58 — WAVE 8 KINGMAKE + NET-PROFIT MATADOR (${DRY_RUN ? 'DRY-RUN' : 'LIVE'}) ===`)
+  async function initTickArraysSafely(
+    whirlpool: PublicKey,
+    funder: PublicKey,
+    startTicks: number[],
+    currentTick: number,
+    ts: number,
+    nativeLamports: bigint,
+    label: string,
+  ): Promise<'ok' | 'blocked'> {
+    const prepIxs = await ensureTickArrays(whirlpool, funder, startTicks)
+    if (prepIxs.length === 0) return 'ok'
+    const unique = Array.from(new Set(startTicks))
+    const curTa0 = getStartTickIndex(currentTick, ts, 0)
+    const maxDist = Math.max(MAX_INIT_TICK_ARRAY_DIST, 2 * 88 * ts)
+    const farTicks = unique.filter((st) => Math.abs(st - curTa0) > maxDist)
+    if (farTicks.length > 0) {
+      log(
+        `[guard] BLOCKED ${label}: refusing to init ${prepIxs.length} dynamic tick array(s) >${maxDist} ticks from ta0=${curTa0} (spot=${currentTick}, far=${farTicks.join(',')})`,
+      )
+      return 'blocked'
+    }
+    const minFloor = BigInt(Math.floor(SOL_DEPLOY_FLOOR * LAMPORTS_PER_SOL))
+    const rentBudget = BigInt(prepIxs.length) * 3_000_000n
+    if (nativeLamports <= minFloor + rentBudget) {
+      log(
+        `[guard] BLOCKED ${label}: refusing ~${(Number(rentBudget) / 1e9).toFixed(4)} SOL tick-array rent ` +
+          `(nativeSOL=${(Number(nativeLamports) / 1e9).toFixed(4)} <= ${(Number(minFloor + rentBudget) / 1e9).toFixed(4)})`,
+      )
+      return 'blocked'
+    }
+    await simulateOrSendTx(conn, prepIxs, manager, [], {
+      cuLimit: 120_000,
+      cuPriceMicroLamports: PRIO_FEE,
+      dryRun: DRY_RUN,
+      label,
+    })
+    return 'ok'
+  }
+
+  log(`=== 03_keeper_service v2.59 — WAVE 8 HARDENED MATADOR + SELF-RECOVERY (${DRY_RUN ? 'DRY-RUN' : 'LIVE'}) ===`)
   log(`pool=${whirlpoolPk.toBase58()} | pos=${positionPk.toBase58()} | mint=${mint.toBase58()}`)
   log(
     `band=[${BAND_LOW_MULT}x,${BAND_HIGH_MULT}x] | idle=${MULETA_IDLE_MS / 1000}s | fastTick=${FAST_TICK_MS / 1000}s | ` +
@@ -691,17 +737,17 @@ async function main() {
         snap.lpToroAtoms !== undefined &&
         snap.nativeLamports !== undefined &&
         poolState.totalLamports > 0n &&
-        snap.toroSpendable >= 40_000_000n &&
-        remByReserve >= 20_000_000n
+        snap.toroSpendable >= 30_000_000n &&
+        remByReserve >= 5_000_000n
       ) {
-        const resLam = BigInt(Math.floor(MIN_SOL_RESERVE * LAMPORTS_PER_SOL))
+        const resLam = BigInt(Math.floor(SOL_DEPLOY_FLOOR * LAMPORTS_PER_SOL))
         const lowNativeReserve = snap.nativeLamports < resLam
         const keepInWallet = lowNativeReserve
           ? 20_000_000n
-          : snap.lpToroAtoms < 1_000_000_000n
-            ? 1_000_000_000n - snap.lpToroAtoms
+          : snap.lpToroAtoms < 600_000_000n
+            ? 600_000_000n - snap.lpToroAtoms
             : 20_000_000n
-        const minRedeem = 20_000_000n
+        const minRedeem = 5_000_000n
         const emergTargetLam = resLam + 80_000_000n - snap.nativeLamports
         const emergTokensNeed =
           lowNativeReserve && poolState.totalLamports > 0n
@@ -927,11 +973,11 @@ async function main() {
       }),
       createCloseAccountInstruction(wsolAta, manager.publicKey, manager.publicKey, [], TOKEN_PROGRAM),
     )
-    // Auto-compound: if idle toroSOL >= 0.05, atomically redeem excess against a sub-minimum reserve balance → native SOL in-tx!
-    const rawRedeemExcess = toroSpendable >= 50_000_000n ? toroSpendable - 20_000_000n : 0n
+    // Auto-compound: if idle toroSOL >= 0.03, atomically redeem excess against a sub-minimum reserve balance → native SOL in-tx!
+    const rawRedeemExcess = toroSpendable >= 30_000_000n ? toroSpendable - 20_000_000n : 0n
     const maxResTokens = maxRedeemableTokens(reserveLamports, poolState)
     const clampedRedeem = rawRedeemExcess < maxResTokens ? rawRedeemExcess : maxResTokens
-    const redeemExcess = clampedRedeem >= 20_000_000n ? clampedRedeem : 0n // Skip dust <0.02 toroSOL WithdrawSol (saves 20k CU!)
+    const redeemExcess = clampedRedeem >= 5_000_000n ? clampedRedeem : 0n // Skip dust <0.005 toroSOL WithdrawSol (saves 20k CU!)
     if (redeemExcess > 0n) {
       ixs.push(
         ixWithdrawSol({
@@ -1141,6 +1187,158 @@ async function main() {
     }
   }
 
+  // ----------------------------------------------------------------- Dust / Blown-Band Self-Recovery (v2.59)
+  async function maybeRecoverDustPosition(
+    wp: ReturnType<typeof parseWhirlpool>,
+    pos: ReturnType<typeof parsePosition>,
+    nav: number,
+    t22Bps: number,
+    snap: {
+      nativeNow: bigint
+      wsolWallet: ReturnType<typeof parseTokenBalanceAndWithheld>
+      toroWallet: ReturnType<typeof parseTokenBalanceAndWithheld>
+    },
+  ): Promise<boolean> {
+    const bandWidth = pos.tickUpperIndex - pos.tickLowerIndex
+    const isDustL = pos.liquidity < MIN_WAVE_LIQUIDITY
+    const isBlownBand = bandWidth > MAX_POSITION_WIDTH_TICKS
+    if (!isDustL && !isBlownBand) return false
+    if (ks.pendingWaveCheck && Date.now() - ks.pendingWaveSentMs < MULETA_UNSNIPED_MS) return false
+    if (Date.now() - lastDustRecoverMs < 20_000) return false
+
+    const deployFloorLam = BigInt(Math.floor(SOL_DEPLOY_FLOOR * LAMPORTS_PER_SOL))
+    const solBal = snap.nativeNow
+    const freeSol = solBal > deployFloorLam ? solBal - deployFloorLam : 0n
+    const existing = computeAmountsForLiquidity(wp.sqrtPrice, pos.tickLowerIndex, pos.tickUpperIndex, pos.liquidity)
+    const exSol = solIsA ? existing.reqA : existing.reqB
+    const exToro = solIsA ? existing.reqB : existing.reqA
+    const totalSolAvail = ((exSol + snap.wsolWallet.spendable + freeSol) * 985n) / 1000n
+    if (totalSolAvail < MIN_WAVE_SOL_BID) {
+      log(
+        `[recover] skip — L=${(Number(pos.liquidity) / 1e9).toFixed(2)}B width=${bandWidth} ticks, ` +
+          `totalSolAvail=${(Number(totalSolAvail) / 1e9).toFixed(4)} < ${(Number(MIN_WAVE_SOL_BID) / 1e9).toFixed(4)} SOL ` +
+          `(native=${(Number(solBal) / 1e9).toFixed(4)}, floor=${SOL_DEPLOY_FLOOR})`,
+      )
+      return false
+    }
+
+    // Tight in-range recovery band strictly inside already-initialized tick arrays near spot (0 rent!)
+    let effLower: number
+    let effUpper: number
+    if (solIsA) {
+      effUpper = alignTickCeil(priceToTickIndex(1.0 / (nav * BAND_LOW_MULT), 9, 9), tickSpacing)
+      const minUpper = alignTickCeil(wp.tickCurrentIndex + tickSpacing, tickSpacing)
+      if (effUpper < minUpper) effUpper = minUpper
+      effLower = alignTickFloor(wp.tickCurrentIndex - tickSpacing * 40, tickSpacing)
+    } else {
+      effLower = alignTickFloor(priceToTickIndex(nav * BAND_LOW_MULT, 9, 9), tickSpacing)
+      const maxLower = alignTickFloor(wp.tickCurrentIndex - tickSpacing, tickSpacing)
+      if (effLower > maxLower) effLower = maxLower
+      effUpper = alignTickCeil(wp.tickCurrentIndex + tickSpacing * 40, tickSpacing)
+    }
+
+    const maxWalletToro = snap.toroWallet.spendable > 20_000_000n ? snap.toroWallet.spendable - 20_000_000n : 0n
+    const availToro = exToro + (maxWalletToro * BigInt(10_000 - t22Bps - 50)) / 10_000n
+    const { liquidity: newL, reqA: newA, reqB: newB } = computeLiquidityForAmounts(
+      wp.sqrtPrice,
+      effLower,
+      effUpper,
+      solIsA ? totalSolAvail : availToro,
+      solIsA ? availToro : totalSolAvail,
+    )
+    if (newL < MIN_WAVE_LIQUIDITY) {
+      log(
+        `[recover] skip — computed recovery L=${(Number(newL) / 1e9).toFixed(2)}B < ${(Number(MIN_WAVE_LIQUIDITY) / 1e9).toFixed(0)}B ` +
+          `(band=[${effLower},${effUpper}], availSol=${(Number(totalSolAvail) / 1e9).toFixed(4)})`,
+      )
+      return false
+    }
+
+    const exLowSt = getStartTickIndex(pos.tickLowerIndex, tickSpacing)
+    const exHighSt = getStartTickIndex(pos.tickUpperIndex, tickSpacing)
+    const newLowSt = getStartTickIndex(effLower, tickSpacing)
+    const newHighSt = getStartTickIndex(effUpper, tickSpacing)
+    const initRes = await initTickArraysSafely(
+      whirlpoolPk,
+      manager.publicKey,
+      [newLowSt, newHighSt],
+      wp.tickCurrentIndex,
+      tickSpacing,
+      solBal,
+      'recover:init-dyn-tick-arrays',
+    )
+    if (initRes !== 'ok') return false
+
+    const newSol = solIsA ? newA : newB
+    const deltaSol = newSol > exSol ? newSol - exSol : 0n
+    const rawWrap = deltaSol > snap.wsolWallet.spendable ? deltaSol - snap.wsolWallet.spendable + 500_000n : 0n
+    const maxSafeWrap = solBal > 5_000_000n ? solBal - 5_000_000n : 0n
+    const needWrapSol = rawWrap < maxSafeWrap ? rawWrap : maxSafeWrap
+    const maxWithFee = (amt: bigint, isToro: boolean) =>
+      isToro ? (amt * 10_500n) / BigInt(10_000 - t22Bps) + 50_000n : (amt * 102n) / 100n + 50_000n
+
+    log(
+      `[recover] HEALING DUST/BLOWN POSITION! L=${(Number(pos.liquidity) / 1e9).toFixed(2)}B → ${(Number(newL) / 1e9).toFixed(0)}B ` +
+        `ticks=[${pos.tickLowerIndex},${pos.tickUpperIndex}] (w=${bandWidth}) → [${effLower},${effUpper}] ` +
+        `(sol=${(Number(newSol) / 1e9).toFixed(4)}, toro=${(Number(solIsA ? newB : newA) / 1e9).toFixed(4)})`,
+    )
+    const ixs: TransactionInstruction[] = [
+      createAssociatedTokenAccountIdempotentInstruction(manager.publicKey, wsolAta, manager.publicKey, WSOL_MINT, TOKEN_PROGRAM),
+    ]
+    if (needWrapSol > 0n) {
+      ixs.push(
+        SystemProgram.transfer({ fromPubkey: manager.publicKey, toPubkey: wsolAta, lamports: needWrapSol }),
+        createSyncNativeInstruction(wsolAta, TOKEN_PROGRAM),
+      )
+    }
+    ixs.push(
+      ixRepositionLiquidityV2({
+        whirlpool: whirlpoolPk,
+        tokenProgramA,
+        tokenProgramB,
+        positionAuthority: manager.publicKey,
+        funder: manager.publicKey,
+        position: positionPk,
+        positionTokenAccount: positionTokenAta,
+        tokenMintA: mintA,
+        tokenMintB: mintB,
+        tokenOwnerAccountA: ownerAtaA,
+        tokenOwnerAccountB: ownerAtaB,
+        tokenVaultA: wp.tokenVaultA,
+        tokenVaultB: wp.tokenVaultB,
+        existingTickArrayLower: deriveTickArrayPda(whirlpoolPk, exLowSt),
+        existingTickArrayUpper: deriveTickArrayPda(whirlpoolPk, exHighSt),
+        newTickArrayLower: deriveTickArrayPda(whirlpoolPk, newLowSt),
+        newTickArrayUpper: deriveTickArrayPda(whirlpoolPk, newHighSt),
+        newTickLowerIndex: effLower,
+        newTickUpperIndex: effUpper,
+        newLiquidityAmount: newL,
+        existingRangeTokenMinA: 0n,
+        existingRangeTokenMinB: 0n,
+        newRangeTokenMaxA: maxWithFee(newA, !solIsA),
+        newRangeTokenMaxB: maxWithFee(newB, solIsA),
+      }),
+      // Zero-loss self-recovery of our own 2% T22 deposit fee + unwrap WSOL straight back to native SOL!
+      ixWithdrawWithheldFromAccounts({
+        mint,
+        destination: toroAta,
+        authority: manager.publicKey,
+        sources: [toroAta, primaryToroVaultPk],
+      }),
+      createCloseAccountInstruction(wsolAta, manager.publicKey, manager.publicKey, [], TOKEN_PROGRAM),
+    )
+    await simulateOrSendTx(conn, ixs, manager, [], {
+      cuLimit: 260_000,
+      cuPriceMicroLamports: PRIO_FEE,
+      dryRun: DRY_RUN,
+      label: `recover:heal[${effLower},${effUpper}]`,
+    })
+    lastDustRecoverMs = Date.now()
+    ks.lastRepositionMs = Date.now()
+    saveKeeperState(ks)
+    return true
+  }
+
   // ----------------------------------------------------------------- Tight-Range Slider
   async function maybeReposition(
     wp: ReturnType<typeof parseWhirlpool>,
@@ -1188,7 +1386,7 @@ async function main() {
 
     const existing = computeAmountsForLiquidity(wp.sqrtPrice, pos.tickLowerIndex, pos.tickUpperIndex, pos.liquidity)
     const solBal = snap.nativeNow
-    const resLam = BigInt(Math.floor(MIN_SOL_RESERVE * LAMPORTS_PER_SOL))
+    const resLam = BigInt(Math.floor(SOL_DEPLOY_FLOOR * LAMPORTS_PER_SOL))
     const freeSol = solBal > resLam ? solBal - resLam : 0n
     const wsolState = snap.wsolWallet
     const toroState = snap.toroWallet
@@ -1205,16 +1403,26 @@ async function main() {
     if (newL <= 0n) return false
 
     const deltaSol = solIsA ? newA - existing.reqA : newB - existing.reqB
-    const needWrapSol =
-      deltaSol > 0n && deltaSol > wsolState.spendable ? deltaSol - wsolState.spendable + 2_000_000n : 0n
+    const rawWrapSol =
+      deltaSol > 0n && deltaSol > wsolState.spendable ? deltaSol - wsolState.spendable + 1_000_000n : 0n
+    const maxSafeWrap = solBal > 5_000_000n ? solBal - 5_000_000n : 0n
+    const needWrapSol = rawWrapSol < maxSafeWrap ? rawWrapSol : maxSafeWrap
 
     const exLowSt = getStartTickIndex(pos.tickLowerIndex, tickSpacing)
     const exHighSt = getStartTickIndex(pos.tickUpperIndex, tickSpacing)
     const newLowSt = getStartTickIndex(effLower, tickSpacing)
     const newHighSt = getStartTickIndex(effUpper, tickSpacing)
-    const prepIxs = await ensureTickArrays(whirlpoolPk, manager.publicKey, [newLowSt, newHighSt])
+    const initRes = await initTickArraysSafely(
+      whirlpoolPk,
+      manager.publicKey,
+      [newLowSt, newHighSt],
+      wp.tickCurrentIndex,
+      tickSpacing,
+      solBal,
+      'reposition:init-dyn-tick-arrays',
+    )
+    if (initRes !== 'ok') return false
     const ixs: TransactionInstruction[] = [
-      ...prepIxs,
       createAssociatedTokenAccountIdempotentInstruction(manager.publicKey, wsolAta, manager.publicKey, WSOL_MINT, TOKEN_PROGRAM),
     ]
     if (needWrapSol > 0n) {
@@ -1292,7 +1500,7 @@ async function main() {
 
     const { toroWallet, wsolWallet, nativeNow, reserveLamports } = snap
     const maxResTokens = maxRedeemableTokens(reserveLamports, poolState)
-    const resLam = BigInt(Math.floor(MIN_SOL_RESERVE * LAMPORTS_PER_SOL))
+    const resLam = BigInt(Math.floor(SOL_DEPLOY_FLOOR * LAMPORTS_PER_SOL))
     const freeNative = nativeNow > resLam ? nativeNow - resLam : 0n
     const totalIdleSol = freeNative + wsolWallet.spendable
 
@@ -1301,23 +1509,23 @@ async function main() {
     const lpToro = solIsA ? posAmts.reqB : posAmts.reqA
 
     // -1) REDEEM DEAD IDLE WALLET toroSOL FIRST (before LP→SOL→BOOST consumes ReserveStake surplus!):
-    //     1) True emergency refill ONLY if native SOL dips below MIN_SOL_RESERVE (0.18 SOL) — caps top-up to ~0.26 SOL.
-    //     2) Normal fast recycle whenever idle wallet toroSOL >= 0.15 & there is sub-minimum reserve liquidity after rent.
+    //     1) True emergency refill if native SOL dips below SOL_DEPLOY_FLOOR (0.185 SOL) — caps top-up to ~0.265 SOL.
+    //     2) Normal fast recycle whenever idle wallet toroSOL >= 0.03 & there is sub-minimum reserve liquidity after rent.
     //     Decoupled 30s cooldown, zero Orca touch — ensures 99%+ of capital stays earning in concentrated L!
     const lowNativeReserve = nativeNow < resLam
-    if (Date.now() - lastIdleRedeemMs >= 30_000 && toroWallet.spendable >= 150_000_000n) {
+    if (Date.now() - lastIdleRedeemMs >= 30_000 && toroWallet.spendable >= 30_000_000n) {
       const keepInWallet = lowNativeReserve
         ? 20_000_000n
-        : lpToro < 1_000_000_000n
-          ? 1_000_000_000n - lpToro
+        : lpToro < 600_000_000n
+          ? 600_000_000n - lpToro
           : 20_000_000n
-      const minRedeem = lowNativeReserve ? 60_000_000n : 70_000_000n
+      const minRedeem = 5_000_000n
       const emergTargetLam = resLam + 80_000_000n - nativeNow
       const emergTokensNeed =
         lowNativeReserve && poolState.totalLamports > 0n
           ? (emergTargetLam * poolState.poolTokenSupply) / poolState.totalLamports + 10_000_000n
           : toroWallet.spendable
-      const rawExcess = toroWallet.spendable > keepInWallet + minRedeem ? toroWallet.spendable - keepInWallet : 0n
+      const rawExcess = toroWallet.spendable >= keepInWallet + minRedeem ? toroWallet.spendable - keepInWallet : 0n
       const rawToRedeem = lowNativeReserve && rawExcess > emergTokensNeed ? emergTokensNeed : rawExcess
       const toRedeem = rawToRedeem < maxResTokens ? rawToRedeem : maxResTokens
       if (toRedeem >= minRedeem) {
@@ -1423,7 +1631,14 @@ async function main() {
     const lpToroValSol = Number(lpToro) * poolState.navSolPerToken
     const lpTotalValSol = Number(lpSol) + lpToroValSol
     const lpToroShare = lpTotalValSol > 0 ? lpToroValSol / lpTotalValSol : 0
-    if (orcaRebalReady && solIsA && lpToroShare > 0.30 && lpToro > 400_000_000n && maxResTokens >= 45_000_000n) {
+    if (
+      orcaRebalReady &&
+      solIsA &&
+      pos.liquidity >= MIN_WAVE_LIQUIDITY &&
+      lpToroShare > 0.30 &&
+      lpToro > 400_000_000n &&
+      maxResTokens >= 12_000_000n
+    ) {
       // Scale-invariant Step 1: recycle every sub-minimum reserve inflow back into concentrated SOL bid while keeping
       // a dynamic ask floor (16% of LP value, clamped 0.20..0.52 toroSOL) & strictly obeying maxRedeemableTokens!
       const MIN_POST_BOOST_TORO = BigInt(
@@ -1445,7 +1660,7 @@ async function main() {
         const withdrawnToro = posAmts.reqB > newAmts.reqB ? posAmts.reqB - newAmts.reqB : 0n
         const rawRedeem = (withdrawnToro * 999n) / 1000n
         const redeemTokens = rawRedeem < maxResTokens ? rawRedeem : maxResTokens
-        if (redeemTokens >= 45_000_000n) {
+        if (redeemTokens >= 12_000_000n) {
           const redeemedSol = (redeemTokens * poolState.totalLamports) / poolState.poolTokenSupply
           const newLowSt = getStartTickIndex(newTickLow, tickSpacing)
           const exLowSt = getStartTickIndex(pos.tickLowerIndex, tickSpacing)
@@ -1493,19 +1708,16 @@ async function main() {
             wrapMore > 0n &&
             wrapMore <= freeNative + netRedeemedSol
           const boostLowSt = getStartTickIndex(boostTickLow, tickSpacing)
-          const prepIxs = await ensureTickArrays(
+          const initRebalRes = await initTickArraysSafely(
             whirlpoolPk,
             manager.publicKey,
             canBoost ? [newLowSt, boostLowSt] : [newLowSt],
+            wp.tickCurrentIndex,
+            tickSpacing,
+            nativeNow,
+            'rebalance:init-dyn-tick-arrays',
           )
-          if (prepIxs.length > 0) {
-            await simulateOrSendTx(conn, prepIxs, manager, [], {
-              cuLimit: 120_000,
-              cuPriceMicroLamports: PRIO_FEE,
-              dryRun: DRY_RUN,
-              label: 'rebalance:init-dyn-tick-arrays',
-            })
-          }
+          if (initRebalRes !== 'ok') return false
           log(
             `[rebalance] ATOMIC ZERO-LOSS LP→SOL${canBoost ? `→BOOST L(${(Number(pos.liquidity) / 1e9).toFixed(0)}B→${(Number(boost.liquidity) / 1e9).toFixed(0)}B)` : ''}: ` +
               `lpSOL=${(Number(lpSol) / 1e9).toFixed(2)}, lpToro=${(Number(lpToro) / 1e9).toFixed(2)} → ` +
@@ -1851,6 +2063,7 @@ async function main() {
     const spot = spotSolPerToro(wp.sqrtPrice, solIsA)
     if (
       ks.pendingWaveCheck &&
+      pos.liquidity >= MIN_WAVE_LIQUIDITY &&
       solIsA &&
       spot >= ks.pendingWaveTargetSpot * 0.9996 &&
       ((ks.pendingWavePings === 0 && now - ks.pendingWaveSentMs >= 2_200) ||
@@ -1920,8 +2133,13 @@ async function main() {
     const effectiveIdleMs = computeEffectiveIdleMs(now)
 
     // Check if previous wave went unsniped for > 45s → +2bp widen + 30m L-bucket floor lock + quick retry!
+    // Never widen edge or lock bucket when position L < MIN_WAVE_LIQUIDITY (dust/broken band).
     if (ks.pendingWaveCheck && now - ks.pendingWaveSentMs >= MULETA_UNSNIPED_MS) {
-      if (spot >= ks.pendingWaveTargetSpot * 0.9996) {
+      if (pos.liquidity < MIN_WAVE_LIQUIDITY) {
+        log(
+          `[self-tune] ignoring unsniped wave while L=${(Number(pos.liquidity) / 1e9).toFixed(2)}B < ${(Number(MIN_WAVE_LIQUIDITY) / 1e9).toFixed(0)}B (no edge widen/lock)`,
+        )
+      } else if (spot >= ks.pendingWaveTargetSpot * 0.9996) {
         ks.unsnipedWaves += 1
         const bucket = getLBucket(pos.liquidity)
         const curEffEdge = Math.max(ks.adaptiveEdgeBps, dynamicMinEdgeBps(pos.liquidity, now))
@@ -2011,9 +2229,18 @@ async function main() {
     // Precompute deterministic post-walk anchor ticks at sqrtPriceLimit (0ms empty-book gap — ALL IN 1 ATOMIC TX!)
     let anchorLow: number
     let anchorHigh: number
-    const freeSol = solBal > minRes ? solBal - minRes : 0n
+    const deployFloorLam = BigInt(Math.floor(SOL_DEPLOY_FLOOR * LAMPORTS_PER_SOL))
+    const freeSol = solBal > deployFloorLam ? solBal - deployFloorLam : 0n
     const wsolBal = snap.wsolWallet.spendable
-    const totalSolAvail = ((existing.reqA + wsolBal + freeSol) * 995n) / 1000n
+    const exSol = solIsA ? existing.reqA : existing.reqB
+    const totalSolAvail = ((exSol + wsolBal + freeSol) * 995n) / 1000n
+    if (totalSolAvail < MIN_WAVE_SOL_BID) {
+      log(
+        `[muleta] skip — totalSolAvail ${(Number(totalSolAvail) / 1e9).toFixed(4)} < ${(Number(MIN_WAVE_SOL_BID) / 1e9).toFixed(4)} SOL ` +
+          `(lpSOL=${(Number(exSol) / 1e9).toFixed(4)}, native=${(Number(solBal) / 1e9).toFixed(4)}, floor=${SOL_DEPLOY_FLOOR})`,
+      )
+      return false
+    }
 
     if (solIsA) {
       anchorHigh = alignTickCeil(priceToTickIndex(1.0 / (nav * BAND_LOW_MULT), 9, 9), tickSpacing)
@@ -2025,11 +2252,13 @@ async function main() {
       const deltaSqrt = lBid > 0n ? (parkReqB * Q64) / lBid : 0n
       const sqrtAExact = sqrtPriceLimit > deltaSqrt ? sqrtPriceLimit - deltaSqrt : sqrtPriceLimit / 2n
       const exactTickLow = Math.floor((2 * Math.log(Number(sqrtAExact) / Number(Q64))) / Math.log(1.0001))
+      // Hard anchorLow clamp: NEVER jump >MAX_ANCHOR_BELOW_TICKS below walk (prevents -16984/-7192 dynamic tick-array rent blowups!)
+      const minAnchorLow = alignTickFloor(alignedBase - MAX_ANCHOR_BELOW_TICKS, tickSpacing)
       // Tight-ask cap: 4..11 ticks above walk (becomes 16..23 ticks after 12bp bot snipe!) so post-boost ask
       // NEVER bottlenecks L down by -35% or strands >1 SOL idle in wallet!
       const askCapTick = alignTickFloor(exactTargetTick - 4, tickSpacing)
-      const lowFloor = Math.min(alignTickFloor(exactTickLow, tickSpacing), askCapTick)
-      const lowCeil = Math.min(alignTickCeil(exactTickLow, tickSpacing), askCapTick)
+      const lowFloor = Math.max(minAnchorLow, Math.min(alignTickFloor(exactTickLow, tickSpacing), askCapTick))
+      const lowCeil = Math.max(minAnchorLow, Math.min(alignTickCeil(exactTickLow, tickSpacing), askCapTick))
       anchorLow = lowFloor
       if (lowCeil > lowFloor) {
         const ceilPreview = computeLiquidityForAmounts(
@@ -2057,7 +2286,13 @@ async function main() {
       solIsA ? totalSolAvail : (parkReqA * 9998n) / 10000n,
       solIsA ? (parkReqB * 9998n) / 10000n : totalSolAvail,
     )
-    if (ancL <= 0n) return false
+    if (ancL < MIN_WAVE_LIQUIDITY) {
+      log(
+        `[muleta] skip — ancL=${(Number(ancL) / 1e9).toFixed(2)}B < ${(Number(MIN_WAVE_LIQUIDITY) / 1e9).toFixed(0)}B ` +
+          `(band=[${anchorLow},${anchorHigh}], availSol=${(Number(totalSolAvail) / 1e9).toFixed(4)})`,
+      )
+      return false
+    }
 
     log(
       `[muleta] 1-TX ATOMIC WALK+ANCHOR #${ks.totalArbWaves + 1}: spot=${spot.toFixed(5)} → walk=${actualWalkSpot.toFixed(5)} ` +
@@ -2078,32 +2313,34 @@ async function main() {
     const trigTa0Start = getStartTickIndex(trigTick, tickSpacing, 0)
     const trigTa1Start = getStartTickIndex(trigTick, tickSpacing, -1)
     const trigTa2Start = getStartTickIndex(trigTick, tickSpacing, -2)
-    const prepIxs = await ensureTickArrays(whirlpoolPk, manager.publicKey, [
-      pkLowSt,
-      pkHighSt,
-      anLowSt,
-      anHighSt,
-      ta0Start,
-      ta1Start,
-      ta2Start,
-      ...(solIsA ? [trigTa0Start, trigTa1Start, trigTa2Start] : []),
-    ])
-    if (prepIxs.length > 0) {
-      await simulateOrSendTx(conn, prepIxs, manager, [], {
-        cuLimit: 120_000,
-        cuPriceMicroLamports: PRIO_FEE,
-        dryRun: DRY_RUN,
-        label: 'muleta:init-dyn-tick-arrays',
-      })
-    }
+    const initMuletaRes = await initTickArraysSafely(
+      whirlpoolPk,
+      manager.publicKey,
+      [
+        pkLowSt,
+        pkHighSt,
+        anLowSt,
+        anHighSt,
+        ta0Start,
+        ta1Start,
+        ta2Start,
+        ...(solIsA ? [trigTa0Start, trigTa1Start, trigTa2Start] : []),
+      ],
+      wp.tickCurrentIndex,
+      tickSpacing,
+      solBal,
+      'muleta:init-dyn-tick-arrays',
+    )
+    if (initMuletaRes !== 'ok') return false
 
     const maxWithFee = (amt: bigint, isToro: boolean) =>
       isToro ? (amt * 10_500n) / BigInt(10_000 - t22Bps) + 50_000n : (amt * 102n) / 100n + 50_000n
 
     const triggerLamports = solIsA ? 50_000n : 0n
     const reqSolAfter = (solIsA ? ancA : ancB) + triggerLamports
-    const exSol = solIsA ? existing.reqA : existing.reqB
-    const needWrap = reqSolAfter + 500_000n > exSol + wsolBal ? reqSolAfter + 2_000_000n - exSol - wsolBal : 0n
+    const rawWrap = reqSolAfter + 500_000n > exSol + wsolBal ? reqSolAfter + 1_000_000n - exSol - wsolBal : 0n
+    const maxSafeWrap = solBal > 5_000_000n ? solBal - 5_000_000n : 0n
+    const needWrap = rawWrap < maxSafeWrap ? rawWrap : maxSafeWrap
 
     // ONE SINGLE ATOMIC ~188k-CU TX: wrap + (optional fee reset) + park + exact walk + anchor +
     // t=0s 0.00005 SOL live-curve real SwapV2 (instant Geyser bot trigger!) + self-recover + unwrap!
@@ -2682,6 +2919,12 @@ async function main() {
 
       // 3. Zero-ping-pong ratio-aware rebalancer (uses atomic batch snapshot → ZERO extra RPCs!)
       if (await maybeRebalance(wp, pos, poolState, t22Bps, walletSnap)) {
+        await sleep(2000)
+        continue
+      }
+
+      // 3b. Dust / blown-band self-recovery (auto-heals L < 8B or width > 1200 ticks back into tight in-range L!)
+      if (await maybeRecoverDustPosition(wp, pos, poolState.navSolPerToken, t22Bps, walletSnap)) {
         await sleep(2000)
         continue
       }
