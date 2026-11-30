@@ -1,29 +1,34 @@
 #!/usr/bin/env bun
 /**
- * 36_proceeds_split_flush.ts — Ongoing 1% SOL Proceeds Split Catch-Up & Pending Flush CLI.
+ * 36_proceeds_split_flush.ts — Batched (>= $1.10 USD) 1% SOL Proceeds Split Flusher & Catch-Up CLI (v2.0.0).
  *
- * Sends 1% (100 bps) SOL proceeds to Stacc's designated recipient vault:
+ * Routes 1% (100 bps) SOL proceeds to Stacc's designated Swig recipient vault:
  *   Fy61NWqRs2NgMH1vPu6tY518PbBKh6JbN9ydav1QPFay
  *
  * Modes:
+ *   --flush-pending     Aggregates `pendingLamports` across ALL `state/proceeds_split_*.json` files
+ *                       and broadcasts ONE clean >= $1.10 USD transfer (respects dynamic SOL/USD
+ *                       threshold unless `--force` is explicitly passed; race-safe delta-subtraction!).
  *   --retro-sol <SOL>   Idempotently sends 1% of realized cumulative SOL proceeds (recorded in
- *                       state/proceeds_split_retro.json so re-runs are a safe no-op).
- *   --flush-pending     Atomically flushes all pending lamports across state/proceeds_split_*.json.
- *   --status            Prints aggregated proceeds split totals + live on-chain balances (read-only).
+ *                       `state/proceeds_split_retro.json` so re-runs are a safe no-op).
+ *   --status            Prints live SOL/USD threshold, aggregated totals, per-source pending, and
+ *                       live on-chain balances (read-only).
  *
  * Guardrails:
  * - Dry-run by default! Live broadcast requires `--execute` AND NOT `--dry-run` AND DRY_RUN != 1/true.
  * - Always simulates with `sigVerify: true, replaceRecentBlockhash: false` and checks exact recipient
  *   post-balance delta BEFORE broadcasting.
  * - Enforces 331n post-tx native SOL strictly >= 0.25 SOL (configurable via `--floor-sol`, min 0.25).
- * - ZERO state-file writes in dry-run mode.
+ * - ZERO dust micro-transfers: refuses to send < $1.10 USD (clamped 0.012–0.025 SOL) unless `--force`.
+ * - ZERO state-file or lockfile writes in dry-run mode.
  *
  * Usage:
- *   bun run src/36_proceeds_split_flush.ts --retro-sol 7.444185               (DRY-RUN sim)
- *   bun run src/36_proceeds_split_flush.ts --retro-sol 7.444185 --execute     (LIVE broadcast)
- *   bun run src/36_proceeds_split_flush.ts --flush-pending                    (DRY-RUN sim)
- *   bun run src/36_proceeds_split_flush.ts --flush-pending --execute          (LIVE broadcast)
- *   bun run src/36_proceeds_split_flush.ts --status                           (read-only)
+ *   bun run src/36_proceeds_split_flush.ts --status                              (read-only)
+ *   bun run src/36_proceeds_split_flush.ts --flush-pending                       (DRY-RUN sim)
+ *   bun run src/36_proceeds_split_flush.ts --flush-pending --execute             (LIVE if >= $1.10)
+ *   bun run src/36_proceeds_split_flush.ts --flush-pending --force --execute     (LIVE force below min)
+ *   bun run src/36_proceeds_split_flush.ts --retro-sol 7.444185                  (DRY-RUN sim)
+ *   bun run src/36_proceeds_split_flush.ts --retro-sol 7.444185 --execute        (LIVE broadcast)
  */
 import {
   ComputeBudgetProgram,
@@ -35,17 +40,20 @@ import {
 import { loadManagerKeypair } from './config'
 import { confirmByPolling, createConnection, log } from './tx'
 import {
-  claimPendingProceedsSplit,
   computeProceedsSplitLamports,
+  flushCombinedProceedsSplits,
   isProceedsSplitIdempotencyKeyPaid,
   PROCEEDS_SPLIT_BPS,
+  PROCEEDS_SPLIT_HARD_MIN_POST_TX_SOL,
+  PROCEEDS_SPLIT_MIN_USD,
   PROCEEDS_SPLIT_RECIPIENT,
   PROCEEDS_SPLIT_RECIPIENT_STR,
+  PROCEEDS_SPLIT_VERSION,
   readAllProceedsSplitTotals,
   recordAtomicProceedsSplit,
+  resolveProceedsSplitSolUsdPrice,
 } from './lib_proceeds_split'
 
-const HARD_MIN_POST_TX_SOL = 0.25
 const DEFAULT_CU_LIMIT = 15_000
 const DEFAULT_PRIO_FEE = Number(process.env.PROCEEDS_SPLIT_PRIO_FEE ?? '4000')
 const TX_FEE_BUFFER_LAMPORTS = 50_000n
@@ -56,7 +64,7 @@ function parseArgValue(flag: string): string | null {
   return process.argv[idx + 1] ?? null
 }
 
-async function simulateAndMaybeSendTransfer(args: {
+async function simulateAndMaybeSendRetroTransfer(args: {
   conn: ReturnType<typeof createConnection>
   manager: ReturnType<typeof loadManagerKeypair>
   sendLamports: bigint
@@ -83,7 +91,7 @@ async function simulateAndMaybeSendTransfer(args: {
   ])
   const payerBeforeLam = BigInt(payerBeforeNum)
   const recipientBeforeLam = BigInt(recipBeforeNum)
-  const floorLam = BigInt(Math.ceil(Math.max(HARD_MIN_POST_TX_SOL, floorSol) * LAMPORTS_PER_SOL))
+  const floorLam = BigInt(Math.ceil(Math.max(PROCEEDS_SPLIT_HARD_MIN_POST_TX_SOL, floorSol) * LAMPORTS_PER_SOL))
 
   if (sendLamports <= 0n) {
     throw new Error(`Invalid transfer amount: ${sendLamports.toString()} lamports`)
@@ -206,6 +214,7 @@ async function simulateAndMaybeSendTransfer(args: {
 async function main() {
   const hasExecute = process.argv.includes('--execute')
   const hasDryRunFlag = process.argv.includes('--dry-run')
+  const hasForce = process.argv.includes('--force')
   const envForcesDry = process.env.DRY_RUN === '1' || process.env.DRY_RUN === 'true'
   const dryRun = !hasExecute || hasDryRunFlag || envForcesDry
 
@@ -213,23 +222,45 @@ async function main() {
   const flushPending = process.argv.includes('--flush-pending')
   const statusOnly = process.argv.includes('--status') || (!retroSolArg && !flushPending)
   const floorArg = parseArgValue('--floor-sol')
-  const floorSol = floorArg && Number.isFinite(Number(floorArg)) ? Math.max(HARD_MIN_POST_TX_SOL, Number(floorArg)) : HARD_MIN_POST_TX_SOL
+  const floorSol =
+    floorArg && Number.isFinite(Number(floorArg))
+      ? Math.max(PROCEEDS_SPLIT_HARD_MIN_POST_TX_SOL, Number(floorArg))
+      : PROCEEDS_SPLIT_HARD_MIN_POST_TX_SOL
+  const minUsdArg = parseArgValue('--min-usd')
+  const minSendUsd =
+    minUsdArg && Number.isFinite(Number(minUsdArg)) && Number(minUsdArg) >= 1.0
+      ? Number(minUsdArg)
+      : PROCEEDS_SPLIT_MIN_USD
 
   const conn = createConnection()
   const manager = loadManagerKeypair()
 
   if (statusOnly) {
-    const [bal331, balRecip] = await Promise.all([
+    const [bal331, balRecip, price] = await Promise.all([
       conn.getBalance(manager.publicKey, 'confirmed'),
       conn.getBalance(PROCEEDS_SPLIT_RECIPIENT, 'confirmed'),
+      resolveProceedsSplitSolUsdPrice({ conn, minUsd: minSendUsd }),
     ])
     const agg = readAllProceedsSplitTotals()
+    const pendingUsd = Number((agg.pendingSol * price.solUsd).toFixed(4))
+    const minSendSol = Number((Number(price.minSendLamports) / LAMPORTS_PER_SOL).toFixed(6))
     console.log(
       JSON.stringify(
         {
+          version: PROCEEDS_SPLIT_VERSION,
           mode: 'status',
           recipient: PROCEEDS_SPLIT_RECIPIENT_STR,
           bps: PROCEEDS_SPLIT_BPS,
+          threshold: {
+            minSendUsd,
+            solUsd: Number(price.solUsd.toFixed(4)),
+            priceSource: price.source,
+            minSendLamports: price.minSendLamports.toString(),
+            minSendSol,
+            combinedPendingSol: agg.pendingSol,
+            combinedPendingUsd: pendingUsd,
+            readyToFlush: agg.pendingLamports >= price.minSendLamports,
+          },
           payer331Sol: Number((bal331 / LAMPORTS_PER_SOL).toFixed(6)),
           recipientSol: Number((balRecip / LAMPORTS_PER_SOL).toFixed(6)),
           totals: {
@@ -262,7 +293,7 @@ async function main() {
       )
       return
     }
-    const res = await simulateAndMaybeSendTransfer({
+    const res = await simulateAndMaybeSendRetroTransfer({
       conn,
       manager,
       sendLamports: splitLamports,
@@ -285,34 +316,20 @@ async function main() {
   }
 
   if (flushPending) {
-    const agg = readAllProceedsSplitTotals()
-    const pendingEntries = Object.entries(agg.bySource)
-      .map(([source, info]) => ({ source, pendingLam: BigInt(info.pendingLamports) }))
-      .filter((e) => e.pendingLam > 0n)
-    const totalPendingLam = pendingEntries.reduce((s, e) => s + e.pendingLam, 0n)
-    if (totalPendingLam <= 0n) {
-      log('[proceeds-split] --flush-pending: 0 pending lamports across all sources (nothing to send)')
-      return
-    }
-    const res = await simulateAndMaybeSendTransfer({
+    const res = await flushCombinedProceedsSplits({
       conn,
       manager,
-      sendLamports: totalPendingLam,
       floorSol,
+      minSendUsd,
+      force: hasForce,
       dryRun,
-      label: `flush-pending(${pendingEntries.map((e) => e.source).join(',')})`,
+      label: hasForce ? 'cli:flush-pending-force' : 'cli:flush-pending',
     })
-    if (!dryRun && res.broadcast && res.sig) {
-      for (const e of pendingEntries) {
-        claimPendingProceedsSplit({
-          source: e.source,
-          sentLamports: e.pendingLam,
-          signature: res.sig,
-          label: 'cli:flush-pending',
-          dryRun: false,
-        })
-      }
-    }
+    log(
+      `[proceeds-split] --flush-pending (${dryRun ? 'DRY-RUN' : 'LIVE'}${hasForce ? ', FORCE' : ''}): ` +
+        `action=${res.action} combinedPending=${(Number(res.combinedPendingLamports) / 1e9).toFixed(6)} SOL ` +
+        `min=${(Number(res.minSendLamports) / 1e9).toFixed(6)} SOL ($${res.minSendUsd.toFixed(2)} @ $${res.solUsd.toFixed(2)}/${res.priceSource}) | ${res.reason}`,
+    )
   }
 }
 

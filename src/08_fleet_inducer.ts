@@ -73,11 +73,13 @@ import { log, simulateOrSendTx, sleep } from './tx'
 import {
   accruePendingProceedsSplit,
   buildAtomicProceedsSplitIx,
-  claimPendingProceedsSplit,
+  flushCombinedProceedsSplits,
+  getProceedsSplitMinSendLamports,
+  PROCEEDS_SPLIT_MIN_USD,
   PROCEEDS_SPLIT_RECIPIENT_STR,
   readAllProceedsSplitTotals,
-  readProceedsSplitState,
   recordAtomicProceedsSplit,
+  setProceedsSplitSolUsdPrice,
 } from './lib_proceeds_split'
 import {
   computeAmountsForLiquidity,
@@ -97,8 +99,7 @@ import {
 } from './whirlpool'
 
 // ------------------------------------------------------------------- runtime flags & guardrails
-const ENGINE_VERSION = '2.6.11'
-const FLEET_SPLIT_AUTO_FLUSH_MIN_LAMPORTS = 5_000_000n // 0.005 SOL standalone auto-flush threshold between beats
+const ENGINE_VERSION = '2.6.12'
 const FLEET_SPLIT_MIN_POST_FLUSH_SOL = 0.251 // strictly respects MIN_SOL_POST_BURN = 0.25 SOL!
 
 function estimateFleetTxBytes(
@@ -2954,6 +2955,7 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
     jupPrices[WSOL_MINT.toBase58()] = solPriceUsd
   }
   if (!jupPrices[USDC_MINT.toBase58()]) jupPrices[USDC_MINT.toBase58()] = 1.0
+  if (solPriceUsd > 1) setProceedsSplitSolUsdPrice(solPriceUsd, 'fleet-oracle')
 
   // Wave 10 Beat #2: 400ms CEX-Volatility LVR-Killer Fee Surge Engine (0 extra RPCs; 2m calm decay latch!)
   const volState = evaluateVolatilityLvrSurge({ ctx, solPriceUsd, now, nowIso, dryRun: DRY_RUN })
@@ -5163,39 +5165,20 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
       log(`[fleet-floor] Beat#5 err: ${sanitizeErr(e)}`)
     }
 
-    // Standalone auto-flush of pending Fleet 1% proceeds split if >= 0.005 SOL accrued between beats
-    // (strictly respects MIN_SOL_POST_BURN = 0.25 SOL and never double-taxes already-counted harvests!)
+    // Unified cross-engine batched (>= $1.10 USD) auto-flush — shares `.proceeds_split_flush.lock`,
+    // `sigVerify: true`, `>= 0.251 SOL` post-tx floor, and race-safe delta-subtraction with Keeper & CLI!
     try {
-      const fleetSplitSt = readProceedsSplitState('fleet')
-      const pendingFleetLam = BigInt(fleetSplitSt.pendingLamports)
-      const postFlushFloorLam = BigInt(Math.ceil(FLEET_SPLIT_MIN_POST_FLUSH_SOL * LAMPORTS_PER_SOL))
-      const liveBalLam = BigInt(await withRetry('bal-split-flush', () => conn.getBalance(manager.publicKey, 'confirmed')))
-      const maxFlushLam = liveBalLam > postFlushFloorLam ? liveBalLam - postFlushFloorLam : 0n
-      if (pendingFleetLam >= FLEET_SPLIT_AUTO_FLUSH_MIN_LAMPORTS && maxFlushLam >= 1_000_000n) {
-        const flushLam = pendingFleetLam < maxFlushLam ? pendingFleetLam : maxFlushLam
-        const flushIx = SystemProgram.transfer({
-          fromPubkey: manager.publicKey,
-          toPubkey: new PublicKey(PROCEEDS_SPLIT_RECIPIENT_STR),
-          lamports: flushLam,
-        })
-        const flushRes = await simulateOrSendTx(conn, [flushIx], manager, [], {
-          cuLimit: 10_000,
-          cuPriceMicroLamports: PRIO_FEE,
-          dryRun: DRY_RUN,
-          label: `fleet:split-flush(${(Number(flushLam) / 1e9).toFixed(6)}SOL)`,
-        })
-        if (!DRY_RUN && flushRes.sig) {
-          claimPendingProceedsSplit({
-            source: 'fleet',
-            sentLamports: flushLam,
-            signature: flushRes.sig,
-            label: 'fleet:auto-flush-pending',
-            dryRun: DRY_RUN,
-          })
-          log(
-            `[fleet-split] standalone auto-flush CONFIRMED: ${(Number(flushLam) / 1e9).toFixed(6)} SOL → ${PROCEEDS_SPLIT_RECIPIENT_STR.slice(0, 6)} sig=${flushRes.sig}`,
-          )
-        }
+      const flushRes = await flushCombinedProceedsSplits({
+        conn,
+        manager,
+        floorSol: FLEET_SPLIT_MIN_POST_FLUSH_SOL,
+        dryRun: DRY_RUN,
+        label: 'fleet:auto-flush-combined',
+      })
+      if (flushRes.action === 'flushed_live' && flushRes.sig) {
+        log(
+          `[fleet-split] combined auto-flush CONFIRMED: ${(Number(flushRes.sendLamports) / 1e9).toFixed(6)} SOL → ${PROCEEDS_SPLIT_RECIPIENT_STR.slice(0, 6)} sig=${flushRes.sig}`,
+        )
       }
     } catch (flushErr) {
       log(`[fleet-split] auto-flush err: ${sanitizeErr(flushErr)}`)
@@ -6091,9 +6074,13 @@ function buildTelemetryPayload(args: {
     fleetToFloor: fleetToFloorSummary,
     proceedsSplit: (() => {
       const agg = readAllProceedsSplitTotals()
+      const minSendLam = getProceedsSplitMinSendLamports(args.solPriceUsd)
       return {
         recipient: agg.recipient,
         bps: agg.bps,
+        minSendUsd: PROCEEDS_SPLIT_MIN_USD,
+        minSendSol: round(Number(minSendLam) / LAMPORTS_PER_SOL, 6),
+        readyToFlush: agg.pendingLamports >= minSendLam,
         totalSentSol: round(agg.totalSentSol, 6),
         pendingSol: round(agg.pendingSol, 6),
         txCount: agg.txCount,

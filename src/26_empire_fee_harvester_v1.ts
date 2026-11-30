@@ -803,6 +803,7 @@ async function simulateAndMaybeBroadcastV1Lane(args: ExecuteV1LaneArgs): Promise
     bps: PROCEEDS_SPLIT_BPS,
     includePending: true,
     maxSendLamports: maxSplitSendLamports,
+    solUsd: solUsd > 1 ? solUsd : undefined,
   })
   const finalInstructions = splitPlan.ix ? [...instructions, splitPlan.ix] : [...instructions]
 
@@ -1031,7 +1032,12 @@ async function simulateAndMaybeBroadcastV1Lane(args: ExecuteV1LaneArgs): Promise
       `Fy61NW split delta mismatch: expected=${splitPlan.sendLamports} actual=${deltaFy61Lamports}`,
     )
   }
-  if (!dryRun && actualSplitDueLamports > 0n && splitPlan.sendLamports === 0n) {
+  if (
+    !dryRun &&
+    !splitPlan.deferredBelowMin &&
+    actualSplitDueLamports >= splitPlan.minSendLamports &&
+    splitPlan.sendLamports === 0n
+  ) {
     failures.push(`Fy61NW split missing on profitable live harvest (due=${actualSplitDueLamports})`)
   }
   if (delta331Lamports <= 0 || netTotalUsd < minLaneValueUsd * 0.5) {

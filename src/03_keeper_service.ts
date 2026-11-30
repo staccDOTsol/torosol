@@ -74,8 +74,11 @@ import { runUniversalProtocolDials } from './lib_protocol_dials'
 import {
   buildAtomicProceedsSplitIx,
   computeProceedsSplitLamports,
+  flushCombinedProceedsSplits,
+  PROCEEDS_SPLIT_MIN_USD,
   PROCEEDS_SPLIT_RECIPIENT_STR,
   recordAtomicProceedsSplit,
+  setProceedsSplitSolUsdPrice,
 } from './lib_proceeds_split'
 import {
   alignTickCeil,
@@ -204,6 +207,7 @@ const REVERSE_MULETA_UNSNIPED_MS = Number(process.env.REVERSE_MULETA_UNSNIPED_MS
 const REVERSE_MULETA_BACKOFF_MS = Number(process.env.REVERSE_MULETA_BACKOFF_MS ?? '900000') // 15m backoff after 2 consecutive unsniped reverse waves
 // Wave 10 Universal Protocol Auto-Dials cadence (T22, SP12tWFx LST fees, side-rig health, proto rake)
 const PROTOCOL_DIALS_TICK_MS = Number(process.env.PROTOCOL_DIALS_TICK_MS ?? '600000') // 10m cadence outside pending snipe window
+const PROCEEDS_SPLIT_FLUSH_TICK_MS = Number(process.env.PROCEEDS_SPLIT_FLUSH_TICK_MS ?? String(5 * 60_000)) // 5m cross-engine >=$1.10 Fy61NW batch flusher
 const DUST_MOVE_FILTER_BPS = Number(process.env.DUST_MOVE_FILTER_BPS ?? '8')
 const MIN_CLAIM_ATOMS = BigInt(process.env.MIN_CLAIM_ATOMS ?? '150000') // 0.00015 toroSOL so small-bid waves sweep/burn every cycle
 const MIN_WAVE_SOL_BID = BigInt(process.env.MIN_WAVE_SOL_BID ?? '10000000') // 0.010 SOL min bid for Muleta/recovery (prevents 0.0003 SOL dust waves!)
@@ -604,6 +608,7 @@ async function main() {
   let lastDustRecoverMs = 0
   let lastSideRigCollectMs = 0
   let lastProtocolDialsMs = Date.now() - PROTOCOL_DIALS_TICK_MS + 25_000
+  let lastProceedsSplitFlushMs = Date.now() - PROCEEDS_SPLIT_FLUSH_TICK_MS + 30_000
 
   function computeBandBounds(organicTurboActive: boolean): {
     bandLowMult: number
@@ -660,7 +665,7 @@ async function main() {
   }
 
   log(
-    `=== 03_keeper_service v2.70 — ${BURN_RATIO_PCT}% BURN / ${REDEEM_RATIO_PCT}% SOL REDEEM + 1% SPLIT→${PROCEEDS_SPLIT_RECIPIENT_STR.slice(0, 6)} + SOL-REPLENISH(${SOL_REPLENISH_TARGET_SOL}) + DYNAMIC LP CAP (floor=${SOL_DEPLOY_FLOOR}, lp=${MAX_FLAGSHIP_SOL_DEPLOY_LOW}/${MAX_FLAGSHIP_SOL_DEPLOY_BASE}/${MAX_FLAGSHIP_SOL_DEPLOY_MID}/${MAX_FLAGSHIP_SOL_DEPLOY_HIGH}/${MAX_FLAGSHIP_SOL_DEPLOY_DEEP}) (${DRY_RUN ? 'DRY-RUN' : 'LIVE'}) ===`,
+    `=== 03_keeper_service v2.71 — ${BURN_RATIO_PCT}% BURN / ${REDEEM_RATIO_PCT}% SOL REDEEM + 1% SPLIT(>=$${PROCEEDS_SPLIT_MIN_USD.toFixed(2)} batch)→${PROCEEDS_SPLIT_RECIPIENT_STR.slice(0, 6)} + SOL-REPLENISH(${SOL_REPLENISH_TARGET_SOL}) + DYNAMIC LP CAP (floor=${SOL_DEPLOY_FLOOR}, lp=${MAX_FLAGSHIP_SOL_DEPLOY_LOW}/${MAX_FLAGSHIP_SOL_DEPLOY_BASE}/${MAX_FLAGSHIP_SOL_DEPLOY_MID}/${MAX_FLAGSHIP_SOL_DEPLOY_HIGH}/${MAX_FLAGSHIP_SOL_DEPLOY_DEEP}) (${DRY_RUN ? 'DRY-RUN' : 'LIVE'}) ===`,
   )
   log(`pool=${whirlpoolPk.toBase58()} | pos=${positionPk.toBase58()} | mint=${mint.toBase58()}`)
   const initBandTight = computeBandBounds(false)
@@ -4090,6 +4095,7 @@ async function main() {
       const reserveLamports = BigInt(resAcc!.lamports)
       const { bps: t22Bps, withheldInMint } = parseMintTransferFeeData(mintAcc.data, curEpoch)
       const solUsd = oracleAcc ? sqrtPriceX64ToPrice(parseWhirlpool(oracleAcc.data).sqrtPrice, 9, 6) : 0
+      if (solUsd > 1) setProceedsSplitSolUsdPrice(solUsd, 'keeper-oracle')
       const usdcWp = usdcWpAcc ? parseWhirlpool(usdcWpAcc.data) : null
       const usdcPos = usdcPosAcc ? parsePosition(usdcPosAcc.data) : null
       const usdcSqrtStr = usdcWp ? usdcWp.sqrtPrice.toString() : '0'
@@ -4507,6 +4513,35 @@ async function main() {
           log(`[protocol-dials] error: ${(err as Error)?.message ?? err}`)
         } finally {
           lastProtocolDialsMs = Date.now()
+        }
+      }
+
+      // 6d. Cross-Engine Batched (>= $1.10 USD) 1% Proceeds Split Flusher -> Fy61NW (every 5m, outside snipe window;
+      //     zero dust micro-transfers, global lock + race-safe delta-subtraction, strictly keeps 331n >= SOL_DEPLOY_FLOOR!)
+      if (
+        !ks.pendingWaveCheck &&
+        !ks.pendingRevWaveCheck &&
+        Date.now() - lastProceedsSplitFlushMs >= PROCEEDS_SPLIT_FLUSH_TICK_MS
+      ) {
+        try {
+          const flushRes = await flushCombinedProceedsSplits({
+            conn,
+            manager,
+            floorSol: SOL_DEPLOY_FLOOR,
+            dryRun: DRY_RUN,
+            label: 'keeper:scheduled-combined-split-flush',
+          })
+          if (flushRes.action !== 'nothing_pending') {
+            log(
+              `[proceeds-split] 5m batch check: action=${flushRes.action} ` +
+                `combinedPending=${(Number(flushRes.combinedPendingLamports) / 1e9).toFixed(6)} SOL ` +
+                `min=${(Number(flushRes.minSendLamports) / 1e9).toFixed(6)} SOL ($${flushRes.minSendUsd.toFixed(2)} @ $${flushRes.solUsd.toFixed(2)}) | ${flushRes.reason}`,
+            )
+          }
+        } catch (err) {
+          log(`[proceeds-split] 5m batch flush error: ${(err as Error)?.message ?? err}`)
+        } finally {
+          lastProceedsSplitFlushMs = Date.now()
         }
       }
 

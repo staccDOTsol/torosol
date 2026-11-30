@@ -66,10 +66,12 @@ import { confirmByPolling, createConnection, log, sleep } from './tx'
 import { recordNonToroFleetHarvest } from './lib_fleet_to_floor'
 import {
   PROCEEDS_SPLIT_BPS,
+  PROCEEDS_SPLIT_MIN_USD,
   PROCEEDS_SPLIT_RECIPIENT_STR,
   buildAtomicProceedsSplitIx,
   computeProceedsSplitLamports,
   recordAtomicProceedsSplit,
+  setProceedsSplitSolUsdPrice,
 } from './lib_proceeds_split'
 import {
   deriveAta,
@@ -98,7 +100,7 @@ import {
 } from './lib_v1_atomic_claim'
 
 // ------------------------------------------------------------------- constants & guardrails
-const DEADZONE_VERSION = '1.1'
+const DEADZONE_VERSION = '1.2'
 const DEADZONE_PROCEEDS_SOURCE = 'deadzone'
 const DEADZONE_MAX_TX_BYTES = 3_950 // Stricter headroom inside 4,096 B Solana v1 wire limit
 const POOL_BSDD_SOL_USDC = new PublicKey('BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ')
@@ -1326,11 +1328,13 @@ async function evaluateAndSimulatePool(args: {
   let maxSplitSendLamports = availAboveFloor < halfProceedsCap ? availAboveFloor : halfProceedsCap
   if (profitHeadroomCap < maxSplitSendLamports) maxSplitSendLamports = profitHeadroomCap
 
+  if (jupMid > 1) setProceedsSplitSolUsdPrice(jupMid, 'deadzone-mid')
   const splitPlan = buildAtomicProceedsSplitIx(SAFE_RECIPIENT_331, estNetProceedsLamports, {
     source: DEADZONE_PROCEEDS_SOURCE,
     bps: PROCEEDS_SPLIT_BPS,
     includePending: true,
     maxSendLamports: maxSplitSendLamports,
+    solUsd: jupMid > 1 ? jupMid : undefined,
   })
   if (splitPlan.ix) {
     instructions.push(splitPlan.ix)
@@ -1490,7 +1494,12 @@ async function evaluateAndSimulatePool(args: {
       `PROCEEDS_SPLIT_DELTA_MISMATCH: expected=${splitPlan.sendLamports} actual=${deltaFy61SolLamports}`,
     )
   }
-  if (delta331SolLamports >= opts.minProfitLamports && actualSplitDueLamports > 0n && splitPlan.sendLamports === 0n) {
+  if (
+    delta331SolLamports >= opts.minProfitLamports &&
+    !splitPlan.deferredBelowMin &&
+    actualSplitDueLamports >= splitPlan.minSendLamports &&
+    splitPlan.sendLamports === 0n
+  ) {
     gateFailures.push(`PROCEEDS_SPLIT_MISSING_IN_PROFITABLE_TX: due=${actualSplitDueLamports}`)
   }
   if (marginalArbGrossLamports <= 0n) {
@@ -1567,7 +1576,7 @@ async function evaluateAndSimulatePool(args: {
         log(
           `  [CONFIRMED LIVE v1 ${st.poolInfo.id}] sig=${sentSig} ` +
             `net331=+${netSolUi.toFixed(6)} SOL + ${delta331StableUi.toFixed(6)} ${stableSym} ` +
-            `split=${splitSolUi.toFixed(6)} SOL -> Fy61NW (89VB=0)`,
+            `${deltaFy61SolLamports > 0n ? `split=${splitSolUi.toFixed(6)} SOL -> Fy61NW` : `split=accrued(+${(Number(actualSplitDueLamports) / 1e9).toFixed(6)} SOL < $${PROCEEDS_SPLIT_MIN_USD.toFixed(2)} min)`} (89VB=0)`,
         )
         try {
           recordAtomicProceedsSplit({
