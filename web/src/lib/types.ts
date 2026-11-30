@@ -49,8 +49,10 @@ export interface Vol24hBreakdown {
   usdcToroUsd: number
   tier0Usd?: number
   tier2Usd?: number
+  tier3bUsd?: number
   tier4aUsd?: number
   tier4bUsd?: number
+  tier4cUsd?: number
   trackedPoolCount?: number
   source:
     | 'geckoterminal-multi'
@@ -178,6 +180,29 @@ export interface ArenaState {
       feePct: number
       protocolRakePct: number
       spotToroPerMsol?: number
+      spotMsolPerToro?: number
+    }
+    tier3bUsdt?: {
+      address: string
+      config: string
+      liquidity: string
+      active: boolean
+      tickCurrent: number
+      feePct: number
+      protocolRakePct: number
+      spotUsdtPerToro?: number
+      spotUsdPerToro?: number
+    }
+    tier4cInf?: {
+      address: string
+      config: string
+      liquidity: string
+      active: boolean
+      tickCurrent: number
+      feePct: number
+      protocolRakePct: number
+      spotInfPerToro?: number
+      spotToroPerInf?: number
     }
   }
   holders: HolderEntry[]

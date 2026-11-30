@@ -6,7 +6,7 @@ type RpcAccountInfo = { data: [string, string]; owner: string } | null
 interface SeedSpec {
   address: string
   tier: 'FLAGSHIP_SOL_TORO' | 'FLAGSHIP_USDC_TORO' | 'FLEET'
-  rigTier?: 0 | 1 | 2 | 3 | 4 | 5
+  rigTier?: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7
   ilRisk: 'IL-FREE LST' | 'SOL/USD MODERATE' | 'CORRELATED' | 'HIGH VOL'
   dualControl: boolean
   hookBricked?: boolean
@@ -42,8 +42,8 @@ const SEED_POOLS: SeedSpec[] = [
     rigTier: 2,
     ilRisk: 'IL-FREE LST',
     dualControl: true,
-    kingmakerRole: 'Tier 2 FOMO Capture & 300bp→5bp Cascade Detonator (ts=64, standby 12N config 5gBdTqeT)',
-    highlightBadge: 'LIVE TIER 2 // 300bp FOMO SHIELD & FEE-FLIP DETONATOR',
+    kingmakerRole: 'Tier 2 FOMO Capture & 600bp→5bp Cascade Detonator (ts=64, Orca max 600bp, cfg 5gBdTqeT)',
+    highlightBadge: 'LIVE TIER 2 // 600bp ORCA-MAX FOMO SHIELD & DETONATOR',
     gapBps: 209.2,
   },
   {
@@ -52,9 +52,19 @@ const SEED_POOLS: SeedSpec[] = [
     rigTier: 3,
     ilRisk: 'SOL/USD MODERATE',
     dualControl: true,
-    kingmakerRole: 'Tier 3 Live USD Bridge — Direct Jupiter USDC↔toroSOL routing + zero-bait BSddxwYW triangle (+236.8bp)',
-    highlightBadge: 'LIVE TIER 3 // DIRECT JUPITER USDC ROUTING + ZERO-BAIT TRIANGLE',
+    kingmakerRole: 'Tier 3A Live USD Bridge — Direct Jupiter USDC↔toroSOL routing + zero-bait BSddxwYW triangle (+236.8bp)',
+    highlightBadge: 'LIVE TIER 3A // DIRECT JUPITER USDC ROUTING + ZERO-BAIT TRIANGLE',
     gapBps: 236.8,
+  },
+  {
+    address: 'Acke3PCDWN34D9KEVps4dQ6LggW69Jj5ibsd3G9JbXQM',
+    tier: 'FLEET',
+    rigTier: 6,
+    ilRisk: 'SOL/USD MODERATE',
+    dualControl: true,
+    kingmakerRole: 'Tier 3B LIVE Tight-Band USDT Bridge (ts=8, 4bp, ±4% W=8% 3x TVL/W density, cfg qbRvfJSS, DIRECT Jupiter!)',
+    highlightBadge: 'LIVE TIER 3B // 4bp ULTRA-DENSE USDT DOUBLE-BURN BRIDGE',
+    gapBps: 208.0,
   },
   {
     address: '8zudQbYNr1vbVVcGNxTNUQFiH9rRTMXvJWeVVC8gJib1',
@@ -75,6 +85,16 @@ const SEED_POOLS: SeedSpec[] = [
     kingmakerRole: 'Tier 4B LIVE Marinade LST Rig (mSOL/toroSOL, ts=16, 75bp, cfg ECvVf6Pc — 5/5 FTDI buckets, DIRECT Jupiter!)',
     highlightBadge: 'LIVE TIER 4B // 75bp CORRELATED LST BRIDGE (5/5 FTDI BUCKETS)',
     gapBps: 281.0,
+  },
+  {
+    address: 'G4Az8rND3pNy4tC3JaZdn57ZvhUEFZQ9oxwqzMHsyX6u',
+    tier: 'FLEET',
+    rigTier: 7,
+    ilRisk: 'IL-FREE LST',
+    dualControl: true,
+    kingmakerRole: 'Tier 4C LIVE Sanctum Infinity LST Rig (INF/toroSOL, ts=8, 15bp, ±1.8% W=3.6% ultra-dense, cfg 2L7Z3Acr, DIRECT Jupiter!)',
+    highlightBadge: 'LIVE TIER 4C // 15bp ULTRA-DENSE INF CORRELATED LST (8/8 COMPLETE!)',
+    gapBps: 220.0,
   },
   {
     address: 'BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ',

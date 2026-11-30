@@ -263,7 +263,7 @@ export function App() {
 
   const vol24hUsd = state?.prices.vol24hUsd ?? 0
   const volBreakdown = state?.prices.vol24hBreakdown
-  const volTrackedCount = Math.max(6, volBreakdown?.trackedPoolCount ?? 6)
+  const volTrackedCount = Math.max(8, volBreakdown?.trackedPoolCount ?? 8)
   const volSourceRaw = (volBreakdown?.source ?? state?.prices.vol24hSource ?? '').toLowerCase()
   const volSourceLabel =
     volSourceRaw === 'geckoterminal-multi' ||
@@ -564,13 +564,13 @@ export function App() {
                       <div className="kpi-sub">
                         {volBreakdown && vol24hUsd > 0 ? (
                           <>
-                            {volTrackedCount}-Rig CLMM · SOL {formatUsd(volBreakdown.solToroUsd + (volBreakdown.tier0Usd ?? 0) + (volBreakdown.tier2Usd ?? 0), 0)} · USDC {formatUsd(volBreakdown.usdcToroUsd, 0)}
-                            {(volBreakdown.tier4aUsd ?? 0) + (volBreakdown.tier4bUsd ?? 0) > 0
-                              ? ` · LST ${formatUsd((volBreakdown.tier4aUsd ?? 0) + (volBreakdown.tier4bUsd ?? 0), 0)}`
+                            {volTrackedCount}-Rig CLMM · SOL {formatUsd(volBreakdown.solToroUsd + (volBreakdown.tier0Usd ?? 0) + (volBreakdown.tier2Usd ?? 0), 0)} · USD {formatUsd(volBreakdown.usdcToroUsd + (volBreakdown.tier3bUsd ?? 0), 0)}
+                            {(volBreakdown.tier4aUsd ?? 0) + (volBreakdown.tier4bUsd ?? 0) + (volBreakdown.tier4cUsd ?? 0) > 0
+                              ? ` · LST ${formatUsd((volBreakdown.tier4aUsd ?? 0) + (volBreakdown.tier4bUsd ?? 0) + (volBreakdown.tier4cUsd ?? 0), 0)}`
                               : ''}
                           </>
                         ) : (
-                          '6-Rig Orca CLMM (locked)'
+                          '8-Rig Orca CLMM (locked)'
                         )}
                       </div>
                     </div>
@@ -971,11 +971,13 @@ export function App() {
                         ['Sanctum StakePool', CHAIN.STAKE_POOL],
                         ['Holosol Vote', CHAIN.HOLOSOL_VOTE],
                         ['Tier 1 Flagship SOL/toro (30bp)', CHAIN.ORCA_SOL_POOL],
-                        ['Tier 3 Bridge USDC/toro (30bp)', CHAIN.ORCA_USDC_POOL],
+                        ['Tier 3A Bridge USDC/toro (30bp)', CHAIN.ORCA_USDC_POOL],
+                        ['Tier 3B Bridge USDT/toro (4bp)', CHAIN.ORCA_TIER3B_USDT_POOL],
                         ['Tier 0 Funnel SOL/toro (2bp)', CHAIN.ORCA_TIER0_POOL],
-                        ['Tier 2 FOMO Rig SOL/toro (300bp)', CHAIN.ORCA_TIER2_POOL],
+                        ['Tier 2 FOMO Shield SOL/toro (600bp)', CHAIN.ORCA_TIER2_POOL],
                         ['Tier 4A LST JitoSOL/toro (10bp)', CHAIN.ORCA_TIER4_JITOSOL_POOL],
                         ['Tier 4B LST mSOL/toro (75bp)', CHAIN.ORCA_TIER4B_MSOL_POOL],
+                        ['Tier 4C LST INF/toro (15bp)', CHAIN.ORCA_TIER4C_INF_POOL],
                       ] as const
                     ).map(([label, addr]) => (
                       <div key={addr} className="data-row" style={{ padding: '7px 10px' }}>

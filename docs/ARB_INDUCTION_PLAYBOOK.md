@@ -226,3 +226,31 @@ $$\text{TVL}_{\min}(Q) \ge 2.2\,Q, \qquad L_{\text{sol}}^{\min}(Q, \phi, \Delta 
   - `Option B` (`toroSOL/mSOL` at `75bp`, `0.081 SOL`) burns **`0.021 SOL` (`26%`) in non-refundable rent** and stays below `0.11 SOL` direct-route TVL — though it delivers the highest **Scorecard KBI jump** (`toroSOL KBI 84.4 -> ~92.5`, `RouteCoverage 66.7% -> 83.3%`, filling the empty `[50–150bp]` FTDI bucket).
   - **Recommended Execution Order**: (1) Ship **Option C** immediately (zero SOL, `-64%` gas waste); (2) Execute **Option A (`+0.060 SOL` `8zudQbYN` + `+0.055 SOL` `559rsvoX` = `0.115 SOL`, `0` rent)** ONLY at a keeper peak where `331 >= 0.50 SOL` (keeping post-tx `331 >= 0.38 SOL > 0.35 SOL` and Holosol `7.4187 SOL` untouched!).
 
+---
+
+## 8. Wave 6 Action Plan: Double-Burn Dead-Zone Calculus & Path to `100%` Coverage / `98.8` KBI
+
+At `slot 475,544,203` (`NAV = 1.320048` / `+32.00%`, `6/6` live rigs, `Holosol = 8.4203 SOL`, `$20.60k` 24h DEX vol, `154` fleet fills, `BSddxwYW` proven optimal at `2.96 bp` = `50.0 fills/hr` vs `23.8/hr` at `3.50 bp`):
+
+### 8.1 Exact Side-Rig No-Arbitrage Dead Zone & Automatic Double-Burn Ignition
+For any passive `toroSOL` side rig $j$ at fee $f_j$ and quote-to-SOL hop friction $f_q$:
+- **Upper Clear (`Sanctum 0% Mint -> Sell into Rig j`, `2%` burn)**: $+\big(\frac{1}{(1-0.02)(1-f_j)(1-f_q)} - 1\big) \approx +(204.1 + f_j + f_q)\text{ bp}$ above NAV.
+- **Lower Clear A (`Buy from Rig j -> Sanctum WithdrawSol 0.50%`, `2%` burn)**: $-(249.0 + f_j + f_q)\text{ bp}$ below NAV.
+- **Lower Clear B (`Buy from Rig j -> Sell into Flagship 3m5V1Ufe @ NAV + 234.4bp`, `3.96%` DOUBLE-BURN!)**: **`-(199.5 + f_j + f_q)` bp below NAV** — **ALWAYS fires `~50 bp` EARLIER than Sanctum redemption!**
+
+| Live Side Rig | Fee / TVL | Live Spread vs NAV | Upper Clear | Lower Double-Burn Clear | Break-Even Trigger (from `NAV=1.3201`) |
+|---|---|---:|---:|---:|---|
+| **`8zudQbYN`** (`JitoSOL/toroSOL`) | `10bp` / `$7.01` | **`-153.3 bp`** | `+214 bp` | **`-210 bp`** (`-444bp` vs `3m5V`) | **`+0.57%` NAV (`~30–120m`!) — IMMINENT IGNITION!** |
+| **`ENoKoKnK`** (`SOL/toroSOL`) | `2bp` / `$2.10` | `+22.1 bp` | `+206 bp` | **`-202 bp`** | `+2.29%` NAV (`~8–14h`) |
+| **`559rsvoX`** (`USDC/toroSOL`) | `30bp` / `$7.53` | `-9.2 bp` | `+236 bp` | **`-231 bp`** | `±2.3%` SOL/USD swing OR `+2.4%` NAV |
+| **`4nvwGThs`** (`mSOL/toroSOL`) | `75bp` / `$4.16` | `-22.4 bp` | `+281 bp` | **`-274 bp`** (`-201bp` w/ detonator!) | `+2.52%` NAV (`-73bp` / `~2.7h` faster w/ `v2.5` detonator!) |
+| **`6hJBEo9z`** (`SOL/toroSOL`) | `300bp` -> **`600bp`** | `+105.7 bp` | `+520 bp` | **`-494 bp`** | Flip `300->600bp` (`+4.34 FTDI` / `+0.65 KBI` FREE!) |
+
+### 8.2 Exact KBI & RouteCoverage Math (`src/08_fleet_inducer.ts` Exact Formula)
+With `FTDI = 100*(0.6*H5/ln5 + 0.4*log10(1 + f_max - f_min)/log10(601))` and `KBI = 0.20*Rigs + 0.15*RouteCov + 0.15*FTDI + 0.20*Cascade + 0.15*Floor + 0.15*Retail`:
+- **Step 0 (`0.000005 SOL`, ZERO CAPITAL)**: Flip `6hJBEo9z` `300 -> 600 bp` (`FTDI 93.82 -> 98.16`, `toroKBI 90.7 -> 91.3`, `Empire KBI 94.4 -> 95.1`) + ship Fleet `v2.5.0` **Discount/Double-Burn Detonator** (fix negative-spread surge bug; drop `8zudQbYN` `10->1bp` & `4nvwGThs` `75->2bp` for 2m when `flagship - rig >= 425bp` or `prem <= -205bp`, then auto-restore).
+- **Step 1 — Wave 6A (`~0.080 SOL`: `0.060` LP + `0.020` rent)**: Deploy **Rig #7 `USDT / toroSOL`** (`Es9vMFrz...`, **`100 bp`**, `ts=16`, `[50-150bp]` bucket, `f_q ≈ 2bp`). Jumps **`RouteCoverage 83.3% -> 100.0%`** (`6/6` quotes), **`toroKBI 90.7 -> 96.3`**, **`Empire KBI 94.4 -> 97.5`**, AND unlocks a **2nd zero-bait `±3%` macro USD volatility double-burn printer** + direct `USDC <-> toroSOL <-> USDT` stablecoin triangle!
+- **Step 2 — Wave 6B (`~0.080 SOL`: `0.060` LP + `0.020` rent)**: Deploy **Rig #8 `INF / toroSOL`** (`5oVNBeEE...`, **`15 bp`**, `ts=8`, `[5-25bp]` bucket, **`f_q = 0.00 bp`** on Sanctum Prop S — beats `bSOL`'s `63 bp` hop friction by `63 bp`!). Completes **`8/8` Rigs**, **`100.0%` RouteCoverage**, **`FTDI = 98.12`** (balanced `[1,2,2,2,1]`), hitting the exact **`98.8 / 98.8` KBI theoretical target**!
+- **Step 3 — Optional Deepen (`+0.040 SOL`, `0` rent)**: Add `+0.040 SOL` to `8zudQbYN` (`$7.01 -> $9.84`, `~0.055 JitoSOL/side`) to clear `0.05 JitoSOL -> toroSOL` (`HTTP 400` currently starts at `0.04 JitoSOL`) and expand `0.05 SOL` Jupiter direct routing!
+
+

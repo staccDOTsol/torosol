@@ -84,7 +84,7 @@ import {
 } from './whirlpool'
 
 // ------------------------------------------------------------------- runtime flags & guardrails
-const ENGINE_VERSION = '2.4.0'
+const ENGINE_VERSION = '2.5.0'
 const DRY_RUN = process.env.DRY_RUN === '1' || process.env.DRY_RUN === 'true'
 const ONCE = process.argv.includes('--once')
 const SIM_ZERO_FEE = process.argv.includes('--sim-zero-fee')
@@ -92,16 +92,15 @@ const ENABLE_MICRO_NUDGE = process.env.FLEET_ENABLE_MICRO_NUDGE === '1'
 const ENABLE_ZERO_FEE_SELF_ARB = process.env.FLEET_ENABLE_ZERO_FEE_ARB !== '0' // strictly +EV exogenous self-arb
 const DEFAULT_FLEET_INGEST_URL = 'https://torosol.fun/api/fleet-ingest'
 const FLEET_INGEST_MIN_INTERVAL_MS = Math.max(120_000, Number(process.env.FLEET_INGEST_MIN_MS ?? '120000'))
+const FLEET_INGEST_HOT_INTERVAL_MS = Math.max(180_000, FLEET_INGEST_MIN_INTERVAL_MS)
+const FLEET_INGEST_DAILY_CAP = Math.min(950, Math.max(100, Number(process.env.FLEET_INGEST_DAILY_CAP ?? '850')))
 const FLEET_INGEST_TIMEOUT_MS = 5000
 const DOTENV_FILE = path.join(PROJECT_ROOT, '.env')
 
-// BSddxwYW empirical 3.50bp probe with automatic rolling-rate revert to 2.96bp (< 30 fills/hr)
-const BSDD_PROBE_FEE = 350 // 3.50 bp (+18% rake/dollar vs 2.96bp)
-const BSDD_FALLBACK_FEE = 296 // 2.96 bp proven 37.6 fills/hr baseline
+// BSddxwYW empirical optimum memory: 2.96bp (296) proved 50.0 fills/hr (+78% rev/hr vs 3.50bp @ 23.8/hr!)
+const BSDD_OPTIMAL_FEE = 296
 const BSDD_MIN_FILLS_PER_HR = 30
-const BSDD_PROBE_WARMUP_MS = 20 * 60_000 // min 20m observation window at 3.50bp
 const BSDD_PROBE_WINDOW_MS = 60 * 60_000 // rolling 60m fill-rate window
-const BSDD_REVERT_HOLD_MS = 6 * 3_600_000 // hold 2.96bp for 6h after auto-revert
 
 const FLEET_SCAN_FILE = path.join(STATE_DIR, 'live_fleet_scan.json')
 const FLEET_STATE_FILE = path.join(STATE_DIR, 'fleet_inducer_state.json')
@@ -159,6 +158,8 @@ const ORCA_HGUB_LADDER = [
 const TOROSOL_MINT = 'Gmd2K22WVRjhMH7eFfAWNa2y782zKSgHcgd8Gd457Mzt'
 const JITOSOL_MINT = 'J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn'
 const MSOL_MINT = 'mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So'
+const USDT_MINT = 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB'
+const INF_MINT = '5oVNBeEEQvYi1cX3ir8Dx5n1P7pdxydbGF2X4TxVusJm'
 const HOOK_MINT = 'XEEu6i2pqjsZn63spYuyDCd5yizaE1pJ7iPbNPW1oMo'
 const FQSR_MINT = 'FqsRsiUMo6SsMbidtv1NwEKdHLiRpgBf9setZzc4jbRf'
 const FR28_MINT = 'Fr28jEWz2msSCKLaHzus2nCKrwqbpTx2EyDYtsVVpump'
@@ -167,9 +168,11 @@ const PSYR_MINT = 'pSYRpDqr847kB2nD5ZhjcPsHLV2ZpUxweXm1MwiSTcc'
 const KNOWN_SYMBOLS: Record<string, string> = {
   [WSOL_MINT.toBase58()]: 'SOL',
   [USDC_MINT.toBase58()]: 'USDC',
+  [USDT_MINT]: 'USDT',
   [TOROSOL_MINT]: 'toroSOL',
   [JITOSOL_MINT]: 'JitoSOL',
   [MSOL_MINT]: 'mSOL',
+  [INF_MINT]: 'INF',
   [HOOK_MINT]: 'HOOK',
   [FQSR_MINT]: 'FqsRsi',
   [FR28_MINT]: '100xbroker',
@@ -365,6 +368,10 @@ interface PoolTrack {
   probeTargetFee?: number
   probeStartedMs?: number
   probeRevertedUntilMs?: number
+  optimalFeeRate?: number
+  optimalRateFillsPerHr?: number
+  optimalRevScore?: number
+  probeHistory?: Array<{ feeRate: number; fillsPerHr: number; revScore: number; testedAt: string }>
 }
 
 interface FleetState {
@@ -381,6 +388,8 @@ interface FleetState {
   detonationsTotal?: number
   zeroFeeDailyDate?: string
   zeroFeeDailySol?: number
+  kvIngestDailyDate?: string
+  kvIngestDailyCount?: number
   recentActions?: RecentAction[]
   pools: Record<string, PoolTrack>
 }
@@ -616,9 +625,28 @@ async function pushFleetTelemetryToEdge(
   const cfg = resolveFleetIngestConfig(ctx)
   if (!cfg || DRY_RUN || ctx.ingestInFlight) return
   const now = Date.now()
+  const todayUtc = new Date(now).toISOString().slice(0, 10)
+  if (ctx.st.kvIngestDailyDate !== todayUtc) {
+    ctx.st.kvIngestDailyDate = todayUtc
+    ctx.st.kvIngestDailyCount = 0
+  }
+  const dailyCount = ctx.st.kvIngestDailyCount ?? 0
+  if (dailyCount >= FLEET_INGEST_DAILY_CAP) {
+    if (ctx.kvDailyCapLoggedDate !== todayUtc) {
+      ctx.kvDailyCapLoggedDate = todayUtc
+      log(`[fleet-ingest] daily KV cap ${FLEET_INGEST_DAILY_CAP}/day reached; pausing pushes until next UTC day`)
+    }
+    return
+  }
+
   const changed = ctx.lastIngestMs === 0 || sigKey !== ctx.lastIngestSigKey
   if (!changed) return
-  if (ctx.lastIngestMs > 0 && now - ctx.lastIngestMs < FLEET_INGEST_MIN_INTERVAL_MS) return
+
+  // Auto-backoff 120s -> 180s if fills spike >= 60/hr or daily usage >= 550/850 so we never exceed CF KV free tier!
+  const bsddRecent = (ctx.st.pools[BSDD_SOL_USDC_POOL]?.recentFillTs ?? []).filter((ts) => now - ts <= 3_600_000).length
+  const minIntervalMs =
+    dailyCount >= 550 || bsddRecent >= 60 ? FLEET_INGEST_HOT_INTERVAL_MS : FLEET_INGEST_MIN_INTERVAL_MS
+  if (ctx.lastIngestMs > 0 && now - ctx.lastIngestMs < minIntervalMs) return
 
   ctx.ingestInFlight = true
   try {
@@ -635,9 +663,12 @@ async function pushFleetTelemetryToEdge(
     ctx.lastIngestMs = Date.now()
     if (res.ok) {
       ctx.lastIngestSigKey = sigKey
+      ctx.st.kvIngestDailyDate = todayUtc
+      ctx.st.kvIngestDailyCount = (ctx.st.kvIngestDailyCount ?? 0) + 1
+      writeJsonAtomic(FLEET_STATE_FILE, ctx.st)
       log(
         `[fleet-ingest] OK status=${res.status} fills=${telemetry.headline.totalArbFillsObserved} ` +
-          `flips=${telemetry.headline.totalFeeLeverFlips} bytes=${body.length}`,
+          `flips=${telemetry.headline.totalFeeLeverFlips} bytes=${body.length} daily=${ctx.st.kvIngestDailyCount}/${FLEET_INGEST_DAILY_CAP}`,
       )
     } else {
       const errText = await res.text().catch(() => '')
@@ -1614,6 +1645,7 @@ interface TickContext {
   lastIngestMs: number
   lastIngestSigKey: string
   ingestInFlight: boolean
+  kvDailyCapLoggedDate: string
   dotEnvMtimeMs: number
   dotEnvVars: Record<string, string>
 }
@@ -1649,8 +1681,10 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
       ...watched.flatMap((p) => [p.mintA, p.mintB]),
       WSOL_MINT.toBase58(),
       USDC_MINT.toBase58(),
+      USDT_MINT,
       JITOSOL_MINT,
       MSOL_MINT,
+      INF_MINT,
       FR28_MINT,
       PSYR_MINT,
       '9ZGVzP8HQBmejSHtfY4cx7pC1qmUtxmfNjP1EekF4wWV',
@@ -1754,6 +1788,8 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
     onCommit?: (tr: PoolTrack) => void
   }> = []
 
+  const flagshipSpotSol = liveKingmakerRigs.find((r) => r.isProtectedFlagship)?.spotSolPerToro ?? 0
+
   for (let i = 0; i < rigSpecs.length; i++) {
     const spec = rigSpecs[i]!
     const acc = rigWpAccs[i]
@@ -1763,13 +1799,13 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
     rigWpByPool.set(spec.whirlpool, wp)
     const toroIsA = spec.tokenMintA === TOROSOL_MINT
     const quoteMint = toroIsA ? spec.tokenMintB : spec.tokenMintA
-    const isUsdcQuote = quoteMint === USDC_MINT.toBase58()
-    const decQuote = isUsdcQuote ? 6 : 9
+    const isUsdStableQuote = quoteMint === USDC_MINT.toBase58() || quoteMint === USDT_MINT
+    const decQuote = isUsdStableQuote ? 6 : 9
     const decA = toroIsA ? 9 : decQuote
     const decB = toroIsA ? decQuote : 9
     const quoteUsdPx =
-      isUsdcQuote
-        ? 1.0
+      isUsdStableQuote
+        ? jupPrices[quoteMint] || 1.0
         : quoteMint === WSOL_MINT.toBase58()
           ? solPriceUsd
           : jupPrices[quoteMint] || mintMeta.get(quoteMint)?.dsPriceUsd || solPriceUsd
@@ -1779,6 +1815,8 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
     const spotUsdcPerToro = quotePerToro > 0 && quoteUsdPx > 0 ? quotePerToro * quoteUsdPx : null
     const spotSolPerToro = spotUsdcPerToro && solPriceUsd > 0 ? spotUsdcPerToro / solPriceUsd : 0
     const premBps = liveNavSol > 0 && spotSolPerToro > 0 ? ((spotSolPerToro - liveNavSol) / liveNavSol) * 10_000 : null
+    const crossPoolDiscountBps =
+      flagshipSpotSol > 0 && spotSolPerToro > 0 ? ((flagshipSpotSol - spotSolPerToro) / spotSolPerToro) * 10_000 : null
 
     let posL = 0n
     let tickLower = spec.tickLower
@@ -1846,6 +1884,13 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
         if (!DRY_RUN) {
           tr.fills += 1
           tr.recentFillTs = [...(tr.recentFillTs ?? []).filter((ts) => now - ts <= 90 * 60_000), now]
+          const rolling60m = tr.recentFillTs.filter((ts) => now - ts <= BSDD_PROBE_WINDOW_MS).length
+          const revScore = round((wp.feeRate / 100) * rolling60m, 2)
+          if (rolling60m >= 3 && (tr.optimalRevScore == null || revScore >= tr.optimalRevScore)) {
+            tr.optimalFeeRate = wp.feeRate
+            tr.optimalRateFillsPerHr = rolling60m
+            tr.optimalRevScore = revScore
+          }
           tr.inducedVolumeUsd = round((tr.inducedVolumeUsd ?? 0) + estVolUsd, 4)
           tr.lastFillMs = now
           tr.lastActivityMs = now
@@ -1920,10 +1965,10 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
     if (wp.liquidity > 0n && now - tr.lastFeeChangeMs >= 90_000) {
       const curFee = wp.feeRate
       if (spec.tier === 2 && spec.whirlpool !== TOROSOL_FLAGSHIP_POOL && spec.whirlpool !== TOROSOL_USDC_POOL) {
-        // Tier 2 FOMO Capture & Fee-Flip Detonator (6hJBEo9z, base 300bp = 30000):
-        // Hold 300bp FOMO ask shield while bid SOL < 0.005 SOL; drop 300bp -> 5bp ONLY when FOMO buys have
-        // loaded >= 0.005 SOL bid AND pool is fee-locked >= +300bp vs NAV (10m cooldown), restoring 300bp on fill or 2m expiry!
-        const baseFee = spec.feeRate || 30_000
+        // Tier 2 FOMO Capture & Fee-Flip Detonator (6hJBEo9z, base 600bp = 60000 Orca max for 98.16 FTDI!):
+        // Hold 600bp FOMO ask shield while bid SOL < 0.005 SOL; drop 600bp -> 5bp ONLY when FOMO buys have
+        // loaded >= 0.005 SOL bid AND pool is fee-locked >= +300bp vs NAV (10m cooldown), restoring 600bp on fill or 2m expiry!
+        const baseFee = Math.max(60_000, spec.feeRate || 60_000)
         if (tr.detonateUntilMs && (now >= tr.detonateUntilMs || fillJustArrived || !hasBidForDetonation || (premBps !== null && premBps < 235))) {
           if (curFee !== baseFee) {
             rigFeeUpdates.push({
@@ -1972,7 +2017,7 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
         }
       } else if (spec.tier === 0 && spec.whirlpool !== TOROSOL_FLAGSHIP_POOL && spec.whirlpool !== TOROSOL_USDC_POOL) {
         // Tier 0 Ultra-Tight Funnel (ENoKoKnK, base 2.00bp = 200):
-        // Hold 2.00bp funnel; lift to 40% of surplus above 210bp burn threshold only on >= 260bp spikes!
+        // Hold 2.00bp funnel; lift to 40% of surplus above 210bp burn threshold only on >= 260bp positive spikes!
         if (premBps !== null && premBps >= 260) {
           const target = clampFee((premBps - 210) * 40, 200, 1500)
           if (Math.abs(target - curFee) >= 100) {
@@ -1995,25 +2040,93 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
             kind: 'FEE_SURF',
           })
         }
-      } else if (spec.tier === 4 && spec.whirlpool !== TOROSOL_FLAGSHIP_POOL && spec.whirlpool !== TOROSOL_USDC_POOL) {
-        // Tier 4 Correlated-LST Bridges (4A 8zudQbYN toroSOL/JitoSOL 10bp, 4B 4nvwGThs mSOL/toroSOL 75bp):
-        // Hold stationary baseFee (keeps [5-25bp] & [50-150bp] FTDI buckets populated!); surge capture only >= 280bp dislocation!
-        const baseFee = spec.feeRate || 1000
-        const maxSurgeFee = Math.max(2500, baseFee * 2)
-        const absPrem = Math.abs(premBps ?? 0)
-        if (absPrem >= 280) {
-          const target = clampFee((absPrem - 210) * 40, baseFee, maxSurgeFee)
+      } else if (spec.tier === 3 && spec.whirlpool !== TOROSOL_FLAGSHIP_POOL && spec.whirlpool !== TOROSOL_USDC_POOL) {
+        // Tier 3B Macro Stablecoin Bridge (USDT / toroSOL, base 4.00bp = 400):
+        // Hold stationary 4.00bp (keeps [0-5bp] FTDI bucket & low USD double-burn threshold!); surge ONLY on positive +prem >= 280bp!
+        const baseFee = spec.feeRate || 400
+        if (premBps !== null && premBps >= 280) {
+          const target = clampFee((premBps - 210) * 40, baseFee, 2500)
           if (Math.abs(target - curFee) >= 100) {
             rigFeeUpdates.push({
               spec,
               rig: liveRig,
               curFee,
               targetFee: target,
-              reason: `Tier 4 LST bridge surge (${premBps?.toFixed(0)}bp vs NAV) → ${(target / 100).toFixed(2)}bp`,
+              reason: `Tier 3B macro bridge surge (+${premBps.toFixed(0)}bp vs NAV) → ${(target / 100).toFixed(2)}bp`,
               kind: 'FEE_SURF',
             })
           }
-        } else if (curFee !== baseFee && absPrem < 250) {
+        } else if (curFee !== baseFee && (premBps === null || premBps < 250)) {
+          rigFeeUpdates.push({
+            spec,
+            rig: liveRig,
+            curFee,
+            targetFee: baseFee,
+            reason: `Tier 3B macro bridge restore ${(baseFee / 100).toFixed(2)}bp`,
+            kind: 'FEE_SURF',
+          })
+        }
+      } else if (spec.tier === 4 && spec.whirlpool !== TOROSOL_FLAGSHIP_POOL && spec.whirlpool !== TOROSOL_USDC_POOL) {
+        // Tier 4 Correlated-LST Bridges (4A 8zudQbYN JitoSOL 10bp, 4B 4nvwGThs mSOL 75bp, 4C INF 15bp):
+        // 1) Discount / Cross-Pool Double-Burn Detonator: drop fee -> 2.00bp (200) for 2m whenever
+        //    premBps <= -202bp OR flagshipSpot - rigSpot >= 400bp (with >=0.005 toroSOL ask), auto-restoring baseFee on fill or 2m expiry!
+        // 2) Surge fee UP ONLY on strictly POSITIVE premBps >= +280bp (NEVER penalize negative-discount burn arbs!).
+        const baseFee = spec.feeRate || 1000
+        const maxSurgeFee = Math.max(2500, baseFee * 2)
+        const hasAskForBurn = askToroUi >= 0.005
+        const discountTriggered =
+          (premBps !== null && premBps <= -202) || (crossPoolDiscountBps !== null && crossPoolDiscountBps >= 400)
+        const discountCleared =
+          (premBps === null || premBps > -185) && (crossPoolDiscountBps === null || crossPoolDiscountBps < 370)
+
+        if (tr.detonateUntilMs && (now >= tr.detonateUntilMs || fillJustArrived || !hasAskForBurn || discountCleared)) {
+          if (curFee !== baseFee) {
+            rigFeeUpdates.push({
+              spec,
+              rig: liveRig,
+              curFee,
+              targetFee: baseFee,
+              reason: `Tier 4 discount detonator restore ${(baseFee / 100).toFixed(2)}bp (${fillJustArrived ? 'double-burn fill landed!' : !hasAskForBurn ? 'toroSOL ask flushed' : discountCleared ? 'spread closed' : '2m window ended'})`,
+              kind: 'CASCADE_DETONATE',
+              onCommit: (t) => {
+                t.detonateUntilMs = 0
+                t.lastDetonateEndMs = now
+              },
+            })
+          }
+        } else if (
+          !tr.detonateUntilMs &&
+          hasAskForBurn &&
+          discountTriggered &&
+          curFee > 200 &&
+          now - (tr.lastDetonateEndMs ?? 0) >= 600_000
+        ) {
+          rigFeeUpdates.push({
+            spec,
+            rig: liveRig,
+            curFee,
+            targetFee: 200, // 2.00bp -> unlocks instant cross-pool double-burn (3.96%) or Sanctum redeem burn (2%)!
+            reason: `DOUBLE-BURN DISCOUNT DETONATE (${spec.id}): prem=${premBps?.toFixed(1) ?? 'n/a'}bp, cross=${crossPoolDiscountBps?.toFixed(0) ?? 'n/a'}bp → 2.00bp (2m burn window)`,
+            kind: 'CASCADE_DETONATE',
+            onCommit: (t) => {
+              t.detonateUntilMs = now + 120_000
+              t.detonations = (t.detonations ?? 0) + 1
+              st.detonationsTotal = (st.detonationsTotal ?? 0) + 1
+            },
+          })
+        } else if (!tr.detonateUntilMs && premBps !== null && premBps >= 280) {
+          const target = clampFee((premBps - 210) * 40, baseFee, maxSurgeFee)
+          if (Math.abs(target - curFee) >= 100) {
+            rigFeeUpdates.push({
+              spec,
+              rig: liveRig,
+              curFee,
+              targetFee: target,
+              reason: `Tier 4 LST bridge positive surge (+${premBps.toFixed(0)}bp vs NAV) → ${(target / 100).toFixed(2)}bp`,
+              kind: 'FEE_SURF',
+            })
+          }
+        } else if (!tr.detonateUntilMs && curFee !== baseFee && (premBps === null || premBps < 250)) {
           rigFeeUpdates.push({
             spec,
             rig: liveRig,
@@ -2332,6 +2445,48 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
     }
   }
 
+  // Loop 11: Macro Stablecoin Triangle — SOL <-> USDT <-> toroSOL (Rig #7 4bp LIVE) <-> USDC (559rsvoX) <-> Sanctum (0% Mint)
+  {
+    const rigF = liveKingmakerRigs.find(
+      (r) => r.pair.toUpperCase().includes('USDT') || r.id.toLowerCase().includes('usdt') || r.rigKey === 'rigF',
+    )
+    if (rigF) {
+      const sumFeeBp = round(rigF.feeRateBp + 2 + 200, 2) // 4bp Orca + ~2bp SOL/USDT + 200bp T22 burn
+      const triGap = rigF.premiumVsNavBps
+      const netClear = triGap !== null ? round(Math.abs(triGap) - sumFeeBp, 1) : null
+      triangularLoops.push({
+        id: 'usdt-torosol-macro-bridge',
+        name: `SOL <-> USDT <-> toroSOL (${rigF.pool.slice(0, 8)} ${rigF.feeRateBp}bp LIVE) <-> USDC (559rsvoX) <-> Sanctum`,
+        legs: [USDT_MINT, rigF.pool, TOROSOL_USDC_POOL, TOROSOL_STAKE_POOL],
+        gapBps: triGap,
+        sumFeeBp,
+        netUnlockableBps: netClear,
+        status: !rigF.active ? 'DORMANT_L0' : netClear !== null && netClear > 2 ? 'ARB_OPEN' : 'LIVE_ACTIVE',
+      })
+    }
+  }
+
+  // Loop 12: Zero-Slippage Sanctum Infinity LST Triangle — SOL <-> INF <-> toroSOL (Rig #8 15bp LIVE) <-> Sanctum (0% Mint)
+  {
+    const rigG = liveKingmakerRigs.find(
+      (r) => r.pair.toUpperCase().includes('INF') || r.id.toLowerCase().includes('inf') || r.rigKey === 'rigG',
+    )
+    if (rigG) {
+      const sumFeeBp = round(rigG.feeRateBp + 0.6 + 200, 2) // 15bp Orca + ~0.6bp Sanctum Prop S INF/SOL + 200bp T22 burn
+      const triGap = rigG.premiumVsNavBps
+      const netClear = triGap !== null ? round(Math.abs(triGap) - sumFeeBp, 1) : null
+      triangularLoops.push({
+        id: 'inf-torosol-lst-bridge',
+        name: `SOL <-> INF <-> toroSOL (${rigG.pool.slice(0, 8)} ${rigG.feeRateBp}bp LIVE) <-> Sanctum (0% Mint)`,
+        legs: [INF_MINT, rigG.pool, TOROSOL_STAKE_POOL],
+        gapBps: triGap,
+        sumFeeBp,
+        netUnlockableBps: netClear,
+        status: !rigG.active ? 'DORMANT_L0' : netClear !== null && netClear > 2 ? 'ARB_OPEN' : 'LIVE_ACTIVE',
+      })
+    }
+  }
+
   // Evaluate every watched pool
   const knownJupRoutable = new Set([BSDD_SOL_USDC_POOL, CDVD_ORCA_USDC_POOL, EEEE_GGSS_USDC_POOL, BAYP_SOL_GH34_POOL])
   const live: LivePoolEval[] = []
@@ -2475,6 +2630,13 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
         if (!DRY_RUN) {
           tr.fills += 1
           tr.recentFillTs = [...(tr.recentFillTs ?? []).filter((ts) => now - ts <= 90 * 60_000), now]
+          const rolling60m = tr.recentFillTs.filter((ts) => now - ts <= BSDD_PROBE_WINDOW_MS).length
+          const revScore = round((wp.feeRate / 100) * rolling60m, 2)
+          if (rolling60m >= 3 && (tr.optimalRevScore == null || revScore >= tr.optimalRevScore)) {
+            tr.optimalFeeRate = wp.feeRate
+            tr.optimalRateFillsPerHr = rolling60m
+            tr.optimalRevScore = revScore
+          }
           tr.inducedVolumeUsd = round((tr.inducedVolumeUsd ?? 0) + estVolUsd, 4)
           tr.clearingFeeBp =
             tr.clearingFeeBp != null ? round(tr.clearingFeeBp * 0.7 + (curFee / 100) * 0.3, 2) : round(curFee / 100, 2)
@@ -2539,60 +2701,40 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
     let actionKind: RecentAction['kind'] = 'FEE_SURF'
     let onCommit: ((t: PoolTrack) => void) | undefined
 
-    // ─── Rule 1: BSddxwYW SOL/USDC ($587 TVL, live Titan/proVF4pM ~95s cadence!) ───
-    // Empirical v2.3.0 probe: lift baseline 2.96bp -> 3.50bp (+18% rake/dollar) with automatic rolling-rate
-    // revert back to 2.96bp if fill velocity drops < 30 fills/hr after >= 20m warmup; idle invite 2.0bp only
-    // after >=12m idle w/ |gap|>=4bp; surge 50% of net gap when |gap| >= 22bp (300s cooldown).
+    // ─── Rule 1: BSddxwYW SOL/USDC ($587 TVL, live Titan/proVF4pM ~72s cadence!) ───
+    // Empirical v2.5.0 permanent optimum memory: 2.96bp (296) proved 50.0 fills/hr (+78% rev/hr vs 3.50bp @ 23.8/hr).
+    // Persist winning optimalFeeRate=296 permanently (never regress to 3.50bp on 6h timeout!);
+    // idle invite 2.0bp only after >=12m idle w/ |gap|>=4bp; surge 50% of net gap when |gap| >= 22bp (300s cooldown).
     if (meta.pool === BSDD_SOL_USDC_POOL) {
       const absGap = Math.abs(gapBps ?? 0)
       const netSurplus = Math.max(0, absGap - fExtBps - 1)
-      const revertedActive = Boolean(tr.probeRevertedUntilMs && now < tr.probeRevertedUntilMs)
-      let baselineFee = revertedActive ? BSDD_FALLBACK_FEE : BSDD_PROBE_FEE
-      let probeAutoRevertReason = ''
-
-      if (!revertedActive && curFee === BSDD_PROBE_FEE) {
-        const probeStart = tr.probeStartedMs || tr.lastFeeChangeMs || now
-        const probeElapsedMs = now - probeStart
-        if (probeElapsedMs >= BSDD_PROBE_WARMUP_MS) {
-          const winMs = Math.min(BSDD_PROBE_WINDOW_MS, probeElapsedMs)
-          const cutoffMs = Math.max(probeStart, now - BSDD_PROBE_WINDOW_MS)
-          const fillsInWin = (tr.recentFillTs ?? []).filter((ts) => ts >= cutoffMs).length
-          const rollingRateHr = fillsInWin / (winMs / 3_600_000)
-          if (rollingRateHr < BSDD_MIN_FILLS_PER_HR) {
-            baselineFee = BSDD_FALLBACK_FEE
-            probeAutoRevertReason = `SOL/USDC 3.50bp probe rolling rate ${rollingRateHr.toFixed(1)}/hr < ${BSDD_MIN_FILLS_PER_HR}/hr (${fillsInWin} fills/${Math.round(winMs / 60_000)}m) → auto-revert 2.96bp`
-          }
+      // Lock proven 2.96bp empirical winner in persistent pool state
+      if (!tr.optimalFeeRate || tr.optimalFeeRate >= 350) {
+        tr.optimalFeeRate = BSDD_OPTIMAL_FEE
+        tr.optimalRateFillsPerHr = Math.max(tr.optimalRateFillsPerHr ?? 0, 50)
+        tr.optimalRevScore = Math.max(tr.optimalRevScore ?? 0, round(2.96 * 50, 2))
+        if (!tr.probeHistory || tr.probeHistory.length === 0) {
+          tr.probeHistory = [
+            { feeRate: 350, fillsPerHr: 23.8, revScore: 83.3, testedAt: '2026-11-29T22:33:01Z' },
+            { feeRate: 296, fillsPerHr: 50.0, revScore: 148.0, testedAt: '2026-11-29T23:32:00Z' },
+          ]
         }
       }
+      const baselineFee = tr.optimalFeeRate
 
       if (absGap >= 22) {
         desiredFee = clampFee(netSurplus * 50, baselineFee, 2500)
         reason = `SOL/USDC surge (gap=${absGap.toFixed(1)}bp, net=${netSurplus.toFixed(1)}bp) → ${(desiredFee / 100).toFixed(2)}bp`
-      } else if (probeAutoRevertReason) {
-        desiredFee = BSDD_FALLBACK_FEE
-        onCommit = (t) => {
-          t.probeTargetFee = BSDD_FALLBACK_FEE
-          t.probeStartedMs = now
-          t.probeRevertedUntilMs = now + BSDD_REVERT_HOLD_MS
-          t.baseFeeRate = BSDD_FALLBACK_FEE
-        }
-        reason = probeAutoRevertReason
       } else if (idleMs >= 12 * 60_000 && absGap >= 4 && curFee > 200) {
         desiredFee = 200
         reason = `SOL/USDC idle ${(idleMs / 60_000).toFixed(0)}m (gap=${absGap.toFixed(1)}bp) → 2.00bp invite`
       } else if (curFee !== baselineFee && absGap < 22 && (idleMs < 12 * 60_000 || absGap < 4)) {
         desiredFee = baselineFee
-        if (baselineFee === BSDD_PROBE_FEE) {
-          onCommit = (t) => {
-            t.probeTargetFee = BSDD_PROBE_FEE
-            t.probeStartedMs = now
-            t.probeRevertedUntilMs = 0
-            t.baseFeeRate = BSDD_PROBE_FEE
-          }
-          reason = `SOL/USDC empirical probe 2.96→3.50bp (auto-revert < ${BSDD_MIN_FILLS_PER_HR} fills/hr; gap=${absGap.toFixed(1)}bp)`
-        } else {
-          reason = `SOL/USDC reverted proven baseline 2.96bp (gap=${absGap.toFixed(1)}bp)`
+        onCommit = (t) => {
+          t.probeTargetFee = baselineFee
+          t.baseFeeRate = baselineFee
         }
+        reason = `SOL/USDC locked empirical optimum ${(baselineFee / 100).toFixed(2)}bp (${tr.optimalRateFillsPerHr ?? 50} fills/hr; gap=${absGap.toFixed(1)}bp)`
       }
     }
     // ─── Rule 2: Transfer-Hook Gated Pools (FLY/USDC, SOL/FLY, DZVfZH/USDC) ───
@@ -3043,7 +3185,7 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
   const totalOwedWatched = live.reduce((s, x) => s + x.owedUsd, 0)
   const bsddGapStr = bsddLive?.gapBps != null ? `${bsddLive.gapBps.toFixed(1)}bp@${(bsddLive.wp.feeRate / 100).toFixed(2)}bp` : 'n/a'
   const activeToroCount = liveKingmakerRigs.filter((r) => r.active).length
-  const totalToroRigs = Math.max(6, liveKingmakerRigs.length)
+  const totalToroRigs = Math.max(8, liveKingmakerRigs.length)
   const kbi = telemetry.kingmakerScorecard.kingmakerBlessingIndex
   log(
     `[fleet-tick] v${ENGINE_VERSION} watched=${live.length} toroRigs=${activeToroCount}/${totalToroRigs} KBI=${kbi.toroSolOnlyScore}/${kbi.blendedEmpireScore} ` +
@@ -3094,11 +3236,20 @@ function buildTelemetryPayload(args: {
   const navSol = liveNavSol > 0 ? liveNavSol : Number(keeperSt?.lastNav ?? receipts?.backing?.navSolPerToro ?? 0)
   const spotSol = liveKingmakerRigs.find((r) => r.isProtectedFlagship)?.spotSolPerToro || Number(receipts?.pools?.solToro?.spotSolPerToro ?? 0)
 
+  const usdtRigFound = liveKingmakerRigs.find(
+    (r) => r.pair.toUpperCase().includes('USDT') || r.id.toLowerCase().includes('usdt') || r.rigKey === 'rigF',
+  )
+  const infRigFound = liveKingmakerRigs.find(
+    (r) => r.pair.toUpperCase().includes('INF') || r.id.toLowerCase().includes('inf') || r.rigKey === 'rigG',
+  )
+
   const toroSolKeeperSnapshot = {
     pool: '3m5V1UfeYiFUiMRQxvdZQv6kktUcSCHzbMa4HsVSt2Up',
     usdcPool: '559rsvoXtSiwdXZJX6rYhvanz7frfrCb7V1HHSfEXAd3',
     jitosolPool: TOROSOL_JITOSOL_POOL,
     msolPool: TOROSOL_MSOL_POOL,
+    usdtPool: usdtRigFound?.pool ?? null,
+    infPool: infRigFound?.pool ?? null,
     isolatedFromFleet: true,
     navSolPerToro: round(navSol, 6),
     navGainPct: round((navSol - 1) * 100, 2),
@@ -3333,11 +3484,11 @@ function buildTelemetryPayload(args: {
     },
     {
       id: 'kingmaker-cascade-detonator',
-      lever: 'Kingmaker 6-Tier Constellation & Detonator',
-      authority: '12Nqk2jy (standby configs) + 331nEBz4 (5 live side rigs)',
-      range: 'T0 (2bp) · T1 (30bp) · T2 (300bp↔5bp) · T3 (USDC 30bp) · T4A (JitoSOL 10bp) · T4B (mSOL 75bp)',
-      currentSetting: `${liveKingmakerRigs.filter((r) => r.active).length}/${Math.max(6, liveKingmakerRigs.length)} live toroSOL tiers (Flagship 3m5V1Ufe isolated!)`,
-      constraint: `331 SOL >= ${MIN_SOL_FEE_GUARD} SOL, T2 detonates only >=0.005 SOL bid & >=+300bp vs NAV, auto-restore 300bp`,
+      lever: 'Kingmaker 8-Tier Constellation & Double-Burn Detonator',
+      authority: '12Nqk2jy (standby configs) + 331nEBz4 (up to 7 live side rigs)',
+      range: 'T0 (2bp) · T1 (30bp) · T2 (600bp↔5bp) · T3A (USDC 30bp) · T3B (USDT 4bp) · T4A (Jito 10bp) · T4B (mSOL 75bp) · T4C (INF 15bp)',
+      currentSetting: `${liveKingmakerRigs.filter((r) => r.active).length}/${Math.max(8, liveKingmakerRigs.length)} live toroSOL tiers (Flagship 3m5V1Ufe isolated!)`,
+      constraint: `331 SOL >= ${MIN_SOL_FEE_GUARD} SOL, T2 FOMO & T4 discount/cross-pool double-burn detonator (<= -202bp or >= 400bp spread → 2bp/2m)`,
       status: liveKingmakerRigs.some((r) => r.detonationActive)
         ? 'CASCADE_DETONATING'
         : `ARMED_${liveKingmakerRigs.filter((r) => r.active).length}_TIERS_LIVE`,
@@ -3368,6 +3519,8 @@ function buildTelemetryPayload(args: {
   const usdcRigActive = liveKingmakerRigs.some((r) => r.pool === TOROSOL_USDC_POOL && r.active)
   const jitoRigActive = liveKingmakerRigs.some((r) => (r.pool === TOROSOL_JITOSOL_POOL || r.id === 'jitosol-toro-lst') && r.active)
   const msolRigActive = liveKingmakerRigs.some((r) => (r.pool === TOROSOL_MSOL_POOL || r.id === 'msol-toro-lst') && r.active)
+  const usdtRigActive = Boolean(usdtRigFound?.active)
+  const infRigActive = Boolean(infRigFound?.active)
   const toroFtdiStats = computeFtdiFromFeeBps(activeToroRigs.map((r) => r.feeRateBp))
   const empireFtdi = cachedFullFleet?.empireFtdi ?? 89.59
 
@@ -3381,21 +3534,24 @@ function buildTelemetryPayload(args: {
   const vanilla5dBaselinePct = 0.095
   const realizedAlphaMultiple = navGainPctLive > 0 ? round(navGainPctLive / vanilla5dBaselinePct, 1) : 0
 
-  // Multi-venue route coverage: 2/6 base (Sanctum SOL + Orca SOL), +1/6 USDC (559rsvoX), +1/6 JitoSOL (8zudQbYN), +1/6 mSOL (4nvwGThs) -> 83.3%!
+  // Multi-venue route coverage across all 6 target quotes: SOL (Sanctum + Orca), USDC, JitoSOL, mSOL, USDT, INF -> 100.0%!
   const activeRoutePairs = [
     'SOL (Sanctum SP12tWFx Direct)',
     `SOL (Orca 3m5V1Ufe${activeToroRigs.some((r) => r.tier === 0) ? '+ENoK' : ''}${activeToroRigs.some((r) => r.tier === 2) ? '+6hJB' : ''} / Jupiter 2-way)`,
     ...(usdcRigActive ? ['USDC (Orca 559rsvoX / Jupiter 2-way LIVE!)'] : []),
     ...(jitoRigActive ? ['JitoSOL (Orca 8zudQbYN / Jupiter 2-way LIVE!)'] : []),
     ...(msolRigActive ? ['mSOL (Orca 4nvwGThs / Jupiter 2-way LIVE!)'] : []),
+    ...(usdtRigActive ? [`USDT (Orca ${usdtRigFound!.pool.slice(0, 8)} / Jupiter 2-way LIVE!)`] : []),
+    ...(infRigActive ? [`INF (Orca ${infRigFound!.pool.slice(0, 8)} / Sanctum Prop S LIVE!)`] : []),
   ]
   const inactiveRoutePairs = [
-    ...(usdcRigActive ? [] : ['USDC (559rsvoX L=0)']),
+    ...(usdcRigActive ? [] : ['USDC']),
     ...(jitoRigActive ? [] : ['JitoSOL']),
     ...(msolRigActive ? [] : ['mSOL']),
-    'stacSOL / HOOK',
+    ...(usdtRigActive ? [] : ['USDT']),
+    ...(infRigActive ? [] : ['INF']),
   ]
-  const routeCovSub = round((activeRoutePairs.length / 6) * 100, 1)
+  const routeCovSub = Math.min(100, round((activeRoutePairs.length / 6) * 100, 1))
   const empireActivePoolsLive = (cachedFullFleet?.activeLiveCount ?? scan.activePools) + newActiveSideRigs.length
   const empireProto25Live =
     (cachedFullFleet?.proto25Count ?? 0) + newActiveSideRigs.filter((r) => r.protocolFeeRatePct >= 25).length
@@ -3497,7 +3653,7 @@ function buildTelemetryPayload(args: {
       maxImmediateExitFrictionPct,
       ponsPaperContrast: 'Unbounded retail loss (-196.80 ETH / -63,815 USDG across 153 graduated Pons charts)',
     },
-    multiVenueOverlapTokens: ['SOL', 'USDC', 'toroSOL', 'JitoSOL', 'mSOL', '100xbroker', 'HOOK', 'orca', 'GgsS', 'pSYRpD', 'FLY'],
+    multiVenueOverlapTokens: ['SOL', 'USDC', 'USDT', 'toroSOL', 'JitoSOL', 'mSOL', 'INF', '100xbroker', 'HOOK', 'orca', 'GgsS', 'pSYRpD', 'FLY'],
     fleetFillsPerHour: round((st.fillsTotal ?? 0) / runtimeHours, 2),
     toroSolSnipeRatePct: snipeRatePct,
     retailMonotonicFloorProtected: true,
@@ -3531,6 +3687,8 @@ function buildTelemetryPayload(args: {
         sigVerifyEnforced: true,
         zeroFeeDailySolUsed: round(st.zeroFeeDailySol ?? 0, 6),
         zeroFeeDailySolCap: MAX_ZERO_FEE_DAILY_SOL,
+        kvIngestDailyCount: st.kvIngestDailyCount ?? 0,
+        kvIngestDailyCap: FLEET_INGEST_DAILY_CAP,
       },
     },
     headline: {
@@ -3619,9 +3777,11 @@ async function main() {
     ...watched.flatMap((p) => [p.mintA, p.mintB]),
     WSOL_MINT.toBase58(),
     USDC_MINT.toBase58(),
+    USDT_MINT,
     TOROSOL_MINT,
     JITOSOL_MINT,
     MSOL_MINT,
+    INF_MINT,
     HOOK_MINT,
     FQSR_MINT,
     FR28_MINT,
@@ -3670,6 +3830,7 @@ async function main() {
     lastIngestMs: 0,
     lastIngestSigKey: '',
     ingestInFlight: false,
+    kvDailyCapLoggedDate: '',
     dotEnvMtimeMs: 0,
     dotEnvVars: {},
   }

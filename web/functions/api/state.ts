@@ -6,6 +6,7 @@ import {
   deriveValidatorStakeAccount,
   fetchDeterministicVol24h,
   fetchSolUsd,
+  getCachedInfPerSol,
   getCachedJitoPerSol,
   getCachedMsolPerSol,
   jsonResponse,
@@ -162,6 +163,8 @@ export async function buildArenaState(env: WorkerEnv) {
           ADDR.ORCA_TIER2_POOL,
           ADDR.ORCA_TIER4_POOL,
           ADDR.ORCA_TIER4B_POOL,
+          ADDR.ORCA_TIER3B_POOL,
+          ADDR.ORCA_TIER4C_POOL,
         ],
         { encoding: 'base64', commitment: 'confirmed' },
       ],
@@ -185,6 +188,8 @@ export async function buildArenaState(env: WorkerEnv) {
   const tier2PoolBytes = accs[8]?.data?.[0] ? base64ToBytes(accs[8].data[0]) : null
   const tier4PoolBytes = accs[9]?.data?.[0] ? base64ToBytes(accs[9].data[0]) : null
   const tier4bPoolBytes = accs[10]?.data?.[0] ? base64ToBytes(accs[10].data[0]) : null
+  const tier3bPoolBytes = accs[11]?.data?.[0] ? base64ToBytes(accs[11].data[0]) : null
+  const tier4cPoolBytes = accs[12]?.data?.[0] ? base64ToBytes(accs[12].data[0]) : null
 
   const sp = spBytes ? parseStakePool(spBytes) : null
   const mint = mintBytes ? parseMintT22(mintBytes, epochInfo.epoch) : null
@@ -195,6 +200,8 @@ export async function buildArenaState(env: WorkerEnv) {
   const tier2Wp = tier2PoolBytes ? parseWhirlpoolBasic(tier2PoolBytes) : null
   const tier4Wp = tier4PoolBytes ? parseWhirlpoolBasic(tier4PoolBytes) : null
   const tier4bWp = tier4bPoolBytes ? parseWhirlpoolBasic(tier4bPoolBytes) : null
+  const tier3bWp = tier3bPoolBytes ? parseWhirlpoolBasic(tier3bPoolBytes) : null
+  const tier4cWp = tier4cPoolBytes ? parseWhirlpoolBasic(tier4cPoolBytes) : null
 
   // Fetch pool vaults + T22 holders + recent txs in parallel
   const vaultKeys = [
@@ -379,6 +386,22 @@ export async function buildArenaState(env: WorkerEnv) {
         : navSol / msolPerSol
     : navSol / msolPerSol
   const tier4bSpotSol = tier4bSpotMsol * msolPerSol
+  const usdtIsA = tier3bWp?.mintA.toBase58() === ADDR.USDT_MINT
+  const usdtRawPrice = tier3bWp
+    ? sqrtPriceX64ToPrice(tier3bWp.sqrtPrice, usdtIsA ? 6 : 9, usdtIsA ? 9 : 6)
+    : 1 / navUsd
+  const tier3bSpotUsd = usdtIsA ? (usdtRawPrice > 0 ? 1 / usdtRawPrice : navUsd) : usdtRawPrice
+  const tier3bImpliedSol = solUsd > 0 ? tier3bSpotUsd / solUsd : navSol
+  const infPerSol = getCachedInfPerSol()
+  const tier4cRaw = tier4cWp ? sqrtPriceX64ToPrice(tier4cWp.sqrtPrice, 9, 9) : infPerSol / navSol
+  const tier4cSpotInf = tier4cWp
+    ? tier4cWp.mintA.toBase58() === ADDR.TORO_MINT
+      ? tier4cRaw
+      : tier4cRaw > 0
+        ? 1 / tier4cRaw
+        : navSol / infPerSol
+    : navSol / infPerSol
+  const tier4cSpotSol = tier4cSpotInf * infPerSol
 
   const recentEvents = recentTxResults.filter((x): x is ParsedEvent => x !== null)
   const recentWindowUsd = recentEvents
@@ -412,8 +435,10 @@ export async function buildArenaState(env: WorkerEnv) {
         usdcToroUsd: volInfo.usdcToroUsd,
         tier0Usd: volInfo.tier0Usd,
         tier2Usd: volInfo.tier2Usd,
+        tier3bUsd: volInfo.tier3bUsd ?? 0,
         tier4aUsd: volInfo.tier4aUsd ?? 0,
         tier4bUsd: volInfo.tier4bUsd ?? 0,
+        tier4cUsd: volInfo.tier4cUsd ?? 0,
         trackedPoolCount: volInfo.trackedPoolCount,
         source: volInfo.source,
         cachedAgeSec,
@@ -513,6 +538,30 @@ export async function buildArenaState(env: WorkerEnv) {
         spotMsolPerToro: tier4bSpotMsol,
         spotSolPerToro: tier4bSpotSol,
         spreadVsNavPct: navSol > 0 ? (tier4bSpotSol / navSol - 1) * 100 : 0,
+      },
+      tier3bUsdt: {
+        address: ADDR.ORCA_TIER3B_POOL,
+        config: ADDR.ORCA_TIER3B_CONFIG,
+        liquidity: (tier3bWp?.liquidity ?? 0n).toString(),
+        active: (tier3bWp?.liquidity ?? 0n) > 0n,
+        tickCurrent: tier3bWp?.tickCurrent ?? 0,
+        feePct: (tier3bWp?.feeRate ?? 400) / 10_000,
+        protocolRakePct: (tier3bWp?.protocolFeeRate ?? 2500) / 100,
+        spotUsdPerToro: tier3bSpotUsd,
+        impliedSolPerToro: tier3bImpliedSol,
+        spreadVsNavPct: navUsd > 0 ? (tier3bSpotUsd / navUsd - 1) * 100 : 0,
+      },
+      tier4cInf: {
+        address: ADDR.ORCA_TIER4C_POOL,
+        config: ADDR.ORCA_TIER4C_CONFIG,
+        liquidity: (tier4cWp?.liquidity ?? 0n).toString(),
+        active: (tier4cWp?.liquidity ?? 0n) > 0n,
+        tickCurrent: tier4cWp?.tickCurrent ?? 0,
+        feePct: (tier4cWp?.feeRate ?? 1500) / 10_000,
+        protocolRakePct: (tier4cWp?.protocolFeeRate ?? 2500) / 100,
+        spotInfPerToro: tier4cSpotInf,
+        spotSolPerToro: tier4cSpotSol,
+        spreadVsNavPct: navSol > 0 ? (tier4cSpotSol / navSol - 1) * 100 : 0,
       },
     },
     holders,

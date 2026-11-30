@@ -831,16 +831,22 @@
   text-decoration: underline;
 }
 
-/* 6-Rig Kingmaker Side-Pool Constellation Strip (3x2 balanced grid on desktop) */
+/* 8-Rig Kingmaker Side-Pool Constellation Strip (4x2 balanced grid on desktop, 2x4 tablet, 1-col 390px mobile) */
 .lp-tiers-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px;
 }
 
-@media (max-width: 960px) {
+@media (max-width: 1120px) {
   .lp-tiers-grid {
-    grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 600px) {
+  .lp-tiers-grid {
+    grid-template-columns: 1fr;
   }
 }
 

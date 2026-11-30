@@ -33,9 +33,11 @@ const MONITORED_FLEET_POOLS = [
   { pool: '5c3K94pWZisRtjgzKEgDkWLmjvmLvzKERrxvsRioM8wh', config: '12yTE48QR6bGK4EMcyY8XsARbX1TRTEbwHYSuuxR1Hp8', pair: '11117Y / pSYRpD', mintA: '11117Y', mintB: 'pSYRpD', tvlUsd: 11.26, dualControl: false, isKeeperPool: false, gapBps: 74.0, fills: 0, note: 'Overlaps Raydium 85dLiL4e pSYRpD LP' },
   { pool: '559rsvoXtSiwdXZJX6rYhvanz7frfrCb7V1HHSfEXAd3', config: '2JFwRaPCGHEaMKBqHWzAx4bZS8ZRQ9GohUzG3fKYB52Z', pair: 'USDC / toroSOL', mintA: ADDR.USDC_MINT, mintB: ADDR.TORO_MINT, tvlUsd: 3.55, dualControl: true, isKeeperPool: false, gapBps: 158.0, fills: 1, note: 'Rig A (Tier 3) LIVE L>0 · Direct Jupiter USDC route' },
   { pool: 'ENoKoKnK5rooSn7Xu4vqdaJF2q3DxT3AfawLsFRfBy8A', config: '7f194XfjynGkn3ayWmfzBqBssBFyUep31We6GtXfFVC', pair: 'SOL / toroSOL (2bp)', mintA: ADDR.WSOL_MINT, mintB: ADDR.TORO_MINT, tvlUsd: 2.15, dualControl: true, isKeeperPool: false, gapBps: 206.1, fills: 0, note: 'Rig B (Tier 0) LIVE 2bp Arber Funnel (standby 12N config)' },
-  { pool: '6hJBEo9zAQTa9pxJXQrpaH9qPjgWWmT4ZrJwTduq1rEi', config: '5gBdTqeTTZQ6TfjZPbugptaJay5sWgy5d6ywNs8da775', pair: 'SOL / toroSOL (300bp)', mintA: ADDR.WSOL_MINT, mintB: ADDR.TORO_MINT, tvlUsd: 1.80, dualControl: true, isKeeperPool: false, gapBps: 300.0, fills: 0, note: 'Rig C (Tier 2) LIVE 300bp FOMO Shield + 5bp Cascade Detonator' },
+  { pool: '6hJBEo9zAQTa9pxJXQrpaH9qPjgWWmT4ZrJwTduq1rEi', config: '5gBdTqeTTZQ6TfjZPbugptaJay5sWgy5d6ywNs8da775', pair: 'SOL / toroSOL (600bp)', mintA: ADDR.WSOL_MINT, mintB: ADDR.TORO_MINT, tvlUsd: 1.80, dualControl: true, isKeeperPool: false, gapBps: 300.0, fills: 0, note: 'Rig C (Tier 2) LIVE 600bp Orca-Max FOMO Shield + Cascade Detonator' },
   { pool: '8zudQbYNr1vbVVcGNxTNUQFiH9rRTMXvJWeVVC8gJib1', config: 'BwfsBwGmTXWng9kwf4bvWVuKRjcwyHtEWtKrmvhPzTo', pair: 'JitoSOL / toroSOL (10bp)', mintA: ADDR.TORO_MINT, mintB: ADDR.JITO_SOL_MINT, tvlUsd: 6.95, dualControl: true, isKeeperPool: false, gapBps: 100.0, fills: 0, note: 'Rig D (Tier 4A) LIVE 10bp Correlated LST Bridge · Jupiter routing LIVE' },
   { pool: '4nvwGThsRNmWLE1sREmse7tKcK94HVHXHhecVmsnoLXu', config: 'ECvVf6PcyYfUeHFE2n64FPu83jnTRVycFjJPBPV1WMA', pair: 'mSOL / toroSOL (75bp)', mintA: ADDR.MSOL_MINT, mintB: ADDR.TORO_MINT, tvlUsd: 4.25, dualControl: true, isKeeperPool: false, gapBps: 0.0, fills: 0, note: 'Rig E (Tier 4B) LIVE 75bp Correlated LST Bridge · 5/5 FTDI buckets · Jupiter direct LIVE' },
+  { pool: 'Acke3PCDWN34D9KEVps4dQ6LggW69Jj5ibsd3G9JbXQM', config: 'qbRvfJSSnf7e1rdvb2RorSsVE3cWMtn37c6YNCnDkoh', pair: 'USDT / toroSOL (4bp)', mintA: ADDR.USDT_MINT, mintB: ADDR.TORO_MINT, tvlUsd: 4.10, dualControl: true, isKeeperPool: false, gapBps: 0.0, fills: 0, note: 'Rig F (Tier 3B) LIVE 4bp Tight ±4% USDT Double-Burn Bridge · Jupiter direct 2-way' },
+  { pool: 'G4Az8rND3pNy4tC3JaZdn57ZvhUEFZQ9oxwqzMHsyX6u', config: '2L7Z3AcrZTXCQnHj4yAuDbgDrYsuHYz1diM5usq17PXS', pair: 'INF / toroSOL (15bp)', mintA: ADDR.INF_MINT, mintB: ADDR.TORO_MINT, tvlUsd: 4.15, dualControl: true, isKeeperPool: false, gapBps: 0.0, fills: 0, note: 'Rig G (Tier 4C) LIVE 15bp Ultra-Dense ±1.8% INF Sanctum LST Bridge · 8/8 98.8 KBI' },
 ]
 
 export const DEFAULT_LOCKED_LPS = [
@@ -283,9 +285,10 @@ const KNOWN_DECIMALS: Record<string, number> = {
   [ADDR.WSOL_MINT]: 9,
   [ADDR.TORO_MINT]: 9,
   [ADDR.USDC_MINT]: 6,
-  Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB: 6,
+  [ADDR.USDT_MINT]: 6,
   [ADDR.JITO_SOL_MINT]: 9,
-  mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So: 9,
+  [ADDR.MSOL_MINT]: 9,
+  [ADDR.INF_MINT]: 9,
 }
 
 let fleetGhCache: { raw: any; at: number } | null = null
@@ -408,6 +411,8 @@ export async function hydrateFleetOnChain(env: WorkerEnv, base: any, rawFleet: a
     ADDR.ORCA_TIER2_POOL,
     ADDR.ORCA_TIER4_POOL,
     ADDR.ORCA_TIER4B_POOL,
+    ADDR.ORCA_TIER3B_POOL,
+    ADDR.ORCA_TIER4C_POOL,
   ])
   for (const t of base?.kingmaker?.sidePoolTiers ?? []) {
     if (isPubkey(t?.poolAddress)) rigPoolSet.add(t.poolAddress)
@@ -425,7 +430,14 @@ export async function hydrateFleetOnChain(env: WorkerEnv, base: any, rawFleet: a
     ]),
   )
 
-  const mintSet = new Set<string>([ADDR.WSOL_MINT, ADDR.USDC_MINT, ADDR.JITO_SOL_MINT, ADDR.MSOL_MINT])
+  const mintSet = new Set<string>([
+    ADDR.WSOL_MINT,
+    ADDR.USDC_MINT,
+    ADDR.USDT_MINT,
+    ADDR.JITO_SOL_MINT,
+    ADDR.MSOL_MINT,
+    ADDR.INF_MINT,
+  ])
   const extraMintKeys: string[] = []
   for (const p of watchedPools) {
     for (const m of [p?.mintA, p?.mintB]) {
@@ -478,7 +490,7 @@ export async function hydrateFleetOnChain(env: WorkerEnv, base: any, rawFleet: a
   const navSol = sp.navSol > 0 ? sp.navSol : Number(base?.summary?.navSol ?? 1.296)
   const navGainPct = (navSol - 1) * 100
 
-  const jupPrices: Record<string, number> = { [ADDR.USDC_MINT]: 1 }
+  const jupPrices: Record<string, number> = { [ADDR.USDC_MINT]: 1, [ADDR.USDT_MINT]: 1 }
   const mintDecs: Record<string, number> = { ...KNOWN_DECIMALS }
   for (const [m, info] of Object.entries(jupRes ?? {})) {
     const px = Number(info?.usdPrice ?? 0)
