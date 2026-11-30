@@ -104,9 +104,23 @@ const BURN_TICK_MS = Number(process.env.BURN_TICK_MS ?? '120000')
 const COLLECT_TICK_MS = Number(process.env.COLLECT_TICK_MS ?? '300000')
 const MULETA_ENABLED = process.env.MULETA_ENABLED !== '0'
 const MULETA_IDLE_MS = Number(process.env.MULETA_IDLE_MS ?? '12000') // 12s arber-inducer cadence (4x max 3s snipe latency; paceMult still protects 24h cap!)
-const MULETA_MIN_EDGE_BPS = Number(process.env.MULETA_MIN_EDGE_BPS ?? '12') // Live-proven: 11.00bp unsniped, 12.00bp = 100% 3s fill floor!
+const MULETA_MIN_EDGE_BPS_OVERRIDE = process.env.MULETA_MIN_EDGE_BPS ? Number(process.env.MULETA_MIN_EDGE_BPS) : null
+const MULETA_MIN_EDGE_BPS = MULETA_MIN_EDGE_BPS_OVERRIDE ?? 9 // Dynamic L-aware floor: L>=550B->9bp, L>=320B->10bp, L<320B->12bp
 const MULETA_MAX_EDGE_BPS = Number(process.env.MULETA_MAX_EDGE_BPS ?? '45')
-const RECOUP_MAX_PCT = BigInt(process.env.RECOUP_MAX_PCT ?? '95') // Recoup <=95% of wave T22 tax (38% lower net wave cost!), still burn >=5% every wave & 100% on organic buys!
+const MULETA_UNSNIPED_MS = Number(process.env.MULETA_UNSNIPED_MS ?? '45000') // Tight 45s unsniped backoff (+2bp bump + 30m bucket floor lock!)
+const EDGE_BUCKET_LOCK_MS = Number(process.env.EDGE_BUCKET_LOCK_MS ?? '1800000') // 30m floor lock per L-bucket after an unsniped wave
+const RECOUP_MAX_PCT = BigInt(process.env.RECOUP_MAX_PCT ?? '99') // Wave 8: recoup <=99% on self-waves (still burn >=1% & >=10k atoms every 16s!)
+const ORGANIC_BUY_MAX_RECOUP_PCT = BigInt(process.env.ORGANIC_BUY_MAX_RECOUP_PCT ?? '50') // Pure organic buys: <=50% recoup when debt>0, 0%/100% burn when debt=0
+const SIDE_RIG_USD_RECOUP_PCT = BigInt(process.env.SIDE_RIG_USD_RECOUP_PCT ?? '60') // 60% (120bp) LVR-first recoup on USD/SOL side rigs, 40% burn
+const SIDE_RIG_LST_RECOUP_PCT = BigInt(process.env.SIDE_RIG_LST_RECOUP_PCT ?? '35') // 35% (70bp) LVR-first recoup on low-IL LST side rigs, 65% burn
+const SIDE_RIG_MIN_SWEEP_ATOMS = BigInt(process.env.SIDE_RIG_MIN_SWEEP_ATOMS ?? '100000') // 0.0001 toroSOL instant (<4s) side-rig vault sweep
+const LST_QUOTE_MINTS = new Set<string>([
+  'J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn', // JitoSOL
+  'mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So', // mSOL
+  '5oVNBeEEQvYi1cX3ir8Dx5n1P7pdxydbGF2X4TxVusJm', // INF
+  'bSo13r4TkiE4KumL71LsHTPpL2euBYLFx6h9HP3piy1', // bSOL
+  'jupSoLaHXQiZZTSfEWMTRRgpnyFm8f6sZdosWBjx93v', // jupSOL
+])
 const PRIO_FEE = Number(process.env.PRIO_FEE ?? '4000') // 4k microLamports (~0.000001 SOL/tx, ~950ms confirm!)
 const MIN_COLLECT_LAMPORTS = BigInt(process.env.MIN_COLLECT_LAMPORTS ?? '1000000') // 0.001 SOL worth of LP+proto fees
 const MAX_DAILY_BAIT_SOL = Number(process.env.MAX_DAILY_BAIT_SOL ?? '1000000') // Uncapped by default ("nocaps"); still honors env override & logs dailyBait telemetry
@@ -129,13 +143,14 @@ const FEE_SWEEP_PAYER = process.env.FEE_SWEEP_PAYER ?? '' // keypair path; defau
 const FEE_SWEEP_MARKER = `${STATE_DIR}/fee_sweep_last_run`
 const KINGMAKER_RIGS_FILE = `${STATE_DIR}/kingmaker_rigs.json`
 
-// Orca dynamic fee surfing ladder (hundredths of a bp: 3000=0.30%, 10000=1.00%, 30000=3.00%)
-// Keep 0.30% constant during normal + Muleta (eliminates stale bot fee-cache misses, lifts spot +29bps,
-// eliminates organic fee-discount window, and accrues 30x higher on-chain LP + 25% protocol fees!)
-const FEE_ARBER_INVITE = 3000 // 0.30% constant (zero fee-flip cache staleness!)
-const FEE_NORMAL = 3000 // 0.30% (30x more LP + 25% protocol rake on organic + arb volume!)
-const FEE_SURGE_MID = 10000 // 1.00% when organic premium >= 3.4%
-const FEE_SURGE_HIGH = 30000 // 3.00% when organic FOMO >= 6.0%
+// Orca dynamic fee surfing ladder (hundredths of a bp: 3000=0.30%, 10000=1.00%, 20000=2.00%, 30000=3.00%)
+// Keep 0.30% constant during normal + Muleta (eliminates stale bot fee-cache misses), and surge 100-300bp when
+// external organic buyers chase above arbLine WITHOUT a pending Muleta wave (pure +EV external chase profit!).
+const FEE_ARBER_INVITE = 3000 // 0.30% constant for Muleta waves (zero fee-flip cache staleness!)
+const FEE_NORMAL = 3000 // 0.30% normal floor
+const FEE_SURGE_CHASE = 10000 // 1.00% when external organic buy chases >= +2.55% above NAV (no pending Muleta wave)
+const FEE_SURGE_MID = 20000 // 2.00% when external organic chase >= +3.40% above NAV
+const FEE_SURGE_HIGH = 30000 // 3.00% when organic FOMO >= +6.00% above NAV
 
 // Dual RPC pool for automatic network failover (loaded from .env / environment)
 const RPC_URLS = Array.from(
@@ -168,6 +183,9 @@ interface KeeperState {
   lastRepositionMs: number
   // Adaptive Muleta edge tuning
   adaptiveEdgeBps: number
+  dynamicEdgeFloorBps: number
+  recoupMaxPct: number
+  edgeBucketFloorLocks: Record<string, { floorBps: number; untilMs: number }>
   pendingWaveCheck: boolean
   pendingWaveSentMs: number
   pendingWaveTargetSpot: number
@@ -175,11 +193,14 @@ interface KeeperState {
   pendingWavePings: number
   snipedWaves: number
   unsnipedWaves: number
-  // Equity & budget tracking
+  // Equity, budget & Wave 8 side-rig LVR capture tracking
   outstandingBaitLamports: string
   dailyBaitDate: string
   dailyBaitLamports: string
   totalBurnedAtoms: string
+  sideRigSweptAtoms: string
+  sideRigRecoupedAtoms: string
+  sideRigBurnedAtoms: string
   totalArbWaves: number
   lastEquitySol: number
   equityHighWaterSol: number
@@ -196,7 +217,10 @@ function loadKeeperState(): KeeperState {
     lastMuletaMs: 0,
     lastRebalanceMs: 0,
     lastRepositionMs: 0,
-    adaptiveEdgeBps: Number(process.env.MULETA_EDGE_BPS ?? '28'),
+    adaptiveEdgeBps: Number(process.env.MULETA_EDGE_BPS ?? '12'),
+    dynamicEdgeFloorBps: 12,
+    recoupMaxPct: Number(RECOUP_MAX_PCT),
+    edgeBucketFloorLocks: {},
     pendingWaveCheck: false,
     pendingWaveSentMs: 0,
     pendingWaveTargetSpot: 0,
@@ -208,13 +232,21 @@ function loadKeeperState(): KeeperState {
     dailyBaitDate: today,
     dailyBaitLamports: '0',
     totalBurnedAtoms: '0',
+    sideRigSweptAtoms: '0',
+    sideRigRecoupedAtoms: '0',
+    sideRigBurnedAtoms: '0',
     totalArbWaves: 0,
     lastEquitySol: 0,
     equityHighWaterSol: 0,
   }
   if (fs.existsSync(KEEPER_STATE_FILE)) {
     const loaded = JSON.parse(fs.readFileSync(KEEPER_STATE_FILE, 'utf-8')) as Partial<KeeperState>
-    const merged = { ...base, ...loaded }
+    const merged: KeeperState = {
+      ...base,
+      ...loaded,
+      edgeBucketFloorLocks: loaded.edgeBucketFloorLocks ?? {},
+      recoupMaxPct: Number(RECOUP_MAX_PCT),
+    }
     if (merged.dailyBaitDate !== today) {
       merged.dailyBaitDate = today
       merged.dailyBaitLamports = '0'
@@ -380,13 +412,37 @@ async function main() {
   let lastGasRefillMs = 0
   let lastAutoDelegateMs = 0
 
-  log(`=== 03_keeper_service v2.57 — SELF-TUNING MATADOR (${DRY_RUN ? 'DRY-RUN' : 'LIVE'}) ===`)
+  log(`=== 03_keeper_service v2.58 — WAVE 8 KINGMAKE + NET-PROFIT MATADOR (${DRY_RUN ? 'DRY-RUN' : 'LIVE'}) ===`)
   log(`pool=${whirlpoolPk.toBase58()} | pos=${positionPk.toBase58()} | mint=${mint.toBase58()}`)
   log(
     `band=[${BAND_LOW_MULT}x,${BAND_HIGH_MULT}x] | idle=${MULETA_IDLE_MS / 1000}s | fastTick=${FAST_TICK_MS / 1000}s | ` +
-      `adaptiveEdge=${ks.adaptiveEdgeBps}bps (${MULETA_MIN_EDGE_BPS}..${MULETA_MAX_EDGE_BPS}) | ` +
-      `fee=${FEE_NORMAL / 100}bps | recoup<=${RECOUP_MAX_PCT}% | autoDel>=${AUTO_DELEGATE_TRIGGER_SOL}SOL`,
+      `adaptiveEdge=${ks.adaptiveEdgeBps}bps (dynFloor 9/10/12..${MULETA_MAX_EDGE_BPS}, unsniped=${MULETA_UNSNIPED_MS / 1000}s) | ` +
+      `fee=${FEE_NORMAL / 100}bps (chase=${FEE_SURGE_CHASE / 100}/${FEE_SURGE_MID / 100}/${FEE_SURGE_HIGH / 100}) | ` +
+      `recoup<=${RECOUP_MAX_PCT}% (orgBuy<=${ORGANIC_BUY_MAX_RECOUP_PCT}%, sideRig=${SIDE_RIG_USD_RECOUP_PCT}/${SIDE_RIG_LST_RECOUP_PCT}%) | autoDel>=${AUTO_DELEGATE_TRIGGER_SOL}SOL`,
   )
+
+  function getLBucket(liquidity: bigint): 'high' | 'mid' | 'low' {
+    if (liquidity >= 550_000_000_000n) return 'high'
+    if (liquidity >= 320_000_000_000n) return 'mid'
+    return 'low'
+  }
+
+  function dynamicMinEdgeBps(liquidity: bigint, now = Date.now()): number {
+    const base =
+      MULETA_MIN_EDGE_BPS_OVERRIDE !== null
+        ? MULETA_MIN_EDGE_BPS_OVERRIDE
+        : liquidity >= 550_000_000_000n
+          ? 9
+          : liquidity >= 320_000_000_000n
+            ? 10
+            : 12
+    const bucket = getLBucket(liquidity)
+    const lock = ks.edgeBucketFloorLocks?.[bucket]
+    if (lock && lock.untilMs > now) {
+      return Math.max(base, lock.floorBps)
+    }
+    return base
+  }
 
   function computeEffectiveIdleMs(now: number): number {
     const dailySpent = BigInt(ks.dailyBaitLamports)
@@ -401,11 +457,12 @@ async function main() {
 
   function computeDesiredFee(spot: number, nav: number): number {
     const premiumPct = (spot / nav - 1) * 100
-    if (ks.pendingWaveCheck && Date.now() - ks.pendingWaveSentMs < 90_000) {
+    if (ks.pendingWaveCheck && Date.now() - ks.pendingWaveSentMs < MULETA_UNSNIPED_MS) {
       return FEE_ARBER_INVITE
     }
     if (premiumPct >= 6.0) return FEE_SURGE_HIGH
     if (premiumPct >= 3.4) return FEE_SURGE_MID
+    if (premiumPct >= 2.55) return FEE_SURGE_CHASE
     return FEE_NORMAL
   }
 
@@ -433,7 +490,7 @@ async function main() {
     validators: ReturnType<typeof parseValidatorListData>,
     reserveLamports: bigint,
   ): Promise<boolean> {
-    if (ks.pendingWaveCheck && Date.now() - ks.pendingWaveSentMs < 90_000) return false
+    if (ks.pendingWaveCheck && Date.now() - ks.pendingWaveSentMs < MULETA_UNSNIPED_MS) return false
     if (Date.now() - lastAutoDelegateMs < 120_000) return false
     if (!poolState.staker.equals(manager.publicKey) || validators.length === 0) return false
     const delegateLam = BigInt(Math.floor(AUTO_DELEGATE_AMOUNT_SOL * LAMPORTS_PER_SOL))
@@ -484,7 +541,7 @@ async function main() {
     return true
   }
 
-  // ----------------------------------------------------------------- Atomic 1-tx Burn-Loop + Idle Redeem + NAV crank + Fee Snap
+  // ----------------------------------------------------------------- Atomic 1-tx Burn-Loop + Side-Rig LVR Capture + Idle Redeem + NAV crank + Fee Snap
   async function runBurnLoop(
     force = false,
     currentFeeRate?: number,
@@ -500,18 +557,28 @@ async function main() {
       toroSpendable?: bigint
       lpToroAtoms?: bigint
       nativeLamports?: bigint
+      isPureOrganicBuy?: boolean
+      sideRigVaultKinds?: Map<string, 'usd_sol' | 'lst'>
     },
   ): Promise<boolean> {
     const withheldInMint = snap ? snap.withheldInMint : (await fetchMintTransferFeeBps(conn, mint)).withheldInMint
     const mintWithheldEff = withheldInMint >= 100_000n ? withheldInMint : 0n
     const directList = (snap?.directWithheld ?? []).filter((d) => d.withheld >= 100_000n)
     const directTotal = directList.reduce((s, d) => s + d.withheld, 0n) + mintWithheldEff
+    const sideRigKinds = snap?.sideRigVaultKinds
+    const sideRigDirectTotal = sideRigKinds
+      ? directList.reduce((s, d) => (sideRigKinds.has(d.pubkey.toBase58()) ? s + d.withheld : s), 0n)
+      : 0n
 
-    // Zero-lag fast path: on reactive post-swap/post-snipe ticks, sweep confirmed pool vaults + manager ATA directly
+    // Zero-lag fast path: on reactive post-swap/post-snipe/side-rig ticks, sweep confirmed pool vaults + manager ATA directly
     // from the atomic tick batch (ZERO getProgramAccounts lag & ~80% fewer GPA RPC calls!), while periodic BURN_TICK_MS
     // sweeps still run full getProgramAccounts AND merge direct vault reads so no external holder or vault is ever missed!
     let allCandidates: { pubkey: PublicKey; withheld: bigint }[]
-    if (snap?.skipGpaIfCovered && !force && directTotal >= MIN_CLAIM_ATOMS) {
+    if (
+      snap?.skipGpaIfCovered &&
+      !force &&
+      (directTotal >= MIN_CLAIM_ATOMS || sideRigDirectTotal >= SIDE_RIG_MIN_SWEEP_ATOMS)
+    ) {
       allCandidates = [...directList].sort((a, b) => (b.withheld > a.withheld ? 1 : b.withheld < a.withheld ? -1 : 0))
     } else {
       const gpaCandidates = await findWithheldAccounts(conn, mint, 100_000n)
@@ -541,14 +608,24 @@ async function main() {
     const candidates = allCandidates.slice(0, 12)
     const totalCandidateWithheld = candidates.reduce((s, c) => s + c.withheld, 0n)
     const sweptTotal = totalCandidateWithheld + mintWithheldEff
+    let sideUsdWithheld = 0n
+    let sideLstWithheld = 0n
+    if (sideRigKinds && sideRigKinds.size > 0) {
+      for (const c of candidates) {
+        const kind = sideRigKinds.get(c.pubkey.toBase58())
+        if (kind === 'usd_sol') sideUsdWithheld += c.withheld
+        else if (kind === 'lst') sideLstWithheld += c.withheld
+      }
+    }
+    const sideRigSwept = sideUsdWithheld + sideLstWithheld
 
-    if (sweptTotal < MIN_CLAIM_ATOMS && !force && !needsEpochCrank) {
+    if (sweptTotal < MIN_CLAIM_ATOMS && sideRigSwept < SIDE_RIG_MIN_SWEEP_ATOMS && !force && !needsEpochCrank) {
       ks.lastBurnMs = Date.now()
       saveKeeperState(ks)
       return false
     }
 
-    // Always use single-tx atomic path for top 12 accounts (recoup + burn + NAV crank + optional fee snap!)
+    // Always use single-tx atomic path for top 12 accounts (side-rig LVR recoup + bait recoup + idle redeem + burn + NAV crank + optional fee snap!)
     if (candidates.length <= 12) {
       const atomicIxs: TransactionInstruction[] = []
       if (candidates.length > 0) {
@@ -565,29 +642,48 @@ async function main() {
         atomicIxs.push(ixWithdrawWithheldFromMint({ mint, destination: toroAta, authority: manager.publicKey }))
       }
 
-      let budget = sweptTotal
-      let recoupedSol = 0n
-      let recoupTokens = 0n
-      let idleRedeemTokens = 0n
-      let burnedAtoms = 0n
       const outstanding = BigInt(ks.outstandingBaitLamports)
       const maxByReserve = maxRedeemableTokens(reserveLamports, poolState)
-      if (budget > 100_000n && outstanding > 0n && poolState.totalLamports > 0n) {
+
+      // Part A: Wave 8 Side-Rig LVR-First Recoup (60% USD/SOL, 35% low-IL LST -> 331 SOL/toroSOL; 40-65% BURNED to NAV!)
+      let sideRigRecoupDesired = 0n
+      let sideRigRecoupViaSol = 0n
+      let sideRigBurnTokens = 0n
+      if (sideRigSwept > 0n) {
+        sideRigRecoupDesired =
+          (sideUsdWithheld * SIDE_RIG_USD_RECOUP_PCT) / 100n + (sideLstWithheld * SIDE_RIG_LST_RECOUP_PCT) / 100n
+        sideRigRecoupViaSol = sideRigRecoupDesired < maxByReserve ? sideRigRecoupDesired : maxByReserve
+        sideRigBurnTokens = sideRigSwept > sideRigRecoupDesired ? sideRigSwept - sideRigRecoupDesired : 0n
+      }
+
+      // Part B: Core/Flagship Recoup (99% self-wave w/ >=10k-atom guaranteed monotonic burn; <=50% on pure organic buys when debt>0, 0%/100% burn when debt=0!)
+      const coreSwept = sweptTotal > sideRigSwept ? sweptTotal - sideRigSwept : 0n
+      const remAfterSide = maxByReserve > sideRigRecoupViaSol ? maxByReserve - sideRigRecoupViaSol : 0n
+      let coreRecoupTokens = 0n
+      let coreRecoupedSol = 0n
+      let coreBurnTokens = coreSwept
+      const coreRecoupPct = snap?.isPureOrganicBuy ? ORGANIC_BUY_MAX_RECOUP_PCT : RECOUP_MAX_PCT
+      if (coreSwept > 100_000n && outstanding > 0n && poolState.totalLamports > 0n && coreRecoupPct > 0n) {
         const toroNeeded = (outstanding * poolState.poolTokenSupply) / poolState.totalLamports
-        const maxRecoup = (budget * RECOUP_MAX_PCT) / 100n
+        const minWaveBurn = coreSwept >= 20_000n ? 10_000n : 0n
+        const rawMaxRecoup = (coreSwept * coreRecoupPct) / 100n
+        const maxRecoup = coreSwept - rawMaxRecoup < minWaveBurn ? coreSwept - minWaveBurn : rawMaxRecoup
         const capped = toroNeeded < maxRecoup ? toroNeeded : maxRecoup
-        const toRedeem = capped < maxByReserve ? capped : maxByReserve
+        const toRedeem = capped < remAfterSide ? capped : remAfterSide
         if (toRedeem > 100_000n) {
-          recoupTokens = toRedeem
-          recoupedSol = (toRedeem * poolState.totalLamports) / poolState.poolTokenSupply
-          budget -= toRedeem
+          coreRecoupTokens = toRedeem
+          coreRecoupedSol = (toRedeem * poolState.totalLamports) / poolState.poolTokenSupply
+          coreBurnTokens = coreSwept - toRedeem
         }
       }
-      // v2.56 zero-extra-tx merge: fold excess idle wallet toroSOL redeem (>=0.02 toroSOL) right into this same ixWithdrawSol
+
+      // Part C: Zero-extra-tx merge — fold excess idle wallet toroSOL redeem (>=0.02 toroSOL) right into this same ixWithdrawSol
       // (eliminates standalone rebalance:withdraw-idle-toro tx + L-starvation dips; yields to auto-delegate when ReserveStake >= trigger!).
+      let idleRedeemTokens = 0n
       const autoDelTriggerLam = BigInt(Math.floor(AUTO_DELEGATE_TRIGGER_SOL * LAMPORTS_PER_SOL))
       const reserveAvailLam = reserveLamports > reserveFloor ? reserveLamports - reserveFloor : 0n
-      const remByReserve = maxByReserve > recoupTokens ? maxByReserve - recoupTokens : 0n
+      const usedByRecoup = sideRigRecoupViaSol + coreRecoupTokens
+      const remByReserve = maxByReserve > usedByRecoup ? maxByReserve - usedByRecoup : 0n
       if (
         !ks.pendingWaveCheck &&
         reserveAvailLam < autoDelTriggerLam &&
@@ -618,8 +714,8 @@ async function main() {
           idleRedeemTokens = clampedIdle
         }
       }
-      const totalWithdrawTokens = recoupTokens + idleRedeemTokens
-      if (totalWithdrawTokens > 100_000n) {
+      const totalWithdrawTokens = sideRigRecoupViaSol + coreRecoupTokens + idleRedeemTokens
+      if (totalWithdrawTokens >= 20_000n) {
         atomicIxs.push(
           ixWithdrawSol({
             stakePool,
@@ -633,8 +729,10 @@ async function main() {
           }),
         )
       }
-      if (budget >= 10_000n) {
-        burnedAtoms = budget
+      let burnedAtoms = 0n
+      const totalBurnCandidate = sideRigBurnTokens + coreBurnTokens
+      if (totalBurnCandidate >= 10_000n) {
+        burnedAtoms = totalBurnCandidate
         atomicIxs.push(
           ixBurnChecked2022({ account: toroAta, mint, authority: manager.publicKey, amount: burnedAtoms }),
         )
@@ -678,10 +776,15 @@ async function main() {
           )
           extraSigners.push(orcaAuth)
         }
+        const sideRigTag =
+          sideRigSwept > 0n
+            ? `+sideRig=${(Number(sideRigRecoupDesired) / 1e9).toFixed(5)}/${(Number(sideRigSwept) / 1e9).toFixed(5)}toro`
+            : ''
         log(
           `[burn-loop] ATOMIC 1-TX: ${candidates.length} accts swept=${(Number(sweptTotal) / 1e9).toFixed(5)} | ` +
-            `recoup=${(Number(recoupedSol) / 1e9).toFixed(5)}SOL${idleRedeemTokens > 0n ? `+idle=${(Number(idleRedeemTokens) / 1e9).toFixed(4)}toro` : ''} | ` +
+            `recoup=${(Number(coreRecoupedSol) / 1e9).toFixed(5)}SOL${sideRigTag}${idleRedeemTokens > 0n ? `+idle=${(Number(idleRedeemTokens) / 1e9).toFixed(4)}toro` : ''} | ` +
             `burn=${(Number(burnedAtoms) / 1e9).toFixed(5)} toroSOL` +
+            `${snap?.isPureOrganicBuy ? ' [organic-buy]' : ''}` +
             `${shouldSnapFee ? ` | fee→${targetFee / 100}bps` : ''}`,
         )
         await simulateOrSendTx(conn, atomicIxs, manager, extraSigners, {
@@ -691,10 +794,15 @@ async function main() {
           label: shouldSnapFee ? 'burn:atomic-sweep-recoup-burn-crank+fee' : 'burn:atomic-sweep-recoup-burn-crank',
         })
         if (!DRY_RUN) {
-          if (recoupedSol > 0n) {
-            ks.outstandingBaitLamports = (outstanding > recoupedSol ? outstanding - recoupedSol : 0n).toString()
+          if (coreRecoupedSol > 0n) {
+            ks.outstandingBaitLamports = (outstanding > coreRecoupedSol ? outstanding - coreRecoupedSol : 0n).toString()
             const curDaily = BigInt(ks.dailyBaitLamports)
-            ks.dailyBaitLamports = (curDaily > recoupedSol ? curDaily - recoupedSol : 0n).toString()
+            ks.dailyBaitLamports = (curDaily > coreRecoupedSol ? curDaily - coreRecoupedSol : 0n).toString()
+          }
+          if (sideRigSwept > 0n) {
+            ks.sideRigSweptAtoms = (BigInt(ks.sideRigSweptAtoms ?? '0') + sideRigSwept).toString()
+            ks.sideRigRecoupedAtoms = (BigInt(ks.sideRigRecoupedAtoms ?? '0') + sideRigRecoupDesired).toString()
+            ks.sideRigBurnedAtoms = (BigInt(ks.sideRigBurnedAtoms ?? '0') + sideRigBurnTokens).toString()
           }
           if (idleRedeemTokens > 0n) {
             lastIdleRedeemMs = Date.now()
@@ -922,7 +1030,7 @@ async function main() {
     t22Bps: number,
   ): Promise<boolean> {
     if (!usdcWhirlpoolPk || !usdcPositionPk || !usdcPosTokenAta) return false
-    if (ks.pendingWaveCheck && Date.now() - ks.pendingWaveSentMs < 90_000) return false
+    if (ks.pendingWaveCheck && Date.now() - ks.pendingWaveSentMs < MULETA_UNSNIPED_MS) return false
     if (Date.now() - lastUsdcRepositionMs < 300_000) return false
     const outOfRange =
       usdcWp.tickCurrentIndex <= usdcPos.tickLowerIndex || usdcWp.tickCurrentIndex >= usdcPos.tickUpperIndex
@@ -1064,7 +1172,7 @@ async function main() {
         : Math.abs(targetLower - pos.tickLowerIndex) >= tickSpacing * 8)
 
     if (!outOfRange && !nearEdge && !bidFloorDrifted) return false
-    if (!outOfRange && ks.pendingWaveCheck && Date.now() - ks.pendingWaveSentMs < 90_000) return false
+    if (!outOfRange && ks.pendingWaveCheck && Date.now() - ks.pendingWaveSentMs < MULETA_UNSNIPED_MS) return false
     if (!outOfRange && Date.now() - ks.lastRepositionMs < 180_000) return false
 
     const effLower = Math.min(targetLower, alignTickFloor(wp.tickCurrentIndex - tickSpacing * 8, tickSpacing))
@@ -1179,7 +1287,7 @@ async function main() {
     },
   ): Promise<boolean> {
     // Keep a 100% lock-free runway for external arber bots during an active Muleta snipe window!
-    if (ks.pendingWaveCheck && Date.now() - ks.pendingWaveSentMs < 90_000) return false
+    if (ks.pendingWaveCheck && Date.now() - ks.pendingWaveSentMs < MULETA_UNSNIPED_MS) return false
     const orcaRebalReady = Date.now() - ks.lastRebalanceMs >= 25_000
 
     const { toroWallet, wsolWallet, nativeNow, reserveLamports } = snap
@@ -1811,14 +1919,24 @@ async function main() {
     }
     const effectiveIdleMs = computeEffectiveIdleMs(now)
 
-    // Check if previous wave went unsniped for > 90s → damped +3bps widen + quick 30s retry!
-    if (ks.pendingWaveCheck && now - ks.pendingWaveSentMs >= 90_000) {
+    // Check if previous wave went unsniped for > 45s → +2bp widen + 30m L-bucket floor lock + quick retry!
+    if (ks.pendingWaveCheck && now - ks.pendingWaveSentMs >= MULETA_UNSNIPED_MS) {
       if (spot >= ks.pendingWaveTargetSpot * 0.9996) {
         ks.unsnipedWaves += 1
-        const nextEdge = Math.min(MULETA_MAX_EDGE_BPS, ks.adaptiveEdgeBps + 3)
-        log(`[self-tune] wave unsniped after 90s → widening adaptiveEdgeBps ${ks.adaptiveEdgeBps} → ${nextEdge} (retry in 30s)`)
+        const bucket = getLBucket(pos.liquidity)
+        const curEffEdge = Math.max(ks.adaptiveEdgeBps, dynamicMinEdgeBps(pos.liquidity, now))
+        const nextEdge = Math.min(MULETA_MAX_EDGE_BPS, curEffEdge + 2)
+        ks.edgeBucketFloorLocks = {
+          ...(ks.edgeBucketFloorLocks ?? {}),
+          [bucket]: { floorBps: nextEdge, untilMs: now + EDGE_BUCKET_LOCK_MS },
+        }
+        log(
+          `[self-tune] wave unsniped after ${Math.round(MULETA_UNSNIPED_MS / 1000)}s → widening edge ${curEffEdge} → ${nextEdge}bps ` +
+            `(locking L-bucket=${bucket} floor=${nextEdge}bp for ${Math.round(EDGE_BUCKET_LOCK_MS / 60_000)}m)`,
+        )
         ks.adaptiveEdgeBps = nextEdge
-        ks.lastMuletaMs = now - effectiveIdleMs + 30_000
+        ks.dynamicEdgeFloorBps = dynamicMinEdgeBps(pos.liquidity, now)
+        ks.lastMuletaMs = now
       }
       ks.pendingWaveCheck = false
       ks.pendingWavePings = 0
@@ -1841,7 +1959,8 @@ async function main() {
       solDepFee: poolState.solDepositFee,
       solWdFee: poolState.solWithdrawalFee,
     })
-    const edgeBps = ks.adaptiveEdgeBps
+    const dynFloor = dynamicMinEdgeBps(pos.liquidity, now)
+    const edgeBps = Math.max(ks.adaptiveEdgeBps, dynFloor)
     const targetSpot = mintArbBreakEven * (1 + edgeBps / 10_000)
 
     if (spot >= targetSpot) {
@@ -2187,6 +2306,49 @@ async function main() {
     return kingmakerRigRefs
   }
 
+  // Wave 8: On-chain Kingmaker side-rig toroSOL vault resolver (reads tokenVaultA/B directly from on-chain whirlpools → 0 hardcode bugs, 0 extra per-tick RPCs!)
+  const rigVaultCache = new Map<string, { toroVault: PublicKey; kind: 'usd_sol' | 'lst'; label: string }>()
+  async function ensureSideRigVaultsResolved(
+    rigs: { label: string; whirlpool: PublicKey; position: PublicKey }[],
+  ): Promise<{ toroVault: PublicKey; kind: 'usd_sol' | 'lst'; label: string }[]> {
+    const missing = rigs.filter((r) => !rigVaultCache.has(r.whirlpool.toBase58()))
+    if (missing.length > 0) {
+      const wpAccs = await conn.getMultipleAccountsInfo(
+        missing.map((r) => r.whirlpool),
+        'confirmed',
+      )
+      for (let i = 0; i < missing.length; i++) {
+        const acc = wpAccs[i]
+        if (!acc) continue
+        try {
+          const rWp = parseWhirlpool(acc.data)
+          const isMintA = rWp.tokenMintA.equals(mint)
+          const isMintB = rWp.tokenMintB.equals(mint)
+          if (!isMintA && !isMintB) continue
+          const toroVault = isMintA ? rWp.tokenVaultA : rWp.tokenVaultB
+          const otherMint = isMintA ? rWp.tokenMintB : rWp.tokenMintA
+          const kind: 'usd_sol' | 'lst' = LST_QUOTE_MINTS.has(otherMint.toBase58()) ? 'lst' : 'usd_sol'
+          rigVaultCache.set(missing[i].whirlpool.toBase58(), { toroVault, kind, label: missing[i].label })
+        } catch {
+          /* ignore malformed rig whirlpool */
+        }
+      }
+      const resolved = rigs
+        .map((r) => rigVaultCache.get(r.whirlpool.toBase58()))
+        .filter((v): v is { toroVault: PublicKey; kind: 'usd_sol' | 'lst'; label: string } => Boolean(v))
+      const usdCount = resolved.filter((v) => v.kind === 'usd_sol').length
+      const lstCount = resolved.filter((v) => v.kind === 'lst').length
+      log(
+        `[side-rig-vaults] resolved ${resolved.length}/${rigs.length} on-chain toroSOL vaults ` +
+          `(${usdCount} usd/sol @ ${SIDE_RIG_USD_RECOUP_PCT}% LVR recoup, ${lstCount} lst @ ${SIDE_RIG_LST_RECOUP_PCT}% LVR recoup): ` +
+          resolved.map((v) => `${v.label}:${v.toroVault.toBase58().slice(0, 6)}(${v.kind})`).join(', '),
+      )
+    }
+    return rigs
+      .map((r) => rigVaultCache.get(r.whirlpool.toBase58()))
+      .filter((v): v is { toroVault: PublicKey; kind: 'usd_sol' | 'lst'; label: string } => Boolean(v))
+  }
+
   function tokenAtomsToSol(tokenMint: PublicKey, atoms: bigint, navSolPerToken: number, solUsdPrice: number): number {
     if (atoms <= 0n) return 0
     if (tokenMint.equals(WSOL_MINT)) return Number(atoms) / 1e9
@@ -2207,9 +2369,10 @@ async function main() {
         saveKeeperState(ks)
       }
 
-      // Atomic 2-RPC tick snapshot (12–15 core accounts + optional Kingmaker rigs in 1 batch + epochInfo → ZERO torn reads!)
+      // Atomic 2-RPC tick snapshot (12–15 core accounts + 7 Kingmaker rigs + ALL 8 toroSOL vaults in 1 batch + epochInfo → ZERO extra RPCs!)
       const hasUsdcPool = Boolean(usdcWhirlpoolPk && usdcPositionPk)
       const rigRefs = refreshKingmakerRigRefs()
+      const sideRigVaults = await ensureSideRigVaultsResolved(rigRefs)
       const coreBatchKeys = [
         whirlpoolPk,
         positionPk,
@@ -2226,16 +2389,19 @@ async function main() {
         ...(hasUsdcPool ? [usdcWhirlpoolPk!, usdcPositionPk!] : []),
         ...(hasUsdcPool && usdcToroVaultPk ? [usdcToroVaultPk] : []),
       ]
+      const rigPairLen = rigRefs.length * 2
       const batchKeys = [
         ...coreBatchKeys,
         ...rigRefs.flatMap((r) => [r.whirlpool, r.position]),
+        ...sideRigVaults.map((v) => v.toroVault),
       ]
       const [accs, { epoch: curEpoch }] = await Promise.all([
         conn.getMultipleAccountsInfo(batchKeys, 'confirmed'),
         conn.getEpochInfo('confirmed'),
       ])
       const coreAccs = accs.slice(0, coreBatchKeys.length)
-      const rigAccs = accs.slice(coreBatchKeys.length)
+      const rigAccs = accs.slice(coreBatchKeys.length, coreBatchKeys.length + rigPairLen)
+      const sideRigVaultAccs = accs.slice(coreBatchKeys.length + rigPairLen)
       const [
         wpAcc,
         posAcc,
@@ -2349,12 +2515,16 @@ async function main() {
       }
       if (equitySol > ks.equityHighWaterSol) ks.equityHighWaterSol = equitySol
 
+      const curDynEdgeFloor = dynamicMinEdgeBps(pos.liquidity)
+      ks.dynamicEdgeFloorBps = curDynEdgeFloor
+      ks.recoupMaxPct = Number(RECOUP_MAX_PCT)
+
+      let handledWaveSnipe = false
       if (priceMoved) {
         const prevSpot = spotSolPerToro(BigInt(ks.lastSqrtPrice), solIsA)
         const moveBps = prevSpot > 0 ? Math.abs(spot / prevSpot - 1) * 10_000 : 0
-        let handledWaveSnipe = false
 
-        // Self-tune adaptiveEdgeBps (damped controller!) & log ACTUAL realised wave cost when pending wave gets sniped!
+        // Self-tune adaptiveEdgeBps (L-aware damped controller!) & log ACTUAL realised wave cost when pending wave gets sniped!
         if (ks.pendingWaveCheck && spot < ks.pendingWaveTargetSpot * 0.9996) {
           handledWaveSnipe = true
           const fillSec = (Date.now() - ks.pendingWaveSentMs) / 1000
@@ -2372,17 +2542,17 @@ async function main() {
                 `(will recoup <=${RECOUP_MAX_PCT}% of sweep, burn >=${100n - RECOUP_MAX_PCT}%!)`,
             )
           }
-          if (fillSec <= 15 && ks.adaptiveEdgeBps > MULETA_MIN_EDGE_BPS) {
-            const nextEdge = Math.max(MULETA_MIN_EDGE_BPS, ks.adaptiveEdgeBps - 1)
-            log(`[self-tune] wave sniped in ${fillSec.toFixed(0)}s! Tightening edge ${ks.adaptiveEdgeBps} → ${nextEdge}bps`)
+          if (fillSec <= 15 && ks.adaptiveEdgeBps > curDynEdgeFloor) {
+            const nextEdge = Math.max(curDynEdgeFloor, ks.adaptiveEdgeBps - 1)
+            log(`[self-tune] wave sniped in ${fillSec.toFixed(0)}s! Tightening edge ${ks.adaptiveEdgeBps} → ${nextEdge}bps (floor=${curDynEdgeFloor}bp)`)
             ks.adaptiveEdgeBps = nextEdge
           } else {
-            log(`[self-tune] wave sniped in ${fillSec.toFixed(0)}s (holding edge=${ks.adaptiveEdgeBps}bps)`)
+            log(`[self-tune] wave sniped in ${fillSec.toFixed(0)}s (holding edge=${Math.max(ks.adaptiveEdgeBps, curDynEdgeFloor)}bps, floor=${curDynEdgeFloor}bp)`)
           }
         } else if (spot < prevSpot && prevEquitySol > equitySol + 0.0005) {
           // External SELL into our above-NAV bid wall: log pre-sweep equity drop into outstandingBaitLamports
-          // (NOT dailyBaitLamports!) so burn-loop recoups <=90% of the seller's 2% T22 tax back to 331
-          // (0% principal loss on external dumps while still burning >=10% to lift NAV!), while external BUYS burn 100%!
+          // (NOT dailyBaitLamports!) so burn-loop recoups <=RECOUP_MAX_PCT of the seller's 2% T22 tax back to 331
+          // while still burning to lift NAV!
           const sellDropSol = prevEquitySol - equitySol
           if (sellDropSol < 0.25) {
             const dropLam = BigInt(Math.floor(sellDropSol * LAMPORTS_PER_SOL))
@@ -2422,25 +2592,47 @@ async function main() {
         solWdFee: poolState.solWithdrawalFee,
       })
 
+      const effEdgeLog = Math.max(ks.adaptiveEdgeBps, curDynEdgeFloor)
       log(
         `[tick] spot=${spot.toFixed(5)} nav=${poolState.navSolPerToken.toFixed(5)} (${((spot / poolState.navSolPerToken - 1) * 100).toFixed(2)}%) ` +
           `tvl=${(Number(poolState.totalLamports) / 1e9).toFixed(2)} L=${(Number(pos.liquidity) / 1e9).toFixed(0)}B ` +
-          `eq=${equitySol.toFixed(3)}SOL edge=${ks.adaptiveEdgeBps}bp fee=${(wp.feeRate / 10_000).toFixed(2)}% ` +
+          `eq=${equitySol.toFixed(3)}SOL edge=${effEdgeLog}bp(fl=${curDynEdgeFloor}) fee=${(wp.feeRate / 10_000).toFixed(2)}% ` +
           `ticks=[${pos.tickLowerIndex}..${wp.tickCurrentIndex}..${pos.tickUpperIndex}] arb=[${thresholds.burnArbBreakEven.toFixed(4)},${thresholds.mintArbBreakEven.toFixed(4)}]`,
       )
 
-      // 0. Instant epoch-rollover crank (curEpoch + validator list + reserve + vault withholdings already fetched in parallel!)
+      // 0. Instant epoch-rollover crank (curEpoch + validator list + reserve + ALL 8 vault withholdings fetched in 1 batch!)
       const desiredFee = computeDesiredFee(spot, poolState.navSolPerToken)
       const primVaultWithheld = parseTokenBalanceAndWithheld(primToroVaultAcc?.data).withheld
       const usdcVaultWithheld = parseTokenBalanceAndWithheld(usdcToroVaultAcc?.data).withheld
-      const directWithheld: { pubkey: PublicKey; withheld: bigint }[] = []
-      if (primVaultWithheld >= 100_000n) directWithheld.push({ pubkey: primaryToroVaultPk, withheld: primVaultWithheld })
-      if (usdcToroVaultPk && usdcVaultWithheld >= 100_000n) {
-        directWithheld.push({ pubkey: usdcToroVaultPk, withheld: usdcVaultWithheld })
+      const directMap = new Map<string, { pubkey: PublicKey; withheld: bigint }>()
+      const addDirect = (pk: PublicKey, w: bigint) => {
+        if (w < 100_000n) return
+        const k = pk.toBase58()
+        const prev = directMap.get(k)
+        if (!prev || w > prev.withheld) directMap.set(k, { pubkey: pk, withheld: w })
       }
-      if (toroSnap.withheld >= 100_000n) directWithheld.push({ pubkey: toroAta, withheld: toroSnap.withheld })
+      addDirect(primaryToroVaultPk, primVaultWithheld)
+      if (usdcToroVaultPk) addDirect(usdcToroVaultPk, usdcVaultWithheld)
+      addDirect(toroAta, toroSnap.withheld)
+      const sideRigVaultKinds = new Map<string, 'usd_sol' | 'lst'>()
+      let sideRigWithheldTotal = 0n
+      for (let i = 0; i < sideRigVaults.length; i++) {
+        const rv = sideRigVaults[i]
+        const vk = rv.toroVault.toBase58()
+        if (vk !== primaryToroVaultPk.toBase58()) {
+          sideRigVaultKinds.set(vk, rv.kind)
+        }
+        const w = parseTokenBalanceAndWithheld(sideRigVaultAccs[i]?.data).withheld
+        if (w >= SIDE_RIG_MIN_SWEEP_ATOMS) {
+          addDirect(rv.toroVault, w)
+          sideRigWithheldTotal += w
+          log(`[side-rig-vault] ${rv.label} (${rv.kind}) withheld=${(Number(w) / 1e9).toFixed(5)} toroSOL → instant LVR-first sweep!`)
+        }
+      }
+      const directWithheld = Array.from(directMap.values())
       const periodicFullGpaDue = Date.now() - lastFullGpaBurnMs >= BURN_TICK_MS
       const isOrganicBuy = (priceMoved && spot > prevSpotRaw) || usdcPriceMoved
+      const isPureOrganicBuy = priceMoved && spot > prevSpotRaw && !handledWaveSnipe && !ks.pendingWaveCheck
       const burnSnap = {
         poolState,
         curEpoch,
@@ -2452,6 +2644,8 @@ async function main() {
         toroSpendable: toroSnap.spendable,
         lpToroAtoms: solIsA ? posAmts.reqB : posAmts.reqA,
         nativeLamports,
+        isPureOrganicBuy,
+        sideRigVaultKinds,
       }
       const walletSnap = { nativeNow: nativeLamports, wsolWallet: wsolSnap, toroWallet: toroSnap, reserveLamports }
       if (Number(poolState.lastUpdateEpoch) < curEpoch) {
@@ -2461,11 +2655,12 @@ async function main() {
         continue
       }
 
-      // 1. Atomic Burn-Loop + Fee Snap FIRST (instant vault sweep on snipes/sells + full GPA on organic buys & every BURN_TICK_MS!)
+      // 1. Atomic Burn-Loop + Side-Rig LVR Capture + Fee Snap FIRST (<4s instant sweep on snipes, sells, or ANY side-rig vault >= 0.0001 toroSOL!)
       if (
         priceMoved ||
         usdcPriceMoved ||
         periodicFullGpaDue ||
+        sideRigWithheldTotal >= SIDE_RIG_MIN_SWEEP_ATOMS ||
         directWithheld.reduce((s, d) => s + d.withheld, 0n) >= MIN_CLAIM_ATOMS
       ) {
         if (usdcPriceMoved && !priceMoved) log(`[watch] USDC/toroSOL CROSS-ARB TRADE! Sweeping & burning T22 fees immediately!`)

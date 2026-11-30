@@ -366,6 +366,22 @@ export interface RigRadar {
   detonatorArmed: boolean
 }
 
+export interface CaptureModel {
+  recoupMaxPct: number
+  organicBuyMaxRecoupPct: number
+  sideRigUsdLvrRecoupPct: number
+  sideRigLstLvrRecoupPct: number
+  dynamicEdgeFloorBp: number
+  estSelfWaveCostBp: number
+  dnOrganicBreakevenPct: number
+  externalLpTollBp: number
+  externalLpProtoRakePct: number
+  sideRigSweptToro: number
+  sideRigRecoupedToro: number
+  sideRigBurnedToro: number
+  holosolEstDailyYieldSol: number
+}
+
 export interface FleetTelemetryPayload {
   updatedAt: string
   source: 'live-telemetry' | 'state-merged' | 'rpc-fallback'
@@ -421,6 +437,7 @@ export interface FleetTelemetryPayload {
   }
   navHistory?: NavHistoryPoint[]
   recentFills?: RecentFillEvent[]
+  captureModel?: CaptureModel
   kingmakerRigs?: Array<{
     pool?: string
     whirlpool?: string

@@ -1545,6 +1545,86 @@ body:before {
 }
 
 /* =========================================================================
+   WAVE 8: LIVE BAIT / CAPTURE DN/+EV EFFICIENCY STRIP
+   ========================================================================= */
+
+.dn-strip-card {
+  padding: 16px 18px;
+  background:
+    radial-gradient(circle at 12% 20%, rgba(0, 255, 148, 0.09), transparent 44%),
+    radial-gradient(circle at 88% 80%, rgba(255, 184, 0, 0.08), transparent 46%),
+    var(--panel);
+  border-color: rgba(0, 255, 148, 0.24);
+}
+
+.dn-strip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.dn-strip-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 1020px) {
+  .dn-strip-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 520px) {
+  .dn-strip-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.dn-tile {
+  padding: 11px 13px;
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.42);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.dn-tile.accent-emerald { border-color: rgba(0, 255, 148, 0.34); }
+.dn-tile.accent-gold { border-color: rgba(255, 184, 0, 0.36); }
+.dn-tile.accent-cyan { border-color: rgba(0, 229, 255, 0.34); }
+.dn-tile.accent-crimson { border-color: rgba(255, 30, 66, 0.38); }
+
+.dn-tile-k {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.dn-tile-v {
+  font-family: var(--font-mono);
+  font-size: 14.5px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.25;
+}
+
+.dn-tile-sub {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--muted);
+  line-height: 1.35;
+}
+
+/* =========================================================================
    WAVE 7B: MONOTONIC NAV CURVE + DETONATOR RADAR + LIVE FLEET FILL STREAM
    ========================================================================= */
 

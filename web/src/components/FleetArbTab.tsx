@@ -124,6 +124,20 @@ export function FleetArbTab({
   const liveTvlSol = state?.backing.tvlSol ?? liveHolosolSol
   const liveVelocityBpsPerDay = sum?.navVelocityBpsPerDay ?? Math.round((liveNavGain / 5) * 100)
 
+  const cm = fleet?.captureModel
+  const recoupMaxPct = cm?.recoupMaxPct ?? 99
+  const selfWaveBurnMinPct = Math.max(1, Math.round((100 - recoupMaxPct) * 10) / 10)
+  const organicBuyMaxRecoupPct = cm?.organicBuyMaxRecoupPct ?? 50
+  const organicBuyMinBurnPct = Math.max(0, Math.round(100 - organicBuyMaxRecoupPct))
+  const sideRigUsdLvrRecoupPct = cm?.sideRigUsdLvrRecoupPct ?? 60
+  const sideRigLstLvrRecoupPct = cm?.sideRigLstLvrRecoupPct ?? 35
+  const dynamicEdgeFloorBp = cm?.dynamicEdgeFloorBp ?? 12
+  const estSelfWaveCostBp = cm?.estSelfWaveCostBp ?? 13.5
+  const dnOrganicBreakevenPct = cm?.dnOrganicBreakevenPct ?? 3.7
+  const holosolEstDailyYieldSol = cm?.holosolEstDailyYieldSol ?? (liveHolosolSol * 0.075) / 365
+  const sideRigSweptToro = cm?.sideRigSweptToro ?? 0
+  const sideRigBurnedToro = cm?.sideRigBurnedToro ?? 0
+
   const filteredPools = useMemo(() => {
     const rows = fleet?.pools ?? []
     const q = search.trim().toLowerCase()
@@ -244,6 +258,52 @@ export function FleetArbTab({
             <div className="kpi-label"><span>Kingmaker Constellation</span><Crown size={13} className="gold" /></div>
             <div className="fleet-kpi-big pos">{liveRigCount} / 8 LIVE</div>
             <div className="kpi-sub">2–600bp · SOL×3 · USDC · USDT · JitoSOL · mSOL · INF · Holosol {liveHolosolSol.toFixed(4)} SOL</div>
+          </div>
+        </div>
+      </section>
+
+      {/* ================================================================= */}
+      {/* (A1.5) WAVE 8 LIVE BAIT / CAPTURE DN/+EV EFFICIENCY STRIP         */}
+      {/* ================================================================= */}
+      <section className="card dn-strip-card section-gap">
+        <div className="dn-strip-head">
+          <div className="eyebrow" style={{ color: 'var(--emerald)' }}>
+            <ShieldCheck size={14} /> LIVE BAIT / CAPTURE DN/+EV EFFICIENCY ENGINE
+          </div>
+          <div className="tag-row">
+            <span className="micro-tag green">EDGE FLOOR: {dynamicEdgeFloorBp}bp</span>
+            <span className="micro-tag gold">WAVE COST: ~{estSelfWaveCostBp.toFixed(1)}bp</span>
+            <span className="micro-tag cyan">HOLOSOL YIELD: +{(holosolEstDailyYieldSol * 1000).toFixed(2)} mSOL/d</span>
+          </div>
+        </div>
+
+        <div className="dn-strip-grid">
+          <div className="dn-tile accent-emerald">
+            <div className="dn-tile-k">SELF-WAVE RECOUP</div>
+            <div className="dn-tile-v pos">{recoupMaxPct}% / ≥{selfWaveBurnMinPct}% BURN</div>
+            <div className="dn-tile-sub">Up-only NAV burn every ~16s · {dynamicEdgeFloorBp}bp L-adaptive edge</div>
+          </div>
+
+          <div className="dn-tile accent-gold">
+            <div className="dn-tile-k">ORGANIC BUY BURN</div>
+            <div className="dn-tile-v gold">{organicBuyMinBurnPct}–100% PURE BURN</div>
+            <div className="dn-tile-sub">≤{organicBuyMaxRecoupPct}% debt recoup when owed · 100% pure burn at 0 debt</div>
+          </div>
+
+          <div className="dn-tile accent-cyan">
+            <div className="dn-tile-k">SIDE-RIG LVR CAPTURE</div>
+            <div className="dn-tile-v cyan">{sideRigUsdLvrRecoupPct}% USD / {sideRigLstLvrRecoupPct}% LST</div>
+            <div className="dn-tile-sub">
+              {sideRigSweptToro > 0
+                ? `LVR-protected +EV · swept ${sideRigSweptToro.toFixed(4)} (${sideRigBurnedToro.toFixed(4)} burned)`
+                : 'LVR-protected +EV recoup · remaining 40–65% burned to NAV'}
+            </div>
+          </div>
+
+          <div className="dn-tile accent-crimson">
+            <div className="dn-tile-k">LIVE ORGANIC DN BREAKEVEN</div>
+            <div className="dn-tile-v" style={{ color: '#fff' }}>~{dnOrganicBreakevenPct.toFixed(1)}% ORGANIC</div>
+            <div className="dn-tile-sub">Delta-neutral threshold · 331 strictly +EV above breakeven</div>
           </div>
         </div>
       </section>

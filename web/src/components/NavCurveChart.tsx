@@ -254,6 +254,9 @@ export function NavCurveChart({
             </linearGradient>
           </defs>
 
+          {/* Full-canvas transparent hit target so hovering empty space above the curve scrubs smoothly */}
+          <rect x="0" y="0" width="100%" height="100%" fill="transparent" />
+
           {/* Horizontal Gridlines & Right Y-Axis Floor Lift Labels */}
           {yTicks.map((t) => (
             <g key={t.nav.toFixed(3)}>

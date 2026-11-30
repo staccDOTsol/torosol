@@ -530,6 +530,13 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
             <strong>virtually IL-free SOL / toroSOL</strong> — earning <strong>75% of every Muleta arb swap</strong>{' '}
             while every 2% burn permanently lifts the Sanctum SOL floor!
           </p>
+          <div className="lp-zero-il-toll">
+            <ShieldCheck size={13} style={{ flexShrink: 0, color: 'var(--emerald)' }} />
+            <span>
+              <strong>EXTERNAL LP ZERO-IL TOLL:</strong> LP earns Orca fees · protocol tolls{' '}
+              <strong>200bp T22 + 25% rake</strong> → up-only NAV floor
+            </span>
+          </div>
         </div>
         <div className="lp-banner-stats">
           <div className="lp-stat-chip">
@@ -542,7 +549,7 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
           </div>
           <div className="lp-stat-chip">
             <span className="lp-stat-chip-label">Our Orca Configs</span>
-            <span className="lp-stat-chip-val cyan">384 / 130 LIVE</span>
+            <span className="lp-stat-chip-val cyan">384 / 137 LIVE</span>
           </div>
         </div>
       </div>

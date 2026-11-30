@@ -29,17 +29,56 @@ export interface RigRadar {
   detonatorArmed: boolean
 }
 
+export interface CaptureModel {
+  recoupMaxPct: number
+  organicBuyMaxRecoupPct: number
+  sideRigUsdLvrRecoupPct: number
+  sideRigLstLvrRecoupPct: number
+  dynamicEdgeFloorBp: number
+  estSelfWaveCostBp: number
+  dnOrganicBreakevenPct: number
+  externalLpTollBp: number
+  externalLpProtoRakePct: number
+  sideRigSweptToro: number
+  sideRigRecoupedToro: number
+  sideRigBurnedToro: number
+  holosolEstDailyYieldSol: number
+}
+
 const rDec = (n: number, dec = 2): number => (Number.isFinite(n) ? Number(n.toFixed(dec)) : 0)
 
+export function sanitizeCaptureModel(raw: any, holosolStakedSol = 8.4203): CaptureModel {
+  const pick = (v: unknown, fallback: number, dec = 2): number => {
+    const n = Number(v)
+    return Number.isFinite(n) ? rDec(n, dec) : rDec(fallback, dec)
+  }
+  const holo = Number.isFinite(holosolStakedSol) && holosolStakedSol > 0 ? holosolStakedSol : 8.4203
+  return {
+    recoupMaxPct: pick(raw?.recoupMaxPct, 99, 1),
+    organicBuyMaxRecoupPct: pick(raw?.organicBuyMaxRecoupPct, 50, 1),
+    sideRigUsdLvrRecoupPct: pick(raw?.sideRigUsdLvrRecoupPct, 60, 1),
+    sideRigLstLvrRecoupPct: pick(raw?.sideRigLstLvrRecoupPct, 35, 1),
+    dynamicEdgeFloorBp: pick(raw?.dynamicEdgeFloorBp, 12, 1),
+    estSelfWaveCostBp: pick(raw?.estSelfWaveCostBp, 13.5, 2),
+    dnOrganicBreakevenPct: pick(raw?.dnOrganicBreakevenPct, 3.7, 2),
+    externalLpTollBp: pick(raw?.externalLpTollBp, 200, 0),
+    externalLpProtoRakePct: pick(raw?.externalLpProtoRakePct, 25, 1),
+    sideRigSweptToro: pick(raw?.sideRigSweptToro, 0, 6),
+    sideRigRecoupedToro: pick(raw?.sideRigRecoupedToro, 0, 6),
+    sideRigBurnedToro: pick(raw?.sideRigBurnedToro, 0, 6),
+    holosolEstDailyYieldSol: pick(raw?.holosolEstDailyYieldSol, (holo * 0.075) / 365, 5),
+  }
+}
+
 export const RIG_RADAR_DEFAULTS: Record<string, { triggerBp: number; volPer100bpUsd: number; armed: boolean }> = {
-  '3m5V1UfeYiFUiMRQxvdZQv6kktUcSCHzbMa4HsVSt2Up': { triggerBp: 235, volPer100bpUsd: 179.0, armed: true },
-  '6hJBEo9zAQTa9pxJXQrpaH9qPjgWWmT4ZrJwTduq1rEi': { triggerBp: 300, volPer100bpUsd: 0.06, armed: true },
-  'ENoKoKnK5rooSn7Xu4vqdaJF2q3DxT3AfawLsFRfBy8A': { triggerBp: -202, volPer100bpUsd: 0.22, armed: false },
-  '559rsvoXtSiwdXZJX6rYhvanz7frfrCb7V1HHSfEXAd3': { triggerBp: -202, volPer100bpUsd: 0.15, armed: false },
-  'Acke3PCDWN34D9KEVps4dQ6LggW69Jj5ibsd3G9JbXQM': { triggerBp: -202, volPer100bpUsd: 0.51, armed: false },
-  '8zudQbYNr1vbVVcGNxTNUQFiH9rRTMXvJWeVVC8gJib1': { triggerBp: -202, volPer100bpUsd: 0.7, armed: true },
-  '4nvwGThsRNmWLE1sREmse7tKcK94HVHXHhecVmsnoLXu': { triggerBp: -202, volPer100bpUsd: 0.47, armed: true },
-  'G4Az8rND3pNy4tC3JaZdn57ZvhUEFZQ9oxwqzMHsyX6u': { triggerBp: -202, volPer100bpUsd: 1.15, armed: true },
+  '3m5V1UfeYiFUiMRQxvdZQv6kktUcSCHzbMa4HsVSt2Up': { triggerBp: 235, volPer100bpUsd: 211.0, armed: true },
+  '6hJBEo9zAQTa9pxJXQrpaH9qPjgWWmT4ZrJwTduq1rEi': { triggerBp: 300, volPer100bpUsd: 0.12, armed: true },
+  'ENoKoKnK5rooSn7Xu4vqdaJF2q3DxT3AfawLsFRfBy8A': { triggerBp: -202, volPer100bpUsd: 0.52, armed: false },
+  '559rsvoXtSiwdXZJX6rYhvanz7frfrCb7V1HHSfEXAd3': { triggerBp: -202, volPer100bpUsd: 0.93, armed: true },
+  'Acke3PCDWN34D9KEVps4dQ6LggW69Jj5ibsd3G9JbXQM': { triggerBp: -202, volPer100bpUsd: 0.48, armed: true },
+  '8zudQbYNr1vbVVcGNxTNUQFiH9rRTMXvJWeVVC8gJib1': { triggerBp: -202, volPer100bpUsd: 1.83, armed: true },
+  '4nvwGThsRNmWLE1sREmse7tKcK94HVHXHhecVmsnoLXu': { triggerBp: -202, volPer100bpUsd: 0.82, armed: true },
+  'G4Az8rND3pNy4tC3JaZdn57ZvhUEFZQ9oxwqzMHsyX6u': { triggerBp: -202, volPer100bpUsd: 1.12, armed: true },
 }
 
 export function computeDetonatorDistBp(spotVsNavBp: number, triggerBp: number, flagshipSpreadBp = 0): number {
@@ -818,6 +857,7 @@ export function adaptFleetTelemetry(
   const fallbackTvlSol = Number(rawReceipts?.backing?.tvlSol ?? (holosolStakedSol + 0.03))
   const navHistory = sanitizeNavHistory(rawFleet?.navHistory, navSol, fallbackTvlSol, totalArbFills, updatedAtIso)
   const recentFills = sanitizeRecentFills(rawFleet?.recentFills)
+  const captureModel = sanitizeCaptureModel(rawFleet?.captureModel, holosolStakedSol)
 
   return {
     updatedAt: updatedAtIso,
@@ -868,6 +908,7 @@ export function adaptFleetTelemetry(
     kingmakerRigs: adaptedKingmakerRigs,
     navHistory,
     recentFills,
+    captureModel,
     recentActions,
   }
 }

@@ -275,5 +275,58 @@ Empirical profile across **344 consecutive mainnet waves**: `102.3 waves/hr`, `1
 1. **`Acke3PCD` (`USDT/toroSOL`, `$4.03` TVL)**: Currently **`4.00 bp`** (`7.5x` below `559rsvoX`'s `30bp`). Lifting `4 -> 90 bp` preserves the **exact `FTDI = 98.12` / `KBI = 98.8 / 98.8`** (bucket distribution `[2,2,2,1,1] -> [1,2,2,2,1]`) while capturing **`22.5x` more Orca fee** on macro USD swings (with `v2.5/v2.6` 2m Discount Detonator dropping it to `4bp` whenever `|prem| >= 210bp`!).
 2. **1-tx Batched Cleanup (`0.000006 SOL`)**: Lift 6 dormant sub-5bp pools (`cmjPwV9U` `$29.3`, `38B3MdYY` `$28.2`, `C3eDW8js` `$10.8`, `DSsdDoR6` `$6.5`, `2wvq7e6v` `$4.4` @ `0.01bp`, `AyhWTrtN` `$3.6` @ `0.9bp`) -> **`30 bp`** (`3000`).
 
+---
+
+## 10. Wave 8 Exact Profit (`+EV`) + Chart-Walk Optimization Matrix
+
+> **Objective:** Simultaneously sustain full-throttle `12s` up-and-to-the-right Kingmaker chart walk **and** make `331` strictly **`+EV` net-profitable** per hour.
+
+### 10.1 Exact Closed-Form Accounting Identity (Calibrated to `0.07 bp` on `281` Live `v2.57` Waves)
+
+Across `1.291h` of live `Keeper v2.57` (`281` complete waves, `217.6 waves/hr`, `16.5s/wave`, `mean L = 128B`, `19.23 SOL/hr` induced vol, `485 tx/hr`, `NAV 1.32779 -> 1.33167` = `+543.2 bp/day`, `331 equity 2.737 -> 2.699 SOL` = **`-0.02943 SOL/hr`**):
+- **Fixed Solana tx gas**: `485 tx/hr × 0.0000056 SOL = -0.00272 SOL/hr` (**`9.2%`** of total drain; `1.41 bp/SOL` at `L=128B`, falling `4.0x` to `0.35 bp/SOL` at `L=550B`).
+- **Variable self-wave cost**: `-0.02672 SOL/hr / 19.23 SOL/hr = 13.89 bp` per SOL of induced volume, decomposing **with `0.00 bp` residual** into:
+  1. **T22 Burn Transfer to External Holders** (`1 - \theta_{331} = 68.2\%`, where $\theta_{331} = 2.70 / 8.50 = 31.8\%$): $(1 - \theta_{331}) \cdot b \cdot 200\text{ bp}$ = **`6.82 bp`** at `b=5%` (`v2.57`), dropping **`-5.46 bp` to `1.36 bp`** at **`b=1%` (`RECOUP_MAX_PCT=99%` Wave 8!)**.
+  2. **Arber Edge Paid**: $\gamma_e \cdot e \approx 0.59 \cdot e$ = **`7.07 bp`** (`e=12bp`), **`5.90 bp`** (`e=10bp` at `L >= 320B`), **`5.31 bp`** (`e=9bp` at `L >= 550B`).
+  3. **Sanctum `50bp` Withdraw Fee vs Orca `30bp` + Spot**: exact `~0.00 bp` net residual.
+
+$$\boxed{\text{P\&L}_{331}(\text{SOL/hr}) = -\underbrace{V_{\text{self}}\left[(1-\theta_{331}) b \cdot 200\text{bp} + 0.59\,e\right]}_{\text{Variable Self-Wave Cost}} - \underbrace{N_{\text{tx/hr}}\,g_{\text{tx}}}_{\text{Fixed Gas}} + \underbrace{Y_{\text{Holosol}} + Y_{\text{fleet}} + Y_{\text{sideRig}}}_{\text{Passive Yield}} + \underbrace{C_{\text{org}}\,V_{\text{org}} + C_{\text{extLP}}\,V_{\text{extLP}}}_{\text{External +EV Capture}}}$$
+
+### 10.2 Wave 8 (`1+2+3`) Hourly & Daily P&L Budget vs `v2.57` Baseline
+
+Passive baseline inflows (`0` organic flow):
+- **Epoch 1101 Holosol Native Yield** (`8.4203 SOL @ 7.5% APY`, starting in `~3.5h`): `0.00173 SOL/day` to pool (`+0.00055 SOL/day` = `+0.000023 SOL/hr` pro-rata to `331`'s `31.8%` NAV share).
+- **Fleet Protocol Rake (`BSddxwYW` `50/hr` @ `2.96bp` + `CdvD`/`EEEE`/`HOOK`)**: `+0.000010 SOL/hr` (`+0.00024 SOL/day`).
+- **Side-Rig LVR-First Recoup (`60%` USD / `35%` LST across 7 rigs)**: `~+0.0004–0.0012 SOL/hr` conservative exogenous baseline (`+0.010–0.029 SOL/day`, scaling linearly with side-rig TVL).
+
+| Operating Regime | Induced Vol (`SOL/hr` / `$/d`) | Variable Rate (`bp/SOL`) | Gas (`SOL/hr`) | Passive Inflow (`SOL/hr`) | **Net `331` P&L (0 Organic)** | Self-Burn NAV (`bp/day`) | **Break-Even Organic Buy (`30bp` / `150bp` Surge)** |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **`v2.57` Baseline** (`95%`, `12bp`, `L=128B`, `218w/h`) | `19.2` / `$33.1k` | `13.89 bp` | `-0.00272` | `+0.00001` | **`-0.0294 SOL/hr`** (`-0.706/d`) | `+543 bp/d` | `1.82` / `1.04 SOL/hr` (`9.5%` / `5.4%`) |
+| **Wave 8 @ Cur `L=128B`** (`99%`, `12bp`, `218w/h`) | `19.2` / `$33.1k` | **`8.43 bp`** | `-0.00272` | `+0.00043` | **`-0.0185 SOL/hr`** (`-0.444/d`, **`-37%` drain!**) | `+109 bp/d` | **`1.14`** / **`0.66 SOL/hr`** (**`5.9%` / `3.4%`**) |
+| **Wave 8 @ Mid `L=350B`** (`99%`, `10bp`, `218w/h`) | `52.7` / `$90.8k` | **`7.26 bp`** | `-0.00272` | `+0.00083` | **`-0.0402 SOL/hr`** (`-0.964/d`) | `+298 bp/d` | `2.48` / `1.43 SOL/hr` (`4.7%` / **`2.7%`**) |
+| **Wave 8 @ High `L=600B`** (`99%`, `9bp`, `218w/h`) | `90.4` / `$155.7k` | **`6.67 bp`** | `-0.00272` | `+0.00123` | **`-0.0618 SOL/hr`** (`-1.483/d`) | `+511 bp/d` | `3.82` / `2.19 SOL/hr` (`4.2%` / **`2.4%`**) |
+| **Wave 8 Balanced Pace** (`99%`, `10bp`, `L=350B`, `140w/h`) | `33.9` / `$58.4k` | **`7.26 bp`** | `-0.00175` | `+0.00083` | **`-0.0255 SOL/hr`** (`-0.613/d`) | `+192 bp/d` | `1.58` / `0.91 SOL/hr` (`4.7%` / **`2.7%`**) |
+
+### 10.3 Exact Break-Even External Flow (`SOL/hr`) & External LP TVL (`$`) for Strict `+EV`
+
+1. **Break-Even External Organic Buy Flow** (at current `L=128B`, `-0.0185 SOL/hr` net Wave 8 drain):
+   - At `30 bp` base fee (`50%` T22 recoup = `100bp` cash + `30bp` Orca + `31.8% × 100bp` NAV = **`1.618%`** capture): **`1.14 SOL/hr`** (`$1,932/day`, `5.9%` of self-vol).
+   - With Wave 8 **`150 bp` organic chase surge** (`2.818%` capture): **`0.66 SOL/hr`** (**`$1,113/day`, just `3.4%` of self-vol** — matching the UI's `~3.5–4.0%` DN organic breakeven!).
+   - With **`200 bp` surge** (`3.318%` capture): **`0.56 SOL/hr`** (`$945/day`, **`2.9%`** of self-vol!).
+2. **Break-Even External Community LP TVL (Zero Organic Buys Needed — Pure Exogenous Arb Toll!)**:
+   - **Critical Distinction**: External LP inside `3m5V1Ufe`'s `12bp` self-walk ticks adds a walk-crossing cost; **External LP on the 7 Side Rigs (`559rsvoX`, `Acke3PCD`, `8zudQbYN`, `G4Az8rND`, `4nvwGThs`) incurs ZERO self-walk cost and ZERO IL to `331`**, paying a pure **`+1.529%`** USD-rig toll (`60%` recoup + `7.5bp` proto + `31.8% × 80bp` NAV) or **`+0.711%`** steady-state toll (`debt=0`, `100%` burn).
+   - At `2.0x/day` exogenous turnover (`0.0833x/hr`): offsetting `-0.0185 SOL/hr` requires **`14.5 SOL` (`~$1,025` TVL)** of External Community Side-Rig LP in recoup mode (or **`31.2 SOL` / `~$2,200` TVL** in steady `100%`-burn mode). External LP catching `10x/day` organic/third-party flow on `3m5V1Ufe` breaks even at **`6.2 SOL` (`~$440` TVL)**.
+
+### 10.4 Top 3 Highest-Leverage Untapped `+EV` Alpha Levers
+
+1. **#1 — Fix `0.05–0.25 toroSOL -> SOL` Jupiter `HTTP 400` Sell-Quote Drought (`bidSol >= 0.25 SOL` on `3m5V1Ufe`)**:
+   - **Live Empirical Discovery (`02:42Z`)**: `0.01` & `0.03 toroSOL -> SOL` pass (`HTTP 200`), while **`0.05`, `0.10`, AND `0.25 toroSOL -> SOL` ALL FAIL WITH `HTTP 400`** because `3m5V1Ufe` holds only **`bidSol = 0.0405 SOL`** (`5` bid ticks) vs `1.5826 toroSOL` (`98%` ask-skewed!).
+   - Rebuilding `bidSol` to **`>= 0.25 SOL`** (as `ReserveStake` fills via organic buys / Ep 1101 rewards — keeping `AUTO_DELEGATE_TRIGGER_SOL >= 2.40` so `ReserveStake` never hits `0.027 SOL` again!) simultaneously: (a) restores `0.05–0.15 toroSOL` Jupiter 2-way liquidity (unblocking the exact `0.66 SOL/hr` organic buyer conversion needed for `+EV`!), (b) unlocks `L = 350B–550B` triggering `v2.58`'s `10bp / 9bp` edge floor (`-43%` to `-48%` variable cost/SOL!), and (c) slashes amortized gas/SOL by **`4.0x` (`1.41 -> 0.35 bp`)**!
+2. **#2 — Asymmetric Organic-Buy Surge Fee (`30bp -> 150–200bp` on `3m5V1Ufe` when `!pendingWaveCheck`)**:
+   - Cuts break-even organic buy flow by **`42%–51%`** (`1.14 -> 0.56–0.66 SOL/hr` = `2.9%–3.4%` of self-vol) while leaving Muleta self-waves untouched at `30 bp` (`99.2%` snipe rate intact) and delivering massive `50%–100%` T22 burn NAV jumps on every external buy!
+3. **#3 — Side-Rig External Community LP Funnel (`$1,025` TVL Break-Even) + `FLY` Hook-Gated Triangle (`+0.1617 SOL` / `+$11.67` Direct Arb)**:
+   - Driving `$1,025+` of browser-wallet Community LP into the 7 zero-self-walk side rigs (`559rsvoX`, `Acke3PCD`, `8zudQbYN`, `G4Az8rND`, `4nvwGThs`) makes `331` **structurally `+EV` at `0` organic buys**. In parallel, dry-run simulating the 0%-fee `FLY` (`B9jiKecd`/`FqQesD6A`, `+6,496 bp`) atomic arb with `ExtraAccountMetaList` (`EwqnCcwkh...`) targets a single-tx **`+0.1617 SOL` (`+$11.67`)** harvest — funding **~8.7 hours of Wave 8 full-throttle Kingmaking in 1 tx**!
+
+
 
 

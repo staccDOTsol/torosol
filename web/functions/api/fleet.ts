@@ -14,6 +14,7 @@ import {
   buildColdFallbackNavHistory,
   computeDetonatorDistBp,
   RIG_RADAR_DEFAULTS,
+  sanitizeCaptureModel,
   sanitizeNavHistory,
   sanitizeRecentFills,
   sanitizeRigRadar,
@@ -290,6 +291,7 @@ export async function buildLiveFleetFallback(env: WorkerEnv) {
       new Date().toISOString(),
     ),
     recentFills: [],
+    captureModel: sanitizeCaptureModel(null, 8.4203),
     recentActions: [
       { ts: new Date().toISOString(), kind: 'ARB_FILL', pool: 'BSddxwYW', summary: 'Live arber fill on SOL/USDC @ 2.00bp clearing fee (25% proto rake)' },
       { ts: new Date().toISOString(), kind: 'PROTO_UPGRADE', pool: 'FLEET', summary: 'Enforced 25.00% max protocolFeeRate across 137+ active Orca pools' },
@@ -300,7 +302,7 @@ export async function buildLiveFleetFallback(env: WorkerEnv) {
 
 const FLEET_LIVE_TTL_MS = 15_000
 const FLEET_BASE_TTL_MS = 60_000
-const FLEET_CACHE_KEY = 'https://torosol.fun/__internal_cache/fleet_live_v4'
+const FLEET_CACHE_KEY = 'https://torosol.fun/__internal_cache/fleet_live_v5'
 const KNOWN_DECIMALS: Record<string, number> = {
   [ADDR.WSOL_MINT]: 9,
   [ADDR.TORO_MINT]: 9,
@@ -783,6 +785,7 @@ export async function hydrateFleetOnChain(env: WorkerEnv, base: any, rawFleet: a
   }
   base.navHistory = trimNavHistory(navHist, 160)
   base.recentFills = sanitizeRecentFills(base?.recentFills ?? rawFleet?.recentFills)
+  base.captureModel = sanitizeCaptureModel(base?.captureModel ?? rawFleet?.captureModel, holosolStakedSol)
   return base
 }
 
