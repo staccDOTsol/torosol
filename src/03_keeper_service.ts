@@ -458,7 +458,7 @@ async function main() {
     return 'ok'
   }
 
-  log(`=== 03_keeper_service v2.59 — WAVE 8 HARDENED MATADOR + SELF-RECOVERY (${DRY_RUN ? 'DRY-RUN' : 'LIVE'}) ===`)
+  log(`=== 03_keeper_service v2.60 — WAVE 8.2 EPOCH-SAFE MATADOR + SELF-RECOVERY (${DRY_RUN ? 'DRY-RUN' : 'LIVE'}) ===`)
   log(`pool=${whirlpoolPk.toBase58()} | pos=${positionPk.toBase58()} | mint=${mint.toBase58()}`)
   log(
     `band=[${BAND_LOW_MULT}x,${BAND_HIGH_MULT}x] | idle=${MULETA_IDLE_MS / 1000}s | fastTick=${FAST_TICK_MS / 1000}s | ` +
@@ -587,6 +587,54 @@ async function main() {
     return true
   }
 
+  // ----------------------------------------------------------------- Dedicated Standalone Epoch Crank (v2.60 — runs BEFORE any WithdrawSol!)
+  async function runEpochCrank(
+    poolState: Awaited<ReturnType<typeof fetchStakePoolState>>,
+    curEpoch: number,
+    valPairs: { validatorStake: PublicKey; transientStake: PublicKey }[],
+  ): Promise<boolean> {
+    log(
+      `[epoch-crank] standalone Epoch ${curEpoch} crank (poolLastUpdateEpoch=${poolState.lastUpdateEpoch}, ` +
+        `validators=${valPairs.length}, nav=${poolState.navSolPerToken.toFixed(6)})`,
+    )
+    const crankIxs: TransactionInstruction[] = [
+      ixUpdateValidatorListBalance({
+        stakePool,
+        validatorList: poolState.validatorList,
+        reserveStake: poolState.reserveStake,
+        validatorPairs: valPairs,
+      }),
+      ixUpdateStakePoolBalance({
+        stakePool,
+        validatorList: poolState.validatorList,
+        reserveStake: poolState.reserveStake,
+        managerFeeAccount: poolState.managerFeeAccount,
+        poolMint: mint,
+      }),
+      ixCleanupRemovedValidatorEntries({
+        stakePool,
+        validatorList: poolState.validatorList,
+      }),
+    ]
+    await simulateOrSendTx(conn, crankIxs, manager, [], {
+      cuLimit: 180_000,
+      cuPriceMicroLamports: PRIO_FEE,
+      dryRun: DRY_RUN,
+      label: `epoch:crank-${curEpoch}`,
+    })
+    if (!DRY_RUN) {
+      const after = await fetchStakePoolState(conn, stakePool)
+      log(
+        `[epoch-crank] Epoch ${curEpoch} CONFIRMED! lastUpdateEpoch=${after.lastUpdateEpoch} | ` +
+          `NAV ${poolState.navSolPerToken.toFixed(6)} → ${after.navSolPerToken.toFixed(6)} | ` +
+          `TVL ${(Number(poolState.totalLamports) / 1e9).toFixed(6)} → ${(Number(after.totalLamports) / 1e9).toFixed(6)} SOL`,
+      )
+      ks.lastNav = after.navSolPerToken
+      saveKeeperState(ks)
+    }
+    return true
+  }
+
   // ----------------------------------------------------------------- Atomic 1-tx Burn-Loop + Side-Rig LVR Capture + Idle Redeem + NAV crank + Fee Snap
   async function runBurnLoop(
     force = false,
@@ -649,6 +697,12 @@ async function main() {
           .getAccountInfo(poolState.validatorList, 'confirmed')
           .then((acc) => (acc ? validatorStakePairs(stakePool, parseValidatorListData(acc.data)) : []))
     const needsEpochCrank = Number(poolState.lastUpdateEpoch) < epoch
+    if (needsEpochCrank) {
+      // Never mix ixWithdrawSol ahead of epoch update (SP12tWFx Custom:17 StakeListAndPoolOutOfDate).
+      // Send clean standalone epoch:crank first; next tick (2s) immediately sweeps & burns on fresh epoch state!
+      await runEpochCrank(poolState, epoch, valPairs)
+      return true
+    }
 
     // Take top 12 largest accounts for single-tx ~49k-CU atomic path (scales cleanly to 1,000+ holders!)
     const candidates = allCandidates.slice(0, 12)
@@ -761,6 +815,30 @@ async function main() {
         }
       }
       const totalWithdrawTokens = sideRigRecoupViaSol + coreRecoupTokens + idleRedeemTokens
+      const makePoolUpdateIxs = (): TransactionInstruction[] => [
+        ixUpdateValidatorListBalance({
+          stakePool,
+          validatorList: poolState.validatorList,
+          reserveStake: poolState.reserveStake,
+          validatorPairs: valPairs,
+        }),
+        ixUpdateStakePoolBalance({
+          stakePool,
+          validatorList: poolState.validatorList,
+          reserveStake: poolState.reserveStake,
+          managerFeeAccount: poolState.managerFeeAccount,
+          poolMint: mint,
+        }),
+        ixCleanupRemovedValidatorEntries({
+          stakePool,
+          validatorList: poolState.validatorList,
+        }),
+      ]
+      // Safety ordering guard: if force/epoch-crank is ever combined with WithdrawSol, ALWAYS update pool balances BEFORE WithdrawSol!
+      const preCrankBeforeWithdraw = (force || needsEpochCrank) && totalWithdrawTokens >= 20_000n
+      if (preCrankBeforeWithdraw) {
+        atomicIxs.push(...makePoolUpdateIxs())
+      }
       if (totalWithdrawTokens >= 20_000n) {
         atomicIxs.push(
           ixWithdrawSol({
@@ -783,26 +861,8 @@ async function main() {
           ixBurnChecked2022({ account: toroAta, mint, authority: manager.publicKey, amount: burnedAtoms }),
         )
       }
-      if (totalWithdrawTokens > 0n || burnedAtoms > 0n || force || needsEpochCrank) {
-        atomicIxs.push(
-          ixUpdateValidatorListBalance({
-            stakePool,
-            validatorList: poolState.validatorList,
-            reserveStake: poolState.reserveStake,
-            validatorPairs: valPairs,
-          }),
-          ixUpdateStakePoolBalance({
-            stakePool,
-            validatorList: poolState.validatorList,
-            reserveStake: poolState.reserveStake,
-            managerFeeAccount: poolState.managerFeeAccount,
-            poolMint: mint,
-          }),
-          ixCleanupRemovedValidatorEntries({
-            stakePool,
-            validatorList: poolState.validatorList,
-          }),
-        )
+      if ((!preCrankBeforeWithdraw && (totalWithdrawTokens > 0n || force || needsEpochCrank)) || burnedAtoms > 0n) {
+        atomicIxs.push(...makePoolUpdateIxs())
       }
 
       if (atomicIxs.length > 0) {
@@ -1819,8 +1879,16 @@ async function main() {
             [],
             TOKEN_PROGRAM,
           )
+          const step1WsolPadIxs: TransactionInstruction[] =
+            wsolWallet.spendable < 50_000n && nativeNow > 10_000_000n
+              ? [
+                  SystemProgram.transfer({ fromPubkey: manager.publicKey, toPubkey: wsolAta, lamports: 50_000n }),
+                  createSyncNativeInstruction(wsolAta, TOKEN_PROGRAM),
+                ]
+              : []
           const rebalIxs: TransactionInstruction[] = [
             ...(wsolWallet.exists ? [] : [wsolCreateIx]),
+            ...step1WsolPadIxs,
             ...step1CoreIxs,
             ...step2CoreIxs,
             wsolCloseIx,
@@ -1831,7 +1899,12 @@ async function main() {
             log(
               `[rebalance] legacy 1-tx ${combinedBytes}B > 1232B (extra tick array) → 2-tx zero-loss fallback!`,
             )
-            const tx1Ixs = [...(wsolWallet.exists ? [] : [wsolCreateIx]), ...step1CoreIxs, wsolCloseIx]
+            const tx1Ixs = [
+              ...(wsolWallet.exists ? [] : [wsolCreateIx]),
+              ...step1WsolPadIxs,
+              ...step1CoreIxs,
+              wsolCloseIx,
+            ]
             await simulateOrSendTx(conn, tx1Ixs, manager, [], {
               cuLimit: 180_000,
               cuPriceMicroLamports: PRIO_FEE,
@@ -2886,8 +2959,8 @@ async function main() {
       }
       const walletSnap = { nativeNow: nativeLamports, wsolWallet: wsolSnap, toroWallet: toroSnap, reserveLamports }
       if (Number(poolState.lastUpdateEpoch) < curEpoch) {
-        log(`[epoch-crank] Epoch ${curEpoch} rolled — cranking!`)
-        await runBurnLoop(true, wp.feeRate, desiredFee, { ...burnSnap, skipGpaIfCovered: false })
+        log(`[epoch-crank] Epoch ${curEpoch} rolled (pool=${poolState.lastUpdateEpoch}) — sending standalone epoch:crank FIRST!`)
+        await runEpochCrank(poolState, curEpoch, valPairs)
         await sleep(2000)
         continue
       }

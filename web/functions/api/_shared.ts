@@ -789,7 +789,9 @@ export async function fetchDeterministicVol24h(env: WorkerEnv): Promise<CachedVo
   }
 }
 
-async function persistVolCache(cfCache: any, env: WorkerEnv, fresh: CachedVol24h) {
+async function persistVolCache(cfCache: any, _env: WorkerEnv, fresh: CachedVol24h) {
+  // Persist ONLY to Cloudflare Edge Cache (0 KV writes). Isolate `lastGoodVol` + `caches.default`
+  // already keep 24h DEX volume sticky without burning TOROSOL_KV's 1,000 writes/day quota.
   if (cfCache) {
     try {
       await cfCache.put(
@@ -801,11 +803,6 @@ async function persistVolCache(cfCache: any, env: WorkerEnv, fresh: CachedVol24h
           },
         }),
       )
-    } catch {}
-  }
-  if (env.TOROSOL_KV) {
-    try {
-      await env.TOROSOL_KV.put('vol24h_last_good', JSON.stringify(fresh), { expirationTtl: 21600 })
     } catch {}
   }
 }

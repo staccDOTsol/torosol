@@ -84,15 +84,16 @@ import {
 } from './whirlpool'
 
 // ------------------------------------------------------------------- runtime flags & guardrails
-const ENGINE_VERSION = '2.6.4'
+const ENGINE_VERSION = '2.6.5'
 const DRY_RUN = process.env.DRY_RUN === '1' || process.env.DRY_RUN === 'true'
 const ONCE = process.argv.includes('--once')
 const SIM_ZERO_FEE = process.argv.includes('--sim-zero-fee')
 const ENABLE_MICRO_NUDGE = process.env.FLEET_ENABLE_MICRO_NUDGE === '1'
 const ENABLE_ZERO_FEE_SELF_ARB = process.env.FLEET_ENABLE_ZERO_FEE_ARB !== '0' // strictly +EV exogenous self-arb
 const DEFAULT_FLEET_INGEST_URL = 'https://torosol.fun/api/fleet-ingest'
-const FLEET_INGEST_MIN_INTERVAL_MS = Math.max(120_000, Number(process.env.FLEET_INGEST_MIN_MS ?? '120000'))
-const FLEET_INGEST_HOT_INTERVAL_MS = Math.max(180_000, FLEET_INGEST_MIN_INTERVAL_MS)
+const FLEET_INGEST_MIN_INTERVAL_MS = Math.max(120_000, Number(process.env.FLEET_INGEST_MIN_MS || '180000') || 180_000)
+const FLEET_INGEST_HOT_INTERVAL_MS = Math.max(240_000, FLEET_INGEST_MIN_INTERVAL_MS)
+const FLEET_INGEST_BACKOFF_STEPS_MS = [2 * 60_000, 5 * 60_000, 15 * 60_000, 30 * 60_000] as const
 const FLEET_INGEST_DAILY_CAP = Math.min(950, Math.max(100, Number(process.env.FLEET_INGEST_DAILY_CAP ?? '850')))
 const FLEET_INGEST_TIMEOUT_MS = 5000
 const DOTENV_FILE = path.join(PROJECT_ROOT, '.env')
@@ -654,6 +655,10 @@ function resolveFleetIngestConfig(ctx: TickContext): { url: string; token: strin
   return { url, token }
 }
 
+function isRetryableIngestStatus(status: number): boolean {
+  return status === 429 || status === 500 || status === 503 || status >= 500
+}
+
 async function pushFleetTelemetryToEdge(
   ctx: TickContext,
   telemetry: ReturnType<typeof buildTelemetryPayload>,
@@ -667,6 +672,16 @@ async function pushFleetTelemetryToEdge(
     ctx.st.kvIngestDailyDate = todayUtc
     ctx.st.kvIngestDailyCount = 0
   }
+  if (ctx.ingestBackoffUtcDate && ctx.ingestBackoffUtcDate !== todayUtc) {
+    if (ctx.ingestFailCount > 0 || ctx.ingestBackoffUntilMs > 0) {
+      log(`[fleet-ingest] UTC midnight rollover (${ctx.ingestBackoffUtcDate} -> ${todayUtc}); resetting ingest backoff`)
+    }
+    ctx.ingestFailCount = 0
+    ctx.ingestBackoffUntilMs = 0
+    ctx.ingestBackoffUtcDate = ''
+    ctx.lastIngestSigKey = ''
+    ctx.lastIngestMs = 0
+  }
   const dailyCount = ctx.st.kvIngestDailyCount ?? 0
   if (dailyCount >= FLEET_INGEST_DAILY_CAP) {
     if (ctx.kvDailyCapLoggedDate !== todayUtc) {
@@ -676,14 +691,17 @@ async function pushFleetTelemetryToEdge(
     return
   }
 
-  const changed = ctx.lastIngestMs === 0 || sigKey !== ctx.lastIngestSigKey
+  if (ctx.ingestBackoffUntilMs > 0 && now < ctx.ingestBackoffUntilMs) return
+
+  const changed = ctx.lastIngestMs === 0 || sigKey !== ctx.lastIngestSigKey || ctx.ingestFailCount > 0
   if (!changed) return
 
-  // Auto-backoff 120s -> 180s if fills spike >= 60/hr or daily usage >= 550/850 so we never exceed CF KV free tier!
+  // Default 180s cadence (<=480 writes/day), auto-throttling to 240s if fills spike >=60/hr or daily usage >=550/850.
+  // When retrying after backoff expiry (ingestBackoffUntilMs > 0), honor the exact 2m->5m->15m->30m backoff ladder.
   const bsddRecent = (ctx.st.pools[BSDD_SOL_USDC_POOL]?.recentFillTs ?? []).filter((ts) => now - ts <= 3_600_000).length
   const minIntervalMs =
     dailyCount >= 550 || bsddRecent >= 60 ? FLEET_INGEST_HOT_INTERVAL_MS : FLEET_INGEST_MIN_INTERVAL_MS
-  if (ctx.lastIngestMs > 0 && now - ctx.lastIngestMs < minIntervalMs) return
+  if (ctx.ingestBackoffUntilMs === 0 && ctx.lastIngestMs > 0 && now - ctx.lastIngestMs < minIntervalMs) return
 
   ctx.ingestInFlight = true
   try {
@@ -697,23 +715,49 @@ async function pushFleetTelemetryToEdge(
       body,
       signal: AbortSignal.timeout(FLEET_INGEST_TIMEOUT_MS),
     })
-    ctx.lastIngestMs = Date.now()
+    const doneMs = Date.now()
+    ctx.lastIngestMs = doneMs
     if (res.ok) {
+      const recoveredFails = ctx.ingestFailCount
+      ctx.ingestFailCount = 0
+      ctx.ingestBackoffUntilMs = 0
+      ctx.ingestBackoffUtcDate = ''
       ctx.lastIngestSigKey = sigKey
       ctx.st.kvIngestDailyDate = todayUtc
       ctx.st.kvIngestDailyCount = (ctx.st.kvIngestDailyCount ?? 0) + 1
       writeJsonAtomic(FLEET_STATE_FILE, ctx.st)
       log(
         `[fleet-ingest] OK status=${res.status} fills=${telemetry.headline.totalArbFillsObserved} ` +
-          `flips=${telemetry.headline.totalFeeLeverFlips} bytes=${body.length} daily=${ctx.st.kvIngestDailyCount}/${FLEET_INGEST_DAILY_CAP}`,
+          `flips=${telemetry.headline.totalFeeLeverFlips} bytes=${body.length} daily=${ctx.st.kvIngestDailyCount}/${FLEET_INGEST_DAILY_CAP}` +
+          (recoveredFails > 0 ? ` recoveredAfter=${recoveredFails}` : ''),
       )
     } else {
       const errText = await res.text().catch(() => '')
-      log(`[fleet-ingest] HTTP ${res.status}: ${sanitizeErr(errText.slice(0, 120))}`)
+      if (isRetryableIngestStatus(res.status)) {
+        ctx.ingestFailCount += 1
+        const stepIdx = Math.min(ctx.ingestFailCount - 1, FLEET_INGEST_BACKOFF_STEPS_MS.length - 1)
+        const backoffMs = FLEET_INGEST_BACKOFF_STEPS_MS[stepIdx]!
+        ctx.ingestBackoffUntilMs = doneMs + backoffMs
+        ctx.ingestBackoffUtcDate = todayUtc
+        log(
+          `[fleet-ingest] HTTP ${res.status} (backoff=${Math.round(backoffMs / 60_000)}m fail=${ctx.ingestFailCount}): ` +
+            sanitizeErr(errText.slice(0, 120)),
+        )
+      } else {
+        log(`[fleet-ingest] HTTP ${res.status}: ${sanitizeErr(errText.slice(0, 120))}`)
+      }
     }
   } catch (e) {
-    ctx.lastIngestMs = Date.now()
-    log(`[fleet-ingest] err: ${sanitizeErr(e)}`)
+    const doneMs = Date.now()
+    ctx.lastIngestMs = doneMs
+    ctx.ingestFailCount += 1
+    const stepIdx = Math.min(ctx.ingestFailCount - 1, FLEET_INGEST_BACKOFF_STEPS_MS.length - 1)
+    const backoffMs = FLEET_INGEST_BACKOFF_STEPS_MS[stepIdx]!
+    ctx.ingestBackoffUntilMs = doneMs + backoffMs
+    ctx.ingestBackoffUtcDate = todayUtc
+    log(
+      `[fleet-ingest] err (backoff=${Math.round(backoffMs / 60_000)}m fail=${ctx.ingestFailCount}): ${sanitizeErr(e)}`,
+    )
   } finally {
     ctx.ingestInFlight = false
   }
@@ -1987,6 +2031,9 @@ interface TickContext {
   lastIngestMs: number
   lastIngestSigKey: string
   ingestInFlight: boolean
+  ingestFailCount: number
+  ingestBackoffUntilMs: number
+  ingestBackoffUtcDate: string
   kvDailyCapLoggedDate: string
   dotEnvMtimeMs: number
   dotEnvVars: Record<string, string>
@@ -3736,7 +3783,7 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
     writeJsonAtomic(PUBLIC_TELEMETRY_FILE, telemetry)
   }
 
-  // Optional live Cloudflare KV edge ingest (fire-and-forget, >=120s throttle, clean no-op when FLEET_INGEST_TOKEN unset)
+  // Optional live Cloudflare KV edge ingest (fire-and-forget, >=180s default throttle + exponential backoff on 429/500/503, clean no-op when FLEET_INGEST_TOKEN unset)
   if (!DRY_RUN) {
     const ingestSigKey = `${st.fillsTotal ?? 0}:${st.feeChangesTotal}:${st.protoUpgradesTotal}:${st.harvestsTotal}:${st.detonationsTotal ?? 0}`
     const pushPromise = pushFleetTelemetryToEdge(ctx, telemetry, ingestSigKey)
@@ -4305,6 +4352,8 @@ function buildTelemetryPayload(args: {
         zeroFeeDailySolCap: MAX_ZERO_FEE_DAILY_SOL,
         kvIngestDailyCount: st.kvIngestDailyCount ?? 0,
         kvIngestDailyCap: FLEET_INGEST_DAILY_CAP,
+        kvIngestIntervalSec: Math.round(FLEET_INGEST_MIN_INTERVAL_MS / 1000),
+        kvIngestFailCount: ctx.ingestFailCount,
       },
     },
     headline: {
@@ -4459,6 +4508,9 @@ async function main() {
     lastIngestMs: 0,
     lastIngestSigKey: '',
     ingestInFlight: false,
+    ingestFailCount: 0,
+    ingestBackoffUntilMs: 0,
+    ingestBackoffUtcDate: '',
     kvDailyCapLoggedDate: '',
     dotEnvMtimeMs: 0,
     dotEnvVars: {},

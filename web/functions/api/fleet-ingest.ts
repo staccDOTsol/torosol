@@ -105,7 +105,16 @@ export const onRequestPost: PagesFunction<WorkerEnv> = async ({ request, env }) 
     )
   }
 
-  await env.TOROSOL_KV.put('fleet_telemetry_v2', rawJson)
+  try {
+    await env.TOROSOL_KV.put('fleet_telemetry_v2', rawJson)
+  } catch (err: any) {
+    const detail = String(err?.message || err || 'unknown error').slice(0, 240)
+    const isLimit = /limit|quota|429|exceeded|rate/i.test(detail)
+    return jsonResponse(
+      { ok: false, error: 'kv_write_failed', detail },
+      isLimit ? 429 : 503,
+    )
+  }
   await invalidateFleetCaches()
 
   return jsonResponse({ ok: true, updatedAt, fills }, 200)
