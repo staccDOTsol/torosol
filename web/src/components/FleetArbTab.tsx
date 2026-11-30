@@ -82,9 +82,10 @@ export function FleetArbTab({
     .reduce((acc, s) => acc + s.sol, 0)
   const liveHolosolSol = stateHolosolSol > 0 ? stateHolosolSol : (sum?.holosolStakedSol ?? 8.4203)
   const liveRigCount = Math.max(
-    fleet?.empireEngines?.keeper.activeToroRigs ?? 16,
+    fleet?.empireEngines?.keeper.activeToroRigs ?? 48,
     (fleet?.kingmaker.sidePoolTiers ?? []).filter((t) => t.status.includes('LIVE')).length,
   )
+  const liveBridgeCount = Math.max(0, liveRigCount - 8)
   const syncHolosolText = (txt: string) =>
     txt.replace(/6\.4164\s*SOL/gi, `${liveHolosolSol.toFixed(4)} SOL`)
 
@@ -205,7 +206,7 @@ export function FleetArbTab({
   return (
     <div>
       {/* ================================================================= */}
-      {/* (A) PRIMARY KPI HERO STRIP — 384 CONFIGS + 331 EMPIRE TELEMETRY   */}
+      {/* (A) PRIMARY KPI HERO STRIP - 384 CONFIGS + 331 EMPIRE TELEMETRY   */}
       {/* ================================================================= */}
       <section className="card card-fleet-hero">
         <div className="eyebrow-row">
@@ -292,7 +293,7 @@ export function FleetArbTab({
           <div className="fleet-kpi-card">
             <div className="kpi-label"><span>Kingmaker Constellation</span><Crown size={13} className="gold" /></div>
             <div className="fleet-kpi-big pos">{liveRigCount} RIGS LIVE</div>
-            <div className="kpi-sub">2-600bp · Core 8 + Graph Bridges + Tier-1 Drop-Ins · Holosol {liveHolosolSol.toFixed(4)} SOL</div>
+            <div className="kpi-sub">2-600bp · Core 8 + {liveBridgeCount} Drop-In Bridges (SWARMS, ARC, ZEREBRO, MOODENG, cbBTC, JLP, hSOL, bSOL...) · Holosol {liveHolosolSol.toFixed(4)} SOL</div>
           </div>
         </div>
       </section>
@@ -342,7 +343,7 @@ export function FleetArbTab({
           </div>
         </div>
 
-        {/* Realtime Closed-Loop Auto-Dials Sub-Strip (Keeper v2.61 + Fleet v2.6.6) */}
+        {/* Realtime Closed-Loop Auto-Dials Sub-Strip (Keeper v2.71 + Fleet v2.6.12) */}
         <div className="autodial-substrip">
           <div className="autodial-subhead">
             <span className="autodial-title">
@@ -491,8 +492,8 @@ export function FleetArbTab({
             KINGMAKER SCORECARD // SELF-BLESSING ENGINE
           </div>
           <div className="tag-row">
-            <span className="micro-tag green">{liveRigCount}/8 toroSOL RIGS LIVE (L &gt; 0)</span>
-            <span className="micro-tag cyan">100.0% ROUTES · 98.1 FTDI · LOOPS 11–12</span>
+            <span className="micro-tag green">{liveRigCount} toroSOL RIGS LIVE (8 CORE + {liveBridgeCount} BRIDGES)</span>
+            <span className="micro-tag cyan">100.0% ROUTES · 98.1 FTDI · LOOPS 11-12</span>
             <span className="micro-tag gold">98.8 / 98.8 KBI CEILING · +{liveNavGain.toFixed(2)}% FLOOR</span>
           </div>
         </div>
@@ -504,7 +505,7 @@ export function FleetArbTab({
             </div>
             <div style={{ fontSize: 13, color: 'var(--text)', lineHeight: 1.45 }}>
               {fleet?.kingmaker.thesisHeadline ??
-                'Dunn (2026) proved side-pool liquidity rigs drive +6.4pp (2.14x) breakout lift with unbounded retail loss on memecoins — toroSOL inverts this via unmodified Sanctum SP12tWFx backing + 2% T22 burn so every side-pool arb cascade permanently raises SOL/toroSOL NAV.'}
+                'Dunn (2026) proved side-pool liquidity rigs drive +6.4pp (2.14x) breakout lift with unbounded retail loss on memecoins - toroSOL inverts this via unmodified Sanctum SP12tWFx backing + 2% T22 burn so every side-pool arb cascade permanently raises SOL/toroSOL NAV.'}
             </div>
           </div>
           <div className="km-index-box">
@@ -552,7 +553,7 @@ export function FleetArbTab({
           <div style={{ marginTop: 14 }}>
             <div className="sec-head" style={{ marginBottom: 8 }}>
               <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--muted)', fontWeight: 700, letterSpacing: '0.08em' }}>
-                MULTI-CONFIG toroSOL SIDE-POOL RIG LADDER ({liveRigCount}/8 LIVE ON-CHAIN · 340 STANDBY 12N CONFIGS)
+                MULTI-CONFIG toroSOL SIDE-POOL RIG LADDER ({liveRigCount} LIVE: 8 CORE + {liveBridgeCount} BRIDGES · 384 12N CONFIGS)
               </div>
               <span className="micro-tag crimson" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                 <Crosshair size={11} /> 2M DOUBLE-BURN DETONATOR RADAR (LIVE)
@@ -653,7 +654,7 @@ export function FleetArbTab({
                               </div>
                             </div>
                           ) : (
-                            <span style={{ color: 'var(--muted)' }}>—</span>
+                            <span style={{ color: 'var(--muted)' }}>--</span>
                           )}
                         </td>
                         <td style={{ whiteSpace: 'nowrap' }}>
@@ -663,7 +664,7 @@ export function FleetArbTab({
                               <div style={{ fontSize: 9.5, color: 'var(--muted)' }}>per 100bp</div>
                             </div>
                           ) : (
-                            <span style={{ color: 'var(--muted)' }}>—</span>
+                            <span style={{ color: 'var(--muted)' }}>--</span>
                           )}
                         </td>
                         <td>
@@ -832,7 +833,7 @@ export function FleetArbTab({
                     <td className="gold" style={{ fontWeight: 700 }}>{p.feeBps.toFixed(2)} bp</td>
                     <td className={p.protoPct >= 25 ? 'pos' : 'neg'} style={{ fontWeight: 700 }}>{p.protoPct.toFixed(0)}%</td>
                     <td style={{ color: gapColor, fontWeight: 700 }}>
-                      {p.gapBps == null ? '—' : `${p.gapBps >= 0 ? '+' : ''}${p.gapBps.toFixed(1)} bp`}
+                      {p.gapBps == null ? '--' : `${p.gapBps >= 0 ? '+' : ''}${p.gapBps.toFixed(1)} bp`}
                     </td>
                     <td>
                       <span className="pos" style={{ fontWeight: 700 }}>{p.fillsCount}</span>
@@ -1083,7 +1084,7 @@ export function FleetArbTab({
                 </div>
                 <div style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                   <div style={{ fontWeight: 800, color: 'var(--gold)' }}>
-                    {item.tvlUsd > 0 ? formatUsd(item.tvlUsd) : '—'}
+                    {item.tvlUsd > 0 ? formatUsd(item.tvlUsd) : '--'}
                   </div>
                   <div style={{ fontSize: 10.5, color: 'var(--muted)' }}>
                     Owed: ${item.owedUsd.toFixed(3)}

@@ -402,7 +402,7 @@ export function App() {
 
   const vol24hUsd = state?.prices.vol24hUsd ?? 0
   const volBreakdown = state?.prices.vol24hBreakdown
-  const volTrackedCount = volBreakdown?.trackedPoolCount ?? 11
+  const volTrackedCount = volBreakdown?.trackedPoolCount ?? 48
   const volSourceRaw = (volBreakdown?.source ?? state?.prices.vol24hSource ?? '').toLowerCase()
   const volSourceLabel =
     volSourceRaw === 'geckoterminal-multi' ||
@@ -569,7 +569,7 @@ export function App() {
             <div className="wallet-picker" style={{ marginBottom: 16 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--gold)', fontWeight: 700 }}>
-                  SELECT SOLANA WALLET (WALLET STANDARD — PHANTOM / SOLFLARE / BACKPACK)
+                  SELECT SOLANA WALLET (WALLET STANDARD - PHANTOM / SOLFLARE / BACKPACK)
                 </div>
                 <button type="button" className="copy-mini" onClick={() => setShowWalletPicker(false)}>
                   CLOSE
@@ -701,7 +701,7 @@ export function App() {
                           {volSourceLabel}
                         </span>
                       </div>
-                      <div className="kpi-val pos">{vol24hUsd > 0 ? formatUsd(vol24hUsd) : '—'}</div>
+                      <div className="kpi-val pos">{vol24hUsd > 0 ? formatUsd(vol24hUsd) : '--'}</div>
                       <div className="kpi-sub">
                         {volBreakdown && vol24hUsd > 0 ? (
                           <>

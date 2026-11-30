@@ -373,7 +373,7 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
       setBusy(true)
       setBanner({ tone: 'info', text: 'Generating Token-2022 Position NFT & simulating on Solana mainnet...' })
       try {
-        // Ephemeral Position NFT keypair stays 100% client-side — server only sees its public key!
+        // Ephemeral Position NFT keypair stays 100% client-side - server only sees its public key!
         const posMintKp = Keypair.generate()
         const wrapSolLamports =
           pool.mintA === CHAIN.WSOL_MINT
@@ -399,7 +399,7 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
         if (!prep.simulation.ok) {
           const tail = prep.simulation.logs.slice(-3).join(' · ')
           throw new Error(
-            `Mainnet simulation rejected (${JSON.stringify(prep.simulation.err)})${tail ? ` — ${tail}` : ''}`,
+            `Mainnet simulation rejected (${JSON.stringify(prep.simulation.err)})${tail ? ` - ${tail}` : ''}`,
           )
         }
 
@@ -523,11 +523,11 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
             <Sparkles size={13} />
             COMMUNITY LIQUIDITY RIG // 12Nqk2jy 384-CONFIG ORCA FLEET
           </div>
-          <h2 className="lp-title">Browser-Wallet Orca LP Opportunities — Co-Kingmake toroSOL</h2>
+          <h2 className="lp-title">Browser-Wallet Orca LP Opportunities - Co-Kingmake toroSOL</h2>
           <p className="lp-subtitle">
             Deposit directly from Phantom, Solflare, or Backpack into our owned Orca Whirlpools (Token-2022 native,
             dynamic tick arrays, automatic transfer-fee gross-up). Start with{' '}
-            <strong>virtually IL-free SOL / toroSOL</strong> — earning <strong>75% of every Muleta arb swap</strong>{' '}
+            <strong>virtually IL-free SOL / toroSOL</strong> - earning <strong>75% of every Muleta arb swap</strong>{' '}
             while every 2% burn permanently lifts the Sanctum SOL floor!
           </p>
           <div className="lp-zero-il-toll">
@@ -770,7 +770,7 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
             </div>
             <div className="lp-why-tile">
               <strong>24/7 MULETA ARB FLOW</strong>
-              1,519+ automated waves (98.7% snipe fill) push continuous swap volume right through active ticks — 75% of
+              1,519+ automated waves (98.7% snipe fill) push continuous swap volume right through active ticks - 75% of
               fees go straight to LPs!
             </div>
           </div>
@@ -1097,7 +1097,7 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
             <strong>ZERO-BAIT MACRO TRIANGLE // +236.8bp CLEAR · JUPITER LIVE</strong>
             <code>559rsvoX</code> is LIVE on mainnet completing our zero-bait 3-venue loop:{' '}
             <strong>BSddxwYW SOL/USDC (3bp) ↔ Sanctum SP12tWFx (0bp) ↔ USDC/toroSOL (30bp)</strong>. Every ±2.5%
-            SOL/USD swing triggers natural Jupiter arbs — deposit now while pool depth is thin to capture a massive
+            SOL/USD swing triggers natural Jupiter arbs - deposit now while pool depth is thin to capture a massive
             share of <strong>75% LP swap fees</strong>!
           </div>
 
@@ -1445,7 +1445,7 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
                         fontWeight: 700,
                       }}
                     >
-                      {p.gapBps == null ? '—' : `${p.gapBps > 0 ? '+' : ''}${p.gapBps.toFixed(1)}bp`}
+                      {p.gapBps == null ? '--' : `${p.gapBps > 0 ? '+' : ''}${p.gapBps.toFixed(1)}bp`}
                     </td>
                     <td>
                       <span
@@ -1516,7 +1516,7 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
                     {(modalPool.feeRate / 100).toFixed(1)}bp FEE · {(modalPool.protocolFeeRate / 100).toFixed(0)}% RAKE
                   </span>
                 </div>
-                <div className="lp-pool-name">{modalPool.pair} — Browser Wallet LP</div>
+                <div className="lp-pool-name">{modalPool.pair} - Browser Wallet LP</div>
                 <div className="lp-pool-addr">
                   <span>Pool {shortAddr(modalPool.address, 6)} · Config {shortAddr(modalPool.config, 5)}</span>
                 </div>

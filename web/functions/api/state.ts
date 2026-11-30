@@ -713,7 +713,7 @@ export async function buildArenaState(env: WorkerEnv) {
       navSol,
       navUsd,
       navGainPct,
-      // ROCK-SOLID 24h DEX volume — NEVER falls back to 10-tx recentEvents sum!
+      // ROCK-SOLID 24h DEX volume - NEVER falls back to 10-tx recentEvents sum!
       vol24hUsd: volInfo.vol24hUsd,
       vol24hSource: volInfo.source,
       vol24hUpdatedAt: volInfo.updatedAt,
@@ -862,13 +862,65 @@ export async function buildArenaState(env: WorkerEnv) {
   }
 }
 
+const STATE_EDGE_TTL_MS = 5_000
+const STATE_STALE_FALLBACK_MAX_MS = 120_000
+const STATE_CACHE_KEY = 'https://torosol.fun/__internal_cache/arena_state_v48'
+let stateIsolateCache: { data: Awaited<ReturnType<typeof buildArenaState>>; at: number } | null = null
+
 export const onRequestGet: PagesFunction<WorkerEnv> = async ({ env }) => {
+  const now = Date.now()
+  if (stateIsolateCache && now - stateIsolateCache.at < STATE_EDGE_TTL_MS) {
+    return jsonResponse(stateIsolateCache.data, 200, {
+      'Cache-Control': 'public, max-age=5, stale-while-revalidate=15',
+      'X-State-Cache': 'isolate-hit',
+    })
+  }
+
+  const cfCache = typeof caches !== 'undefined' ? (caches as any).default : null
+  if (cfCache) {
+    try {
+      const hit = await cfCache.match(STATE_CACHE_KEY)
+      if (hit) {
+        const parsed = (await hit.json()) as Awaited<ReturnType<typeof buildArenaState>>
+        const ageMs = parsed?.fetchedAt ? now - Date.parse(parsed.fetchedAt) : STATE_EDGE_TTL_MS
+        if (parsed && ageMs >= 0 && ageMs < STATE_EDGE_TTL_MS) {
+          stateIsolateCache = { data: parsed, at: now - ageMs }
+          return jsonResponse(parsed, 200, {
+            'Cache-Control': 'public, max-age=5, stale-while-revalidate=15',
+            'X-State-Cache': 'edge-hit',
+          })
+        }
+      }
+    } catch {}
+  }
+
   try {
     const state = await buildArenaState(env)
+    stateIsolateCache = { data: state, at: now }
+    if (cfCache) {
+      try {
+        await cfCache.put(
+          STATE_CACHE_KEY,
+          new Response(JSON.stringify(state), {
+            headers: {
+              'Content-Type': 'application/json; charset=utf-8',
+              'Cache-Control': 'public, max-age=5, stale-while-revalidate=15',
+            },
+          }),
+        )
+      } catch {}
+    }
     return jsonResponse(state, 200, {
-      'Cache-Control': 'public, max-age=4, stale-while-revalidate=15',
+      'Cache-Control': 'public, max-age=5, stale-while-revalidate=15',
+      'X-State-Cache': 'miss',
     })
   } catch (e: any) {
+    if (stateIsolateCache && now - stateIsolateCache.at < STATE_STALE_FALLBACK_MAX_MS) {
+      return jsonResponse(stateIsolateCache.data, 200, {
+        'Cache-Control': 'public, max-age=2, stale-while-revalidate=15',
+        'X-State-Cache': 'stale-fallback',
+      })
+    }
     return jsonResponse({ error: e?.message || 'Failed to hydrate mainnet state' }, 502)
   }
 }

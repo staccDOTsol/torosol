@@ -42,7 +42,7 @@ export function EmpireEnginesPanel({ engines, operatorSol, liveNavSol }: EmpireE
       </div>
 
       <div className="engines-grid">
-        {/* 1. Keeper v2.66 */}
+        {/* 1. Keeper v2.71 */}
         <article className="engine-card accent-emerald">
           <div className="engine-card-head">
             <div className="engine-card-title">
@@ -258,7 +258,7 @@ export function EmpireEnginesPanel({ engines, operatorSol, liveNavSol }: EmpireE
           <div className="engine-card-head">
             <div className="engine-card-title">
               <Layers size={14} style={{ color: 'var(--emerald)' }} />
-              <span>DROP-IN POOL &amp; 72H RENT-RECYCLING FACTORY (src/30 + FLEET v2.6.9)</span>
+              <span>DROP-IN POOL &amp; 72H RENT-RECYCLING FACTORY (src/30 + FLEET v2.6.12)</span>
             </div>
             <span className="engine-pill live">
               {df.liveCount} LIVE · {df.hotLoadIntervalSec}s HOT-LOAD

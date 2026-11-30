@@ -42,7 +42,7 @@ import {
 } from './_shared'
 
 // ---------------------------------------------------------------------------
-// Verified Mainnet Constants — Sanctum Reserve Pool (`unpXTU2N...`)
+// Verified Mainnet Constants - Sanctum Reserve Pool (`unpXTU2N...`)
 // ---------------------------------------------------------------------------
 
 export const SANCTUM_RESERVE_ADDR = {
@@ -369,7 +369,7 @@ export function ixCreateAccountWithSeed(args: {
 }
 
 /**
- * StakePoolInstruction::WithdrawSol (variant 16) — Route A instant exit from ReserveStake.
+ * StakePoolInstruction::WithdrawSol (variant 16) - Route A instant exit from ReserveStake.
  */
 export function ixWithdrawSol(args: {
   stakePool: PublicKey
@@ -403,7 +403,7 @@ export function ixWithdrawSol(args: {
 }
 
 /**
- * StakePoolInstruction::WithdrawStake (variant 10) — splits stake from VSA or TSA into user's
+ * StakePoolInstruction::WithdrawStake (variant 10) - splits stake from VSA or TSA into user's
  * derived stake account with user as stake & withdraw authority.
  */
 export function ixWithdrawStake(args: {
@@ -441,7 +441,7 @@ export function ixWithdrawStake(args: {
 }
 
 /**
- * SanctumReserve::Unstake (`unpXTU2N...`, global:unstake) — instantly liquidates user's stake
+ * SanctumReserve::Unstake (`unpXTU2N...`, global:unstake) - instantly liquidates user's stake
  * account into native SOL straight into user's wallet (+ returns stake account rent!).
  */
 export function ixSanctumReserveUnstake(args: {
@@ -908,7 +908,7 @@ export async function handlePrepareRedeem(
 
   const needsEpochCrank = sp.lastUpdateEpoch < epochInfo.epoch
 
-  // Fast return for Route C1 (Jupiter/Orca VersionedTransaction — already built & simulated!)
+  // Fast return for Route C1 (Jupiter/Orca VersionedTransaction - already built & simulated!)
   if (chosenRoute === 'orca_jup_instant' && preparedJup) {
     const netSolOut = preparedJup.quote.outSol
     const totalFeeSol = grossSol - netSolOut

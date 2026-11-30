@@ -519,7 +519,7 @@ export function ixCloseTokenAccount(args: {
   })
 }
 
-/** Sanctum SPL Stake Pool DepositSol (variant 14) — 0.00% mint fee for toroSOL */
+/** Sanctum SPL Stake Pool DepositSol (variant 14) - 0.00% mint fee for toroSOL */
 export function ixSanctumDepositSol(args: {
   stakePool: PublicKey
   reserveStake: PublicKey
@@ -909,7 +909,7 @@ export const CURATED_ORCA_POOLS: OrcaLpPoolMeta[] = [
     rigTier: 1,
     ilRisk: 'IL-FREE LST',
     dualControl: true,
-    kingmakerRole: 'Tier 1 Flagship Community Rig — 24/7 Muleta arber-induction flow + monotonic Sanctum floor (ts=8, 30bp)',
+    kingmakerRole: 'Tier 1 Flagship Community Rig - 24/7 Muleta arber-induction flow + monotonic Sanctum floor (ts=8, 30bp)',
     highlightBadge: 'VIRTUALLY IL-FREE (100% SOL-BACKED MONOTONIC LST)',
   },
   {
@@ -996,7 +996,7 @@ export const CURATED_ORCA_POOLS: OrcaLpPoolMeta[] = [
     rigTier: 3,
     ilRisk: 'SOL/USD MODERATE',
     dualControl: true,
-    kingmakerRole: 'Tier 3A Live USD Bridge — Direct Jupiter USDC↔toroSOL routing + zero-bait BSddxwYW triangle (+236.8bp)',
+    kingmakerRole: 'Tier 3A Live USD Bridge - Direct Jupiter USDC↔toroSOL routing + zero-bait BSddxwYW triangle (+236.8bp)',
     highlightBadge: 'LIVE TIER 3A // DIRECT JUPITER USDC ROUTING + ZERO-BAIT TRIANGLE',
   },
   {
@@ -1083,7 +1083,7 @@ export const CURATED_ORCA_POOLS: OrcaLpPoolMeta[] = [
     rigTier: 5,
     ilRisk: 'IL-FREE LST',
     dualControl: true,
-    kingmakerRole: 'Tier 4B LIVE Marinade LST Rig (ts=16, 75bp, cfg ECvVf6Pc — 5/5 FTDI buckets, DIRECT Jupiter!)',
+    kingmakerRole: 'Tier 4B LIVE Marinade LST Rig (ts=16, 75bp, cfg ECvVf6Pc - 5/5 FTDI buckets, DIRECT Jupiter!)',
     highlightBadge: 'LIVE TIER 4B // 75bp CORRELATED LST BRIDGE (5/5 FTDI BUCKETS)',
   },
   {
@@ -1168,7 +1168,7 @@ export const CURATED_ORCA_POOLS: OrcaLpPoolMeta[] = [
     ilRisk: 'HIGH VOL',
     dualControl: false,
     hookBricked: true,
-    kingmakerRole: 'FLY TransferHook (8h5bqpsB) ProgramData permanently closed — parked at 600bp, non-transferable',
+    kingmakerRole: 'FLY TransferHook (8h5bqpsB) ProgramData permanently closed - parked at 600bp, non-transferable',
   },
   {
     address: 'CdvDD8WMKjXzXs3LCshha2QnnhPsd3WZ9nyU6sv7C7RM',
@@ -1223,7 +1223,7 @@ export const CURATED_ORCA_POOLS: OrcaLpPoolMeta[] = [
     ilRisk: 'HIGH VOL',
     dualControl: false,
     hookBricked: true,
-    kingmakerRole: 'FLY TransferHook (8h5bqpsB) ProgramData permanently closed — parked at 600bp, non-transferable',
+    kingmakerRole: 'FLY TransferHook (8h5bqpsB) ProgramData permanently closed - parked at 600bp, non-transferable',
   },
   {
     address: 'BAYPKxy6uttiRJRSJ57rYxhpakvAJkKqB1CLYuNNWyXC',
@@ -2440,7 +2440,7 @@ export const KINGMAKER_SIDE_POOL_ROADMAP = [
     status: 'LIVE FLAGSHIP',
     clearBps: '+234.8bp',
     il: 'IL-FREE LST',
-    role: 'Keeper-powered Muleta engine (98.8% snipe fill, 1,556+ waves) — 75% of swap fees go straight to LPs.',
+    role: 'Keeper-powered Muleta engine (98.8% snipe fill, 1,556+ waves) - 75% of swap fees go straight to LPs.',
   },
   {
     tier: 'TIER 2',
@@ -2473,7 +2473,7 @@ export const KINGMAKER_SIDE_POOL_ROADMAP = [
     status: 'LIVE ON-CHAIN',
     clearBps: '+208.0bp',
     il: 'SOL/USD MODERATE',
-    role: 'LIVE on config qbRvfJSS! 3x denser TVL/W (±4% band), 4bp macro USD double-burn funnel — both-way DIRECT Jupiter live.',
+    role: 'LIVE on config qbRvfJSS! 3x denser TVL/W (±4% band), 4bp macro USD double-burn funnel - both-way DIRECT Jupiter live.',
   },
   {
     tier: 'TIER 4A',
@@ -2484,7 +2484,7 @@ export const KINGMAKER_SIDE_POOL_ROADMAP = [
     status: 'LIVE ON-CHAIN',
     clearBps: '+215.0bp',
     il: 'IL-FREE LST',
-    role: 'LIVE on config BwfsBwGm! Deepened 2.54x (L=1.53B) — virtually IL-free correlated LST bridge routing direct on Jupiter.',
+    role: 'LIVE on config BwfsBwGm! Deepened 2.54x (L=1.53B) - virtually IL-free correlated LST bridge routing direct on Jupiter.',
   },
   {
     tier: 'TIER 4B',
@@ -2495,7 +2495,7 @@ export const KINGMAKER_SIDE_POOL_ROADMAP = [
     status: 'LIVE ON-CHAIN',
     clearBps: '+281.0bp',
     il: 'IL-FREE LST',
-    role: 'LIVE on config ECvVf6Pc! Fills the 5th/5th FTDI bucket (75bp) — direct 2-way Jupiter mSOL↔toroSOL live.',
+    role: 'LIVE on config ECvVf6Pc! Fills the 5th/5th FTDI bucket (75bp) - direct 2-way Jupiter mSOL↔toroSOL live.',
   },
   {
     tier: 'TIER 4C',

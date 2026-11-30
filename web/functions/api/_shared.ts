@@ -92,6 +92,29 @@ export const ADDR = {
   ORCA_DROPIN_KMNO_POOL: 'A3uCSM18ZusjGoUUbFeLr4nXhAJiXEAmDn1t3Fu6yTEc',
   ORCA_DROPIN_ORCA_POOL: 'Eh3GfrRZVgMmPs1iGsEAw3PrqzCL6Uqc3SdamDECpBBc',
   ORCA_DROPIN_WIF_POOL: '23HYbmfneiC9GNaYmxPksKhoGD9GVnwGoJaLXLF9Jmgv',
+  ORCA_DROPIN_CBBTC_POOL: 'FhiZUz7AaQc6mfMe2Y1j5EKS63AdpzM947ZcpiSFMxDG',
+  ORCA_DROPIN_JLP_POOL: 'BgAUpiWwxynjh2hDoyt9Spv2qtNxhcje6HYNyUietTRA',
+  ORCA_DROPIN_JUPSOL_POOL: '4Gg5NEF7LuZvW6Kxv8SVRjq5NnDdxKP8MThezMs4k3Z8',
+  ORCA_DROPIN_FARTCOIN_POOL: '3VXNcpJqDFhZXFi7iiGvdgcuK2ZzDCAA9ZSrf59raEzA',
+  ORCA_DROPIN_MEW_POOL: '3YYVUUWfQM5HstpN6rZhDp1Fcj5wpqEMt99YuFdSJoKp',
+  ORCA_DROPIN_PYTH_POOL: 'G5cFDZQP3cZ3TBAvnxNF2SnAzGDf91u2xktMCB7QBBQr',
+  ORCA_DROPIN_ACT_POOL: 'CMGpB5amTRcC85b5KoWfLF7nYnBLFCoAnyjUaUBTfLem',
+  ORCA_DROPIN_USELESS_POOL: 'GBfxpy6Hxd85um3NRrDcUH18abWKitTuJ4LyZNLhddQh',
+  ORCA_DROPIN_HSOL_POOL: 'ArDJX6mtywep7Ca6E2PYGeLWtrJSRenf8cDbbFvB31Vx',
+  ORCA_DROPIN_BOME_POOL: '7q8YMaPFED7PjfnFoG4M9AKHvsXb2bTJBxxwnFnfYwYk',
+  ORCA_DROPIN_ME_POOL: 'Hw4CUobF5W6NYzbcwgguZMZNz8mepwhtXzDkTLePi22H',
+  ORCA_DROPIN_CLOUD_POOL: '33AeTjXhHrZ4jG49CNnRu6pnSrY2GKmy4576ZLYd9baT',
+  ORCA_DROPIN_POPCAT_POOL: '84XzvLxoE8DD6qLTpKxVJx14FhmitSbWdesmEPX3KRDc',
+  ORCA_DROPIN_GOAT_POOL: '4T1qDdRbbGv7RpSXRiJNJeuMuWSZNGuWVG635baqSrb6',
+  ORCA_DROPIN_PNUT_POOL: '6twFxrtE2NCQLLLuBY4EtQVzBbsbdf5UocU27Eq2oAiX',
+  ORCA_DROPIN_SPX_POOL: 'CivhraXZ7GBQWA3kCGBgHAA473x54jzskWgocKQW2PV2',
+  ORCA_DROPIN_HNT_POOL: '6fpVK9z7oFAnf2p8AUx5a7Y8nbreLmxBKJjF5HtEYjrA',
+  ORCA_DROPIN_BSOL_POOL: '6h4VubRt8qJzLyYyw65893nErK5smS2w4Tp6u6MRkBN7',
+  ORCA_DROPIN_SWARMS_POOL: '89jmDoBUvKMxDRLLkEWHPA6q72fKmaF5LmZtMYgF5Hnr',
+  ORCA_DROPIN_ARC_POOL: 'DVgxodvGpU2YzE6qGDCtgXBPxnx5zQzNWig7fp57vbSg',
+  ORCA_DROPIN_ZEREBRO_POOL: 'FUVkVB8yJkiNkK4i8gzawEKFVivW81hFQeJ1x3F3tVX',
+  ORCA_DROPIN_ZBCN_POOL: '8Jh38Z4r2ZdBGcGSa5x56GzgJc2Wgbnva2t2RBgUfbVK',
+  ORCA_DROPIN_MOODENG_POOL: 'BgxKsgK6HUrXJ2yTVGW4nU9vqgFcxHtbfwDfcLvNQQEn',
   ORCA_PROGRAM: 'whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc',
   OPERATOR: '331nEBz4i3XjyaUHVyHnpw9xBoW7D6P1qMPnUPd76Mth',
   MANAGER_FEE_ATA: 'DruV37zLUcsTdDmPzMWZSw2jXKBrogcTo9BYCc2TQgLj',
@@ -161,14 +184,17 @@ export async function rpcCall<T = any>(env: WorkerEnv, method: string, params: u
   }
   for (let i = 0; i < endpoints.length; i++) {
     const url = endpoints[i]!
-    const retries = i === 0 && url !== DEFAULT_RPC ? 2 : 1
-    for (let r = 0; r < retries; r++) {
+    // Primary Helius/custom RPC gets 3 total attempts (1 initial + 2 retries w/ backoff)
+    // before falling back to public mainnet RPC so transient 429 bursts never trigger 502.
+    const maxAttempts = i === 0 && url !== DEFAULT_RPC ? 3 : 1
+    for (let r = 0; r < maxAttempts; r++) {
       try {
         return await attempt(url)
       } catch (e: any) {
         lastErr = e instanceof Error ? e : new Error(String(e))
-        if (r + 1 < retries) {
-          await new Promise((res) => setTimeout(res, 300))
+        if (r + 1 < maxAttempts) {
+          const backoffMs = r === 0 ? 350 : 850
+          await new Promise((res) => setTimeout(res, backoffMs))
         }
       }
     }
@@ -570,7 +596,7 @@ export interface CachedVol24h {
 
 const VOL_FRESH_MS = 90_000
 const VOL_STALE_MAX_MS = 6 * 60 * 60 * 1000
-const VOL_CACHE_KEY = 'https://torosol.fun/__internal_cache/vol24h_v6_8rig'
+const VOL_CACHE_KEY = 'https://torosol.fun/__internal_cache/vol24h_v9_48rig'
 
 let lastGoodVol: CachedVol24h | null = null
 
@@ -614,16 +640,9 @@ export async function fetchDeterministicVol24h(env: WorkerEnv): Promise<CachedVo
     } catch {}
   }
 
-  // 4. Primary fetch: GeckoTerminal multi-pool across ALL 16 LIVE toroSOL Kingmaker + Bridge + Drop-In pools in 1 HTTP call
-  const allToroPools = [
-    ADDR.ORCA_SOL_POOL,
-    ADDR.ORCA_USDC_POOL,
-    ADDR.ORCA_TIER0_POOL,
-    ADDR.ORCA_TIER2_POOL,
-    ADDR.ORCA_TIER4_POOL,
-    ADDR.ORCA_TIER4B_POOL,
-    ADDR.ORCA_TIER3B_POOL,
-    ADDR.ORCA_TIER4C_POOL,
+  // 4. Primary fetch: GeckoTerminal multi-pool across ALL LIVE toroSOL Kingmaker + Bridge + Drop-In pools
+  // Chunked at <= 30 addresses per call to stay safely within GeckoTerminal's 30-pool multi endpoint cap.
+  const bridgePools = [
     ADDR.ORCA_BRIDGE_BUCKINGHAM_POOL,
     ADDR.ORCA_BRIDGE_LIQENG_POOL,
     ADDR.ORCA_BRIDGE_TOKEN_POOL,
@@ -641,17 +660,65 @@ export async function fetchDeterministicVol24h(env: WorkerEnv): Promise<CachedVo
     ADDR.ORCA_DROPIN_KMNO_POOL,
     ADDR.ORCA_DROPIN_ORCA_POOL,
     ADDR.ORCA_DROPIN_WIF_POOL,
+    ADDR.ORCA_DROPIN_CBBTC_POOL,
+    ADDR.ORCA_DROPIN_JLP_POOL,
+    ADDR.ORCA_DROPIN_JUPSOL_POOL,
+    ADDR.ORCA_DROPIN_FARTCOIN_POOL,
+    ADDR.ORCA_DROPIN_MEW_POOL,
+    ADDR.ORCA_DROPIN_PYTH_POOL,
+    ADDR.ORCA_DROPIN_ACT_POOL,
+    ADDR.ORCA_DROPIN_USELESS_POOL,
+    ADDR.ORCA_DROPIN_HSOL_POOL,
+    ADDR.ORCA_DROPIN_BOME_POOL,
+    ADDR.ORCA_DROPIN_ME_POOL,
+    ADDR.ORCA_DROPIN_CLOUD_POOL,
+    ADDR.ORCA_DROPIN_POPCAT_POOL,
+    ADDR.ORCA_DROPIN_GOAT_POOL,
+    ADDR.ORCA_DROPIN_PNUT_POOL,
+    ADDR.ORCA_DROPIN_SPX_POOL,
+    ADDR.ORCA_DROPIN_HNT_POOL,
+    ADDR.ORCA_DROPIN_BSOL_POOL,
+    ADDR.ORCA_DROPIN_SWARMS_POOL,
+    ADDR.ORCA_DROPIN_ARC_POOL,
+    ADDR.ORCA_DROPIN_ZEREBRO_POOL,
+    ADDR.ORCA_DROPIN_ZBCN_POOL,
+    ADDR.ORCA_DROPIN_MOODENG_POOL,
+  ]
+  const bridgePoolSet = new Set<string>(bridgePools)
+  const allToroPools = [
+    ADDR.ORCA_SOL_POOL,
+    ADDR.ORCA_USDC_POOL,
+    ADDR.ORCA_TIER0_POOL,
+    ADDR.ORCA_TIER2_POOL,
+    ADDR.ORCA_TIER4_POOL,
+    ADDR.ORCA_TIER4B_POOL,
+    ADDR.ORCA_TIER3B_POOL,
+    ADDR.ORCA_TIER4C_POOL,
+    ...bridgePools,
   ]
   try {
-    const multiUrl = `https://api.geckoterminal.com/api/v2/networks/solana/pools/multi/${allToroPools.join(',')}`
-    const r = await fetch(multiUrl, {
-      headers: { Accept: 'application/json;version=20230302' },
-      signal: AbortSignal.timeout(4500),
-    })
-    if (r.ok) {
-      const j = (await r.json()) as {
-        data?: Array<{ id?: string; attributes?: { address?: string; volume_usd?: { h24?: string | number } } }>
-      }
+    const chunks: string[][] = []
+    for (let i = 0; i < allToroPools.length; i += 30) {
+      chunks.push(allToroPools.slice(i, i + 30))
+    }
+    const chunkResponses = await Promise.all(
+      chunks.map((chunk) =>
+        fetch(`https://api.geckoterminal.com/api/v2/networks/solana/pools/multi/${chunk.join(',')}`, {
+          headers: { Accept: 'application/json;version=20230302' },
+          signal: AbortSignal.timeout(4500),
+        })
+          .then((r) =>
+            r.ok
+              ? (r.json() as Promise<{
+                  data?: Array<{ id?: string; attributes?: { address?: string; volume_usd?: { h24?: string | number } } }>
+                }>)
+              : null,
+          )
+          .catch(() => null),
+      ),
+    )
+    const mergedItems = chunkResponses.flatMap((j) => j?.data ?? [])
+    if (mergedItems.length > 0) {
       let solToroUsd = 0
       let usdcToroUsd = 0
       let tier0Usd = 0
@@ -661,7 +728,7 @@ export async function fetchDeterministicVol24h(env: WorkerEnv): Promise<CachedVo
       let tier4bUsd = 0
       let tier4cUsd = 0
       let bridgeUsd = 0
-      for (const item of j.data ?? []) {
+      for (const item of mergedItems) {
         const addr = item.attributes?.address || (item.id ?? '').replace('solana_', '')
         const h24 = Number(item.attributes?.volume_usd?.h24 ?? 0)
         if (!Number.isFinite(h24) || h24 < 0) continue
@@ -673,27 +740,7 @@ export async function fetchDeterministicVol24h(env: WorkerEnv): Promise<CachedVo
         else if (addr === ADDR.ORCA_TIER4_POOL) tier4aUsd = h24
         else if (addr === ADDR.ORCA_TIER4B_POOL) tier4bUsd = h24
         else if (addr === ADDR.ORCA_TIER4C_POOL) tier4cUsd = h24
-        else if (
-          addr === ADDR.ORCA_BRIDGE_BUCKINGHAM_POOL ||
-          addr === ADDR.ORCA_BRIDGE_LIQENG_POOL ||
-          addr === ADDR.ORCA_BRIDGE_TOKEN_POOL ||
-          addr === ADDR.ORCA_DROPIN_HYPE_POOL ||
-          addr === ADDR.ORCA_DROPIN_WETH_POOL ||
-          addr === ADDR.ORCA_DROPIN_JUP_POOL ||
-          addr === ADDR.ORCA_DROPIN_BONK_POOL ||
-          addr === ADDR.ORCA_DROPIN_CARDS_POOL ||
-          addr === ADDR.ORCA_DROPIN_WBTC_POOL ||
-          addr === ADDR.ORCA_DROPIN_GRIFFAIN_POOL ||
-          addr === ADDR.ORCA_DROPIN_PENGU_POOL ||
-          addr === ADDR.ORCA_DROPIN_MET_POOL ||
-          addr === ADDR.ORCA_DROPIN_RAY_POOL ||
-          addr === ADDR.ORCA_DROPIN_TRUMP_POOL ||
-          addr === ADDR.ORCA_DROPIN_KMNO_POOL ||
-          addr === ADDR.ORCA_DROPIN_ORCA_POOL ||
-          addr === ADDR.ORCA_DROPIN_WIF_POOL
-        ) {
-          bridgeUsd += h24
-        }
+        else if (bridgePoolSet.has(addr)) bridgeUsd += h24
       }
       const total =
         solToroUsd + usdcToroUsd + tier0Usd + tier2Usd + tier3bUsd + tier4aUsd + tier4bUsd + tier4cUsd + bridgeUsd
