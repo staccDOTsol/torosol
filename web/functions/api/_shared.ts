@@ -211,6 +211,43 @@ export async function rpcCall<T = any>(env: WorkerEnv, method: string, params: u
   throw lastErr ?? new Error('All RPC endpoints failed')
 }
 
+export async function rpcBatchCall<T = any>(
+  env: WorkerEnv,
+  calls: Array<{ method: string; params: unknown[] }>,
+): Promise<Array<T | null>> {
+  if (calls.length === 0) return []
+  const endpoints = resolveRpcEndpoints(env)
+  const payload = calls.map((c, idx) => ({
+    jsonrpc: '2.0',
+    id: idx + 1,
+    method: c.method,
+    params: c.params,
+  }))
+  for (const url of endpoints) {
+    try {
+      const r = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(12_000),
+      })
+      if (!r.ok) continue
+      const arr = (await r.json()) as Array<{ id?: number; result?: T; error?: unknown }>
+      if (!Array.isArray(arr)) continue
+      const byId = new Map<number, T | null>()
+      for (const item of arr) {
+        if (typeof item?.id === 'number') {
+          byId.set(item.id, item.error ? null : (item.result ?? null))
+        }
+      }
+      return calls.map((_, idx) => byId.get(idx + 1) ?? null)
+    } catch {
+      // Try next endpoint
+    }
+  }
+  return calls.map(() => null)
+}
+
 export function base64ToBytes(b64: string): Uint8Array {
   const bin = atob(b64)
   const out = new Uint8Array(bin.length)

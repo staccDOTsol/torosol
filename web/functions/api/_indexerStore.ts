@@ -356,26 +356,51 @@ function createMemoryStore(): IndexerStore {
 
     async upsertAsset(patch: Partial<StoredLaunchedAsset> & { mint: string }): Promise<StoredLaunchedAsset> {
       const prev = memoryState.assets.get(patch.mint)
+      const isPlaceholderSym = (s?: string) => !s || s === 'ASSET' || /^t[A-Z0-9]{4}$/.test(s)
+      const isPlaceholderName = (s?: string) =>
+        !s || s === 'Launched Asset' || /^toroWrap [1-9A-HJ-NP-Za-km-z]{6}$/.test(s) || /^Launched LST [1-9A-HJ-NP-Za-km-z]{6}$/.test(s)
+      const chosenSymbol =
+        prev && !isPlaceholderSym(prev.symbol) && isPlaceholderSym(patch.symbol)
+          ? prev.symbol
+          : (patch.symbol ?? prev?.symbol ?? 'ASSET')
+      const chosenName =
+        prev && !isPlaceholderName(prev.name) && isPlaceholderName(patch.name)
+          ? prev.name
+          : (patch.name ?? prev?.name ?? chosenSymbol)
+      const nextNav = Math.max(
+        safePositive(prev?.navFloor, 0),
+        safePositive(patch.navFloor, 0),
+      ) || 1
+      const nextSpot =
+        patch.spotPrice && patch.spotPrice > 0 && !(prev && prev.spotPrice > 1.0001 && patch.spotPrice <= 1.0)
+          ? patch.spotPrice
+          : safePositive(prev?.spotPrice, nextNav)
       const merged: StoredLaunchedAsset = {
         mint: patch.mint,
-        symbol: patch.symbol ?? prev?.symbol ?? 'ASSET',
-        name: patch.name ?? prev?.name ?? patch.symbol ?? 'Launched Asset',
+        symbol: chosenSymbol,
+        name: chosenName,
         kind: patch.kind ?? prev?.kind ?? 'LAUNCHED_LST',
         underlyingMint: patch.underlyingMint ?? prev?.underlyingMint ?? ADDR.WSOL_MINT,
-        torosolPool: patch.torosolPool ?? prev?.torosolPool ?? ADDR.ORCA_SOL_POOL,
+        torosolPool:
+          prev && prev.torosolPool && prev.torosolPool !== ADDR.ORCA_SOL_POOL && isPlaceholderSym(patch.symbol)
+            ? prev.torosolPool
+            : (patch.torosolPool ?? prev?.torosolPool ?? ADDR.ORCA_SOL_POOL),
         aggroPreset: patch.aggroPreset ?? prev?.aggroPreset ?? 'Balanced',
         feeMode: patch.feeMode ?? prev?.feeMode ?? 'AutoTwap',
         currentFeeBps: safeNonNeg(patch.currentFeeBps ?? prev?.currentFeeBps, 200),
-        navFloor: safePositive(patch.navFloor ?? prev?.navFloor, 1),
-        spotPrice: safePositive(patch.spotPrice ?? prev?.spotPrice, patch.navFloor ?? prev?.navFloor ?? 1),
-        tvlSol: safeNonNeg(patch.tvlSol ?? prev?.tvlSol, 0),
-        vol24hUsd: safeNonNeg(patch.vol24hUsd ?? prev?.vol24hUsd, 0),
-        totalBurned: safeNonNeg(patch.totalBurned ?? prev?.totalBurned, 0),
-        totalToroSolBurned: safeNonNeg(patch.totalToroSolBurned ?? prev?.totalToroSolBurned, 0),
+        navFloor: nextNav,
+        spotPrice: Math.max(nextSpot, nextNav),
+        tvlSol: Math.max(safeNonNeg(patch.tvlSol, 0), safeNonNeg(prev?.tvlSol, 0)),
+        vol24hUsd: Math.max(safeNonNeg(patch.vol24hUsd, 0), safeNonNeg(prev?.vol24hUsd, 0)),
+        totalBurned: Math.max(safeNonNeg(patch.totalBurned, 0), safeNonNeg(prev?.totalBurned, 0)),
+        totalToroSolBurned: Math.max(safeNonNeg(patch.totalToroSolBurned, 0), safeNonNeg(prev?.totalToroSolBurned, 0)),
         creator: patch.creator ?? prev?.creator ?? ADDR.OPERATOR,
-        createdSlot: Math.max(0, Math.floor(safeFinite(patch.createdSlot ?? prev?.createdSlot, 0))),
-        imageUrl: patch.imageUrl ?? prev?.imageUrl ?? '',
-        metadataUrl: patch.metadataUrl ?? prev?.metadataUrl ?? '',
+        createdSlot: Math.max(
+          Math.floor(safeFinite(patch.createdSlot, 0)),
+          Math.floor(safeFinite(prev?.createdSlot, 0)),
+        ),
+        imageUrl: patch.imageUrl || prev?.imageUrl || '',
+        metadataUrl: patch.metadataUrl || prev?.metadataUrl || '',
         liveOnChain: patch.liveOnChain ?? prev?.liveOnChain ?? true,
         updatedAt: patch.updatedAt ?? new Date().toISOString(),
       }
@@ -663,10 +688,10 @@ function createD1Store(db: D1Database): IndexerStore {
                aggro_preset = excluded.aggro_preset,
                fee_mode = excluded.fee_mode,
                current_fee_bps = excluded.current_fee_bps,
-               nav_floor = excluded.nav_floor,
-               spot_price = excluded.spot_price,
-               tvl_sol = excluded.tvl_sol,
-               vol_24h_usd = excluded.vol_24h_usd,
+               nav_floor = MAX(launched_assets.nav_floor, excluded.nav_floor),
+               spot_price = CASE WHEN excluded.spot_price > 1.0 OR launched_assets.spot_price <= 1.0 THEN excluded.spot_price ELSE launched_assets.spot_price END,
+               tvl_sol = MAX(launched_assets.tvl_sol, excluded.tvl_sol),
+               vol_24h_usd = MAX(launched_assets.vol_24h_usd, excluded.vol_24h_usd),
                total_burned = MAX(launched_assets.total_burned, excluded.total_burned),
                total_torosol_burned = MAX(launched_assets.total_torosol_burned, excluded.total_torosol_burned),
                image_url = CASE WHEN excluded.image_url != '' THEN excluded.image_url ELSE launched_assets.image_url END,

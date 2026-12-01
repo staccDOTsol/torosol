@@ -28,6 +28,7 @@ import {
   type FeeLeverModeName,
 } from './_indexerStore'
 import { fetchAndBackfillCandles, fetchLiveToroSpotAndNav } from './_candlesEngine'
+import { discoverLiveToroProtocolAssets } from './_protocolDiscovery'
 
 export interface AssetScreenerItem {
   mint: string
@@ -124,7 +125,7 @@ export async function handleGetAssets(
   if (isolateAssetsCache && now - isolateAssetsCache.at < ASSETS_EDGE_TTL_MS) {
     basePayload = isolateAssetsCache.data
   } else {
-    const edgeUrl = 'https://torosol.fun/__internal_cache/assets_v2_51rig'
+    const edgeUrl = 'https://torosol.fun/__internal_cache/assets_v23_protocol'
     const edgeHit = await matchEdgeCache<AssetsApiResponse>(edgeUrl)
     if (edgeHit && edgeHit.updatedAt && now - Date.parse(edgeHit.updatedAt) < ASSETS_EDGE_TTL_MS) {
       isolateAssetsCache = { data: edgeHit, at: now }
@@ -132,8 +133,8 @@ export async function handleGetAssets(
     } else {
       const store = getIndexerStore(env)
 
-      // Hydrate live canonical toroSOL on-chain telemetry in parallel
-      const [liveSnap, volInfo, mintEpochRes, burnSummary, sparkCandles] = await Promise.all([
+      // Hydrate live canonical toroSOL + discover all live mainnet toro-protocol LSTs & PR #694 Wraps in parallel
+      const [liveSnap, volInfo, mintEpochRes, burnSummary, sparkCandles, protocolDiscovery] = await Promise.all([
         fetchLiveToroSpotAndNav(env),
         fetchDeterministicVol24h(env),
         Promise.all([
@@ -145,6 +146,11 @@ export async function handleGetAssets(
         ]),
         store.getBurnSummary(ADDR.TORO_MINT),
         fetchAndBackfillCandles(env, store, ADDR.TORO_MINT, '1h', 24, ADDR.ORCA_SOL_POOL).catch(() => null),
+        discoverLiveToroProtocolAssets(env, store).catch(() => ({
+          discoveredCount: 0,
+          protocolTotalTorosolBurned: 0,
+          assets: [],
+        })),
       ])
 
       const mintRaw = mintEpochRes[0]?.value?.[0]?.data?.[0]
@@ -153,7 +159,11 @@ export async function handleGetAssets(
       const liveFeeBps = parsedMint?.transferFeeBps ?? INITIAL_TOROSOL_ASSET.currentFeeBps
 
       const toroBurntTotal = roundNum(
-        Math.max(INITIAL_TOROSOL_ASSET.totalToroSolBurned, burnSummary.totalBurntToroSol),
+        Math.max(
+          INITIAL_TOROSOL_ASSET.totalToroSolBurned,
+          burnSummary.totalBurntToroSol,
+          INITIAL_TOROSOL_ASSET.totalToroSolBurned + protocolDiscovery.protocolTotalTorosolBurned,
+        ),
         6,
       )
 

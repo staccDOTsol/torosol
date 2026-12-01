@@ -4,7 +4,7 @@ import { classifyTransaction } from './state'
 export async function handleGetTx(env: WorkerEnv, sig: string) {
   const params = [
     sig,
-    { encoding: 'jsonParsed', maxSupportedTransactionVersion: 0, commitment: 'confirmed' },
+    { encoding: 'jsonParsed', maxSupportedTransactionVersion: 1, commitment: 'confirmed' },
   ]
   let tx = await rpcCall(env, 'getTransaction', params)
   if (!tx) {

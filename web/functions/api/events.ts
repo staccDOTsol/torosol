@@ -2,7 +2,7 @@
 // Live decoded Anchor (`emit!` + truncation-proof `emit_cpi!`) + Token-2022 Burn + Swap + 60/40 Crank tape.
 // 100% real on-chain mainnet facts (0 mock/fake events), 5s edge cache, ZERO KV writes!
 
-import { ADDR, jsonResponse, rpcCall, type WorkerEnv } from './_shared'
+import { ADDR, jsonResponse, rpcBatchCall, rpcCall, type WorkerEnv } from './_shared'
 import {
   getIndexerStore,
   matchEdgeCache,
@@ -75,13 +75,11 @@ export async function ensureRecentMainnetEventsHydrated(
         'getSignaturesForAddress',
         [targetMint, { limit: 16, commitment: 'confirmed' }],
       ).catch(() => []),
-      targetMint === ADDR.TORO_MINT
-        ? rpcCall<Array<{ signature: string; slot: number; blockTime?: number; err: unknown }>>(
-            env,
-            'getSignaturesForAddress',
-            [ADDR.TORO_PROTOCOL_PROGRAM, { limit: 12, commitment: 'confirmed' }],
-          ).catch(() => [])
-        : Promise.resolve([]),
+      rpcCall<Array<{ signature: string; slot: number; blockTime?: number; err: unknown }>>(
+        env,
+        'getSignaturesForAddress',
+        [ADDR.TORO_PROTOCOL_PROGRAM, { limit: 24, commitment: 'confirmed' }],
+      ).catch(() => []),
       fetchLiveToroSpotAndNav(env),
     ])
 
@@ -92,20 +90,29 @@ export async function ensureRecentMainnetEventsHydrated(
       if (!s || s.err || !s.signature || seenSigs.has(s.signature)) continue
       seenSigs.add(s.signature)
       freshSigs.push(s)
-      if (freshSigs.length >= 14) break
+      if (freshSigs.length >= 24) break
     }
 
     if (freshSigs.length > 0) {
-      const txList = await Promise.all(
-        freshSigs.map((s) =>
-          rpcCall(env, 'getTransaction', [
-            s.signature,
-            { encoding: 'jsonParsed', maxSupportedTransactionVersion: 0, commitment: 'confirmed' },
-          ])
-            .then((tx) => ({ sig: s.signature, tx }))
-            .catch(() => null),
-        ),
-      )
+      // Batch getTransaction calls (8 per JSON-RPC batch) to stay well within CF subrequest limits & avoid 429 bursts
+      const txList: Array<{ sig: string; tx: any } | null> = []
+      for (let i = 0; i < freshSigs.length; i += 8) {
+        const chunk = freshSigs.slice(i, i + 8)
+        const batchRes = await rpcBatchCall(
+          env,
+          chunk.map((s) => ({
+            method: 'getTransaction',
+            params: [
+              s.signature,
+              { encoding: 'jsonParsed', maxSupportedTransactionVersion: 1, commitment: 'confirmed' },
+            ],
+          })),
+        )
+        for (let j = 0; j < chunk.length; j++) {
+          const tx = batchRes[j]
+          if (tx) txList.push({ sig: chunk[j]!.signature, tx })
+        }
+      }
 
       const newEvents: StoredProtocolEvent[] = []
       for (const item of txList) {
@@ -152,7 +159,7 @@ export async function handleGetEvents(
     return memHit.data
   }
 
-  const edgeUrl = `https://torosol.fun/__internal_cache/events_v2/${encodeURIComponent(mint ?? 'all')}/${encodeURIComponent(kind ?? 'all')}/${limit}`
+  const edgeUrl = `https://torosol.fun/__internal_cache/events_v23/${encodeURIComponent(mint ?? 'all')}/${encodeURIComponent(kind ?? 'all')}/${limit}`
   const edgeHit = await matchEdgeCache<EventsApiResponse>(edgeUrl)
   if (edgeHit && edgeHit.updatedAt && now - Date.parse(edgeHit.updatedAt) < EVENTS_EDGE_TTL_MS) {
     isolateEventsCache.set(cacheKey, { data: edgeHit, at: now })

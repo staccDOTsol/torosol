@@ -49,6 +49,7 @@ import { injectOgTagsIntoHtml, resolveDynamicOgTags } from '../functions/api/_og
 import { handleGetCandles, resetCandlesCacheForTest } from '../functions/api/candles'
 import { handleGetEvents, resetEventsCacheForTest } from '../functions/api/events'
 import { handleGetAssets, resetAssetsCacheForTest } from '../functions/api/assets'
+import { resetProtocolDiscoveryCacheForTest } from '../functions/api/_protocolDiscovery'
 import { handleGetPortfolio, onRequestGet as portfolioGet, resetPortfolioCacheForTest } from '../functions/api/portfolio'
 import { handleHeliusWebhook } from '../functions/api/webhook/helius'
 import { handleMetadataUpload } from '../functions/api/metadata/upload'
@@ -106,6 +107,7 @@ beforeEach(() => {
   resetCandlesCacheForTest()
   resetEventsCacheForTest()
   resetAssetsCacheForTest()
+  resetProtocolDiscoveryCacheForTest()
   resetPortfolioCacheForTest()
   resetBackfillCooldownForTest()
 })
@@ -861,4 +863,30 @@ describe('Live Mainnet toroSOL Backfill & Read APIs (0 NaN, 0 Infinity, 0 KV wri
     expect(wwToro.stackedFloorMultiplier).toBeGreaterThan(wToro.stackedFloorMultiplier)
     expect(trap.writes).toBe(0)
   })
+
+  test('live mainnet v1 toroWtvp discovery & emit_cpi! decode (0 KV writes)', async () => {
+    const trap = createZeroWriteTrapKv()
+    const env: WorkerEnv = {
+      TOROSOL_KV: trap.kv,
+      RPC_URL: process.env.HELIUS_RPC_URL || process.env.RPC_URL || 'https://api.mainnet-beta.solana.com',
+    }
+    const [eventsRes, assetsRes] = await Promise.all([
+      handleGetEvents(env, { limit: 60 }),
+      handleGetAssets(env),
+    ])
+
+    // Must decode real mainnet toroWtvp emit_cpi! events from native 0x81 v1 txs!
+    const emitCpiEvents = eventsRes.events.filter((e) => e.decodeSource === 'emit_cpi')
+    expect(emitCpiEvents.length).toBeGreaterThan(0)
+
+    // Must live-discover toroSOL + real mainnet launched LST + toroUSDC (depth 1) + toro2USDC (depth 2)!
+    expect(assetsRes.assets.length).toBeGreaterThanOrEqual(4)
+    expect(assetsRes.assets.some((a) => a.mint === ADDR.TORO_MINT)).toBe(true)
+    expect(assetsRes.assets.some((a) => a.kind === 'LAUNCHED_LST')).toBe(true)
+    const wraps = assetsRes.assets.filter((a) => a.kind === 'WRAPPED_SPL_T22')
+    expect(wraps.length).toBeGreaterThanOrEqual(2)
+    expect(wraps.some((w) => w.wrapDepth === 1)).toBe(true)
+    expect(wraps.some((w) => w.wrapDepth >= 2 && w.stackedFloorMultiplier > w.navFloorSol)).toBe(true)
+    expect(trap.writes).toBe(0)
+  }, 25_000)
 })

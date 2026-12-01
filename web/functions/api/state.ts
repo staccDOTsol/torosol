@@ -244,7 +244,7 @@ export async function buildArenaState(env: WorkerEnv) {
       (sigs ?? []).slice(0, 10).map((s) =>
         rpcCall(env, 'getTransaction', [
           s.signature,
-          { encoding: 'jsonParsed', maxSupportedTransactionVersion: 0, commitment: 'confirmed' },
+          { encoding: 'jsonParsed', maxSupportedTransactionVersion: 1, commitment: 'confirmed' },
         ])
           .then((tx) => (tx ? classifyTransaction(s.signature, tx) : null))
           .catch(() => null),
