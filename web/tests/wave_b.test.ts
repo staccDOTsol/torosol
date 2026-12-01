@@ -580,4 +580,50 @@ describe('Wave B + #978 Final Spec Lock: Full Live Mainnet Verification', () => 
     },
     30_000,
   )
+
+  test(
+    'Bug #3 + #1052 live mainnet checks: stacc candles clean (no ~2.22 spike) & stacc -> USDC respects solWithdrawalFeeBps',
+    async () => {
+      if (!LIVE_RPC) return
+      resetMemoryIndexerStoreForTest()
+      resetCandlesCacheForTest()
+      resetAssetsCacheForTest()
+      resetRouterDiscoveryCacheForTest()
+      const trap = createZeroWriteTrapKv()
+      const env: WorkerEnv = { HELIUS_RPC_URL: LIVE_RPC, TOROSOL_KV: trap.kv }
+
+      // 1. Live stacc & toroUSDC 1h candles must have zero toroSOL ~2.22 navAfter leaks (even on cold memory store!)
+      const [staccCandles, usdcCandles] = await Promise.all([
+        handleGetCandles(env, { mint: STACC_MINT, tf: '1h', limit: 100 }),
+        handleGetCandles(env, { mint: TOROUSDC_MINT, tf: '1h', limit: 100 }),
+      ])
+      expect(staccCandles.candles.length).toBeGreaterThanOrEqual(6)
+      for (const bar of staccCandles.candles) {
+        expect(bar.high).toBeLessThan(1.6)
+        expect(bar.close).toBeLessThan(1.6)
+        expect(bar.navFloor).toBeLessThan(1.6)
+      }
+      expect(usdcCandles.candles.length).toBeGreaterThanOrEqual(6)
+      for (const bar of usdcCandles.candles) {
+        expect(bar.high).toBeLessThan(1.6)
+        expect(bar.close).toBeLessThan(1.6)
+        expect(bar.navFloor).toBeLessThan(1.6)
+      }
+
+      // 2. CANDIDATE 13 (STAKEPOOL_LST_TO_USDC) stacc -> USDC simulates ok with live solWithdrawalFeeBps margin
+      const exitUsdc = await handlePrepareRoute(env, {
+        payer: OPERATOR,
+        inMint: STACC_MINT,
+        outMint: ADDR.USDC_MINT,
+        amount: 0.01,
+      })
+      expect(exitUsdc.ok).toBe(true)
+      expect(exitUsdc.quote.routeKind).toBe('STAKEPOOL_LST_TO_USDC')
+      expect(exitUsdc.txVersion).toBe('v0')
+      expect(exitUsdc.txBytes).toBeLessThanOrEqual(1232)
+      expect(exitUsdc.simulation?.ok).toBe(true)
+      expect(trap.writes).toBe(0)
+    },
+    45_000,
+  )
 })

@@ -1,12 +1,12 @@
 {
-  "generatedAtUtc": "2026-12-01T09:47:38.766Z",
+  "generatedAtUtc": "2026-12-01T10:19:36.016Z",
   "network": "mainnet-beta",
-  "slot": 476120501,
+  "slot": 476129481,
   "epoch": {
     "current": 1102,
-    "progressPct": 13.08,
+    "progressPct": 15.16,
     "nextEpoch": 1103,
-    "nextEpochEtaHours": 41.72
+    "nextEpochEtaHours": 40.72
   },
   "protocol": {
     "tokenSymbol": "toroSOL",
@@ -23,14 +23,14 @@
     "epochFee": "0/100"
   },
   "backing": {
-    "tvlSol": 21.603736,
-    "supplyToro": 9.680975,
-    "navSolPerToro": 2.231566,
-    "navGainSinceLaunchPct": 123.16,
-    "reserveSol": 18.039401328,
-    "withdrawableReserveLamports": "18037118448",
+    "tvlSol": 21.829758,
+    "supplyToro": 9.707914,
+    "navSolPerToro": 2.248656,
+    "navGainSinceLaunchPct": 124.87,
+    "reserveSol": 18.265423014,
+    "withdrawableReserveLamports": "18263140134",
     "stakedSol": 3.566,
-    "pendingWithheldToro": 0.0029,
+    "pendingWithheldToro": 0.002804,
     "validators": [
       {
         "voteAccount": "MJnfCZPZFDjKVMDSiNAug4gdeURDM1CpJQtFyL23NL9",
@@ -50,118 +50,118 @@
       "tickSpacing": 8,
       "feePct": 0.3,
       "protocolRakePct": 25,
-      "spotSolPerToro": 2.283893,
-      "premiumVsNavPct": 2.34,
-      "liquidity": "49547239373",
+      "spotSolPerToro": 2.300287,
+      "premiumVsNavPct": 2.3,
+      "liquidity": "163393313766",
       "ticks": [
-        -8360,
-        -8260,
-        -8248
+        -8384,
+        -8331,
+        -8320
       ],
-      "bidSol": 0.042,
-      "askToro": 0.1648
+      "bidSol": 0.1332,
+      "askToro": 0.2864
     },
     "usdcToro": null
   },
   "keeper": {
-    "totalWaves": 6299,
-    "snipedWaves": 6248,
+    "totalWaves": 6418,
+    "snipedWaves": 6367,
     "unsnipedWaves": 31,
     "allTimeFillPct": 99.5,
-    "adaptiveEdgeBps": 13,
-    "keeperBurnedToro": 3.2729,
-    "totalBurnedToroInclInit": 3.3599
+    "adaptiveEdgeBps": 11,
+    "keeperBurnedToro": 3.3467,
+    "totalBurnedToroInclInit": 3.4337
   },
   "recentConfirmedTxs": [
     {
-      "timestampUtc": "2026-12-01 09:47:38 UTC",
+      "timestampUtc": "2026-12-01 10:19:35 UTC",
       "action": "burn:atomic-sweep-60burn-40sol-crank",
-      "signature": "4us96eeq2s42Lz5bipq3g9oPydPcVATtdtj4w9vCWVjF275cA4jUFEXy8E1piBqtqXSYfT1MjzDZczkDCjbMkG47",
-      "detail": "swept 0.00048 / burned 0.00029 toroSOL"
+      "signature": "5iH5iP38jS3p8KHDnzSozojv8jqebM8Y18fwcfuN9imWzz9FhPC1aWoM7i1uhT6iCb6RcLsTzwGbyKrbVt3PcKMR",
+      "detail": "swept 0.00166 / burned 0.00099 toroSOL"
     },
     {
-      "timestampUtc": "2026-12-01 09:47:33 UTC",
-      "action": "muleta:1tx-walk+anchor[-8360,-8248]",
-      "signature": "5hDDopc52pzxEqSq3SusMHVYePjiBbazoe9maAxexPU6VsNumRskN2z4qriwiR28wzqVfkyWP2YF3hA1eVYBaxHB",
-      "detail": "Wave #6299 · 2.28353 -> 2.28686 · L=50B"
+      "timestampUtc": "2026-12-01 10:19:31 UTC",
+      "action": "muleta:1tx-walk+anchor[-8384,-8320]",
+      "signature": "3zbB2CuPnQkoA9ncfLKzrjJ7ZUWrkfHTxuV85APewpwyYG7PbWgNbAGaE4gJM8MnDxCjXbHKW3R54mtYNJESmZQ2",
+      "detail": "Wave #6418 · 2.30107 -> 2.30375 · L=163B"
     },
     {
-      "timestampUtc": "2026-12-01 09:47:23 UTC",
+      "timestampUtc": "2026-12-01 10:19:27 UTC",
       "action": "burn:atomic-sweep-60burn-40sol-crank",
-      "signature": "3uhGTdU3q1NyFTFWoP4NVpmjtUniCJQMStzCRVKDzJ5sytqFTHaiuyDuGBEjTaVtbopEvdaULMvQHQp2wBykmS31",
-      "detail": "swept 0.00085 / burned 0.00051 toroSOL"
+      "signature": "3hqQTk1nVtYLd3hXy7naaacfLppuvS9YFk9wwThrUZsCPzjyAqGzAkyzToDHoU64vdbq3Dz8AhRg33wzMoWaSvJa",
+      "detail": "swept 0.00019 / burned 0.00011 toroSOL"
     },
     {
-      "timestampUtc": "2026-12-01 09:47:19 UTC",
-      "action": "muleta:1tx-walk+anchor[-8304,-8248]",
-      "signature": "53WoLqhX6ZwNFNuWowHhPvBm87FiXNLYiByR4uy1hVw4Q5m1GZ2XrmoYkLy3xKVxuAVp7z91tXS6xTVaz5Rru8ng",
-      "detail": "Wave #6298 · 2.28317 -> 2.28674 · L=94B"
+      "timestampUtc": "2026-12-01 10:19:21 UTC",
+      "action": "rebalance:atomic-lp-to-sol-boost",
+      "signature": "5CVWDqNFCQTLj6FGffF5jG1TQCXtj8HFBR863YAeWD4ChcnHVoF8SkPTXbp7n4bV1hgNM9zrsg6txrEH9PpHAzpT",
+      "detail": "L 108B→184B · recycled 0.198 toroSOL -> +0.45 SOL"
     },
     {
-      "timestampUtc": "2026-12-01 09:47:16 UTC",
-      "action": "rebalance:compact-lp-ask-restock",
-      "signature": "XE2RfLWoThbuWzcwt2jvB9t4qzbabrHQigZ5g8aAT1rLrjWwk5pMWdTxyPg3fCfsYgKrfbi98d1chg1aB6ecsYL",
-      "detail": ""
-    },
-    {
-      "timestampUtc": "2026-12-01 09:47:12 UTC",
-      "action": "rebalance:sol-inventory-replenish",
-      "signature": "4HePSV8Fzt4xCpJNUW6okaLrTmRxzCMQQiuvD6Uq6jQAZaKLtJ9pURzchweoYiuNid1fdRATv2k7XkZujBKL1EZA",
-      "detail": ""
-    },
-    {
-      "timestampUtc": "2026-12-01 09:47:05 UTC",
+      "timestampUtc": "2026-12-01 10:19:17 UTC",
       "action": "burn:atomic-sweep-60burn-40sol-crank",
-      "signature": "3Hv51ArPuCFieXhDPw8g9BSEv9pmFoviybGmdy8AbJ4bivAJiG1LGRts86SUCKsYfs1Kt2PPWakrAR8jGYNEUuUu",
-      "detail": "swept 0.00032 / burned 0.00019 toroSOL"
-    },
-    {
-      "timestampUtc": "2026-12-01 09:47:01 UTC",
-      "action": "muleta:1tx-walk+anchor[-8432,-8248]",
-      "signature": "2KRRvME8XNTo8GuhYZpve5cafY5aS2mFmvD6T78yYPB1KMnXs7PqCwRAW1pj2wc2tZztzJGuDQ8jhdWruwuy9BT1",
-      "detail": "Wave #6297 · 2.28367 -> 2.28670 · L=31B"
-    },
-    {
-      "timestampUtc": "2026-12-01 09:46:50 UTC",
-      "action": "burn:atomic-sweep-60burn-40sol-crank",
-      "signature": "2u3o96i3Rtj2Yc3cCHtzAg24UbwE6G8C7HLKvRWvxKtVdhsiqdrZfXUhZKXnBwxzWVb6XhsPpYLfGzKQD4dd1HnM",
-      "detail": "swept 0.00051 / burned 0.00030 toroSOL"
-    },
-    {
-      "timestampUtc": "2026-12-01 09:46:47 UTC",
-      "action": "muleta:1tx-walk+anchor[-8344,-8248]",
-      "signature": "zAShZmW7weuJoJfUTbCMVHJsHZXeRM856T3B9rXp1hzovV5Y5Z4vnw2QnGco4caYJFr2pyajpv36GpGBUoCXyFY",
-      "detail": "Wave #6296 · 2.28354 -> 2.28662 · L=58B"
-    },
-    {
-      "timestampUtc": "2026-12-01 09:46:36 UTC",
-      "action": "burn:atomic-sweep-60burn-40sol-crank",
-      "signature": "5YgikwuDJPfvqygKnQ641s6rCRyBThfg6fcKMSfBmcnrJuxqkuENi8odyKENygtHw9XdCGp7RW5N3QCiBPNowC3R",
+      "signature": "zCfc9342GewQuU2N9W7d8Gc2ZGuLrA3VJLKcyMwBdXSdcZqjNq3wtNoG7FAhCiq3k5eDH6yc5jKAf9RnDt6DraL",
       "detail": "swept 0.00080 / burned 0.00048 toroSOL"
     },
     {
-      "timestampUtc": "2026-12-01 09:46:32 UTC",
-      "action": "muleta:1tx-walk+anchor[-8304,-8248]",
-      "signature": "2b5JmcqhyNiZJvxW5WHJopNCGLYoDJDRLpFb1y33cvyuuPzp5AhDPKhhmhT1rBZejMBqFCchHD9g17ybfXQEVhiM",
-      "detail": "Wave #6295 · 2.28350 -> 2.28651 · L=91B"
+      "timestampUtc": "2026-12-01 10:19:13 UTC",
+      "action": "muleta:1tx-walk+anchor[-8448,-8320]",
+      "signature": "iu2F8dBRa45dhVXEBRAkS7UXvEoKq5vCie4bmY6zk3HxCAuWKWCTkp4jcknvVwmf2beTuCP1tmfSmCMu6vCUUXi",
+      "detail": "Wave #6417 · 2.30096 -> 2.30361 · L=108B"
     },
     {
-      "timestampUtc": "2026-12-01 09:46:29 UTC",
-      "action": "rebalance:compact-lp-ask-restock",
-      "signature": "2zYfojDJFj9mvSsHYedmWS3gqTCezzAzUxY31AAvmxSUcTrcjsX4BRLemSo3fSuGdmFcewNkFWwkTLU2c6wmMEpm",
-      "detail": ""
+      "timestampUtc": "2026-12-01 10:19:10 UTC",
+      "action": "collect:lp+proto(est=0.00305)",
+      "signature": "3zSwC4jJSp4gKdScgukUqog6uLJtcAS8CFjJvGCc6zJ1PeS4P73AAPRe5WDXTGzZdEB49Jm9de8N3dSZxh3m1qWz",
+      "detail": "collect:lp+proto(est=0.00305)"
     },
     {
-      "timestampUtc": "2026-12-01 09:46:25 UTC",
-      "action": "rebalance:sol-inventory-replenish",
-      "signature": "2fpU75GPEMEKtCbuuBwyLzpyq45w7kpdsz2Qmo4KUrZVCSSX7VWwWQH5o3qwwugWfUHRkpCwnvGD4BPmyxMK6Dmq",
-      "detail": ""
-    },
-    {
-      "timestampUtc": "2026-12-01 09:46:18 UTC",
+      "timestampUtc": "2026-12-01 10:19:03 UTC",
       "action": "burn:atomic-sweep-60burn-40sol-crank",
-      "signature": "1218iBXh95wGqrrRsuQyrJqFF2SwyUoHeX71BMkqQTFcXA8SnntzRobwVCvoDwuhhfqKne4XP6UGqrB7VuPFdoQP",
-      "detail": "swept 0.00027 / burned 0.00016 toroSOL"
+      "signature": "44bR3zQFoGeZzLbbeFogv9GRM2DYJEhK8tL6UprUU7undnjPm8UFzGjTiVjBSXWgcSNaXtEW9aL1FyFMPgdzn5H1",
+      "detail": "swept 0.00084 / burned 0.00050 toroSOL"
+    },
+    {
+      "timestampUtc": "2026-12-01 10:18:59 UTC",
+      "action": "muleta:1tx-walk+anchor[-8432,-8320]",
+      "signature": "4DgA6copazk4zkMqiw92SgnjJpABE6D7TaYrfWCoD2o5Vx4sGkn3USCkbcim45npszkDogJzDqMBhGJ5U8Jg2S9z",
+      "detail": "Wave #6416 · 2.30078 -> 2.30349 · L=113B"
+    },
+    {
+      "timestampUtc": "2026-12-01 10:18:49 UTC",
+      "action": "burn:atomic-sweep-60burn-40sol-crank",
+      "signature": "gc7FeEK4hsE2empsQyApU8D6At7qRLJZ4CwrNZeVDp9wN5QNLVRcx8d44Di9ABRe7yVUMDC4EUZXW8Y65r8pYN1",
+      "detail": "swept 0.00124 / burned 0.00074 toroSOL"
+    },
+    {
+      "timestampUtc": "2026-12-01 10:18:45 UTC",
+      "action": "muleta:1tx-walk+anchor[-8392,-8320]",
+      "signature": "5gisHERxHKFQcGc2sHSoVqfbakbbdKFnb7jewrp2UeKoRpLBrZx4G6E84iCAn6D1E3Zop5arQPzddR6cNZ3SqpaT",
+      "detail": "Wave #6415 · 2.30065 -> 2.30331 · L=167B"
+    },
+    {
+      "timestampUtc": "2026-12-01 10:18:40 UTC",
+      "action": "burn:atomic-sweep-60burn-40sol-crank",
+      "signature": "dbTbdCZpnyEHiPApqMCkgT4TjFXg2TeDkdde5JMgtGXg8AK6kAqeXVTEr5kvnuKx9jtLmBjWXg82NgzeKFeA1xU",
+      "detail": "swept 0.00018 / burned 0.00011 toroSOL"
+    },
+    {
+      "timestampUtc": "2026-12-01 10:18:37 UTC",
+      "action": "rebalance:sol-inventory-replenish",
+      "signature": "sUzVWAMbCiQ5KGis6M81xRn5ioSd42ohLPYKJ55ZKMKpkEC9wGrCX3ohCE2NUMBJDNReu7KvBmSgedRGurYbzS2",
+      "detail": ""
+    },
+    {
+      "timestampUtc": "2026-12-01 10:18:34 UTC",
+      "action": "burn:atomic-sweep-60burn-40sol-crank",
+      "signature": "CnhEQaWBkP9y2ALSARSqdStDN5dAYVoNJ4TqqbZw3xe6CCwpCmquaLKYb9zkPpcbbKoLmLP8pprGMrZPwv4XPeM",
+      "detail": "swept 0.00073 / burned 0.00044 toroSOL"
+    },
+    {
+      "timestampUtc": "2026-12-01 10:18:30 UTC",
+      "action": "muleta:1tx-walk+anchor[-8416,-8320]",
+      "signature": "2RJFGr3AWSSvFbxua9XeYPUJNN34Jysz78jKAuKAFRSfv8xiNNkJWoXJPJTAgokxCsqVhmEasdKz9fTvQ1gNHsry",
+      "detail": "Wave #6414 · 2.30048 -> 2.30249 · L=135B"
     }
   ],
   "v22ProtocolReceipts": {
@@ -180,38 +180,46 @@
         "toroLST_ARpP": "4qJ39cD4bpNwN1zi7pAz7gs1bThi49KbTQdaHSYKRzyd9U6gYUSULiGARG47AgvQAZKTFhXXaGNi8yHrnTxfPivS",
         "stacc": "3VfvexsiKsErTEYwCqE6dpMtWtrvVjvSuUb37xgukDeBuhcxLSayNqGgPtX5LHKjibBVjt7N78UsCMFEEaHtk8BT"
       },
-      "liveV22Cranks": {
-        "crank6040_stacc": "3myknj1qp35s5L3SWVScmSmdE5ykSDBXgeqtGaSr1o1VPDwbd5VLtbjtgo2hyjvtYQBhraMaZHbo8GmaM52U28ev",
-        "crank6040_toroLST_ARpP": "2CxiDijNpCn1goJ7UL9CErGh6Ro3b3Hay757D3WCoKaVrx4XxmnesCSNnLRwMZV27utGGf4nRxTemQr4pU6uxphe",
-        "disc2_stacc": "3ZYfhmGyJRLK7BLFfWkP5AUxh2VDSyG6y4rs1HRkvcZA21H5HQBWwudSv8FKorDf6DHLhQ5tsRyLN8Z94BUYfSpT",
-        "disc2_toroLST_ARpP": "EVXXnVaYqpAE3rDVrVvdCMZw958jsWLcxWNTfs7wWrFZkC6h87MMEAj7Fi32LFhSxkhiRgHD9RRfznfdXzmgwBy",
-        "handleGraphDepth_stacc": "kUm8EnDcFk1iqgvTr6CzvcF2xifhpVJrJotvG2DKA1a5T8UVx9iyTmkVKNvHmRxnbVW71gymE4EDuvBE84AJRBE",
-        "handleGraphDepth_toroLST_ARpP": "5sAYrASw5nrnjsBBn1WvNrp4HpxcKwM7Lzns232NY3HeEMWcfA737G6hGQR69G46vidRz2U1c96DZZ3VYLyN42yr"
+      "fixWave1": {
+        "dnNSoB1K_twapWarm1": "2cH4obS7QtcqkXoh9oXPyuMJ2LvVHJ7E1MYTh3Vz3iaPs6bzYnFbUWmnmp6oFDeXBTJ7ZhKGySJRUuthKFor7wmw",
+        "dnNSoB1K_twapWarm2": "4FjS3gz6tujwywogiSpQmXmoZg3bBBt1d8srRxMqGfCTzzha7Jd1QD9WcDjRjoHZ3u7BTScvsBvXhwHHkEw6QHZb",
+        "dnNSoB1K_recenterToFloor": "38JnvhHdUZh5mvtYzALqFCY577XjcfJqFgXSq8TMJTnxWn7HdMGFXc7YfJMjBViQksNN7yaPtkA82MStDzGGChmb",
+        "dnNSoB1K_crank6040": "5vk1mTDfdgzpcG9EF8ABNH7xdM3QgECDCM436iWrFtqHRUUtWrbSubQGVPTpd9KYgiRa1xzoLRcihtQLxjqNkL6t",
+        "arpp_recoupWithdrawSol": "2NbsgLkhevMBBF4xZkoDCy2vYhXBctk3LvxCt1nwgHJUv2jCRtp9cryNsLBFcR9qcsmnreLjHduzfMZ5qjsSf1N9",
+        "arpp_muleta1tx": "4XDgKjJM77W6PAyZZh2Eqvvt7V268tqpkLd9y9oGEfds1rXERYutCf6a1wJXbNQTiNZnEnK288hDAkM46ik1Cws",
+        "arpp_harvestAndBurn": "4bf1rWeBPG5rLvfRcHkgboxgNF4AsvWTpUfZBYZzQEVSAJJHNaCEAsRwTkPqae6bdd7AguFMQHpvG6cFqV1vvzws",
+        "stacc_recoupWithdrawSol": "4grtGA8Mtj986hnRxXsHV4qdAYzhgPgBKGTxtLiKFsKeFDhxWAMUeJw8MJfoEiYdoGA1E3mWurqjDw7Ef85VYmXr",
+        "stacc_muleta1tx": "2CJrpmtkyravhw4qSr6v217aznsRUstLxdkeGu5Y8DtiVsH7AHtspLXgQ1c78Udxv3EAy8otXXK2SSCfhP92cFTh",
+        "stacc_harvestAndBurn": "4BzyG142Akdshfiq7mDVLdKaU5VxEKMdQ5rmqcz2bYkCwXdGA3bYExFPTALKVKzpAzsWJSnF1wEDZMih1otU9aAJ"
       }
     },
     "liveApp": {
       "url": "https://torosol.fun",
-      "workerEtag": "c6ed1f9893b7eee5774670421bd2b3b986158a68c5d64c5ee99c41a611f363ac",
-      "bundle": "index-Csege7Jz.js",
-      "workerBytes": 502535,
-      "prodGate": "prod-v22-pass"
+      "workerEtag": "602e38816bed06708152862087be37dedb8f9300913c01f9ee554fc38a65768c",
+      "workerBytes": 503925,
+      "workerSha256": "03074c594679c838716fea7b60b576cb9e8b16275f24a3375a399cf77a43d6d7",
+      "prodGate": "prod-fix-wave-pass",
+      "d1Cleanup": {
+        "protocolEventsFixed": 125,
+        "outlierCandlesDeleted": 139
+      }
     },
     "protocolFloorsAtSnapshot": {
       "toroSOL": {
         "mint": "Gmd2K22WVRjhMH7eFfAWNa2y782zKSgHcgd8Gd457Mzt",
-        "navSol": 2.231566,
-        "gainPct": 123.16,
-        "indexedBurntToro": 25.4467
+        "navSol": 2.248656,
+        "gainPct": 124.87,
+        "indexedBurntToro": 30.39243
       },
       "stacc": {
         "mint": "8DBGSYB2GZBHcWVnpUdMqyGhMxRbpo7nMFsaUPt7eLFq",
-        "floorSol": 1.0351,
-        "gainPct": 3.51
+        "floorSol": 1.03978,
+        "gainPct": 3.98
       },
       "toroLST_ARpP": {
         "mint": "ARpP8tFULRYiqoMmdAi4yMycVEuqgBnMkUbj8qBmE1av",
-        "floorSol": 1.043915,
-        "gainPct": 4.39
+        "floorSol": 1.044972,
+        "gainPct": 4.5
       },
       "toroUSDC": {
         "mint": "FYyD1er1MQAquZBfncbVbUcoQyrcucyMLrpMTQnUwwG4",

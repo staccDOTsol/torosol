@@ -246,6 +246,8 @@ interface DecodedStakePoolEntry {
   poolTokenSupply: bigint
   lastUpdateEpoch: number
   navSol: number
+  solDepositFeeBps: number
+  solWithdrawalFeeBps: number
 }
 
 interface RawLaunchedLstRecord {
@@ -1650,6 +1652,8 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
       poolTokenSupply: sp.poolTokenSupply,
       lastUpdateEpoch: sp.lastUpdateEpoch,
       navSol: sp.navSol,
+      solDepositFeeBps: sp.solDepositFeeBps,
+      solWithdrawalFeeBps: sp.solWithdrawalFeeBps,
     }
     stakePoolByMint.set(mStr, entry)
     if (sp.lastUpdateEpoch < curEpoch) {
@@ -2865,7 +2869,8 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
   // --- CANDIDATE 13: Atomic `Any StakePool LST -> SOL (StakePool WithdrawSol) -> USDC (Orca 4bp)` ---
   if (inSp && outMintStr === ADDR.USDC_MINT && solUsdcPool && inSp.poolTokenSupply > 0n) {
     const solLamports = (inAtoms * inSp.totalLamports) / inSp.poolTokenSupply
-    const safeSolLamports = (solLamports * 9_920n) / 10_000n
+    const wdFeeBps = Math.max(0, Math.min(500, inSp.solWithdrawalFeeBps ?? 0))
+    const safeSolLamports = (solLamports * BigInt(Math.max(9_000, 9_920 - wdFeeBps))) / 10_000n
     const aToB = solUsdcPool.pool.tokenMintA.equals(WSOL_MINT_PK)
     const usdcEst = estimateWhirlpoolSwapOut(solUsdcPool, safeSolLamports, aToB)
     if (usdcEst.feasible && usdcEst.netOut > 0n) {

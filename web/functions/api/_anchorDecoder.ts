@@ -1336,6 +1336,7 @@ export function decodeSolanaTransaction(
 
   for (let i = 0; i < combinedAnchor.length; i++) {
     const ev = combinedAnchor[i]!
+    const isToroEvent = ev.mint === ADDR.TORO_MINT
     events.push({
       sig,
       ixIndex: i,
@@ -1349,7 +1350,8 @@ export function decodeSolanaTransaction(
       amountIn: ev.amountIn,
       amountOut: ev.amountOut,
       toroBurned: ev.toroBurned,
-      navAfter: ev.navAfter || currentNavSol,
+      // CRITICAL: NEVER stamp toroSOL's currentNavSol (~2.23) onto non-toroSOL mints!
+      navAfter: ev.navAfter > 0 ? ev.navAfter : isToroEvent ? currentNavSol : 0,
       feeBps: ev.feeBps,
       label: ev.label,
       detail: ev.detail,
@@ -1357,6 +1359,43 @@ export function decodeSolanaTransaction(
     })
     if (ev.assetUpsert) {
       assetUpserts.push({ ...ev.assetUpsert, createdSlot: slot })
+    }
+  }
+
+  // Derive per-mint candle tick from Anchor events first (never from non-price admin/lever events,
+  // and NEVER falling back to toroSOL's currentNavSol for a non-toroSOL mint!).
+  const NON_PRICE_KINDS = new Set([
+    'FEE_LEVER',
+    'PAIR_INIT',
+    'PAIR_BOOTSTRAP',
+    'RANGE_MANAGE',
+    'MANAGE_LIQ',
+    'CREATOR_RENOUNCED',
+    'PROTOCOL_INIT',
+    'GRAPH_HANDLED',
+  ])
+  let anchorCandleTick: DecodedTransactionResult['candleTick']
+  for (const ev of events) {
+    if (NON_PRICE_KINDS.has(ev.kind)) continue
+    const isToroEvent = ev.mint === ADDR.TORO_MINT
+    const isBurn = ev.toroBurned > 0 || ev.kind === 'BURN' || ev.kind === 'CRANK_60_40'
+    const isSwap = ev.kind === 'SWAP' || ev.kind === 'ROUTER_SWAP'
+    if (ev.navAfter > 0 || (isToroEvent && (isBurn || isSwap))) {
+      const spot = ev.navAfter > 0 ? ev.navAfter : isToroEvent ? currentNavSol : 0
+      const volSol = isSwap ? ev.amountIn : ev.toroBurned * (spot || 1)
+      if (spot > 0) {
+        anchorCandleTick = {
+          mint: ev.mint,
+          blockTime,
+          spotSol: spot,
+          navFloorSol: ev.navAfter > 0 ? ev.navAfter : isToroEvent ? currentNavSol || spot : spot,
+          volSol: safeNonNeg(volSol, 0),
+          volUsd: roundNum(safeNonNeg(volSol, 0) * solUsd, 4),
+          isBurn,
+          isSwap,
+        }
+        break
+      }
     }
   }
 
@@ -1370,35 +1409,12 @@ export function decodeSolanaTransaction(
     return {
       events,
       assetUpserts,
-      candleTick: mainnetFact.candleTick,
+      // Prefer a decoded non-toroSOL Anchor event's real navAfter tick over the toroSOL sink leg!
+      candleTick: anchorCandleTick ?? mainnetFact.candleTick,
     }
   }
 
-  // Derive candle tick from Anchor event if applicable
-  let candleTick: DecodedTransactionResult['candleTick']
-  for (const ev of events) {
-    const isBurn = ev.toroBurned > 0 || ev.kind === 'BURN' || ev.kind === 'CRANK_60_40'
-    const isSwap = ev.kind === 'SWAP' || ev.kind === 'ROUTER_SWAP'
-    if (isBurn || isSwap || ev.navAfter > 0) {
-      const spot = ev.navAfter > 0 ? ev.navAfter : currentNavSol
-      const volSol = isSwap ? ev.amountIn : ev.toroBurned * (spot || 1)
-      if (spot > 0) {
-        candleTick = {
-          mint: ev.mint,
-          blockTime,
-          spotSol: spot,
-          navFloorSol: ev.navAfter > 0 ? ev.navAfter : currentNavSol || spot,
-          volSol: safeNonNeg(volSol, 0),
-          volUsd: roundNum(safeNonNeg(volSol, 0) * solUsd, 4),
-          isBurn,
-          isSwap,
-        }
-        break
-      }
-    }
-  }
-
-  return { events, assetUpserts, candleTick }
+  return { events, assetUpserts, candleTick: anchorCandleTick }
 }
 
 function parseLiveToroSolMainnetFact(

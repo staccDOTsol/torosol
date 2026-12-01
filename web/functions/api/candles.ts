@@ -13,6 +13,7 @@ import {
 } from './_indexerStore'
 import { extractBurnMarkers, fetchAndBackfillCandles } from './_candlesEngine'
 import { ensureRecentMainnetEventsHydrated } from './events'
+import { discoverLiveToroProtocolAssets } from './_protocolDiscovery'
 
 export interface CandlesApiResponse {
   mint: string
@@ -66,7 +67,7 @@ export async function handleGetCandles(
     return memHit.data
   }
 
-  const edgeUrl = `https://torosol.fun/__internal_cache/candles_v2/${encodeURIComponent(mint)}/${tf}/${limit}`
+  const edgeUrl = `https://torosol.fun/__internal_cache/candles_v3/${encodeURIComponent(mint)}/${tf}/${limit}`
   const edgeHit = await matchEdgeCache<CandlesApiResponse>(edgeUrl)
   if (edgeHit && edgeHit.updatedAt && now - Date.parse(edgeHit.updatedAt) < CANDLES_EDGE_TTL_MS) {
     isolateCandlesCache.set(cacheKey, { data: edgeHit, at: now })
@@ -75,11 +76,20 @@ export async function handleGetCandles(
 
   const store = getIndexerStore(env)
   const asset = await store.getAsset(mint)
-  const poolAddress = mint === ADDR.TORO_MINT ? ADDR.ORCA_SOL_POOL : asset?.torosolPool
+  let poolAddress = mint === ADDR.TORO_MINT ? ADDR.ORCA_SOL_POOL : asset?.torosolPool
+  let assetNavFloor = mint === ADDR.TORO_MINT ? undefined : asset?.navFloor
+  if (mint !== ADDR.TORO_MINT && (!asset || !(asset.navFloor > 0))) {
+    const disc = await discoverLiveToroProtocolAssets(env, store).catch(() => null)
+    const found = disc?.assets.find((a) => a.mint === mint)
+    if (found) {
+      if (!poolAddress && found.torosolPool) poolAddress = found.torosolPool
+      if (typeof found.navFloor === 'number' && found.navFloor > 0) assetNavFloor = found.navFloor
+    }
+  }
 
   // Ensure live mainnet events are hydrated in parallel so burn markers are populated on first load
   const [result, events] = await Promise.all([
-    fetchAndBackfillCandles(env, store, mint, tf, limit, poolAddress),
+    fetchAndBackfillCandles(env, store, mint, tf, limit, poolAddress, assetNavFloor),
     ensureRecentMainnetEventsHydrated(env, store, mint),
   ])
 

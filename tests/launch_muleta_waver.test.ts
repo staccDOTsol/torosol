@@ -1,6 +1,9 @@
+import fs from 'fs'
+import path from 'path'
 import { describe, expect, test } from 'bun:test'
 import {
   DEFAULT_STACC_MINT,
+  MIN_WAVE_SOL_ATOMS,
   clampStakePoolWithdrawalStepBps,
   computeLaunchMuletaGeometry,
   computeRecoupPlan,
@@ -316,5 +319,49 @@ describe('59_launch_muleta_waver (#990/#1000 Generalized LaunchedLst Muleta)', (
     expect(allLoop.allLaunchedLsts).toBe(true)
     expect(allLoop.loop).toBe(true)
     expect(allLoop.autoRecoup).toBe(true)
+  })
+
+  test('ARpP8t recoup unblocked at MIN_WAVE_SOL_ATOMS=15M while tiny dust pools remain blocked & 03_keeper_service constants stay untouched (#1057/#1061 Bug #2)', () => {
+    expect(MIN_WAVE_SOL_ATOMS).toBe(15_000_000n)
+
+    // Exact live mainnet ARpP8t snapshot (existingLst=47,745,853 -> maxByPoolHalfSol=23,924,452 lamports)
+    const arppRecoup = computeRecoupPlan({
+      navSol: 1.043915,
+      existingSolAtoms: 636_236n,
+      existingLstAtoms: 47_745_853n,
+      walletLstAtoms: 153_379_276n,
+      reserveLamports: 456_300_000n,
+      solWithdrawalFeeBps: 0,
+      spLastUpdateEpoch: 1102n,
+      currentEpoch: 1102,
+      maxRecoupSol: 0.08,
+    })
+    expect(arppRecoup.canRecoup).toBe(true)
+    expect(arppRecoup.reason).toBe('OK')
+    expect(arppRecoup.expectedSolLamports).toBeGreaterThan(22_000_000n)
+    expect(arppRecoup.expectedSolLamports).toBeLessThanOrEqual(25_000_000n)
+    // Net-positive economics: 250bp (50bp StakePool SolDeposit + 200bp T22 burn) >> ~45k lamports tx cost
+    const estProtocolYieldLamports = (arppRecoup.expectedSolLamports * 250n) / 10_000n
+    expect(estProtocolYieldLamports).toBeGreaterThan(500_000n)
+
+    // Sub-15M dust pool MUST still fail closed (never burn gas on unprofitable dust waves)
+    const dustBlocked = computeRecoupPlan({
+      navSol: 1.043915,
+      existingSolAtoms: 0n,
+      existingLstAtoms: 20_000_000n, // maxByPoolHalfSol ≈ 10.02M < 15M
+      walletLstAtoms: 153_379_276n,
+      reserveLamports: 456_300_000n,
+      solWithdrawalFeeBps: 0,
+      spLastUpdateEpoch: 1102n,
+      currentEpoch: 1102,
+      maxRecoupSol: 0.08,
+    })
+    expect(dustBlocked.canRecoup).toBe(false)
+    expect(dustBlocked.reason).toContain('INSUFFICIENT_RECOUP_CAPACITY')
+
+    // Guardrail: Flagship 03_keeper_service.ts constants (MULETA_IDLE_MS=12000, RECOUP_MAX_PCT=REDEEM_RATIO_PCT=40) MUST remain untouched
+    const keeperSrc = fs.readFileSync(path.resolve(__dirname, '../src/03_keeper_service.ts'), 'utf8')
+    expect(keeperSrc).toContain("const MULETA_IDLE_MS = Number(process.env.MULETA_IDLE_MS ?? '12000')")
+    expect(keeperSrc).toContain('const RECOUP_MAX_PCT = BigInt(process.env.RECOUP_MAX_PCT ?? String(REDEEM_RATIO_PCT))')
   })
 })

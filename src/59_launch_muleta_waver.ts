@@ -123,7 +123,7 @@ export const DEFAULT_BAND_LOW_PREMIUM_MULT = 1.003 // [be * 1.003, be * 1.009]
 export const DEFAULT_BAND_HIGH_PREMIUM_MULT = 1.009
 export const DEFAULT_WALK_EDGE_BPS = 60 // be * 1.006 (midpoint of [1.003, 1.009])
 const TRIGGER_SWAP_LAMPORTS = 50_000n // 0.00005 SOL live curve wakeup ping
-const MIN_WAVE_SOL_ATOMS = 25_000_000n // 0.025 SOL threshold below which capital-neutral recoup triggers
+export const MIN_WAVE_SOL_ATOMS = 15_000_000n // 0.015 SOL threshold (8.3x+ net-positive vs ~45k lam tx cost; unblocks ARpP8t 23.92M recoup!)
 const MIN_RESERVE_CUSHION_LAMPORTS = 100_000_000n // keep >= 0.10 SOL liquid in StakePool reserveStake
 const MAX_RECOUP_WITHDRAWAL_FEE_BPS = 50 // fail-closed: skip auto-recoup if withdrawal fee > 50bp
 const DEFAULT_MAX_RECOUP_SOL = 0.08

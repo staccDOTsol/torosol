@@ -512,6 +512,7 @@ export async function fetchAndBackfillCandles(
   tf: CandleTf,
   limit: number,
   poolAddress?: string,
+  assetNavFloor?: number,
 ): Promise<{
   candles: StoredCandle[]
   source: string
@@ -521,6 +522,7 @@ export async function fetchAndBackfillCandles(
   const cap = Math.max(10, Math.min(500, Math.floor(limit)))
   const isToro = mint === ADDR.TORO_MINT
   const targetPool = poolAddress || (isToro ? ADDR.ORCA_SOL_POOL : '')
+  const liveAssetFloor = !isToro && assetNavFloor && Number.isFinite(assetNavFloor) && assetNavFloor > 0 ? assetNavFloor : 0
 
   const [existing, liveSnap, existingEvents, fleetNav] = await Promise.all([
     store.getCandles(mint, tf, cap),
@@ -535,7 +537,14 @@ export async function fetchAndBackfillCandles(
   const swapsByBucket = new Map<number, number>()
   for (const ev of existingEvents) {
     const bts = bucketTimestamp(ev.blockTime, tf)
-    if (ev.navAfter > 0) eventAnchors.push({ ts: ev.blockTime, navSol: ev.navAfter })
+    // Never treat FEE_LEVER events as NAV anchors (guards against legacy pre-fix rows!)
+    if (
+      ev.navAfter > 0 &&
+      ev.kind !== 'FEE_LEVER' &&
+      (isToro || liveAssetFloor <= 0 || ev.navAfter <= liveAssetFloor * 1.25)
+    ) {
+      eventAnchors.push({ ts: ev.blockTime, navSol: ev.navAfter })
+    }
     if (ev.toroBurned > 0 || ev.kind === 'BURN' || ev.kind === 'CRANK_60_40') {
       burnsByBucket.set(bts, (burnsByBucket.get(bts) ?? 0) + 1)
     }
@@ -644,22 +653,62 @@ export async function fetchAndBackfillCandles(
     }
   }
 
-  // Merge existing stored candles + fresh backfill
+  // Merge existing stored candles + fresh backfill (with read-time outlier guard for legacy non-toroSOL rows!)
+  const maxSaneFloor = !isToro && liveAssetFloor > 0 ? liveAssetFloor * 1.15 : Infinity
+  const maxSaneSpot = !isToro && liveAssetFloor > 0 ? liveAssetFloor * 1.5 : Infinity
+  let repairedAny = false
   const mergedMap = new Map<number, StoredCandle>()
   for (const c of backfilled) {
-    mergedMap.set(c.bucketTs, c)
+    if (!isToro && liveAssetFloor > 0 && c.navFloor > liveAssetFloor) {
+      mergedMap.set(c.bucketTs, { ...c, navFloor: roundNum(liveAssetFloor, 8) })
+    } else {
+      mergedMap.set(c.bucketTs, c)
+    }
   }
   for (const c of existing) {
+    const isPoisoned = !isToro && (c.navFloor > maxSaneFloor || c.high > maxSaneSpot || c.close > maxSaneSpot)
     const prev = mergedMap.get(c.bucketTs)
+    if (isPoisoned) {
+      if (prev) {
+        // Fresh Jupiter/Gecko bar is clean — keep its OHLC & floor, preserve burn/swap counts
+        repairedAny = true
+        mergedMap.set(c.bucketTs, {
+          ...prev,
+          burnsCount: Math.max(prev.burnsCount, c.burnsCount),
+          swapsCount: Math.max(prev.swapsCount, c.swapsCount),
+        })
+      } else if (c.open > 0 && c.open <= maxSaneSpot && c.low > 0 && c.low <= maxSaneSpot) {
+        // Partially polluted bar (e.g. valid stacc open/low, spiked high/close/navFloor) -> repair cleanly
+        repairedAny = true
+        const repairedClose = Math.max(c.open, c.low)
+        const repairedFloor = Math.min(repairedClose, liveAssetFloor > 0 ? liveAssetFloor : repairedClose)
+        mergedMap.set(c.bucketTs, {
+          ...c,
+          high: roundNum(repairedClose, 8),
+          close: roundNum(repairedClose, 8),
+          navFloor: roundNum(repairedFloor, 8),
+        })
+      }
+      // Completely poisoned synthetic bar (e.g. open/low/high/close all ~2.22 toroSOL on toroUSDC) -> drop!
+      continue
+    }
     if (!prev) {
-      mergedMap.set(c.bucketTs, c)
+      mergedMap.set(c.bucketTs, {
+        ...c,
+        navFloor: !isToro && liveAssetFloor > 0 ? roundNum(Math.min(c.navFloor, liveAssetFloor), 8) : c.navFloor,
+      })
     } else {
       mergedMap.set(c.bucketTs, {
         ...prev,
         high: roundNum(Math.max(prev.high, c.high), 8),
         low: roundNum(Math.min(prev.low, c.low), 8),
         close: c.close > 0 ? c.close : prev.close,
-        navFloor: roundNum(Math.max(prev.navFloor, c.navFloor), 8),
+        navFloor: roundNum(
+          !isToro && liveAssetFloor > 0
+            ? Math.min(liveAssetFloor, Math.max(prev.navFloor, c.navFloor))
+            : Math.max(prev.navFloor, c.navFloor),
+          8,
+        ),
         volSol: roundNum(Math.max(prev.volSol, c.volSol), 8),
         volUsd: roundNum(Math.max(prev.volUsd, c.volUsd), 4),
         burnsCount: Math.max(prev.burnsCount, c.burnsCount),
@@ -702,15 +751,15 @@ export async function fetchAndBackfillCandles(
 
   const trimmed = sorted.length > cap ? sorted.slice(sorted.length - cap) : sorted
 
-  // Persist freshly backfilled bars (0 KV writes — D1 or memory only!)
-  if (backfilled.length > 0 || (isToro && trimmed.length > 0)) {
-    const toPersist = backfilled.length > 0 ? trimmed : trimmed.slice(-1)
+  // Persist freshly backfilled or repaired bars (0 KV writes — D1 or memory only!)
+  if (backfilled.length > 0 || repairedAny || (isToro && trimmed.length > 0)) {
+    const toPersist = backfilled.length > 0 || repairedAny ? trimmed : trimmed.slice(-1)
     await store.upsertCandles(toPersist, 'replace')
   }
 
   const last = trimmed[trimmed.length - 1]
-  const latestSpotSol = isToro ? liveSnap.spotSol : (last?.close ?? 0)
-  const latestNavFloorSol = isToro ? liveSnap.navSol : (last?.navFloor ?? 0)
+  const latestSpotSol = isToro ? liveSnap.spotSol : (last?.close ?? liveAssetFloor)
+  const latestNavFloorSol = isToro ? liveSnap.navSol : (last?.navFloor ?? liveAssetFloor)
   const prefix = store.backend === 'd1' ? 'd1+' : ''
   const source =
     backfillSource === 'jupiter'

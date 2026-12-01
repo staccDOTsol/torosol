@@ -890,4 +890,178 @@ describe('Live Mainnet toroSOL Backfill & Read APIs (0 NaN, 0 Infinity, 0 KV wri
     expect(wraps.some((w) => w.wrapDepth >= 2 && w.stackedFloorMultiplier > w.navFloorSol)).toBe(true)
     expect(trap.writes).toBe(0)
   }, 25_000)
+
+  test('Bug #3 regression: non-toroSOL FeeLeverCranked never leaks toroSOL navAfter or poisons candles', async () => {
+    const STACC_MINT = '8DBGSYB2GZBHcWVnpUdMqyGhMxRbpo7nMFsaUPt7eLFq'
+    const TOROUSDC_MINT = 'FYyD1er1MQAquZBfncbVbUcoQyrcucyMLrpMTQnUwwG4'
+    const toroNav = 2.226164
+
+    // 1. Non-toroSOL (stacc) FeeLeverCranked must have navAfter === 0 and candleTick === undefined
+    const staccLeverBody = concatBytes(
+      new PublicKey(STACC_MINT).toBytes(),
+      Uint8Array.of(0), // lever_kind
+      u16LE(10), // old_bps
+      u16LE(15), // new_bps
+      u16LE(22), // twap_vol_bps
+      Uint8Array.of(1), // observed
+      writeU64LE(476_100_000n), // slot
+    )
+    const staccLeverIx = buildSelfCpiInstructionData('FeeLeverCranked', staccLeverBody)
+    const staccTx = {
+      slot: 476_100_000,
+      blockTime: 1796115700,
+      transaction: {
+        signatures: ['3VfvexsiKsBug3RegressionTestSig111111111111111111111111111111111111111111111111111111'],
+        message: { accountKeys: [TORO_PROTOCOL_PROGRAM_ID, STACC_MINT], instructions: [] },
+      },
+      meta: {
+        logMessages: [`Program ${TORO_PROTOCOL_PROGRAM_ID} invoke [1]`, `Program ${TORO_PROTOCOL_PROGRAM_ID} success`],
+        innerInstructions: [
+          {
+            index: 0,
+            instructions: [{ programId: TORO_PROTOCOL_PROGRAM_ID, data: bs58Encode(staccLeverIx) }],
+          },
+        ],
+      },
+    }
+    const decodedStacc = decodeSolanaTransaction(staccTx, { currentNavSol: toroNav, solUsd: 84.5 })
+    expect(decodedStacc.events.length).toBe(1)
+    expect(decodedStacc.events[0]!.kind).toBe('FEE_LEVER')
+    expect(decodedStacc.events[0]!.mint).toBe(STACC_MINT)
+    expect(decodedStacc.events[0]!.navAfter).toBe(0)
+    expect(decodedStacc.candleTick).toBeUndefined()
+
+    // 2. toroSOL FeeLeverCranked retains toroSOL navAfter but still emits no fake price candleTick
+    const toroLeverBody = concatBytes(
+      new PublicKey(ADDR.TORO_MINT).toBytes(),
+      Uint8Array.of(0),
+      u16LE(15),
+      u16LE(20),
+      u16LE(18),
+      Uint8Array.of(1),
+      writeU64LE(476_100_001n),
+    )
+    const toroLeverIx = buildSelfCpiInstructionData('FeeLeverCranked', toroLeverBody)
+    const toroTx = {
+      ...staccTx,
+      transaction: {
+        signatures: ['4ToroLeverRegressionTestSig11111111111111111111111111111111111111111111111111111111111'],
+        message: { accountKeys: [TORO_PROTOCOL_PROGRAM_ID, ADDR.TORO_MINT], instructions: [] },
+      },
+      meta: {
+        ...staccTx.meta,
+        innerInstructions: [
+          {
+            index: 0,
+            instructions: [{ programId: TORO_PROTOCOL_PROGRAM_ID, data: bs58Encode(toroLeverIx) }],
+          },
+        ],
+      },
+    }
+    const decodedToro = decodeSolanaTransaction(toroTx, { currentNavSol: toroNav, solUsd: 84.5 })
+    expect(decodedToro.events.length).toBe(1)
+    expect(decodedToro.events[0]!.navAfter).toBe(toroNav)
+    expect(decodedToro.candleTick).toBeUndefined()
+
+    // 3. Read-time outlier sanitizer repairs partially polluted stacc bar and drops fully poisoned toroUSDC bar
+    const trap = createZeroWriteTrapKv()
+    const env: WorkerEnv = { TOROSOL_KV: trap.kv }
+    const store = getIndexerStore(env)
+
+    // Pre-seed poisoned stacc bucket 1796115600 (exact prod bug shape!) + clean prior bucket
+    await store.upsertCandles(
+      [
+        {
+          mint: STACC_MINT,
+          tf: '1h',
+          bucketTs: 1796112000,
+          open: 1.03,
+          high: 1.035,
+          low: 1.029,
+          close: 1.034,
+          navFloor: 1.034,
+          volSol: 1.2,
+          volUsd: 101.4,
+          burnsCount: 0,
+          swapsCount: 3,
+        },
+        {
+          mint: STACC_MINT,
+          tf: '1h',
+          bucketTs: 1796115600,
+          open: 1.031,
+          high: 2.226164,
+          low: 1.028,
+          close: 2.226164,
+          navFloor: 2.226164,
+          volSol: 0.4,
+          volUsd: 33.8,
+          burnsCount: 0,
+          swapsCount: 1,
+        },
+      ],
+      'replace',
+    )
+    await store.upsertEvents([
+      {
+        sig: 'legacyPoisonedFeeLeverSig',
+        ixIndex: 0,
+        slot: 476_100_000,
+        blockTime: 1796115700,
+        kind: 'FEE_LEVER',
+        decodeSource: 'emit_cpi',
+        mint: STACC_MINT,
+        symbol: 'stacc',
+        actor: STACC_MINT,
+        amountIn: 0,
+        amountOut: 0,
+        toroBurned: 0,
+        navAfter: 2.226164,
+        feeBps: 15,
+        label: 'FEE LEVER',
+        detail: 'legacy poisoned row',
+        rawJson: '{}',
+      },
+    ])
+
+    const staccResult = await fetchAndBackfillCandles(env, store, STACC_MINT, '1h', 100, undefined, 1.034128)
+    expect(staccResult.candles.length).toBeGreaterThan(0)
+    for (const bar of staccResult.candles) {
+      expect(bar.high).toBeLessThan(1.55)
+      expect(bar.close).toBeLessThan(1.55)
+      expect(bar.navFloor).toBeLessThanOrEqual(1.034128 + 1e-6)
+    }
+    const bucket115600 = staccResult.candles.find((b) => b.bucketTs === 1796115600)
+    if (bucket115600) {
+      expect(bucket115600.high).toBeLessThan(1.55)
+      expect(bucket115600.navFloor).toBeLessThanOrEqual(1.034128 + 1e-6)
+    }
+
+    // Pre-seed completely poisoned toroUSDC synthetic FEE_LEVER bar (all OHLC = 2.226164)
+    await store.upsertCandles(
+      [
+        {
+          mint: TOROUSDC_MINT,
+          tf: '1h',
+          bucketTs: 1796115600,
+          open: 2.226164,
+          high: 2.226164,
+          low: 2.226164,
+          close: 2.226164,
+          navFloor: 2.226164,
+          volSol: 0,
+          volUsd: 0,
+          burnsCount: 0,
+          swapsCount: 0,
+        },
+      ],
+      'replace',
+    )
+    const usdcResult = await fetchAndBackfillCandles(env, store, TOROUSDC_MINT, '1h', 100, undefined, 1.087375)
+    for (const bar of usdcResult.candles) {
+      expect(bar.high).toBeLessThan(1.65)
+      expect(bar.navFloor).toBeLessThanOrEqual(1.087375 + 1e-6)
+    }
+    expect(trap.writes).toBe(0)
+  }, 15_000)
 })
