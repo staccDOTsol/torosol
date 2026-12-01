@@ -1,0 +1,454 @@
+// Hosted Image & Spec-Compliant Token-2022 Metadata Store
+// Security-hardened: strict magic-byte MIME validation (PNG/JPEG/WEBP/GIF ONLY — SVG/HTML hard-blocked!),
+// <= 1.5 MB byte cap, per-IP sliding-window rate limiter, SHA-256 content-addressed storage across
+// Cloudflare R2 (`TOROSOL_MEDIA`) -> Cloudflare D1 (`hosted_media` / `hosted_metadata`) -> Isolate Memory.
+// ZERO KV writes!
+
+import { type WorkerEnv } from './_shared'
+import { sha256Sync } from './_sol'
+
+export const MAX_IMAGE_BYTES = 1_572_864 // 1.5 MiB exact
+export const HASH_HEX_RE = /^[a-f0-9]{64}$/
+
+export type AllowedImageMime = 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'
+
+export interface StoredMediaObject {
+  hash: string
+  contentType: AllowedImageMime
+  bytes: number
+  data: Uint8Array
+  createdAt: string
+}
+
+export interface TokenMetadataJson {
+  name: string
+  symbol: string
+  description: string
+  image: string
+  external_url: string
+  attributes: Array<{ trait_type: string; value: string | number }>
+  extensions?: Record<string, string>
+  properties: {
+    files: Array<{ uri: string; type: AllowedImageMime }>
+    category: 'image'
+    toro: {
+      kind: 'lst' | 'wrap'
+      aggroPreset: 'chill' | 'balanced' | 'most-aggro'
+      underlyingMint?: string
+      mint?: string
+      pairedWith: 'toroSOL'
+      polSplit: '60/40'
+    }
+  }
+}
+
+export interface StoredMetadataObject {
+  hash: string
+  imageHash: string
+  mint: string
+  name: string
+  symbol: string
+  kind: 'lst' | 'wrap'
+  aggroPreset: 'chill' | 'balanced' | 'most-aggro'
+  rawJson: string
+  metadata: TokenMetadataJson
+  createdAt: string
+}
+
+/**
+ * Inspects binary magic bytes ONLY (ignores client-supplied Content-Type / filename!).
+ * Explicitly blocks SVG, HTML, XML, JavaScript, and unknown payloads to eliminate stored-XSS vectors.
+ */
+export function detectImageMimeFromMagicBytes(bytes: Uint8Array): AllowedImageMime | null {
+  if (!bytes || bytes.length < 12) return null
+
+  // Reject any text/XML/SVG/HTML header prefix defensively
+  const prefixAscii = new TextDecoder('latin1').decode(bytes.subarray(0, Math.min(64, bytes.length))).trimStart().toLowerCase()
+  if (
+    prefixAscii.startsWith('<svg') ||
+    prefixAscii.startsWith('<?xml') ||
+    prefixAscii.startsWith('<!doctype') ||
+    prefixAscii.startsWith('<html') ||
+    prefixAscii.startsWith('<script')
+  ) {
+    return null
+  }
+
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return 'image/png'
+  }
+
+  // JPEG: FF D8 FF
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'image/jpeg'
+  }
+
+  // GIF87a / GIF89a: 47 49 46 38 (37|39) 61
+  if (
+    bytes[0] === 0x47 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x38 &&
+    (bytes[4] === 0x37 || bytes[4] === 0x39) &&
+    bytes[5] === 0x61
+  ) {
+    return 'image/gif'
+  }
+
+  // WEBP: RIFF....WEBP
+  if (
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return 'image/webp'
+  }
+
+  return null
+}
+
+export function sha256Hex(bytes: Uint8Array): string {
+  const digest = sha256Sync(bytes)
+  let out = ''
+  for (let i = 0; i < digest.length; i++) {
+    out += digest[i]!.toString(16).padStart(2, '0')
+  }
+  return out
+}
+
+// ---------------------------------------------------------------------------
+// Per-IP Sliding-Window Rate Limiter (In-Isolate Guard)
+// ---------------------------------------------------------------------------
+
+const RATE_WINDOW_MS = 10 * 60 * 1000 // 10 minutes
+const RATE_MAX_UPLOADS = 30
+const uploadRateBuckets = new Map<string, number[]>()
+
+export function checkUploadRateLimit(clientKey: string, nowMs = Date.now()): { ok: boolean; remaining: number; retryAfterSec: number } {
+  const key = clientKey || 'anon'
+  const prev = (uploadRateBuckets.get(key) ?? []).filter((ts) => nowMs - ts < RATE_WINDOW_MS)
+  if (prev.length >= RATE_MAX_UPLOADS) {
+    const oldest = prev[0] ?? nowMs
+    const retryAfterSec = Math.max(1, Math.ceil((oldest + RATE_WINDOW_MS - nowMs) / 1000))
+    uploadRateBuckets.set(key, prev)
+    return { ok: false, remaining: 0, retryAfterSec }
+  }
+  prev.push(nowMs)
+  uploadRateBuckets.set(key, prev)
+  if (uploadRateBuckets.size > 5_000) {
+    const firstKey = uploadRateBuckets.keys().next().value
+    if (firstKey) uploadRateBuckets.delete(firstKey)
+  }
+  return { ok: true, remaining: RATE_MAX_UPLOADS - prev.length, retryAfterSec: 0 }
+}
+
+export function resetMediaStoreForTest(): void {
+  memMedia.clear()
+  memMeta.clear()
+  memMetaByMint.clear()
+  uploadRateBuckets.clear()
+}
+
+// ---------------------------------------------------------------------------
+// Tiered Storage: R2 (`TOROSOL_MEDIA`) -> D1 (`hosted_media`/`hosted_metadata`) -> Memory LRU
+// ---------------------------------------------------------------------------
+
+const MAX_MEM_MEDIA = 64
+const MAX_MEM_META = 256
+const memMedia = new Map<string, StoredMediaObject>()
+const memMeta = new Map<string, StoredMetadataObject>()
+const memMetaByMint = new Map<string, StoredMetadataObject>()
+
+function putMemMedia(obj: StoredMediaObject): void {
+  memMedia.set(obj.hash, obj)
+  if (memMedia.size > MAX_MEM_MEDIA) {
+    const first = memMedia.keys().next().value
+    if (first) memMedia.delete(first)
+  }
+}
+
+function putMemMeta(obj: StoredMetadataObject): void {
+  memMeta.set(obj.hash, obj)
+  if (obj.mint) memMetaByMint.set(obj.mint, obj)
+  if (memMeta.size > MAX_MEM_META) {
+    const first = memMeta.keys().next().value
+    if (first) memMeta.delete(first)
+  }
+}
+
+export async function saveHostedMedia(
+  env: WorkerEnv,
+  obj: StoredMediaObject,
+): Promise<'r2' | 'd1' | 'memory'> {
+  putMemMedia(obj)
+  let storage: 'r2' | 'd1' | 'memory' = 'memory'
+
+  if (env.TOROSOL_MEDIA) {
+    try {
+      await env.TOROSOL_MEDIA.put(`img/${obj.hash}`, obj.data, {
+        httpMetadata: {
+          contentType: obj.contentType,
+          cacheControl: 'public, max-age=31536000, immutable',
+        },
+        customMetadata: {
+          bytes: String(obj.bytes),
+          createdAt: obj.createdAt,
+        },
+      })
+      storage = 'r2'
+    } catch {
+      // Fall through to D1 / memory
+    }
+  }
+
+  if (env.TORO_DB && storage !== 'r2') {
+    try {
+      await env.TORO_DB
+        .prepare(
+          `INSERT OR IGNORE INTO hosted_media (hash, content_type, bytes, data, created_at)
+           VALUES (?1, ?2, ?3, ?4, ?5)`,
+        )
+        .bind(obj.hash, obj.contentType, obj.bytes, obj.data, obj.createdAt)
+        .run()
+      storage = 'd1'
+    } catch {
+      // Memory fallback retained
+    }
+  }
+
+  return storage
+}
+
+export async function loadHostedMedia(
+  env: WorkerEnv,
+  hash: string,
+): Promise<StoredMediaObject | null> {
+  if (!HASH_HEX_RE.test(hash)) return null
+
+  const mem = memMedia.get(hash)
+  if (mem) return mem
+
+  if (env.TOROSOL_MEDIA) {
+    try {
+      const obj = await env.TOROSOL_MEDIA.get(`img/${hash}`)
+      if (obj) {
+        const buf = new Uint8Array(await obj.arrayBuffer())
+        const mime = detectImageMimeFromMagicBytes(buf)
+        if (mime) {
+          const hydrated: StoredMediaObject = {
+            hash,
+            contentType: mime,
+            bytes: buf.byteLength,
+            data: buf,
+            createdAt: obj.uploaded?.toISOString() ?? new Date().toISOString(),
+          }
+          putMemMedia(hydrated)
+          return hydrated
+        }
+      }
+    } catch {}
+  }
+
+  if (env.TORO_DB) {
+    try {
+      const row = await env.TORO_DB
+        .prepare('SELECT hash, content_type, bytes, data, created_at FROM hosted_media WHERE hash = ?1')
+        .bind(hash)
+        .first<{ hash: string; content_type: string; bytes: number; data: ArrayBuffer | Uint8Array | number[]; created_at: string }>()
+      if (row && row.data) {
+        const raw =
+          row.data instanceof Uint8Array
+            ? row.data
+            : row.data instanceof ArrayBuffer
+              ? new Uint8Array(row.data)
+              : Uint8Array.from(row.data)
+        const mime = detectImageMimeFromMagicBytes(raw)
+        if (mime) {
+          const hydrated: StoredMediaObject = {
+            hash: row.hash,
+            contentType: mime,
+            bytes: raw.byteLength,
+            data: raw,
+            createdAt: row.created_at,
+          }
+          putMemMedia(hydrated)
+          return hydrated
+        }
+      }
+    } catch {}
+  }
+
+  return null
+}
+
+export async function saveHostedMetadata(
+  env: WorkerEnv,
+  obj: StoredMetadataObject,
+): Promise<'r2' | 'd1' | 'memory'> {
+  putMemMeta(obj)
+  let storage: 'r2' | 'd1' | 'memory' = 'memory'
+
+  if (env.TOROSOL_MEDIA) {
+    try {
+      await env.TOROSOL_MEDIA.put(`meta/${obj.hash}.json`, obj.rawJson, {
+        httpMetadata: {
+          contentType: 'application/json; charset=utf-8',
+          cacheControl: 'public, max-age=31536000, immutable',
+        },
+        customMetadata: {
+          imageHash: obj.imageHash,
+          mint: obj.mint,
+          symbol: obj.symbol,
+        },
+      })
+      storage = 'r2'
+    } catch {}
+  }
+
+  if (env.TORO_DB) {
+    try {
+      await env.TORO_DB
+        .prepare(
+          `INSERT OR IGNORE INTO hosted_metadata (hash, image_hash, mint, name, symbol, kind, aggro_preset, raw_json, created_at)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)`,
+        )
+        .bind(
+          obj.hash,
+          obj.imageHash,
+          obj.mint,
+          obj.name,
+          obj.symbol,
+          obj.kind,
+          obj.aggroPreset,
+          obj.rawJson,
+          obj.createdAt,
+        )
+        .run()
+      if (storage === 'memory') storage = 'd1'
+    } catch {}
+  }
+
+  return storage
+}
+
+export async function loadHostedMetadata(
+  env: WorkerEnv,
+  hash: string,
+): Promise<StoredMetadataObject | null> {
+  if (!HASH_HEX_RE.test(hash)) return null
+
+  const mem = memMeta.get(hash)
+  if (mem) return mem
+
+  if (env.TOROSOL_MEDIA) {
+    try {
+      const obj = await env.TOROSOL_MEDIA.get(`meta/${hash}.json`)
+      if (obj) {
+        const rawJson = await obj.text()
+        const metadata = JSON.parse(rawJson) as TokenMetadataJson
+        const hydrated: StoredMetadataObject = {
+          hash,
+          imageHash: obj.customMetadata?.imageHash || '',
+          mint: obj.customMetadata?.mint || '',
+          name: metadata.name,
+          symbol: metadata.symbol,
+          kind: metadata.properties?.toro?.kind ?? 'lst',
+          aggroPreset: metadata.properties?.toro?.aggroPreset ?? 'most-aggro',
+          rawJson,
+          metadata,
+          createdAt: obj.uploaded?.toISOString() ?? new Date().toISOString(),
+        }
+        putMemMeta(hydrated)
+        return hydrated
+      }
+    } catch {}
+  }
+
+  if (env.TORO_DB) {
+    try {
+      const row = await env.TORO_DB
+        .prepare(
+          'SELECT hash, image_hash, mint, name, symbol, kind, aggro_preset, raw_json, created_at FROM hosted_metadata WHERE hash = ?1',
+        )
+        .bind(hash)
+        .first<Record<string, unknown>>()
+      if (row && typeof row.raw_json === 'string') {
+        const metadata = JSON.parse(row.raw_json) as TokenMetadataJson
+        const hydrated: StoredMetadataObject = {
+          hash: String(row.hash),
+          imageHash: String(row.image_hash || ''),
+          mint: String(row.mint || ''),
+          name: String(row.name || metadata.name),
+          symbol: String(row.symbol || metadata.symbol),
+          kind: (String(row.kind || 'lst') as 'lst' | 'wrap'),
+          aggroPreset: (String(row.aggro_preset || 'most-aggro') as 'chill' | 'balanced' | 'most-aggro'),
+          rawJson: row.raw_json,
+          metadata,
+          createdAt: String(row.created_at || ''),
+        }
+        putMemMeta(hydrated)
+        return hydrated
+      }
+    } catch {}
+  }
+
+  return null
+}
+
+export async function loadHostedMetadataByMint(
+  env: WorkerEnv,
+  mint: string,
+): Promise<StoredMetadataObject | null> {
+  if (!mint) return null
+  const mem = memMetaByMint.get(mint)
+  if (mem) return mem
+
+  if (env.TORO_DB) {
+    try {
+      const row = await env.TORO_DB
+        .prepare(
+          `SELECT hash, image_hash, mint, name, symbol, kind, aggro_preset, raw_json, created_at
+           FROM hosted_metadata
+           WHERE mint = ?1
+           ORDER BY created_at DESC
+           LIMIT 1`,
+        )
+        .bind(mint)
+        .first<Record<string, unknown>>()
+      if (row && typeof row.raw_json === 'string') {
+        const metadata = JSON.parse(row.raw_json) as TokenMetadataJson
+        const hydrated: StoredMetadataObject = {
+          hash: String(row.hash),
+          imageHash: String(row.image_hash || ''),
+          mint: String(row.mint || mint),
+          name: String(row.name || metadata.name),
+          symbol: String(row.symbol || metadata.symbol),
+          kind: (String(row.kind || 'lst') as 'lst' | 'wrap'),
+          aggroPreset: (String(row.aggro_preset || 'most-aggro') as 'chill' | 'balanced' | 'most-aggro'),
+          rawJson: row.raw_json,
+          metadata,
+          createdAt: String(row.created_at || ''),
+        }
+        putMemMeta(hydrated)
+        return hydrated
+      }
+    } catch {}
+  }
+
+  return null
+}

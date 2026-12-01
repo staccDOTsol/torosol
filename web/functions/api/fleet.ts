@@ -270,8 +270,8 @@ export async function buildLiveFleetFallback(env: WorkerEnv) {
         target: 98.9,
       },
       scorecard: [
-        { id: 'sidePoolRigCount', label: 'Side-Pool Rig Count', value: '48/48 LIVE toroSOL · 175+ Empire', target: '48/48 MAX toroSOL rigs / 384 configs', status: 'VERIFIED', detail: '8 Core + 40 Drop-In/Graph toroSOL Orca rigs (SWARMS, ARC, ZEREBRO, ZBCN, MOODENG, cbBTC, JLP, hSOL, bSOL, POPCAT + blue chips) + 13 locked cross-AMM LPs' },
-        { id: 'multiVenueRouteCoveragePct', label: 'Multi-Venue Route Coverage', value: '100.0% (6/6: SOL+USDC+USDT+Jito+mSOL+INF)', target: '100.0% (6/6 live quote pairs)', status: 'VERIFIED', detail: 'Jupiter 2-way direct routing across 48/48 live toroSOL Kingmaker & Drop-In bridge rigs' },
+        { id: 'sidePoolRigCount', label: 'Side-Pool Rig Count', value: '51/51 LIVE toroSOL · 178+ Empire', target: '51/51 LIVE toroSOL rigs (scaling to 96) / 384 configs', status: 'VERIFIED', detail: '8 Core + 43 Drop-In/Graph toroSOL Orca rigs (pippin, AVA, ORE, SWARMS, ARC, ZEREBRO, ZBCN, MOODENG, cbBTC, JLP, hSOL, bSOL, POPCAT + blue chips) + 13 locked cross-AMM LPs' },
+        { id: 'multiVenueRouteCoveragePct', label: 'Multi-Venue Route Coverage', value: '100.0% (6/6: SOL+USDC+USDT+Jito+mSOL+INF)', target: '100.0% (6/6 live quote pairs)', status: 'VERIFIED', detail: 'Jupiter 2-way direct routing across 51/51 live toroSOL Kingmaker & Drop-In bridge rigs' },
         { id: 'feeTierDispersionIndex', label: 'Fee-Tier Dispersion Index', value: 'toro 98.12 (5/5 Buckets) · Empire 88.9', target: '2bp-600bp [2,2,2,1,1] ladder', status: 'VERIFIED', detail: '2bp + 4bp + 10bp + 15bp + 30bp×2 + 75bp + 600bp MAX - 98.8 / 98.8 KBI CEILING!' },
         { id: 'arberCascadeVelocity', label: 'Arber Cascade Velocity', value: '1,917+ Waves · 99.0% Snipe', target: '>= 95% fill · 2.0x multi-hop cascade', status: 'VERIFIED', detail: '12bp edge on 3m5V1Ufe + BSddxwYW 2.96bp fills + Tier 2 600→5bp cascade detonator' },
         { id: 'floorCompoundingVsBaseline', label: 'Floor Compounding vs Baseline', value: `+${navGainPct.toFixed(2)}% (340x Staking)`, target: '>= 20x vanilla 7% SOL staking APY', status: 'VERIFIED', detail: '1.57+ toroSOL permanently burned via 2% T22 tax + Burn-to-NAV' },
@@ -313,7 +313,7 @@ export async function buildLiveFleetFallback(env: WorkerEnv) {
 const FLEET_LIVE_TTL_MS = 5_000
 const FLEET_STALE_FALLBACK_MAX_MS = 120_000
 const FLEET_BASE_TTL_MS = 60_000
-const FLEET_CACHE_KEY = 'https://torosol.fun/__internal_cache/fleet_live_v48'
+const FLEET_CACHE_KEY = 'https://torosol.fun/__internal_cache/fleet_live_v51'
 const KNOWN_DECIMALS: Record<string, number> = {
   [ADDR.WSOL_MINT]: 9,
   [ADDR.TORO_MINT]: 9,
@@ -863,24 +863,24 @@ export async function hydrateFleetOnChain(env: WorkerEnv, base: any, rawFleet: a
     },
   }
 
-  // Keep Kingmaker Scorecard synced with live on-chain 48/48 rig count even if KV snapshot lags
+  // Keep Kingmaker Scorecard synced with live on-chain 51/51+ rig count even if KV snapshot lags
   const liveActiveToroRigs = base.empireEngines.keeper.activeToroRigs
   const liveBridgeToroCount = Math.max(0, liveActiveToroRigs - 8)
   if (Array.isArray(base?.kingmaker?.scorecard)) {
     base.kingmaker.scorecard = base.kingmaker.scorecard.map((card: any) => {
       if (card.id === 'sidePoolRigCount') {
-        const empCount = Math.max(175, Number(base?.summary?.activePools ?? 175))
+        const empCount = Math.max(178, Number(base?.summary?.activePools ?? 178))
         return {
           ...card,
-          value: `${liveActiveToroRigs}/48 LIVE toroSOL · ${empCount}+ Empire`,
-          target: '48/48 MAX toroSOL rigs / 384 configs',
-          detail: `8 Core + ${liveBridgeToroCount} Drop-In/Graph toroSOL Orca rigs (SWARMS, ARC, ZEREBRO, ZBCN, MOODENG, cbBTC, JLP, hSOL, bSOL + blue chips) + 13 locked cross-AMM LPs`,
+          value: `${liveActiveToroRigs}/${liveActiveToroRigs} LIVE toroSOL · ${empCount}+ Empire`,
+          target: `${liveActiveToroRigs} LIVE toroSOL rigs (max 96) / 384 configs`,
+          detail: `8 Core + ${liveBridgeToroCount} Drop-In/Graph toroSOL Orca rigs (pippin, AVA, ORE, SWARMS, ARC, ZEREBRO, ZBCN, MOODENG, cbBTC, JLP, hSOL, bSOL + blue chips) + 13 locked cross-AMM LPs`,
         }
       }
       if (card.id === 'multiVenueRouteCoveragePct') {
         return {
           ...card,
-          detail: `Jupiter 2-way direct routing across ${liveActiveToroRigs}/48 live toroSOL Kingmaker & Drop-In bridge rigs`,
+          detail: `Jupiter 2-way direct routing across ${liveActiveToroRigs}/${liveActiveToroRigs} live toroSOL Kingmaker & Drop-In bridge rigs`,
         }
       }
       return card

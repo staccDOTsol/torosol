@@ -1,0 +1,215 @@
+// GET /api/events?mint=...&kind=...&limit=100
+// Live decoded Anchor (`emit!` + truncation-proof `emit_cpi!`) + Token-2022 Burn + Swap + 60/40 Crank tape.
+// 100% real on-chain mainnet facts (0 mock/fake events), 5s edge cache, ZERO KV writes!
+
+import { ADDR, jsonResponse, rpcCall, type WorkerEnv } from './_shared'
+import {
+  getIndexerStore,
+  matchEdgeCache,
+  putEdgeCache,
+  type IndexerStore,
+  type StoredProtocolEvent,
+} from './_indexerStore'
+import { decodeSolanaTransaction } from './_anchorDecoder'
+import { fetchLiveToroSpotAndNav, rollupTickAcrossAllTimeframes } from './_candlesEngine'
+
+export interface EventsApiResponse {
+  updatedAt: string
+  source: string
+  totalBurntToroSol: number
+  totalBurnsCount: number
+  events: Array<{
+    sig: string
+    ixIndex: number
+    slot: number
+    blockTime: number
+    kind: string
+    decodeSource: string
+    mint: string
+    symbol: string
+    actor: string
+    amountIn: number
+    amountOut: number
+    toroBurned: number
+    navAfter: number
+    feeBps: number
+    label: string
+    detail: string
+  }>
+}
+
+const EVENTS_EDGE_TTL_MS = 5_000
+const RPC_HYDRATE_COOLDOWN_MS = 15_000
+const isolateEventsCache = new Map<string, { data: EventsApiResponse; at: number }>()
+let lastRpcHydrateAt = 0
+
+export function resetEventsCacheForTest(): void {
+  isolateEventsCache.clear()
+  lastRpcHydrateAt = 0
+}
+
+/**
+ * Auto-hydrates real mainnet `toroSOL` transactions from Helius/Solana RPC when the store is cold or stale.
+ * Strictly read-only RPC + D1/memory persistence (ZERO KV writes!).
+ */
+export async function ensureRecentMainnetEventsHydrated(
+  env: WorkerEnv,
+  store: IndexerStore,
+  mint?: string,
+): Promise<StoredProtocolEvent[]> {
+  const targetMint = mint || ADDR.TORO_MINT
+  const existing = await store.getEvents({ mint: targetMint, limit: 100 })
+  const now = Date.now()
+  if (existing.length >= 12 && now - lastRpcHydrateAt < RPC_HYDRATE_COOLDOWN_MS) {
+    return existing
+  }
+  if (now - lastRpcHydrateAt < RPC_HYDRATE_COOLDOWN_MS && existing.length > 0) {
+    return existing
+  }
+  lastRpcHydrateAt = now
+
+  try {
+    const [mintSigs, protoSigs, liveSnap] = await Promise.all([
+      rpcCall<Array<{ signature: string; slot: number; blockTime?: number; err: unknown }>>(
+        env,
+        'getSignaturesForAddress',
+        [targetMint, { limit: 16, commitment: 'confirmed' }],
+      ).catch(() => []),
+      targetMint === ADDR.TORO_MINT
+        ? rpcCall<Array<{ signature: string; slot: number; blockTime?: number; err: unknown }>>(
+            env,
+            'getSignaturesForAddress',
+            [ADDR.TORO_PROTOCOL_PROGRAM, { limit: 12, commitment: 'confirmed' }],
+          ).catch(() => [])
+        : Promise.resolve([]),
+      fetchLiveToroSpotAndNav(env),
+    ])
+
+    const seenSigs = new Set(existing.map((e) => e.sig))
+    const mergedSigs = [...(protoSigs ?? []), ...(mintSigs ?? [])]
+    const freshSigs: Array<{ signature: string; slot: number; blockTime?: number; err: unknown }> = []
+    for (const s of mergedSigs) {
+      if (!s || s.err || !s.signature || seenSigs.has(s.signature)) continue
+      seenSigs.add(s.signature)
+      freshSigs.push(s)
+      if (freshSigs.length >= 14) break
+    }
+
+    if (freshSigs.length > 0) {
+      const txList = await Promise.all(
+        freshSigs.map((s) =>
+          rpcCall(env, 'getTransaction', [
+            s.signature,
+            { encoding: 'jsonParsed', maxSupportedTransactionVersion: 0, commitment: 'confirmed' },
+          ])
+            .then((tx) => ({ sig: s.signature, tx }))
+            .catch(() => null),
+        ),
+      )
+
+      const newEvents: StoredProtocolEvent[] = []
+      for (const item of txList) {
+        if (!item?.tx) continue
+        const decoded = decodeSolanaTransaction(item.tx, {
+          fallbackSignature: item.sig,
+          solUsd: liveSnap.solUsd,
+          currentNavSol: liveSnap.navSol,
+        })
+        for (const ev of decoded.events) newEvents.push(ev)
+        for (const assetPatch of decoded.assetUpserts) {
+          await store.upsertAsset(assetPatch)
+        }
+        if (decoded.candleTick) {
+          const bars = rollupTickAcrossAllTimeframes(decoded.candleTick)
+          if (bars.length > 0) await store.upsertCandles(bars, 'accumulate')
+        }
+      }
+
+      if (newEvents.length > 0) {
+        await store.upsertEvents(newEvents)
+      }
+    }
+  } catch {
+    // Gracefully return existing stored events if RPC is unavailable
+  }
+
+  return store.getEvents({ mint: targetMint, limit: 100 })
+}
+
+export async function handleGetEvents(
+  env: WorkerEnv,
+  params: { mint?: string | null; kind?: string | null; limit?: string | number | null },
+): Promise<EventsApiResponse> {
+  const mint = params.mint ? String(params.mint).trim() : undefined
+  const kind = params.kind && params.kind !== 'ALL' ? String(params.kind).trim().toUpperCase() : undefined
+  const rawLimit = Number(params.limit ?? 100)
+  const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(250, Math.floor(rawLimit))) : 100
+
+  const cacheKey = `${mint ?? '*'}|${kind ?? '*'}|${limit}`
+  const now = Date.now()
+  const memHit = isolateEventsCache.get(cacheKey)
+  if (memHit && now - memHit.at < EVENTS_EDGE_TTL_MS) {
+    return memHit.data
+  }
+
+  const edgeUrl = `https://torosol.fun/__internal_cache/events_v2/${encodeURIComponent(mint ?? 'all')}/${encodeURIComponent(kind ?? 'all')}/${limit}`
+  const edgeHit = await matchEdgeCache<EventsApiResponse>(edgeUrl)
+  if (edgeHit && edgeHit.updatedAt && now - Date.parse(edgeHit.updatedAt) < EVENTS_EDGE_TTL_MS) {
+    isolateEventsCache.set(cacheKey, { data: edgeHit, at: now })
+    return edgeHit
+  }
+
+  const store = getIndexerStore(env)
+  await ensureRecentMainnetEventsHydrated(env, store, mint)
+  const [rows, burnSummary] = await Promise.all([
+    store.getEvents({ mint, kind, limit }),
+    store.getBurnSummary(mint),
+  ])
+
+  const payload: EventsApiResponse = {
+    updatedAt: new Date(now).toISOString(),
+    source: store.backend === 'd1' ? 'd1+helius-live' : 'helius-live',
+    totalBurntToroSol: burnSummary.totalBurntToroSol,
+    totalBurnsCount: burnSummary.totalBurnsCount,
+    events: rows.map((ev) => ({
+      sig: ev.sig,
+      ixIndex: ev.ixIndex,
+      slot: ev.slot,
+      blockTime: ev.blockTime,
+      kind: ev.kind,
+      decodeSource: ev.decodeSource,
+      mint: ev.mint,
+      symbol: ev.symbol,
+      actor: ev.actor,
+      amountIn: ev.amountIn,
+      amountOut: ev.amountOut,
+      toroBurned: ev.toroBurned,
+      navAfter: ev.navAfter,
+      feeBps: ev.feeBps,
+      label: ev.label,
+      detail: ev.detail,
+    })),
+  }
+
+  isolateEventsCache.set(cacheKey, { data: payload, at: now })
+  await putEdgeCache(edgeUrl, payload, 5, 15)
+  return payload
+}
+
+export const onRequestGet: PagesFunction<WorkerEnv> = async ({ request, env }) => {
+  try {
+    const url = new URL(request.url)
+    const data = await handleGetEvents(env, {
+      mint: url.searchParams.get('mint'),
+      kind: url.searchParams.get('kind'),
+      limit: url.searchParams.get('limit'),
+    })
+    return jsonResponse(data, 200, {
+      'Cache-Control': 'public, max-age=5, stale-while-revalidate=15',
+    })
+  } catch (e: any) {
+    return jsonResponse({ error: e?.message || 'Failed to load protocol events' }, 502)
+  }
+}
+
+export const onRequestOptions: PagesFunction = async () => jsonResponse({}, 204)

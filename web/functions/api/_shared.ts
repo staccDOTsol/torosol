@@ -14,12 +14,17 @@ export interface WorkerEnv {
   SOLANA_RPC_URL?: string
   RPC_ENDPOINT?: string
   HELIUS_API_KEY?: string
+  HELIUS_WEBHOOK_SECRET?: string
   WS_RPC_URL?: string
   HELIUS_WS_URL?: string
   SOLANA_WS_URL?: string
   FLEET_JSON_URL?: string
   FLEET_INGEST_TOKEN?: string
   TOROSOL_KV?: KVNamespace
+  TORO_DB?: D1Database
+  TOROSOL_MEDIA?: R2Bucket
+  TORO_INDEXER_DO?: DurableObjectNamespace
+  PUBLIC_ORIGIN?: string
 }
 
 export function resolveRpcEndpoints(env: WorkerEnv): string[] {
@@ -115,6 +120,10 @@ export const ADDR = {
   ORCA_DROPIN_ZEREBRO_POOL: 'FUVkVB8yJkiNkK4i8gzawEKFVivW81hFQeJ1x3F3tVX',
   ORCA_DROPIN_ZBCN_POOL: '8Jh38Z4r2ZdBGcGSa5x56GzgJc2Wgbnva2t2RBgUfbVK',
   ORCA_DROPIN_MOODENG_POOL: 'BgxKsgK6HUrXJ2yTVGW4nU9vqgFcxHtbfwDfcLvNQQEn',
+  ORCA_DROPIN_PIPPIN_POOL: 'J3pu5nkJpw3v7rQvErV5gQuurkt69MGf8Y7mmpkndAtV',
+  ORCA_DROPIN_AVA_POOL: '9HNZs7XTfdScbD2gSK6UuTLbafHvhTCr33JRhc2y7PD3',
+  ORCA_DROPIN_ORE_POOL: 'Vc86AV7jHnkA9kG8vMc2R66BHZ46YYHvfzRFFcsAPZp',
+  TORO_PROTOCOL_PROGRAM: 'toroWtvp7DNVwSBp3RiYf3g8yydrmRUgmmvfHkwBbqG',
   ORCA_PROGRAM: 'whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc',
   OPERATOR: '331nEBz4i3XjyaUHVyHnpw9xBoW7D6P1qMPnUPd76Mth',
   MANAGER_FEE_ATA: 'DruV37zLUcsTdDmPzMWZSw2jXKBrogcTo9BYCc2TQgLj',
@@ -596,7 +605,7 @@ export interface CachedVol24h {
 
 const VOL_FRESH_MS = 90_000
 const VOL_STALE_MAX_MS = 6 * 60 * 60 * 1000
-const VOL_CACHE_KEY = 'https://torosol.fun/__internal_cache/vol24h_v9_48rig'
+const VOL_CACHE_KEY = 'https://torosol.fun/__internal_cache/vol24h_v10_51rig'
 
 let lastGoodVol: CachedVol24h | null = null
 
@@ -683,6 +692,9 @@ export async function fetchDeterministicVol24h(env: WorkerEnv): Promise<CachedVo
     ADDR.ORCA_DROPIN_ZEREBRO_POOL,
     ADDR.ORCA_DROPIN_ZBCN_POOL,
     ADDR.ORCA_DROPIN_MOODENG_POOL,
+    ADDR.ORCA_DROPIN_PIPPIN_POOL,
+    ADDR.ORCA_DROPIN_AVA_POOL,
+    ADDR.ORCA_DROPIN_ORE_POOL,
   ]
   const bridgePoolSet = new Set<string>(bridgePools)
   const allToroPools = [

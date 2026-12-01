@@ -1,6 +1,7 @@
-import { useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   Activity,
+  ChevronDown,
   Crosshair,
   Crown,
   ExternalLink,
@@ -15,7 +16,16 @@ import {
   Zap,
 } from 'lucide-react'
 import { CHAIN, formatUsd, shortAddr, timeAgo } from '../lib/constants'
-import type { ArenaState, FleetPoolStatus, FleetTelemetryPayload, RigRadar } from '../lib/types'
+import type {
+  ArenaState,
+  FleetPoolStatus,
+  FleetTelemetryPayload,
+  FleetViewKey,
+  LaunchedAssetItem,
+  RigRadar,
+  TokenActionKey,
+} from '../lib/types'
+import { DynamicFleetmap } from './DynamicFleetmap'
 import { EmpireEnginesPanel } from './EmpireEnginesPanel'
 import { NavCurveChart } from './NavCurveChart'
 
@@ -33,6 +43,23 @@ interface FleetArbTabProps {
   error: string | null
   onRefresh: () => void
   lpSection?: ReactNode
+  subview?: FleetViewKey
+  selectedRigPool?: string | null
+  assets?: LaunchedAssetItem[]
+  indexerRigs?: Array<{
+    id: string
+    pair: string
+    pool: string
+    feeBps: number
+    kind: string
+    status: string
+    activeOnChain?: boolean
+  }>
+  totalToroRigs?: number
+  onChangeSubview?: (v: FleetViewKey) => void
+  onSelectRig?: (pool: string | null) => void
+  onOpenToken?: (mint: string, action?: TokenActionKey) => void
+  onOpenCreate?: () => void
 }
 
 const STATUS_FILTERS: Array<'ALL' | FleetPoolStatus> = [
@@ -60,8 +87,21 @@ export function FleetArbTab({
   error,
   onRefresh,
   lpSection,
+  subview = 'map',
+  selectedRigPool = null,
+  assets = [],
+  indexerRigs = [],
+  totalToroRigs = 51,
+  onChangeSubview,
+  onSelectRig,
+  onOpenToken,
+  onOpenCreate,
 }: FleetArbTabProps) {
   const [statusFilter, setStatusFilter] = useState<'ALL' | FleetPoolStatus>('ALL')
+  const [opsOpen, setOpsOpen] = useState(subview === 'dials')
+  useEffect(() => {
+    if (subview === 'dials') setOpsOpen(true)
+  }, [subview])
   const [search, setSearch] = useState('')
   const [lockedFilter, setLockedFilter] = useState<'ALL' | 'RAYDIUM_CLMM' | 'ORCA_CUSTOM_LOCK' | 'T22_FEE_AUTH'>('ALL')
   const [selectedLeverId, setSelectedLeverId] = useState<string>('orca-fee-rate')
@@ -82,7 +122,8 @@ export function FleetArbTab({
     .reduce((acc, s) => acc + s.sol, 0)
   const liveHolosolSol = stateHolosolSol > 0 ? stateHolosolSol : (sum?.holosolStakedSol ?? 8.4203)
   const liveRigCount = Math.max(
-    fleet?.empireEngines?.keeper.activeToroRigs ?? 48,
+    totalToroRigs,
+    fleet?.empireEngines?.keeper.activeToroRigs ?? 51,
     (fleet?.kingmaker.sidePoolTiers ?? []).filter((t) => t.status.includes('LIVE')).length,
   )
   const liveBridgeCount = Math.max(0, liveRigCount - 8)
@@ -205,6 +246,42 @@ export function FleetArbTab({
 
   return (
     <div>
+      {/* ================================================================= */}
+      {/* (0) DYNAMIC INTERACTIVE HUB-AND-SPOKE FLEETMAP & HEATMAP          */}
+      {/* ================================================================= */}
+      <DynamicFleetmap
+        fleet={fleet}
+        state={state}
+        assets={assets}
+        indexerRigs={indexerRigs}
+        subview={subview}
+        selectedRigPool={selectedRigPool}
+        totalToroRigs={liveRigCount}
+        onChangeSubview={(v) => onChangeSubview?.(v)}
+        onSelectRig={(pool) => onSelectRig?.(pool)}
+        onOpenToken={(mint, act) => onOpenToken?.(mint, act)}
+        onOpenCreate={() => onOpenCreate?.()}
+        renderPolWalletSlot={() => lpSection ?? null}
+      />
+
+      {/* ================================================================= */}
+      {/* COLLAPSED OPS DETAILS, DIALS, SCORECARD & COMMUNITY LP DRAWER     */}
+      {/* ================================================================= */}
+      <div className="card d4-proofs-drawer section-gap">
+        <button
+          type="button"
+          className="d4-drawer-sum"
+          aria-expanded={opsOpen}
+          onClick={() => setOpsOpen((v) => !v)}
+        >
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+            <Sliders size={15} style={{ color: 'var(--cyan)' }} />
+            Ops Details, Auto-Dials &amp; LP ({sum?.totalConfigs ?? 384} Configs · {sum?.activePools ?? 178}+ Empire Pools)
+          </span>
+          <ChevronDown size={15} />
+        </button>
+        {opsOpen && (
+        <div className="d4-proofs-inner">
       {/* ================================================================= */}
       {/* (A) PRIMARY KPI HERO STRIP - 384 CONFIGS + 331 EMPIRE TELEMETRY   */}
       {/* ================================================================= */}
@@ -1099,7 +1176,10 @@ export function FleetArbTab({
       {/* ================================================================= */}
       {/* (F) BROWSER-WALLET ORCA LP OPPORTUNITIES (@lp-wallet-architect)   */}
       {/* ================================================================= */}
-      {lpSection && <section id="orca-lp-opps" className="section-gap">{lpSection}</section>}
+      {lpSection && subview !== 'pol' && <section id="orca-lp-opps" className="section-gap">{lpSection}</section>}
+        </div>
+        )}
+      </div>
     </div>
   )
 }

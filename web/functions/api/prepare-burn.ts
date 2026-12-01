@@ -1,4 +1,10 @@
-import { ComputeBudgetProgram, PublicKey, Transaction } from './_sol'
+import {
+  buildUnsignedV1Transaction,
+  ComputeBudgetProgram,
+  PublicKey,
+  Transaction,
+  V1_MAX_TX_BYTES,
+} from './_sol'
 import {
   ADDR,
   base64ToBytes,
@@ -36,6 +42,7 @@ export interface PrepareBurnRequest {
   includeCrank?: boolean
   preferredRoute?: 'auto' | InstantExitRoute
   quoteOnly?: boolean
+  txVersion?: 'legacy' | 'v1'
 }
 
 export async function handlePrepareBurn(
@@ -166,15 +173,39 @@ export async function handlePrepareBurn(
     }
   }
 
-  const unsignedTxBase64 = bytesToBase64(tx.serialize({ requireAllSignatures: false, verifySignatures: false }))
+  const legacyBytes = tx.serialize({ requireAllSignatures: false, verifySignatures: false })
+  const unsignedTxLegacyBase64 = bytesToBase64(legacyBytes)
+  // Canonical 1x atomic <= 4,096 B Solana TransactionV1 (0x81) — strip ComputeBudget ixs since v1 carries CU & priority fee in config header!
+  const v1CoreIxs = tx.instructions.filter(
+    (ix) => !ix.programId.equals(ComputeBudgetProgram.programId),
+  )
+  const compiledV1 = buildUnsignedV1Transaction({
+    feePayer: payer,
+    recentBlockhash: bhRes.value.blockhash,
+    instructions: v1CoreIxs,
+    config: {
+      computeUnitLimit: 200_000,
+      priorityFeeLamports: 1_000,
+    },
+  })
+  const unsignedTxV1Base64 = bytesToBase64(compiledV1.serializedTx)
+  const preferV1 = body.txVersion === 'v1'
+  const unsignedTxBase64 = preferV1 ? unsignedTxV1Base64 : unsignedTxLegacyBase64
+
   const sim = await rpcCall<{ value: { err: unknown; unitsConsumed?: number; logs?: string[] } }>(
     env,
     'simulateTransaction',
-    [unsignedTxBase64, { encoding: 'base64', sigVerify: false, replaceRecentBlockhash: true, commitment: 'confirmed' }],
+    [unsignedTxLegacyBase64, { encoding: 'base64', sigVerify: false, replaceRecentBlockhash: true, commitment: 'confirmed' }],
   )
 
   return {
     unsignedTxBase64,
+    unsignedTxV1Base64,
+    unsignedTxLegacyBase64,
+    txVersion: preferV1 ? 'v1' : 'legacy',
+    txCount: 1,
+    txBytes: compiledV1.txBytesLength,
+    maxTxBytes: V1_MAX_TX_BYTES,
     userAta: userAta.toBase58(),
     includeCrank,
     impact: {

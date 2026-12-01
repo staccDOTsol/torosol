@@ -287,6 +287,32 @@ export async function buildArenaState(env: WorkerEnv) {
     [ADDR.ORCA_DROPIN_KMNO_POOL]: 'Orca KMNO/toroSOL (30bp Drop-In)',
     [ADDR.ORCA_DROPIN_ORCA_POOL]: 'Orca ORCA/toroSOL (30bp Drop-In)',
     [ADDR.ORCA_DROPIN_WIF_POOL]: 'Orca $WIF/toroSOL (30bp Drop-In)',
+    [ADDR.ORCA_DROPIN_CBBTC_POOL]: 'Orca cbBTC/toroSOL (30bp Drop-In)',
+    [ADDR.ORCA_DROPIN_JLP_POOL]: 'Orca JLP/toroSOL (30bp Drop-In)',
+    [ADDR.ORCA_DROPIN_JUPSOL_POOL]: 'Orca JupSOL/toroSOL (30bp Drop-In)',
+    [ADDR.ORCA_DROPIN_FARTCOIN_POOL]: 'Orca FARTCOIN/toroSOL (30bp Drop-In)',
+    [ADDR.ORCA_DROPIN_MEW_POOL]: 'Orca MEW/toroSOL (30bp Drop-In)',
+    [ADDR.ORCA_DROPIN_PYTH_POOL]: 'Orca PYTH/toroSOL (30bp Drop-In)',
+    [ADDR.ORCA_DROPIN_ACT_POOL]: 'Orca ACT/toroSOL (30bp Drop-In)',
+    [ADDR.ORCA_DROPIN_USELESS_POOL]: 'Orca USELESS/toroSOL (30bp Drop-In)',
+    [ADDR.ORCA_DROPIN_HSOL_POOL]: 'Orca hSOL/toroSOL (30bp Drop-In)',
+    [ADDR.ORCA_DROPIN_BOME_POOL]: 'Orca BOME/toroSOL (30bp Drop-In)',
+    [ADDR.ORCA_DROPIN_ME_POOL]: 'Orca ME/toroSOL (30bp Drop-In)',
+    [ADDR.ORCA_DROPIN_CLOUD_POOL]: 'Orca CLOUD/toroSOL (30bp Drop-In)',
+    [ADDR.ORCA_DROPIN_POPCAT_POOL]: 'Orca POPCAT/toroSOL (30bp Drop-In)',
+    [ADDR.ORCA_DROPIN_GOAT_POOL]: 'Orca GOAT/toroSOL (30bp Drop-In)',
+    [ADDR.ORCA_DROPIN_PNUT_POOL]: 'Orca PNUT/toroSOL (30bp Drop-In)',
+    [ADDR.ORCA_DROPIN_SPX_POOL]: 'Orca SPX/toroSOL (30bp Drop-In)',
+    [ADDR.ORCA_DROPIN_HNT_POOL]: 'Orca HNT/toroSOL (30bp Drop-In)',
+    [ADDR.ORCA_DROPIN_BSOL_POOL]: 'Orca bSOL/toroSOL (30bp Drop-In)',
+    [ADDR.ORCA_DROPIN_SWARMS_POOL]: 'Orca SWARMS/toroSOL (30bp Drop-In)',
+    [ADDR.ORCA_DROPIN_ARC_POOL]: 'Orca ARC/toroSOL (30bp Drop-In)',
+    [ADDR.ORCA_DROPIN_ZEREBRO_POOL]: 'Orca ZEREBRO/toroSOL (30bp Drop-In)',
+    [ADDR.ORCA_DROPIN_ZBCN_POOL]: 'Orca ZBCN/toroSOL (30bp Drop-In)',
+    [ADDR.ORCA_DROPIN_MOODENG_POOL]: 'Orca MOODENG/toroSOL (30bp Drop-In)',
+    [ADDR.ORCA_DROPIN_PIPPIN_POOL]: 'Orca pippin/toroSOL (30bp R5 Bridge)',
+    [ADDR.ORCA_DROPIN_AVA_POOL]: 'Orca AVA/toroSOL (30bp R5 Bridge)',
+    [ADDR.ORCA_DROPIN_ORE_POOL]: 'Orca ORE/toroSOL (30bp R5 Bridge)',
   }
   const vaultOwnerSet = new Set<string>([...ALL_ORCA_VAULT_OWNERS, ...Object.keys(extraBridgeVaultLabels)])
   const operatorOwnerSet = new Set<string>(OPERATOR_OWNERS)
@@ -864,7 +890,7 @@ export async function buildArenaState(env: WorkerEnv) {
 
 const STATE_EDGE_TTL_MS = 5_000
 const STATE_STALE_FALLBACK_MAX_MS = 120_000
-const STATE_CACHE_KEY = 'https://torosol.fun/__internal_cache/arena_state_v48'
+const STATE_CACHE_KEY = 'https://torosol.fun/__internal_cache/arena_state_v51'
 let stateIsolateCache: { data: Awaited<ReturnType<typeof buildArenaState>>; at: number } | null = null
 
 export const onRequestGet: PagesFunction<WorkerEnv> = async ({ env }) => {

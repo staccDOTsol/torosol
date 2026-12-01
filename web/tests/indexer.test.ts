@@ -1,0 +1,864 @@
+import { beforeEach, describe, expect, test } from 'bun:test'
+import {
+  ADDR,
+  bytesToBase64,
+  concatBytes,
+  writeU64LE,
+  type WorkerEnv,
+} from '../functions/api/_shared'
+import {
+  bs58Encode,
+  buildUnsignedV1Transaction,
+  PublicKey,
+  SystemProgram,
+  V1_MAX_TX_BYTES,
+  V1_VERSION_PREFIX,
+} from '../functions/api/_sol'
+import {
+  anchorEventDiscriminator,
+  buildSelfCpiInstructionData,
+  decodeAnchorLogEvents,
+  decodeSelfCpiEventsFromTx,
+  decodeSelfCpiInstructionBytes,
+  decodeSolanaTransaction,
+  EVENT_IX_TAG_LE,
+  TORO_PROTOCOL_PROGRAM_ID,
+} from '../functions/api/_anchorDecoder'
+import {
+  aggregateCandlesToHigherTf,
+  bucketTimestamp,
+  buildCandlesFromRealNavHistory,
+  fetchAndBackfillCandles,
+  interpolateMonotonicNavFloor,
+  resetBackfillCooldownForTest,
+  rollupTickAcrossAllTimeframes,
+} from '../functions/api/_candlesEngine'
+import {
+  ALL_CANDLE_TFS,
+  getIndexerStore,
+  resetMemoryIndexerStoreForTest,
+  subscribeStreamDeltas,
+  type StreamDeltaMessage,
+} from '../functions/api/_indexerStore'
+import {
+  detectImageMimeFromMagicBytes,
+  MAX_IMAGE_BYTES,
+  resetMediaStoreForTest,
+} from '../functions/api/_mediaStore'
+import { injectOgTagsIntoHtml, resolveDynamicOgTags } from '../functions/api/_ogInject'
+import { handleGetCandles, resetCandlesCacheForTest } from '../functions/api/candles'
+import { handleGetEvents, resetEventsCacheForTest } from '../functions/api/events'
+import { handleGetAssets, resetAssetsCacheForTest } from '../functions/api/assets'
+import { handleGetPortfolio, onRequestGet as portfolioGet, resetPortfolioCacheForTest } from '../functions/api/portfolio'
+import { handleHeliusWebhook } from '../functions/api/webhook/helius'
+import { handleMetadataUpload } from '../functions/api/metadata/upload'
+import { onRequestGet as imgGet } from '../functions/api/img/[hash]'
+import { onRequestGet as metaGet } from '../functions/api/meta/[hash]'
+import { handlePrepareCreate } from '../functions/api/prepare-create'
+import { handlePrepareRoute } from '../functions/api/prepare-route'
+import { DROPIN_FACTORY_RIGS_SEED, EMPIRE_ENGINES_SEED } from '../functions/api/_empireEnginesSeed'
+
+function u16LE(v: number): Uint8Array {
+  return Uint8Array.from([v & 0xff, (v >>> 8) & 0xff])
+}
+
+function i32LE(v: number): Uint8Array {
+  const b = new Uint8Array(4)
+  new DataView(b.buffer).setInt32(0, v, true)
+  return b
+}
+
+// Trap KV binding that throws if ANY write is ever attempted!
+function createZeroWriteTrapKv(): { kv: KVNamespace; writes: number } {
+  const tracker = { writes: 0 }
+  const kv = {
+    get: async () => null,
+    getWithMetadata: async () => ({ value: null, metadata: null, cacheStatus: null }),
+    list: async () => ({ keys: [], list_complete: true, cacheStatus: null }),
+    put: async () => {
+      tracker.writes++
+      throw new Error('FORBIDDEN KV WRITE DETECTED!')
+    },
+    delete: async () => {
+      tracker.writes++
+      throw new Error('FORBIDDEN KV DELETE DETECTED!')
+    },
+  } as unknown as KVNamespace
+  return { kv, get writes() { return tracker.writes } }
+}
+
+// Minimal valid 1x1 PNG magic-byte payload
+const VALID_PNG_BYTES = Uint8Array.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+  0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+  0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+  0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+  0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41,
+  0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+  0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00,
+  0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+  0x42, 0x60, 0x82,
+])
+
+beforeEach(() => {
+  resetMemoryIndexerStoreForTest()
+  resetMediaStoreForTest()
+  resetCandlesCacheForTest()
+  resetEventsCacheForTest()
+  resetAssetsCacheForTest()
+  resetPortfolioCacheForTest()
+  resetBackfillCooldownForTest()
+})
+
+describe('Anchor v2 emit! & truncation-proof self-CPI emit_cpi! decoder', () => {
+  test('pins canonical vanity mainnet toro-protocol program ID', () => {
+    expect(TORO_PROTOCOL_PROGRAM_ID).toBe('toroWtvp7DNVwSBp3RiYf3g8yydrmRUgmmvfHkwBbqG')
+    expect(ADDR.TORO_PROTOCOL_PROGRAM).toBe('toroWtvp7DNVwSBp3RiYf3g8yydrmRUgmmvfHkwBbqG')
+  })
+
+  test('decodes standard Anchor emit! Program data logs bit-for-bit', () => {
+    const toroMint = new PublicKey(ADDR.TORO_MINT)
+    const body = concatBytes(
+      toroMint.toBytes(),
+      u16LE(150), // protocol_fee_bps
+      u16LE(50), // crank_tip_bps
+      writeU64LE(100_000_000n), // launch_fee_lamports
+      u16LE(15), // router_fee_bps
+      Uint8Array.of(2), // MostAggro
+    )
+    const rawEvent = concatBytes(anchorEventDiscriminator('ProtocolInitialized'), body)
+    const logs = [
+      `Program ${TORO_PROTOCOL_PROGRAM_ID} invoke [1]`,
+      `Program data: ${bytesToBase64(rawEvent)}`,
+      `Program ${TORO_PROTOCOL_PROGRAM_ID} success`,
+    ]
+
+    const decoded = decodeAnchorLogEvents(logs)
+    expect(decoded.length).toBe(1)
+    expect(decoded[0]!.eventName).toBe('ProtocolInitialized')
+    expect(decoded[0]!.decodeSource).toBe('emit')
+    expect(decoded[0]!.mint).toBe(ADDR.TORO_MINT)
+    expect(decoded[0]!.feeBps).toBe(150)
+    expect(decoded[0]!.fields.aggroPreset).toBe('MostAggro')
+    expect(decoded[0]!.fields.routerFeeBps).toBe(15)
+  })
+
+  test('decodes truncation-proof self-CPI emit_cpi! even when logs are completely truncated', () => {
+    const funder = new PublicKey(ADDR.OPERATOR)
+    const body = concatBytes(
+      funder.toBytes(),
+      writeU64LE(500_000_000n), // 0.5 SOL
+      writeU64LE(235_000_000n), // 0.235 toroSOL burned
+      writeU64LE(1_855_000_000n), // 1.855 total
+      Uint8Array.of(4), // liq_mgr source tag
+    )
+    const selfCpiData = buildSelfCpiInstructionData('ToroSolBurnedToSink', body)
+    expect(Array.from(selfCpiData.subarray(0, 8))).toEqual(Array.from(EVENT_IX_TAG_LE))
+
+    const direct = decodeSelfCpiInstructionBytes(selfCpiData)
+    expect(direct).not.toBeNull()
+    expect(direct!.decodeSource).toBe('emit_cpi')
+    expect(direct!.eventName).toBe('ToroSolBurnedToSink')
+    expect(direct!.toroBurned).toBeCloseTo(0.235, 6)
+
+    // Simulate Solana 10KB log truncation: meta.logMessages = []!
+    const fakeTx = {
+      slot: 390_000_123,
+      blockTime: 1796095000,
+      transaction: {
+        signatures: ['5SelfCpiTruncationProofSig111111111111111111111111111111111'],
+        message: { accountKeys: [ADDR.OPERATOR, TORO_PROTOCOL_PROGRAM_ID] },
+      },
+      meta: {
+        err: null,
+        logMessages: [], // TRUNCATED!
+        innerInstructions: [
+          {
+            index: 0,
+            instructions: [
+              {
+                programId: TORO_PROTOCOL_PROGRAM_ID,
+                data: bs58Encode(selfCpiData),
+              },
+            ],
+          },
+        ],
+      },
+    }
+
+    const innerOnly = decodeSelfCpiEventsFromTx(fakeTx)
+    expect(innerOnly.length).toBe(1)
+    expect(innerOnly[0]!.decodeSource).toBe('emit_cpi')
+
+    const txRes = decodeSolanaTransaction(fakeTx, { solUsd: 73, currentNavSol: 2.13 })
+    expect(txRes.events.length).toBe(1)
+    expect(txRes.events[0]!.decodeSource).toBe('emit_cpi')
+    expect(txRes.events[0]!.kind).toBe('BURN')
+    expect(txRes.events[0]!.toroBurned).toBeCloseTo(0.235, 6)
+    expect(txRes.candleTick?.isBurn).toBe(true)
+  })
+
+  test('deduplicates identical emit! and emit_cpi! events preferring emit_cpi', () => {
+    const pairPk = new PublicKey(ADDR.ORCA_SOL_POOL)
+    const body = concatBytes(
+      pairPk.toBytes(),
+      writeU64LE(120_000_000n), // asset_burned
+      writeU64LE(80_000_000n), // torosol_burned
+      writeU64LE(80_000_000n), // asset_added_liq
+      writeU64LE(53_000_000n), // torosol_added_liq
+      writeU64LE(9_000_000n), // liquidity_delta_lo
+      writeU64LE(10_000_000n), // protocol_sink_asset
+      u16LE(6000), // 60% burn
+    )
+    const rawEvent = concatBytes(anchorEventDiscriminator('Crank6040Executed'), body)
+    const selfCpiData = buildSelfCpiInstructionData('Crank6040Executed', body)
+
+    const tx = {
+      slot: 390_000_456,
+      blockTime: 1796095120,
+      transaction: {
+        signatures: ['5DedupBothEmitAndSelfCpiSig11111111111111111111111111111111'],
+        message: { accountKeys: [ADDR.OPERATOR, TORO_PROTOCOL_PROGRAM_ID] },
+      },
+      meta: {
+        err: null,
+        logMessages: [
+          `Program ${TORO_PROTOCOL_PROGRAM_ID} invoke [1]`,
+          `Program data: ${bytesToBase64(rawEvent)}`,
+          `Program ${TORO_PROTOCOL_PROGRAM_ID} success`,
+        ],
+        innerInstructions: [
+          {
+            index: 0,
+            instructions: [{ programIdIndex: 1, data: bs58Encode(selfCpiData) }],
+          },
+        ],
+      },
+    }
+
+    const res = decodeSolanaTransaction(tx, { solUsd: 73, currentNavSol: 2.13 })
+    expect(res.events.length).toBe(1)
+    expect(res.events[0]!.decodeSource).toBe('emit_cpi')
+    expect(res.events[0]!.kind).toBe('CRANK_60_40')
+    expect(res.events[0]!.toroBurned).toBeCloseTo(0.08, 6)
+    expect(res.events[0]!.feeBps).toBe(6000)
+  })
+
+  test('decodes LstLaunched with launch_slot and registers launched_assets upsert', () => {
+    const newMint = new PublicKey('9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin')
+    const pool = new PublicKey(ADDR.STAKE_POOL)
+    const prog = new PublicKey(ADDR.STAKE_POOL_PROGRAM)
+    const toro = new PublicKey(ADDR.TORO_MINT)
+    const pair = new PublicKey(ADDR.ORCA_SOL_POOL)
+    const creator = new PublicKey(ADDR.OPERATOR)
+
+    const body = concatBytes(
+      newMint.toBytes(),
+      pool.toBytes(),
+      prog.toBytes(),
+      toro.toBytes(),
+      pair.toBytes(),
+      creator.toBytes(),
+      u16LE(300), // transfer_fee_bps
+      u16LE(1000), // creator_harvest_bps
+      Uint8Array.of(2, 1), // MostAggro, AutoTwap
+      writeU64LE(50_000_000n), // 0.05 toroSOL burned
+      writeU64LE(390_123_456n), // launch_slot
+    )
+    const selfCpi = buildSelfCpiInstructionData('LstLaunched', body)
+    const ev = decodeSelfCpiInstructionBytes(selfCpi)
+    expect(ev).not.toBeNull()
+    expect(ev!.kind).toBe('LAUNCH_LST')
+    expect(ev!.assetUpsert?.mint).toBe(newMint.toBase58())
+    expect(ev!.assetUpsert?.aggroPreset).toBe('MostAggro')
+    expect(ev!.assetUpsert?.feeMode).toBe('AutoTwap')
+    expect(ev!.assetUpsert?.createdSlot).toBe(390_123_456)
+  })
+
+  test('decodes RangeManaged i32 ticks cleanly', () => {
+    const pair = new PublicKey(ADDR.ORCA_SOL_POOL)
+    const body = concatBytes(
+      pair.toBytes(),
+      i32LE(-7624),
+      i32LE(-6644),
+      i32LE(-7800),
+      i32LE(-6800),
+      i32LE(-7500),
+      writeU64LE(13_740_000_000n),
+      Uint8Array.of(1),
+    )
+    const ev = decodeSelfCpiInstructionBytes(buildSelfCpiInstructionData('RangeManaged', body))
+    expect(ev).not.toBeNull()
+    expect(ev!.kind).toBe('MANAGE_LIQ')
+    expect(ev!.fields.oldTickLower).toBe(-7624)
+    expect(ev!.fields.floorTick).toBe(-7500)
+  })
+
+  test('decodes wrap.rs, router.rs & liq_manager InventoryRebalanced self-CPI events bit-for-bit', () => {
+    const vault = new PublicKey(ADDR.ORCA_SOL_POOL)
+    const unwrapped = new PublicKey(ADDR.USDC_MINT)
+    const wrapped = new PublicKey('9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin')
+    const escrow = new PublicKey(ADDR.RESERVE_STAKE)
+    const creator = new PublicKey(ADDR.OPERATOR)
+
+    // WrappedMintCreated
+    const wrapCreatedBody = concatBytes(
+      vault.toBytes(),
+      unwrapped.toBytes(),
+      wrapped.toBytes(),
+      escrow.toBytes(),
+      creator.toBytes(),
+      writeU64LE(1n), // vault_id
+      u16LE(300), // transfer_fee_bps
+      u16LE(50), // unwrap_fee_bps
+      u16LE(25), // wrap_referral_bps
+      u16LE(100), // protocol_fee_bps
+      u16LE(500), // creator_harvest_bps
+      Uint8Array.of(2, 1, 0), // MostAggro, AutoTwap, no hook
+      writeU64LE(40_000_000n), // 0.04 toroSOL burned
+    )
+    const evWrapCreate = decodeSelfCpiInstructionBytes(
+      buildSelfCpiInstructionData('WrappedMintCreated', wrapCreatedBody),
+    )
+    expect(evWrapCreate).not.toBeNull()
+    expect(evWrapCreate!.kind).toBe('WRAP')
+    expect(evWrapCreate!.toroBurned).toBeCloseTo(0.04, 6)
+    expect(evWrapCreate!.assetUpsert?.kind).toBe('WRAPPED_SPL_T22')
+    expect(evWrapCreate!.assetUpsert?.underlyingMint).toBe(ADDR.USDC_MINT)
+
+    // TokensWrapped (PR #694 floor ratio = escrow_after / supply_after = 1.50001)
+    const wrappedBody = concatBytes(
+      vault.toBytes(),
+      wrapped.toBytes(),
+      creator.toBytes(),
+      creator.toBytes(),
+      writeU64LE(750_000_000n),
+      writeU64LE(499_000_000n),
+      writeU64LE(1_000_000n),
+      writeU64LE(0n),
+      writeU64LE(150_001_000_000n),
+      writeU64LE(100_000_000_000n),
+    )
+    const evWrapped = decodeSelfCpiInstructionBytes(
+      buildSelfCpiInstructionData('TokensWrapped', wrappedBody),
+    )
+    expect(evWrapped).not.toBeNull()
+    expect(evWrapped!.navAfter).toBeCloseTo(1.50001, 5)
+
+    // RouterSwapEvent
+    const routerBody = concatBytes(
+      Uint8Array.of(3), // composed route_kind
+      creator.toBytes(),
+      new PublicKey(ADDR.WSOL_MINT).toBytes(),
+      new PublicKey(ADDR.TORO_MINT).toBytes(),
+      writeU64LE(2_000_000_000n),
+      writeU64LE(940_000_000n),
+      writeU64LE(3_000_000n),
+      u16LE(40), // slot_ref_bps
+      writeU64LE(1_400_000n), // torosol_burned
+    )
+    const evRouter = decodeSelfCpiInstructionBytes(
+      buildSelfCpiInstructionData('RouterSwapEvent', routerBody),
+    )
+    expect(evRouter).not.toBeNull()
+    expect(evRouter!.kind).toBe('ROUTER_SWAP')
+    expect(evRouter!.feeBps).toBe(40)
+    expect(evRouter!.toroBurned).toBeCloseTo(0.0014, 6)
+
+    // InventoryRebalanced
+    const invBody = concatBytes(
+      vault.toBytes(),
+      writeU64LE(500_000_000n),
+      writeU64LE(235_000_000n),
+      writeU64LE(1_000_000n),
+      Uint8Array.of(0),
+    )
+    const evInv = decodeSelfCpiInstructionBytes(
+      buildSelfCpiInstructionData('InventoryRebalanced', invBody),
+    )
+    expect(evInv).not.toBeNull()
+    expect(evInv!.kind).toBe('MANAGE_LIQ')
+    expect(evInv!.amountOut).toBeCloseTo(0.235, 6)
+
+    // GraphHandled (disc 30 — 50/50 width expand + edge_tier 0=member, 1=empire_263k, 2=pyth_verified)
+    for (const [tier, expectedLabel] of [
+      [0, 'member'],
+      [1, 'empire_263k'],
+      [2, 'pyth_verified'],
+    ] as const) {
+      const graphBody = concatBytes(
+        vault.toBytes(),
+        new PublicKey(ADDR.ORCA_DROPIN_PIPPIN_POOL).toBytes(),
+        Uint8Array.of(1, tier), // mode=1 (width_expand), edge_tier=tier
+        writeU64LE(400_000_000n), // amount_routed
+        writeU64LE(1_000_000_000n), // depth_total
+        writeU64LE(900_000_000n), // width_total
+        u16LE(7), // bridge_edges_count
+        writeU64LE(4_000_000n), // keeper_bounty
+      )
+      const evGraph = decodeSelfCpiInstructionBytes(
+        buildSelfCpiInstructionData('GraphHandled', graphBody),
+      )
+      expect(evGraph).not.toBeNull()
+      expect(evGraph!.kind).toBe('GRAPH_HANDLED')
+      expect(evGraph!.fields.mode).toBe(1)
+      expect(evGraph!.fields.edgeTier).toBe(tier)
+      expect(evGraph!.fields.edgeTierLabel).toBe(expectedLabel)
+      expect(evGraph!.fields.bridgeEdgesCount).toBe(7)
+      expect(evGraph!.amountOut).toBeCloseTo(0.004, 6)
+    }
+  })
+})
+
+describe('OHLCV candle rollups across 1m..1d + zero NaN/Infinity invariants', () => {
+  test('rolls ticks across all 6 timeframes and aggregates cleanly', async () => {
+    const store = getIndexerStore({})
+    const baseTs = 1796090400 // aligned to 15m / 1h boundary
+    const ticks = [
+      { blockTime: baseTs + 10, spotSol: 2.11, navFloorSol: 2.10, volSol: 1.5, volUsd: 109.5, isSwap: true, isBurn: false },
+      { blockTime: baseTs + 45, spotSol: 2.16, navFloorSol: 2.105, volSol: 2.0, volUsd: 146.0, isSwap: true, isBurn: true },
+      { blockTime: baseTs + 75, spotSol: 2.13, navFloorSol: 2.11, volSol: 0.8, volUsd: 58.4, isSwap: true, isBurn: false },
+      { blockTime: baseTs + 320, spotSol: 2.19, navFloorSol: 2.12, volSol: 3.1, volUsd: 226.3, isSwap: true, isBurn: true },
+    ]
+
+    for (const t of ticks) {
+      const bars = rollupTickAcrossAllTimeframes({ mint: ADDR.TORO_MINT, ...t })
+      expect(bars.length).toBe(ALL_CANDLE_TFS.length)
+      await store.upsertCandles(bars, 'accumulate')
+    }
+
+    const m1 = await store.getCandles(ADDR.TORO_MINT, '1m', 100)
+    expect(m1.length).toBe(3)
+    expect(m1[0]!.open).toBe(2.11)
+    expect(m1[0]!.high).toBe(2.16)
+    expect(m1[0]!.low).toBe(2.11)
+    expect(m1[0]!.close).toBe(2.16)
+    expect(m1[0]!.burnsCount).toBe(1)
+    expect(m1[0]!.swapsCount).toBe(2)
+
+    const m15 = await store.getCandles(ADDR.TORO_MINT, '15m', 100)
+    expect(m15.length).toBe(1)
+    expect(m15[0]!.open).toBe(2.11)
+    expect(m15[0]!.high).toBe(2.19)
+    expect(m15[0]!.low).toBe(2.11)
+    expect(m15[0]!.close).toBe(2.19)
+    expect(m15[0]!.navFloor).toBe(2.12)
+    expect(m15[0]!.burnsCount).toBe(2)
+    expect(m15[0]!.swapsCount).toBe(4)
+    expect(m15[0]!.volSol).toBeCloseTo(7.4, 5)
+
+    // Pure aggregation from 1m -> 1h must match 1h rolled bars
+    const agg1h = aggregateCandlesToHigherTf(m1, '1h')
+    const direct1h = await store.getCandles(ADDR.TORO_MINT, '1h', 100)
+    expect(agg1h.length).toBe(1)
+    expect(agg1h[0]!.high).toBe(direct1h[0]!.high)
+    expect(agg1h[0]!.low).toBe(direct1h[0]!.low)
+    expect(agg1h[0]!.close).toBe(direct1h[0]!.close)
+    expect(agg1h[0]!.volSol).toBeCloseTo(direct1h[0]!.volSol, 5)
+
+    // Verify monotonic navFloor interpolation
+    const nowSec = Math.floor(Date.now() / 1000)
+    const f1 = interpolateMonotonicNavFloor(1795600000, 2.13, nowSec)
+    const f2 = interpolateMonotonicNavFloor(1795800000, 2.13, nowSec)
+    const f3 = interpolateMonotonicNavFloor(nowSec, 2.13, nowSec)
+    expect(f1).toBeGreaterThanOrEqual(1.0)
+    expect(f2).toBeGreaterThanOrEqual(f1)
+    expect(f3).toBeGreaterThanOrEqual(f2)
+    expect(f3).toBeCloseTo(2.13, 5)
+    expect(bucketTimestamp(1796090459, '15m')).toBe(1796090400)
+  })
+})
+
+describe('Helius Webhook auth, ingestion, SSE delta publish & ZERO KV writes', () => {
+  test('fails closed 503 when secret unset, 401 on wrong token, 200 on valid Helius batch', async () => {
+    const trap = createZeroWriteTrapKv()
+    const envNoSecret: WorkerEnv = { TOROSOL_KV: trap.kv }
+    const req1 = new Request('https://torosol.fun/api/webhook/helius', {
+      method: 'POST',
+      body: '[]',
+    })
+    const res503 = await handleHeliusWebhook(req1, envNoSecret)
+    expect(res503.status).toBe(503)
+
+    const envWithSecret: WorkerEnv = {
+      TOROSOL_KV: trap.kv,
+      HELIUS_WEBHOOK_SECRET: 'super-secret-helius-token',
+    }
+    const reqBad = new Request('https://torosol.fun/api/webhook/helius', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer wrong-token' },
+      body: '[]',
+    })
+    const res401 = await handleHeliusWebhook(reqBad, envWithSecret)
+    expect(res401.status).toBe(401)
+
+    // Subscribe to live stream deltas
+    const deltas: StreamDeltaMessage[] = []
+    const unsub = subscribeStreamDeltas((d) => deltas.push(d))
+
+    const body = concatBytes(
+      new PublicKey(ADDR.OPERATOR).toBytes(),
+      writeU64LE(250_000_000n),
+      writeU64LE(118_000_000n),
+      writeU64LE(1_738_000_000n),
+      Uint8Array.of(2),
+    )
+    const selfCpi = buildSelfCpiInstructionData('ToroSolBurnedToSink', body)
+    const heliusBatch = [
+      {
+        signature: '4HeliusEnhancedWebhookSig1111111111111111111111111111111111',
+        slot: 390_100_000,
+        timestamp: 1796096000,
+        type: 'BURN',
+        feePayer: ADDR.OPERATOR,
+        instructions: [
+          {
+            programId: TORO_PROTOCOL_PROGRAM_ID,
+            innerInstructions: [
+              { programId: TORO_PROTOCOL_PROGRAM_ID, data: bs58Encode(selfCpi) },
+            ],
+          },
+        ],
+      },
+    ]
+
+    const reqOk = new Request('https://torosol.fun/api/webhook/helius', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer super-secret-helius-token',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(heliusBatch),
+    })
+    const res200 = await handleHeliusWebhook(reqOk, envWithSecret)
+    unsub()
+
+    expect(res200.status).toBe(200)
+    const out = (await res200.json()) as any
+    expect(out.ok).toBe(true)
+    expect(out.indexedEvents).toBe(1)
+    expect(out.rolledCandles).toBe(6)
+    expect(deltas.some((d) => d.event === 'protocol_event')).toBe(true)
+    expect(deltas.some((d) => d.event === 'candle')).toBe(true)
+    expect(trap.writes).toBe(0)
+  })
+})
+
+describe('Hosted Media, Token-2022 Metadata Pipeline & Dynamic OG Security', () => {
+  test('validates magic bytes, blocks SVG XSS & oversize > 1.5MB, serves immutable img & meta JSON', async () => {
+    const trap = createZeroWriteTrapKv()
+    const env: WorkerEnv = { TOROSOL_KV: trap.kv, PUBLIC_ORIGIN: 'https://torosol.fun' }
+
+    // 1. SVG XSS payload must be strictly rejected (415)
+    const svgBytes = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>')
+    expect(detectImageMimeFromMagicBytes(svgBytes)).toBeNull()
+    const svgReq = new Request('https://torosol.fun/api/metadata/upload', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        imageBase64: bytesToBase64(svgBytes),
+        name: 'EvilSVG',
+        symbol: 'EVIL',
+      }),
+    })
+    const svgRes = await handleMetadataUpload(svgReq, env)
+    expect(svgRes.status).toBe(415)
+
+    // 2. Oversize > 1.5 MB rejected (413)
+    const bigBuf = new Uint8Array(MAX_IMAGE_BYTES + 64)
+    bigBuf.set(VALID_PNG_BYTES, 0)
+    const bigForm = new FormData()
+    bigForm.append('file', new Blob([bigBuf], { type: 'image/png' }), 'big.png')
+    bigForm.append('name', 'TooBig')
+    bigForm.append('symbol', 'BIG')
+    const bigRes = await handleMetadataUpload(
+      new Request('https://torosol.fun/api/metadata/upload', { method: 'POST', body: bigForm }),
+      env,
+    )
+    expect(bigRes.status).toBe(413)
+
+    // 3. Valid PNG upload via multipart/form-data -> serves immutable /api/img/:hash + /api/meta/:hash.json
+    const okForm = new FormData()
+    okForm.append('file', new Blob([VALID_PNG_BYTES], { type: 'image/png' }), 'bull.png')
+    okForm.append('name', 'Super Bull LST')
+    okForm.append('symbol', 'bullSOL')
+    okForm.append('description', 'Up-only StakePool LST paired with toroSOL')
+    okForm.append('kind', 'lst')
+    okForm.append('aggroPreset', 'most-aggro')
+    const okRes = await handleMetadataUpload(
+      new Request('https://torosol.fun/api/metadata/upload', { method: 'POST', body: okForm }),
+      env,
+    )
+    expect(okRes.status).toBe(200)
+    const uploaded = (await okRes.json()) as any
+    expect(uploaded.ok).toBe(true)
+    expect(uploaded.contentType).toBe('image/png')
+    expect(uploaded.imageUrl).toBe(`https://torosol.fun/api/img/${uploaded.imageHash}`)
+    expect(uploaded.metadataUrl).toBe(`https://torosol.fun/api/meta/${uploaded.metaHash}.json`)
+    expect(uploaded.hash).toBe(uploaded.metaHash)
+    expect(uploaded.metadata.symbol).toBe('BULLSOL')
+    expect(uploaded.metadata.image).toBe(uploaded.imageUrl)
+
+    // Fetch hosted image
+    const imgRes = await imgGet({
+      request: new Request(`https://torosol.fun/api/img/${uploaded.imageHash}`),
+      env,
+      params: { hash: uploaded.imageHash },
+    } as any)
+    expect(imgRes.status).toBe(200)
+    expect(imgRes.headers.get('Content-Type')).toBe('image/png')
+    expect(imgRes.headers.get('X-Content-Type-Options')).toBe('nosniff')
+    expect(imgRes.headers.get('Content-Security-Policy')).toContain('sandbox')
+    expect(imgRes.headers.get('Cache-Control')).toContain('immutable')
+
+    // Fetch hosted metadata JSON
+    const metaRes = await metaGet({
+      request: new Request(`https://torosol.fun/api/meta/${uploaded.metaHash}.json`),
+      env,
+      params: { hash: `${uploaded.metaHash}.json` },
+    } as any)
+    expect(metaRes.status).toBe(200)
+    const metaJson = (await metaRes.json()) as any
+    expect(metaJson.name).toBe('Super Bull LST')
+    expect(metaJson.properties.toro.pairedWith).toBe('toroSOL')
+    expect(trap.writes).toBe(0)
+  })
+
+  test('injects HTML-escaped dynamic OG/Twitter tags for /token/:mint and /create', async () => {
+    const html = `<html><head><title>Default</title><meta name="description" content="d" /><meta property="og:title" content="t" /><meta property="og:image" content="i" /><meta name="twitter:title" content="tt" /></head></html>`
+    const env: WorkerEnv = { PUBLIC_ORIGIN: 'https://torosol.fun' }
+    const ogToro = await resolveDynamicOgTags(`/token/${ADDR.TORO_MINT}`, env)
+    expect(ogToro).not.toBeNull()
+    const out = injectOgTagsIntoHtml(html, {
+      ...ogToro!,
+      title: `Bull "Quotes" <script>alert(1)</script>`,
+    })
+    expect(out).not.toContain('<script>alert(1)</script>')
+    expect(out).toContain('&lt;script&gt;alert(1)&lt;/script&gt;')
+    expect(out).toContain('&quot;Quotes&quot;')
+
+    // Portfolio OG deep-link + XSS safety
+    const ogPort = await resolveDynamicOgTags(`/portfolio/${ADDR.OPERATOR}`, env)
+    expect(ogPort).not.toBeNull()
+    expect(ogPort!.title).toContain('Portfolio')
+    expect(ogPort!.title).toContain('331n...6Mth')
+    const ogPortXss = await resolveDynamicOgTags('/portfolio/%22%3E%3Cscript%3Ealert(1)%3C/script%3E', env)
+    expect(ogPortXss).not.toBeNull()
+    const portHtml = injectOgTagsIntoHtml(html, ogPortXss!)
+    expect(portHtml).not.toContain('<script>alert(1)</script>')
+  })
+})
+
+describe('1x Atomic <= 4,096 B Solana TransactionV1 (0x81) & 51-Rig Tracking', () => {
+  test('builds valid 0x81 TransactionV1 packets <= 4096 B for create & route', async () => {
+    const payer = new PublicKey(ADDR.OPERATOR)
+    const v1Raw = buildUnsignedV1Transaction({
+      feePayer: payer,
+      recentBlockhash: '11111111111111111111111111111111',
+      instructions: [
+        SystemProgram.transfer({
+          fromPubkey: payer,
+          toPubkey: new PublicKey(ADDR.TORO_MINT),
+          lamports: 1_000n,
+        }),
+      ],
+      config: { computeUnitLimit: 200_000, priorityFeeLamports: 1_000 },
+    })
+    expect(v1Raw.serializedTx[0]).toBe(V1_VERSION_PREFIX)
+    expect(v1Raw.txBytesLength).toBeLessThanOrEqual(V1_MAX_TX_BYTES)
+
+    const trap = createZeroWriteTrapKv()
+    const env: WorkerEnv = { TOROSOL_KV: trap.kv, RPC_URL: 'http://127.0.0.1:1' }
+
+    const createRes = await handlePrepareCreate(env, {
+      creator: ADDR.OPERATOR,
+      mode: 'lst',
+      name: 'Apex Bull LST',
+      symbol: 'apexSOL',
+      metadataUri: 'https://torosol.fun/api/meta/abc.json',
+      aggroPreset: 'most-aggro',
+      feeMode: 'AutoTwap',
+      slotReferenceFee: true,
+      seedSol: 1.0,
+    })
+    expect(createRes.txVersion).toBe('v1')
+    expect(createRes.txCount).toBe(1)
+    expect(createRes.txBytes).toBeLessThanOrEqual(4096)
+    expect(Buffer.from(createRes.unsignedTxV1Base64, 'base64')[0]).toBe(0x81)
+
+    const routeRes = await handlePrepareRoute(env, {
+      payer: ADDR.OPERATOR,
+      inMint: ADDR.WSOL_MINT,
+      outMint: ADDR.TORO_MINT,
+      amount: 1.0,
+    })
+    expect(routeRes.txVersion).toBe('v1')
+    expect(routeRes.txCount).toBe(1)
+    expect(routeRes.txBytes).toBeLessThanOrEqual(4096)
+    expect(Buffer.from(routeRes.unsignedTxV1Base64, 'base64')[0]).toBe(0x81)
+    expect(routeRes.quote.netOutPostT22).toBeGreaterThan(0)
+    expect(routeRes.quote.estToroSolBurned).toBeGreaterThan(0)
+    expect(trap.writes).toBe(0)
+  })
+
+  test('tracks all 51+ live toroSOL rigs including Round 5 pippin, AVA, ORE', () => {
+    expect(ADDR.ORCA_DROPIN_PIPPIN_POOL).toBe('J3pu5nkJpw3v7rQvErV5gQuurkt69MGf8Y7mmpkndAtV')
+    expect(ADDR.ORCA_DROPIN_AVA_POOL).toBe('9HNZs7XTfdScbD2gSK6UuTLbafHvhTCr33JRhc2y7PD3')
+    expect(ADDR.ORCA_DROPIN_ORE_POOL).toBe('Vc86AV7jHnkA9kG8vMc2R66BHZ46YYHvfzRFFcsAPZp')
+    const toroBridgeCount = DROPIN_FACTORY_RIGS_SEED.filter((r) => r.kind === 'toro_bridge').length
+    expect(8 + toroBridgeCount).toBeGreaterThanOrEqual(51)
+    expect(EMPIRE_ENGINES_SEED.keeper.activeToroRigs).toBeGreaterThanOrEqual(51)
+  })
+})
+
+describe('Live Mainnet toroSOL Backfill & Read APIs (0 NaN, 0 Infinity, 0 KV writes)', () => {
+  test('backfills real mainnet toroSOL candles, events & assets with 0 NaN and 0 KV writes', async () => {
+    const trap = createZeroWriteTrapKv()
+    const env: WorkerEnv = {
+      TOROSOL_KV: trap.kv,
+      RPC_URL: 'https://api.mainnet-beta.solana.com',
+    }
+    const store = getIndexerStore(env)
+
+    const backfilled = await fetchAndBackfillCandles(env, store, ADDR.TORO_MINT, '15m', 60, ADDR.ORCA_SOL_POOL)
+    expect(backfilled.candles.length).toBeGreaterThan(0)
+    expect(Number.isFinite(backfilled.latestSpotSol)).toBe(true)
+    expect(Number.isFinite(backfilled.latestNavFloorSol)).toBe(true)
+    expect(backfilled.latestNavFloorSol).toBeGreaterThanOrEqual(1.0)
+
+    for (let i = 0; i < backfilled.candles.length; i++) {
+      const c = backfilled.candles[i]!
+      expect(Number.isFinite(c.open) && c.open > 0).toBe(true)
+      expect(Number.isFinite(c.high) && c.high >= c.open && c.high >= c.close).toBe(true)
+      expect(Number.isFinite(c.low) && c.low > 0 && c.low <= c.open && c.low <= c.close).toBe(true)
+      expect(Number.isFinite(c.close) && c.close > 0).toBe(true)
+      expect(Number.isFinite(c.navFloor) && c.navFloor > 0).toBe(true)
+      expect(Number.isFinite(c.volSol) && c.volSol >= 0).toBe(true)
+      expect(Number.isFinite(c.volUsd) && c.volUsd >= 0).toBe(true)
+      if (i > 0) {
+        expect(c.bucketTs).toBeGreaterThan(backfilled.candles[i - 1]!.bucketTs)
+        expect(c.navFloor).toBeGreaterThanOrEqual(backfilled.candles[i - 1]!.navFloor - 1e-6)
+      }
+    }
+
+    const [candlesRes, eventsRes, assetsRes] = await Promise.all([
+      handleGetCandles(env, { mint: ADDR.TORO_MINT, tf: '15m', limit: 60 }),
+      handleGetEvents(env, { mint: ADDR.TORO_MINT, limit: 25 }),
+      handleGetAssets(env),
+    ])
+
+    expect(candlesRes.candles.length).toBeGreaterThan(0)
+    expect(assetsRes.totalToroRigs).toBeGreaterThanOrEqual(51)
+    expect(assetsRes.assets.some((a) => a.mint === ADDR.TORO_MINT)).toBe(true)
+    expect(assetsRes.rigs.some((r) => r.pool === ADDR.ORCA_DROPIN_PIPPIN_POOL)).toBe(true)
+    expect(assetsRes.rigs.some((r) => r.pool === ADDR.ORCA_DROPIN_AVA_POOL)).toBe(true)
+    expect(assetsRes.rigs.some((r) => r.pool === ADDR.ORCA_DROPIN_ORE_POOL)).toBe(true)
+    expect(Number.isFinite(eventsRes.totalBurntToroSol)).toBe(true)
+    expect(trap.writes).toBe(0)
+  }, 20_000)
+
+  test('serves GET /api/portfolio for live mainnet wallet with 0 NaN and 0 KV writes', async () => {
+    const trap = createZeroWriteTrapKv()
+    const env: WorkerEnv = {
+      TOROSOL_KV: trap.kv,
+      RPC_URL: 'https://api.mainnet-beta.solana.com',
+    }
+
+    // Reject missing or invalid wallet cleanly with 400
+    const badRes = await portfolioGet({
+      request: new Request('https://torosol.fun/api/portfolio?wallet=not-a-valid-pubkey'),
+      env,
+    } as any)
+    expect(badRes.status).toBe(400)
+
+    const missingRes = await portfolioGet({
+      request: new Request('https://torosol.fun/api/portfolio'),
+      env,
+    } as any)
+    expect(missingRes.status).toBe(400)
+
+    const data = await handleGetPortfolio(env, ADDR.OPERATOR)
+    expect(data.wallet).toBe(ADDR.OPERATOR)
+    expect(Number.isFinite(data.navSol) && data.navSol >= 1).toBe(true)
+    expect(Number.isFinite(data.solUsd) && data.solUsd > 0).toBe(true)
+    expect(Number.isFinite(data.summary.totalFloorValueSol) && data.summary.totalFloorValueSol >= 0).toBe(true)
+    expect(Number.isFinite(data.summary.totalFloorValueUsd) && data.summary.totalFloorValueUsd >= 0).toBe(true)
+    expect(Number.isFinite(data.summary.autoFloorGainSol) && data.summary.autoFloorGainSol >= 0).toBe(true)
+    expect(Number.isFinite(data.summary.autoFloorGainPct) && data.summary.autoFloorGainPct >= 0).toBe(true)
+    expect(data.holdings.length).toBeGreaterThan(0)
+    expect(trap.writes).toBe(0)
+  }, 20_000)
+
+  test('navHistory cold-PoP fallback produces multi-day bars & /api/assets computes recursive wrapDepth', async () => {
+    // 1. Cold-PoP navHistory fallback guarantees rich multi-day chart even if both Jupiter & GeckoTerminal 429!
+    const navBars = buildCandlesFromRealNavHistory(
+      ADDR.TORO_MINT,
+      '4h',
+      [
+        { ts: '2026-11-24T19:40:29Z', navSol: 1.0, fills: 0 },
+        { ts: '2026-11-25T12:00:00Z', navSol: 1.15, fills: 900 },
+        { ts: '2026-11-27T12:00:00Z', navSol: 1.22, fills: 1500 },
+        { ts: '2026-11-29T18:00:00Z', navSol: 1.32, fills: 2200 },
+        { ts: '2026-11-30T19:00:00Z', navSol: 2.04, fills: 5000 },
+        { ts: '2026-12-01T03:00:00Z', navSol: 2.134, fills: 7145 },
+      ],
+      { navSol: 2.134, spotSol: 2.18, tvlSol: 19.6, solUsd: 73.5, nowSec: Math.floor(Date.now() / 1000) },
+      new Map(),
+      new Map(),
+    )
+    expect(navBars.length).toBe(6)
+    for (let i = 1; i < navBars.length; i++) {
+      expect(navBars[i]!.bucketTs).toBeGreaterThan(navBars[i - 1]!.bucketTs)
+      expect(navBars[i]!.navFloor).toBeGreaterThanOrEqual(navBars[i - 1]!.navFloor)
+    }
+
+    // 2. Recursive PR #694 Shield Stacking wrapDepth & stackedFloorMultiplier on /api/assets
+    const trap = createZeroWriteTrapKv()
+    const env: WorkerEnv = { TOROSOL_KV: trap.kv, RPC_URL: 'http://127.0.0.1:1' }
+    const store = getIndexerStore(env)
+    await store.upsertAsset({
+      mint: 'W111111111111111111111111111111111111111111',
+      symbol: 'wUSDC',
+      name: 'Wrapped USDC',
+      kind: 'WRAPPED_SPL_T22',
+      underlyingMint: ADDR.USDC_MINT,
+      torosolPool: ADDR.ORCA_USDC_POOL,
+      navFloor: 1.08,
+      spotPrice: 1.1,
+    })
+    await store.upsertAsset({
+      mint: 'W222222222222222222222222222222222222222222',
+      symbol: 'wToroSOL',
+      name: 'Over-Shield toroSOL',
+      kind: 'WRAPPED_SPL_T22',
+      underlyingMint: ADDR.TORO_MINT,
+      torosolPool: ADDR.ORCA_SOL_POOL,
+      navFloor: 1.15,
+      spotPrice: 1.18,
+    })
+    await store.upsertAsset({
+      mint: 'W333333333333333333333333333333333333333333',
+      symbol: 'wwToroSOL',
+      name: 'Prestige Shield x3 toroSOL',
+      kind: 'WRAPPED_SPL_T22',
+      underlyingMint: 'W222222222222222222222222222222222222222222',
+      torosolPool: ADDR.ORCA_SOL_POOL,
+      navFloor: 1.2,
+      spotPrice: 1.25,
+    })
+
+    const assetsRes = await handleGetAssets(env)
+    const toro = assetsRes.assets.find((a) => a.mint === ADDR.TORO_MINT)!
+    const wUsdc = assetsRes.assets.find((a) => a.mint === 'W111111111111111111111111111111111111111111')!
+    const wToro = assetsRes.assets.find((a) => a.mint === 'W222222222222222222222222222222222222222222')!
+    const wwToro = assetsRes.assets.find((a) => a.mint === 'W333333333333333333333333333333333333333333')!
+
+    expect(toro.wrapDepth).toBe(0)
+    expect(wUsdc.wrapDepth).toBe(1)
+    expect(wToro.wrapDepth).toBe(2)
+    expect(wwToro.wrapDepth).toBe(3)
+    expect(wToro.stackedFloorMultiplier).toBeGreaterThan(toro.navFloorSol)
+    expect(wwToro.stackedFloorMultiplier).toBeGreaterThan(wToro.stackedFloorMultiplier)
+    expect(trap.writes).toBe(0)
+  })
+})

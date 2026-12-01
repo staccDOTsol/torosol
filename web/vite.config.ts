@@ -143,29 +143,74 @@ function torosolLocalApiPlugin(): Plugin {
           return sendJson(res, 200, data)
         }
 
-        // Auto-mount @lp-wallet-architect's Cloudflare Pages Functions when present
-        const lpRoutes: Record<string, string> = {
+        // Auto-mount LP + Indexer v2 Cloudflare Pages Functions when present
+        const dynamicRoutes: Record<string, string> = {
           '/api/lp-pools': '/functions/api/lp-pools.ts',
           '/api/prepare-lp': '/functions/api/prepare-lp.ts',
           '/api/lp-positions': '/functions/api/lp-positions.ts',
+          '/api/candles': '/functions/api/candles.ts',
+          '/api/events': '/functions/api/events.ts',
+          '/api/assets': '/functions/api/assets.ts',
+          '/api/stream': '/functions/api/stream.ts',
+          '/api/webhook/helius': '/functions/api/webhook/helius.ts',
+          '/api/metadata/upload': '/functions/api/metadata/upload.ts',
+          '/api/prepare-create': '/functions/api/prepare-create.ts',
+          '/api/prepare-route': '/functions/api/prepare-route.ts',
+          '/api/portfolio': '/functions/api/portfolio.ts',
         }
-        if (pathname in lpRoutes) {
-          const rel = lpRoutes[pathname]!
-          const targetFile = path.resolve(__dirname, rel.replace(/^\//, ''))
+        let matchedRel: string | null = pathname in dynamicRoutes ? dynamicRoutes[pathname]! : null
+        let routeParams: Record<string, string> = {}
+        if (!matchedRel && pathname.startsWith('/api/img/')) {
+          matchedRel = '/functions/api/img/[hash].ts'
+          routeParams = { hash: pathname.slice('/api/img/'.length) }
+        } else if (!matchedRel && pathname.startsWith('/api/meta/')) {
+          matchedRel = '/functions/api/meta/[hash].ts'
+          routeParams = { hash: pathname.slice('/api/meta/'.length) }
+        }
+        if (matchedRel) {
+          const targetFile = path.resolve(__dirname, matchedRel.replace(/^\//, ''))
           if (fs.existsSync(targetFile)) {
-            const mod = await loadMod(rel)
+            const mod = await loadMod(matchedRel)
             const handler = req.method === 'POST' ? mod.onRequestPost : mod.onRequestGet
             if (typeof handler === 'function') {
-              const bodyText = req.method === 'POST' ? JSON.stringify(await readBodyJson(req)) : undefined
+              let rawBody: Buffer | undefined
+              if (req.method === 'POST') {
+                const chunks: Buffer[] = []
+                for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+                rawBody = Buffer.concat(chunks)
+              }
+              const reqHeaders = new Headers()
+              for (const [hk, hv] of Object.entries(req.headers)) {
+                if (typeof hv === 'string') reqHeaders.set(hk, hv)
+              }
               const cfReq = new Request(parsedUrl.toString(), {
                 method: req.method,
-                headers: { 'Content-Type': 'application/json' },
-                body: bodyText,
+                headers: reqHeaders,
+                body: rawBody ? new Uint8Array(rawBody) : undefined,
               })
-              const cfRes: Response = await handler({ request: cfReq, env: workerEnv })
+              const cfRes: Response = await handler({ request: cfReq, env: workerEnv, params: routeParams })
               res.statusCode = cfRes.status
               cfRes.headers.forEach((v, k) => res.setHeader(k, v))
-              res.end(await cfRes.text())
+              if (cfRes.headers.get('content-type')?.includes('text/event-stream') && cfRes.body) {
+                const reader = cfRes.body.getReader()
+                const pump = async () => {
+                  try {
+                    while (true) {
+                      const { done, value } = await reader.read()
+                      if (done) break
+                      res.write(Buffer.from(value))
+                    }
+                  } catch {}
+                  res.end()
+                }
+                req.on('close', () => {
+                  void reader.cancel().catch(() => {})
+                })
+                await pump()
+                return
+              }
+              const arrBuf = await cfRes.arrayBuffer()
+              res.end(Buffer.from(arrBuf))
               return
             }
           }
@@ -213,7 +258,7 @@ export default defineConfig({
     global: 'globalThis',
   },
   optimizeDeps: {
-    include: ['buffer', '@solana/web3.js', '@wallet-standard/app', 'lucide-react'],
+    include: ['buffer', '@solana/web3.js', '@wallet-standard/app', 'lucide-react', 'lightweight-charts'],
   },
   build: {
     outDir: 'dist',
@@ -223,6 +268,9 @@ export default defineConfig({
       output: {
         manualChunks(id) {
           if (!id.includes('node_modules')) return undefined
+          if (id.includes('lightweight-charts') || id.includes('fancy-canvas')) {
+            return 'vendor-charts'
+          }
           if (id.includes('react-dom') || id.includes('/react/') || id.includes('scheduler')) {
             return 'vendor-react'
           }

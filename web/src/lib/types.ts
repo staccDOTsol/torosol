@@ -696,3 +696,271 @@ export interface PrepareRedeemResponse {
     logs: string[]
   }
 }
+
+export type PageTab = 'terminal' | 'launchpad' | 'router' | 'fleet'
+
+export type CandleTimeframe = '1m' | '5m' | '15m' | '1h' | '4h' | '1d'
+
+export interface CandleBar {
+  time: number
+  open: number
+  high: number
+  low: number
+  close: number
+  navFloor: number
+  volSol: number
+  volUsd: number
+  burnsCount: number
+  swapsCount: number
+}
+
+export interface CandleBurnMarker {
+  time: number
+  toroBurned: number
+  navAfter: number
+  sig: string
+  label: string
+}
+
+export interface CandlesResponse {
+  mint: string
+  tf: CandleTimeframe
+  source: string
+  updatedAt: string
+  latestSpotSol: number
+  latestNavFloorSol: number
+  candles: CandleBar[]
+  burnMarkers: CandleBurnMarker[]
+}
+
+export type ProtocolEventKind =
+  | 'BURN'
+  | 'SWAP'
+  | 'MINT'
+  | 'REDEEM'
+  | 'CRANK_60_40'
+  | 'FEE_LEVER'
+  | 'LAUNCH_LST'
+  | 'WRAP'
+  | 'UNWRAP'
+  | 'ROUTER_SWAP'
+  | (string & {})
+
+export interface ProtocolEventItem {
+  sig: string
+  ixIndex: number
+  slot: number
+  blockTime: number
+  kind: ProtocolEventKind
+  decodeSource: 'emit_cpi' | 'emit' | 'tx_parse' | (string & {})
+  mint: string
+  symbol: string
+  actor: string
+  amountIn: number
+  amountOut: number
+  toroBurned: number
+  navAfter: number
+  feeBps: number
+  label: string
+  detail: string
+  isNew?: boolean
+}
+
+export interface ProtocolEventsResponse {
+  updatedAt: string
+  source: string
+  totalBurntToroSol: number
+  totalBurnsCount: number
+  events: ProtocolEventItem[]
+}
+
+export type AggroPresetKey = 'Chill' | 'Balanced' | 'MostAggro'
+export type FeeLeverModeKey = 'AutoTwap' | 'Hybrid' | 'CreatorSet'
+export type LaunchedAssetKind = 'TOROSOL' | 'LAUNCHED_LST' | 'WRAPPED_SPL_T22'
+
+export interface LaunchedAssetItem {
+  mint: string
+  symbol: string
+  name: string
+  kind: LaunchedAssetKind
+  underlyingMint: string
+  torosolPool: string
+  aggroPreset: AggroPresetKey
+  feeMode: FeeLeverModeKey
+  currentFeeBps: number
+  navFloorSol: number
+  spotPriceSol: number
+  premiumBps: number
+  tvlSol: number
+  vol24hUsd: number
+  totalBurned: number
+  totalToroSolBurned: number
+  creator: string
+  createdSlot: number
+  liveOnChain: boolean
+  imageUrl?: string
+  metadataUrl?: string
+  sparkline?: number[]
+  floorGainPct?: number
+  wrapDepth?: number
+}
+
+export interface AssetsResponse {
+  updatedAt: string
+  totalToroRigs: number
+  totalBurntToroSol: number
+  assets: LaunchedAssetItem[]
+  rigs?: Array<{
+    id: string
+    pair: string
+    pool: string
+    feeBps: number
+    kind: string
+    status: string
+    activeOnChain?: boolean
+  }>
+}
+
+export type ExploreSortKey = 'climb' | 'tvl' | 'burned' | 'new'
+export type ExploreKindFilter = 'all' | 'lst' | 'wrap'
+export type AggroSlug = 'chill' | 'balanced' | 'aggro'
+export type ExploreAggroFilter = 'all' | AggroSlug
+export type TokenActionKey = 'trade' | 'mint' | 'wrap' | 'crank'
+export type FleetViewKey = 'map' | 'heatmap' | 'dials' | 'pol'
+
+export type AppRoute =
+  | { view: 'terminal'; mint: string; tf: CandleTimeframe; action: TokenActionKey; ref: string | null }
+  | { view: 'explore'; sort: ExploreSortKey; kind: ExploreKindFilter; aggro: ExploreAggroFilter; q: string }
+  | { view: 'create'; mode: 'lst' | 'wrap'; aggro: AggroSlug; underlying: string }
+  | { view: 'router'; inMint: string; outMint: string; amount: string; ref: string | null }
+  | { view: 'fleet'; rig: string | null; subview: FleetViewKey }
+  | { view: 'portfolio'; wallet: string | null }
+
+export interface PortfolioAllocationItem {
+  symbol: string
+  mint: string
+  valueSol: number
+  valueUsd: number
+  pct: number
+  color: string
+}
+
+export interface PortfolioHoldingItem {
+  mint: string
+  symbol: string
+  name: string
+  kind: 'TOROSOL' | 'LAUNCHED_LST' | 'WRAPPED_SPL_T22' | 'NATIVE_SOL' | (string & {})
+  tokenProgram: string
+  balance: number
+  decimals: number
+  navFloorSol: number
+  spotPriceSol: number
+  floorValueSol: number
+  floorValueUsd: number
+  spotValueSol: number
+  autoFloorGainSol: number
+  floorGainPct: number
+  aggroPreset?: AggroPresetKey
+  imageUrl?: string
+  sparkline?: number[]
+  wrapDepth?: number
+}
+
+export interface PortfolioActivityItem {
+  sig: string
+  kind: string
+  blockTime: number
+  toroBurned: number
+  amountIn: number
+  amountOut: number
+  label: string
+  detail: string
+}
+
+export interface PortfolioResponse {
+  wallet: string
+  updatedAt: string
+  solUsd: number
+  navSol: number
+  spotSol: number
+  summary: {
+    nativeSol: number
+    toroSolBalance: number
+    toroSolFloorValueSol: number
+    toroSolSpotValueSol: number
+    totalFloorValueSol: number
+    totalFloorValueUsd: number
+    totalSpotValueSol: number
+    totalSpotValueUsd: number
+    autoFloorGainSol: number
+    autoFloorGainUsd: number
+    autoFloorGainPct: number
+    vsPlainSolDeltaSol: number
+    holderRank: number | null
+    totalHolders: number
+    holderPercentile: number | null
+    holderTier: string
+    totalToroBurned: number
+    burnsCount: number
+    keeperBountiesSol: number
+    cranksCount: number
+    costBasisSol: number
+    unrealizedPnlSol: number
+    realizedPnlSol: number
+  }
+  allocation: PortfolioAllocationItem[]
+  holdings: PortfolioHoldingItem[]
+  recentActivity: PortfolioActivityItem[]
+}
+
+export interface MetadataUploadResult {
+  hash: string
+  imageUrl: string
+  metadataUrl: string
+  metadata: {
+    name: string
+    symbol: string
+    description: string
+    image: string
+    external_url?: string
+    attributes?: Array<{ trait_type: string; value: string | number }>
+    extensions?: Record<string, string>
+  }
+}
+
+export interface CreateLaunchpadViewProps {
+  initialMode: 'lst' | 'wrap'
+  initialAggro: AggroSlug
+  initialUnderlying: string
+  walletAddress: string | null
+  walletConnected: boolean
+  onOpenConnectWallet: () => void
+  onSyncQuery: (patch: { mode?: 'lst' | 'wrap'; aggro?: AggroSlug; underlying?: string }) => void
+  onNavigateToken: (mint: string, opts?: { action?: TokenActionKey }) => void
+  onNavigateExplore: () => void
+  toroNavSol: number
+  solUsd: number
+}
+
+export interface ExploreDiscoveryViewProps {
+  assets: LaunchedAssetItem[]
+  loading: boolean
+  totalToroRigs: number
+  totalBurntToroSol: number
+  totalVol24hUsd: number
+  solUsd: number
+  toroNavSol: number
+  sort: ExploreSortKey
+  kind: ExploreKindFilter
+  aggro: ExploreAggroFilter
+  query: string
+  walletAddress: string | null
+  onSyncFilters: (patch: {
+    sort?: ExploreSortKey
+    kind?: ExploreKindFilter
+    aggro?: ExploreAggroFilter
+    q?: string
+  }) => void
+  onSelectToken: (mint: string, opts?: { action?: TokenActionKey }) => void
+  onNavigateCreate: (opts?: { mode?: 'lst' | 'wrap'; aggro?: AggroSlug; underlying?: string }) => void
+}

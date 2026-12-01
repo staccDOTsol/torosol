@@ -1,68 +1,49 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Activity,
   ArrowRightLeft,
   Check,
+  ChevronDown,
+  Compass,
   Copy,
+  Crown,
   ExternalLink,
   Flame,
   Layers,
-  Radio,
+  Rocket,
   ShieldCheck,
   Sparkles,
   Volume2,
   VolumeX,
   Wallet,
-  Waves,
   Zap,
 } from 'lucide-react'
-import { BurnToNavPanel } from './components/BurnToNavPanel'
+import { CreateLaunchpadView } from './components/CreateLaunchpadView'
 import { DopamineCanvas, type DopamineCanvasHandle } from './components/DopamineCanvas'
+import { ExploreDiscoveryView } from './components/ExploreDiscoveryView'
 import { FleetArbTab } from './components/FleetArbTab'
 import { HolderLeaderboard } from './components/HolderLeaderboard'
 import { Odometer } from './components/Odometer'
 import { OrcaLpOpps } from './components/OrcaLpOpps'
+import { PortfolioView } from './components/PortfolioView'
+import { RouterSwapView } from './components/RouterSwapView'
+import { TerminalChartView } from './components/TerminalChartView'
 import { YieldStrip } from './components/YieldStrip'
 import { useArenaLive } from './hooks/useArenaLive'
 import { useFleetData } from './hooks/useFleetData'
+import { useIndexerLive } from './hooks/useIndexerLive'
 import { useSolanaWallet } from './hooks/useSolanaWallet'
 import { arenaAudio } from './lib/audio'
-import { CHAIN, formatUsd, LINKS, shortAddr, timeAgo } from './lib/constants'
-import type { ArenaEvent, PrepareMintResponse, PrepareRedeemResponse } from './lib/types'
+import { CHAIN, LINKS, shortAddr } from './lib/constants'
+import { parseRouteFromLocation, pushRoute } from './lib/router'
+import type {
+  AppRoute,
+  ArenaEvent,
+  LaunchedAssetItem,
+  PrepareMintResponse,
+  PrepareRedeemResponse,
+} from './lib/types'
 
-type PageTab = 'arena' | 'fleet'
-type ActionTab = 'mint' | 'burn' | 'swap'
 type MintSubTab = 'mint' | 'redeem'
-
-function parsePageTabFromLocation(): { tab: PageTab; scrollToLp: boolean } {
-  if (typeof window === 'undefined') return { tab: 'arena', scrollToLp: false }
-  const params = new URLSearchParams(window.location.search)
-  const tabParam = (params.get('tab') || '').trim().toLowerCase()
-  const hash = window.location.hash.replace(/^#/, '').trim().toLowerCase()
-  const pathname = window.location.pathname.replace(/^\/+|\/+$/g, '').toLowerCase()
-
-  const isLp =
-    tabParam === 'lp' ||
-    hash === 'lp' ||
-    hash === 'orca-lp-opps' ||
-    pathname === 'lp'
-  const isFleet =
-    isLp ||
-    tabParam === 'fleet' ||
-    hash === 'fleet' ||
-    pathname === 'fleet'
-
-  return { tab: isFleet ? 'fleet' : 'arena', scrollToLp: isLp }
-}
-
-function getInitialActionTab(): ActionTab {
-  if (typeof window === 'undefined') return 'mint'
-  const params = new URLSearchParams(window.location.search)
-  const q = (params.get('action') || '').trim().toLowerCase()
-  if (q === 'burn') return 'burn'
-  if (q === 'swap') return 'swap'
-  return 'mint'
-}
 
 function getInitialMintSubTab(): MintSubTab {
   if (typeof window === 'undefined') return 'mint'
@@ -73,18 +54,16 @@ function getInitialMintSubTab(): MintSubTab {
 
 export function App() {
   const canvasRef = useRef<DopamineCanvasHandle | null>(null)
-  const initialRoute = parsePageTabFromLocation()
-  const [pageTab, setPageTab] = useState<PageTab>(initialRoute.tab)
-  const [pendingScrollToLp, setPendingScrollToLp] = useState<boolean>(initialRoute.scrollToLp)
-  const [actionTab, setActionTab] = useState<ActionTab>(getInitialActionTab)
+  const shellRef = useRef<HTMLDivElement | null>(null)
+  const shakeTimerRef = useRef<number | null>(null)
+  const [route, setRoute] = useState<AppRoute>(() => parseRouteFromLocation())
   const [mintSubTab, setMintSubTab] = useState<MintSubTab>(getInitialMintSubTab)
+  const [proofsOpen, setProofsOpen] = useState(false)
 
   const [audioOn, setAudioOn] = useState(false)
   const [reducedFx, setReducedFx] = useState(false)
   const [flashClass, setFlashClass] = useState('')
   const [flashKey, setFlashKey] = useState(0)
-  const [shakeClass, setShakeClass] = useState('')
-  const [shakeKey, setShakeKey] = useState(0)
   const [odoTrigger, setOdoTrigger] = useState(0)
 
   const [solInput, setSolInput] = useState('1.0')
@@ -97,7 +76,7 @@ export function App() {
   const [redeemInput, setRedeemInput] = useState('0.05')
   const [redeemQuote, setRedeemQuote] = useState<PrepareRedeemResponse | null>(null)
   const [redeemQuoteLoading, setRedeemQuoteLoading] = useState(false)
-  const [redeemQuoteErr, setRedeemQuoteErr] = useState<string | null>(null)
+  const [, setRedeemQuoteErr] = useState<string | null>(null)
   const [redeemBusy, setRedeemBusy] = useState(false)
   const [redeemErr, setRedeemErr] = useState<string | null>(null)
   const [redeemTx, setRedeemTx] = useState<string | null>(null)
@@ -121,9 +100,17 @@ export function App() {
               : 'flash-sell'
       setFlashClass(flash)
       setFlashKey((k) => k + 1)
-      if (!reducedFx) {
-        setShakeClass(ev.kind === 'BURN_CRANK' || ev.kind === 'BURN_TO_NAV' || combo >= 3 ? 'shake-heavy' : 'shake-mild')
-        setShakeKey((k) => k + 1)
+      if (!reducedFx && shellRef.current) {
+        const cls = ev.kind === 'BURN_CRANK' || ev.kind === 'BURN_TO_NAV' || combo >= 3 ? 'shake-heavy' : 'shake-mild'
+        const el = shellRef.current
+        el.classList.remove('shake-mild', 'shake-heavy')
+        void el.offsetWidth
+        el.classList.add(cls)
+        if (shakeTimerRef.current !== null) window.clearTimeout(shakeTimerRef.current)
+        shakeTimerRef.current = window.setTimeout(() => {
+          shellRef.current?.classList.remove('shake-mild', 'shake-heavy')
+          shakeTimerRef.current = null
+        }, 520)
       }
       setOdoTrigger((t) => t + 1)
       const prefix = combo >= 2 ? `${combo}x ` : ''
@@ -143,10 +130,10 @@ export function App() {
   })
 
   useEffect(() => {
-    if (!shakeClass) return
-    const t = window.setTimeout(() => setShakeClass(''), 520)
-    return () => window.clearTimeout(t)
-  }, [shakeClass, shakeKey])
+    return () => {
+      if (shakeTimerRef.current !== null) window.clearTimeout(shakeTimerRef.current)
+    }
+  }, [])
 
   useEffect(() => {
     setMintPrep(null)
@@ -165,7 +152,7 @@ export function App() {
   )
 
   useEffect(() => {
-    if (actionTab !== 'mint' || mintSubTab !== 'redeem') return
+    if (mintSubTab !== 'redeem') return
     const num = Number(redeemInput)
     if (!Number.isFinite(num) || num <= 0) {
       setRedeemQuote(null)
@@ -207,13 +194,25 @@ export function App() {
       window.clearTimeout(timer)
       ctrl.abort()
     }
-  }, [actionTab, mintSubTab, redeemInput, wallet.connected?.address, liveLiquidReserveBucket])
+  }, [mintSubTab, redeemInput, wallet.connected?.address, liveLiquidReserveBucket])
 
+  const navigate = useCallback((next: AppRoute, replace = false) => {
+    setRoute(next)
+    pushRoute(next, replace)
+  }, [])
+
+  // Normalize legacy /?tab=fleet, /lp, or ?action=burn URLs cleanly on mount + listen for Back/Forward
   useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const qs = new URLSearchParams(window.location.search)
+      const actionParam = (qs.get('action') || '').trim().toLowerCase()
+      if (qs.has('tab') || window.location.pathname === '/lp' || actionParam === 'burn') {
+        pushRoute(parseRouteFromLocation(), true)
+      }
+    }
     const syncFromUrl = () => {
-      const next = parsePageTabFromLocation()
-      setPageTab(next.tab)
-      if (next.scrollToLp) setPendingScrollToLp(true)
+      setRoute(parseRouteFromLocation())
+      setMintSubTab(getInitialMintSubTab())
     }
     window.addEventListener('popstate', syncFromUrl)
     window.addEventListener('hashchange', syncFromUrl)
@@ -222,32 +221,6 @@ export function App() {
       window.removeEventListener('hashchange', syncFromUrl)
     }
   }, [])
-
-  useEffect(() => {
-    if (!pendingScrollToLp || pageTab !== 'fleet') return
-    const timer = window.setTimeout(() => {
-      const el = document.getElementById('orca-lp-opps') || document.querySelector('.lp-root')
-      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' })
-      setPendingScrollToLp(false)
-    }, 280)
-    return () => window.clearTimeout(timer)
-  }, [pendingScrollToLp, pageTab])
-
-  const switchPageTab = (next: PageTab, scrollToLp = false) => {
-    setPageTab(next)
-    if (scrollToLp) setPendingScrollToLp(true)
-    if (typeof window !== 'undefined') {
-      const url = new URL(window.location.href)
-      // Normalize /fleet or /lp pathname back to root while preserving clean ?tab= query param
-      if (url.pathname.toLowerCase() === '/fleet' || url.pathname.toLowerCase() === '/lp') {
-        url.pathname = '/'
-      }
-      url.hash = ''
-      if (next === 'fleet') url.searchParams.set('tab', scrollToLp ? 'lp' : 'fleet')
-      else url.searchParams.delete('tab')
-      window.history.replaceState({}, '', url.toString())
-    }
-  }
 
   const toggleAudio = () => {
     if (audioOn) {
@@ -381,14 +354,47 @@ export function App() {
   }
 
   const state = live.state
-  const navSol = state?.prices.navSol ?? fleetData.fleet?.summary.navSol ?? 1.2825
-  const navGainPct = state?.prices.navGainPct ?? (navSol - 1) * 100
+  const activeTerminalMint = route.view === 'terminal' ? route.mint : CHAIN.TORO_MINT
+  const activeTerminalTf = route.view === 'terminal' ? route.tf : '15m'
+  const indexer = useIndexerLive({
+    mint: activeTerminalMint,
+    tf: activeTerminalTf,
+    state,
+    fleet: fleetData.fleet,
+    arenaEvents: live.events,
+  })
+  const activeTerminalAsset: LaunchedAssetItem = useMemo(() => {
+    const hit = indexer.assets.find((a) => a.mint === activeTerminalMint)
+    if (hit) return hit
+    return (
+      indexer.assets[0] ?? {
+        mint: activeTerminalMint,
+        symbol: activeTerminalMint === CHAIN.TORO_MINT ? 'toroSOL' : shortAddr(activeTerminalMint, 4),
+        name: activeTerminalMint === CHAIN.TORO_MINT ? 'toroSOL // The Undying Bull' : `Asset ${shortAddr(activeTerminalMint, 5)}`,
+        kind: activeTerminalMint === CHAIN.TORO_MINT ? 'TOROSOL' : 'LAUNCHED_LST',
+        underlyingMint: CHAIN.WSOL_MINT,
+        torosolPool: CHAIN.ORCA_SOL_POOL,
+        aggroPreset: 'MostAggro',
+        feeMode: 'AutoTwap',
+        currentFeeBps: state?.backing.transferFeeBps ?? 200,
+        navFloorSol: state?.prices.navSol ?? 2.12,
+        spotPriceSol: state?.pools.solToro.spotSolPerToro ?? state?.prices.navSol ?? 2.15,
+        premiumBps: 140,
+        tvlSol: state?.backing.tvlSol ?? 20.1,
+        vol24hUsd: state?.prices.vol24hUsd ?? 0,
+        totalBurned: indexer.totalBurntToroSol,
+        totalToroSolBurned: indexer.totalBurntToroSol,
+        creator: CHAIN.OPERATOR,
+        createdSlot: 0,
+        liveOnChain: true,
+      }
+    )
+  }, [indexer.assets, indexer.totalBurntToroSol, activeTerminalMint, state])
+
+  const navSol = state?.prices.navSol ?? fleetData.fleet?.summary.navSol ?? 2.12
   const solUsd = state?.prices.solUsd ?? 72.15
-  const pendingWithheld = state?.backing.pendingWithheldToro ?? 0
-  const burnPct = pendingWithheld > 0 ? Math.min(100, Math.max(6, (pendingWithheld / 0.03) * 100)) : 0
   const solAmtNum = Number(solInput)
   const estToroOut = Number.isFinite(solAmtNum) && solAmtNum > 0 && navSol > 0 ? solAmtNum / navSol : 0
-  const overdrive = live.combo >= 3 || live.heat >= 70
 
   const holoSol = (state?.stakes ?? [])
     .filter((s) => s.voter === CHAIN.HOLOSOL_VOTE)
@@ -397,33 +403,8 @@ export function App() {
     .filter((s) => s.status === 'COOLED_DOWN' || s.status === 'DEACTIVATING')
     .reduce((acc, s) => acc + s.sol, 0)
   const reserveSol = state?.backing.reserveSol ?? 0
-  const liquidReserveSol = state?.backing.liquidReserveSol ?? Math.max(0, reserveSol - 0.0073)
   const totalStakeBar = Math.max(1e-4, holoSol + coolSol + reserveSol)
-
   const vol24hUsd = state?.prices.vol24hUsd ?? 0
-  const volBreakdown = state?.prices.vol24hBreakdown
-  const volTrackedCount = volBreakdown?.trackedPoolCount ?? 48
-  const volSourceRaw = (volBreakdown?.source ?? state?.prices.vol24hSource ?? '').toLowerCase()
-  const volSourceLabel =
-    volSourceRaw === 'geckoterminal-multi' ||
-    volSourceRaw === 'geckoterminal-cached' ||
-    volSourceRaw === 'gecko-cached' ||
-    volSourceRaw === 'jupiter-pools' ||
-    volSourceRaw === 'jupiter-token' ||
-    volSourceRaw === 'jupiter-cached' ||
-    volSourceRaw === 'jupiter-live'
-      ? `${volTrackedCount}-RIG LIVE`
-      : volSourceRaw === 'geckoterminal-token' ||
-          volSourceRaw === 'live' ||
-          volSourceRaw === 'cached' ||
-          volSourceRaw.includes('live') ||
-          volSourceRaw.includes('cached')
-        ? 'LIVE'
-        : volSourceRaw === 'stale-retained'
-          ? 'SWR LIVE'
-          : vol24hUsd > 0
-            ? 'LIVE'
-            : 'SYNCING'
 
   const lpWalletProp = {
     address: wallet.connected?.address ?? null,
@@ -439,7 +420,7 @@ export function App() {
       <DopamineCanvas ref={canvasRef} reducedFx={reducedFx} />
       {flashClass && <div key={flashKey} className={`screen-flash ${flashClass}`} />}
 
-      <div key={shakeKey > 0 ? `s-${shakeKey}` : 's-0'} className={`arena-shell ${shakeClass}`}>
+      <div ref={shellRef} className="arena-shell">
         {/* =============================================================== */}
         {/* STICKY HUD BAR WITH TOP-LEVEL 2-TAB NAVIGATION                  */}
         {/* =============================================================== */}
@@ -467,68 +448,100 @@ export function App() {
               </div>
             </a>
 
-            {/* Prominent Top-Level Site Tab Switcher */}
+            {/* 6-Route Fortnite Arena HUD Switcher */}
             <nav className="site-nav-switch" aria-label="Primary site sections">
               <button
                 type="button"
-                className={`site-nav-btn ${pageTab === 'arena' ? 'active' : ''}`}
-                onClick={() => switchPageTab('arena')}
+                className={`site-nav-btn ${route.view === 'terminal' ? 'active' : ''}`}
+                onClick={() => navigate({ view: 'terminal', mint: CHAIN.TORO_MINT, tf: '15m', action: 'trade', ref: null })}
               >
-                <Flame size={14} />
-                ARENA // toroSOL
+                <Flame size={13} />
+                Arena
               </button>
               <button
                 type="button"
-                className={`site-nav-btn ${pageTab === 'fleet' ? 'active fleet-active' : ''}`}
-                onClick={() => switchPageTab('fleet')}
+                className={`site-nav-btn ${route.view === 'explore' ? 'active' : ''}`}
+                onClick={() => navigate({ view: 'explore', sort: 'climb', kind: 'all', aggro: 'all', q: '' })}
               >
-                <Layers size={14} />
-                FLEET // 24/7 ARB INDUCTION
-                <span className="nav-badge-count">{fleetData.fleet?.summary.totalConfigs ?? 384} CFGs</span>
+                <Compass size={13} />
+                Leaderboard
+              </button>
+              <button
+                type="button"
+                className={`site-nav-btn ${route.view === 'create' ? 'active' : ''}`}
+                onClick={() => navigate({ view: 'create', mode: 'lst', aggro: 'aggro', underlying: '' })}
+              >
+                <Rocket size={13} />
+                Launch Pad
+              </button>
+              <button
+                type="button"
+                className={`site-nav-btn ${route.view === 'router' ? 'active' : ''}`}
+                onClick={() => navigate({ view: 'router', inMint: CHAIN.WSOL_MINT, outMint: CHAIN.TORO_MINT, amount: '1.0', ref: null })}
+              >
+                <ArrowRightLeft size={13} />
+                Swap
+              </button>
+              <button
+                type="button"
+                className={`site-nav-btn ${route.view === 'fleet' ? 'active fleet-active' : ''}`}
+                onClick={() => navigate({ view: 'fleet', rig: null, subview: 'map' })}
+              >
+                <Layers size={13} />
+                Battle Map
+                <span className="nav-badge-count">{indexer.totalToroRigs}R</span>
+              </button>
+              <button
+                type="button"
+                className={`site-nav-btn ${route.view === 'portfolio' ? 'active' : ''}`}
+                onClick={() => navigate({ view: 'portfolio', wallet: wallet.connected?.address ?? null })}
+              >
+                <Crown size={13} />
+                Locker
               </button>
             </nav>
-
-            <div className={`pill ${live.wsStatus === 'LIVE' ? 'pill-live' : 'pill-warn'}`}>
-              <span className={`pulse-dot ${live.wsStatus === 'LIVE' ? '' : 'amber'}`} />
-              <span>WS {live.wsStatus}</span>
-              {live.liveSlot > 0 && <span style={{ opacity: 0.85 }}>#{live.liveSlot.toLocaleString()}</span>}
-            </div>
-
-            {state && (
-              <div className="pill">
-                <Radio size={13} />
-                <span>EP {state.epoch.current}</span>
-                <span style={{ color: 'var(--muted)' }}>{state.epoch.progressPct.toFixed(1)}%</span>
-              </div>
-            )}
 
             {live.combo >= 2 && (
               <div key={`c-${live.combo}`} className="combo-badge">
                 <Flame size={14} />
-                {live.combo}x {live.combo >= 4 ? 'BULL FRENZY' : 'COMBO'}
+                {live.combo}x {live.combo >= 4 ? 'FRENZY' : 'COMBO'}
               </div>
             )}
           </div>
 
           <div className="hud-right">
+            {/* Fortnite Arena Live HUD Pill: ALIVE · ELIM · FLOOR */}
+            <div className="d4-arena-hud-pill" title="Live mainnet arena telemetry">
+              <span className="d4-hud-alive">
+                <span className={`pulse-dot ${live.wsStatus === 'LIVE' ? '' : 'amber'}`} />
+                {state?.backing.holderCount ?? 76} ALIVE
+              </span>
+              <span className="d4-hud-sep">·</span>
+              <span className="d4-hud-elim">
+                <Odometer value={indexer.totalBurntToroSol.toFixed(2)} flashTrigger={odoTrigger} /> ELIM
+              </span>
+              <span className="d4-hud-sep">·</span>
+              <span className="d4-hud-floor">
+                FLOOR <Odometer value={navSol.toFixed(3)} flashTrigger={odoTrigger} /> SOL
+              </span>
+            </div>
+
             <button
               type="button"
               className={`hud-btn ${audioOn ? 'active-audio' : ''}`}
               onClick={toggleAudio}
-              title="Toggle synthesized Web Audio arena sound FX"
+              title="Toggle arena sound FX"
             >
               {audioOn ? <Volume2 size={13} /> : <VolumeX size={13} />}
-              {audioOn ? 'SFX ON' : 'SFX OFF'}
             </button>
 
             <button
               type="button"
               className="hud-btn"
               onClick={() => setReducedFx((r) => !r)}
-              title="Switch between full screen-shake and calm FX"
+              title="Toggle FX intensity"
             >
               <Sparkles size={13} />
-              {reducedFx ? 'FX CALM' : 'FX MAX'}
             </button>
 
             {wallet.connected ? (
@@ -609,647 +622,196 @@ export function App() {
           )}
 
           {/* =============================================================== */}
-          {/* TAB 1: ARENA // toroSOL                                         */}
+          {/* ROUTE 1: TERMINAL & CHART (/ and /token/:mint)                  */}
           {/* =============================================================== */}
-          {pageTab === 'arena' ? (
+          {route.view === 'terminal' ? (
             <>
-              <section className="hero-grid">
-                {/* Left: NAV Floor Hero + Fixed 24h DEX Volume Tile */}
-                <div className={`card card-hero ${overdrive ? 'overdrive' : ''}`}>
-                  <div className="eyebrow-row">
-                    <div className="eyebrow">
-                      <Flame size={14} /> MONOTONIC ON-CHAIN SOL BACKING FLOOR (NAV)
-                    </div>
-                    <div className="tag-row">
-                      <span className="micro-tag green">100% SOL-BACKED</span>
-                      <span className="micro-tag crimson">2.00% T22 BURN TAX</span>
-                      <span className="micro-tag gold">FREEZE: REVOKED</span>
-                      {state?.epoch.needsEpochCrank && (
-                        <span className="micro-tag gold">EPOCH {state.epoch.current} CRANK READY</span>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="nav-stage">
-                    <Odometer value={navSol.toFixed(6)} className="odometer-hero" flashTrigger={odoTrigger} />
-                    <span className="nav-unit">SOL / toroSOL</span>
-                    <span className="gain-chip">+{navGainPct.toFixed(2)}% FLOOR</span>
-                  </div>
-
-                  <div className="nav-subline">
-                    <span>
-                      FLOOR VALUE: <strong>${(navSol * solUsd).toFixed(2)} USD</strong>
-                    </span>
-                    <span>
-                      SOL ORACLE: <strong>${solUsd.toFixed(2)}</strong>
-                    </span>
-                    <span>
-                      WS LIVE EVENTS: <strong>{live.wsHits}</strong>
-                    </span>
-                    <span>
-                      PROGRAM: <strong>SP12tWFx (UNMODIFIED)</strong>
-                    </span>
-                  </div>
-
-                  <div className="burn-charge-box">
-                    <div className="burn-charge-head">
-                      <span className="burn-charge-title">
-                        <Flame size={13} /> UNHARVESTED T22 BURN CHARGE (AWAITING NEXT SWEEP)
-                      </span>
-                      <span className="burn-charge-val">
-                        {pendingWithheld > 0
-                          ? `${pendingWithheld.toFixed(6)} toroSOL (~$${(pendingWithheld * navSol * solUsd).toFixed(2)})`
-                          : '0.000000 toroSOL (FRESHLY SWEPT & BURNED)'}
-                      </span>
-                    </div>
-                    <div className="bar-track">
-                      <div className="bar-fill-burn" style={{ width: `${burnPct}%` }} />
-                    </div>
-                  </div>
-
-                  {/* 4-Tile KPI Strip with FIXED Deterministic 24h DEX Volume */}
-                  <div className="kpi-strip">
-                    <div className="kpi-tile">
-                      <div className="kpi-label">Stake Pool TVL</div>
-                      <div className="kpi-val">{(state?.backing.tvlSol ?? 0).toFixed(3)} SOL</div>
-                      <div className="kpi-sub">${(state?.backing.tvlUsd ?? 0).toFixed(2)} backed</div>
-                    </div>
-
-                    <div className="kpi-tile">
-                      <div className="kpi-label">Mint Supply</div>
-                      <div className="kpi-val">{(state?.backing.mintSupply ?? 0).toFixed(4)}</div>
-                      <div className="kpi-sub">Book {(state?.backing.poolTokenSupply ?? 0).toFixed(4)}</div>
-                    </div>
-
-                    <div className="kpi-tile">
-                      <div className="kpi-label">Active Holders</div>
-                      <div className="kpi-val">{state?.backing.holderCount ?? 0}</div>
-                      <div className="kpi-sub">{state?.backing.historicalAccounts ?? 0} total ATAs</div>
-                    </div>
-
-                    <div
-                      className="kpi-tile vol-verified"
-                      title={
-                        volBreakdown
-                          ? `24h DEX Volume (${volBreakdown.source}, age ${volBreakdown.cachedAgeSec}s). SOL/toroSOL: $${volBreakdown.solToroUsd.toFixed(2)} | USDC/toroSOL: $${volBreakdown.usdcToroUsd.toFixed(2)}. Never falls back to 10-tx window ($${(volBreakdown.recentWindowUsd ?? 0).toFixed(2)}).`
-                          : 'Deterministic 24h Orca CLMM DEX Volume'
-                      }
-                    >
-                      <div className="kpi-label">
-                        <span>24h DEX Volume</span>
-                        <span className="pos" style={{ fontSize: 9, fontWeight: 800 }}>
-                          {volSourceLabel}
-                        </span>
-                      </div>
-                      <div className="kpi-val pos">{vol24hUsd > 0 ? formatUsd(vol24hUsd) : '--'}</div>
-                      <div className="kpi-sub">
-                        {volBreakdown && vol24hUsd > 0 ? (
-                          <>
-                            {volTrackedCount}-Rig CLMM · SOL {formatUsd(volBreakdown.solToroUsd + (volBreakdown.tier0Usd ?? 0) + (volBreakdown.tier2Usd ?? 0), 0)} · USD {formatUsd(volBreakdown.usdcToroUsd + (volBreakdown.tier3bUsd ?? 0), 0)}
-                            {(volBreakdown.tier4aUsd ?? 0) + (volBreakdown.tier4bUsd ?? 0) + (volBreakdown.tier4cUsd ?? 0) > 0
-                              ? ` · LST ${formatUsd((volBreakdown.tier4aUsd ?? 0) + (volBreakdown.tier4bUsd ?? 0) + (volBreakdown.tier4cUsd ?? 0), 0)}`
-                              : ''}
-                          </>
-                        ) : (
-                          `${volTrackedCount}-Rig Orca CLMM (locked)`
-                        )}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* 3-Cell Arb Strip */}
-                  <div className="arb-strip">
-                    <div className="arb-cell">
-                      <div className="arb-name">Sanctum Direct Mint</div>
-                      <div className="arb-price">{navSol.toFixed(4)} SOL</div>
-                      <div className="arb-spread pos">0.00% deposit fee (NAV)</div>
-                    </div>
-
-                    <div className="arb-cell">
-                      <div className="arb-name">Orca SOL / toroSOL</div>
-                      <div className="arb-price">{(state?.pools.solToro.spotSolPerToro ?? navSol).toFixed(4)} SOL</div>
-                      <div className={`arb-spread ${(state?.pools.solToro.spreadVsNavPct ?? 0) >= 0 ? 'gold' : 'pos'}`}>
-                        {(state?.pools.solToro.spreadVsNavPct ?? 0) >= 0 ? '+' : ''}
-                        {(state?.pools.solToro.spreadVsNavPct ?? 0).toFixed(2)}% vs NAV{' '}
-                        {state?.pools.solToro.active ? '' : '(LP RESTOCKING)'}
-                      </div>
-                    </div>
-
-                    <div className="arb-cell">
-                      <div className="arb-name">Orca USDC / toroSOL</div>
-                      <div className="arb-price">
-                        ${(state?.pools.usdcToro.spotUsdPerToro ?? navSol * solUsd).toFixed(2)}
-                      </div>
-                      <div className={`arb-spread ${(state?.pools.usdcToro.spreadVsNavPct ?? 0) >= 0 ? 'gold' : 'pos'}`}>
-                        {(state?.pools.usdcToro.spreadVsNavPct ?? 0) >= 0 ? '+' : ''}
-                        {(state?.pools.usdcToro.spreadVsNavPct ?? 0).toFixed(2)}% vs NAV{' '}
-                        {state?.pools.usdcToro.active ? '' : '(L=0 · LP OPEN)'}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Right: 3-Tab Action Card (MINT AT 0% NAV | BURN TO NAV | SWAP & POOLS) */}
-                <div className={`card action-card ${overdrive ? 'overdrive' : ''}`}>
-                  <div className="tab-bar">
-                    <button
-                      type="button"
-                      className={`tab-btn ${actionTab === 'mint' ? 'active' : ''}`}
-                      onClick={() => setActionTab('mint')}
-                    >
-                      <Zap size={13} /> MINT / REDEEM
-                    </button>
-                    <button
-                      type="button"
-                      className={`tab-btn burn-tab ${actionTab === 'burn' ? 'active' : ''}`}
-                      onClick={() => setActionTab('burn')}
-                    >
-                      <Flame size={13} /> BURN TO NAV
-                    </button>
-                    <button
-                      type="button"
-                      className={`tab-btn ${actionTab === 'swap' ? 'active' : ''}`}
-                      onClick={() => setActionTab('swap')}
-                    >
-                      <Waves size={13} /> SWAP &amp; POOLS
-                    </button>
-                  </div>
-
-                  {actionTab === 'mint' && (
-                    <>
-                      <div className="mint-redeem-switch" role="tablist" aria-label="Mint or Instant Redeem mode">
-                        <button
-                          type="button"
-                          role="tab"
-                          aria-selected={mintSubTab === 'mint'}
-                          className={`mr-btn ${mintSubTab === 'mint' ? 'active' : ''}`}
-                          onClick={() => setMintSubTab('mint')}
-                        >
-                          <Zap size={12} /> MINT (0% FEE)
-                        </button>
-                        <button
-                          type="button"
-                          role="tab"
-                          aria-selected={mintSubTab === 'redeem'}
-                          className={`mr-btn mr-redeem ${mintSubTab === 'redeem' ? 'active' : ''}`}
-                          onClick={() => setMintSubTab('redeem')}
-                        >
-                          <ArrowRightLeft size={12} /> INSTANT REDEEM
-                        </button>
-                      </div>
-
-                      {mintSubTab === 'mint' ? (
-                        <>
-                          <div className="input-box">
-                            <div className="input-top">
-                              <span>DEPOSIT SOL DIRECT TO STAKE POOL</span>
-                              <span>FEE: 0.00%</span>
-                            </div>
-                            <div className="amount-row">
-                              <input
-                                className="amount-input"
-                                type="number"
-                                min="0.001"
-                                step="0.1"
-                                value={solInput}
-                                onChange={(e) => setSolInput(e.target.value)}
-                                aria-label="SOL amount to deposit"
-                              />
-                              <span className="token-pill">SOL</span>
-                            </div>
-                            <div className="preset-row">
-                              {['0.1', '0.5', '1.0', '5.0'].map((p) => (
-                                <button key={p} type="button" className="preset-btn" onClick={() => setSolInput(p)}>
-                                  {p} SOL
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-
-                          <div className="quote-box">
-                            <div className="quote-row">
-                              <span style={{ color: 'var(--muted)' }}>EST. MINT OUTPUT</span>
-                              <strong className="pos">{estToroOut.toFixed(6)} toroSOL</strong>
-                            </div>
-                            <div className="quote-row">
-                              <span style={{ color: 'var(--muted)' }}>RATE (NAV FLOOR)</span>
-                              <span>1 toroSOL = {navSol.toFixed(6)} SOL</span>
-                            </div>
-                            <div className="quote-row">
-                              <span style={{ color: 'var(--muted)' }}>MINT TAX / SLIPPAGE</span>
-                              <span className="pos">0% (Mint skips T22 transfer fee)</span>
-                            </div>
-                          </div>
-
-                          {state?.epoch.needsEpochCrank && (
-                            <div className="sim-box bad">
-                              Epoch {state.epoch.current} crank pending on StakePool (book at Epoch{' '}
-                              {state.epoch.poolLastUpdateEpoch}). Simulate first to confirm live readiness.
-                            </div>
-                          )}
-
-                          {mintPrep && (
-                            <div className={`sim-box ${mintPrep.simulation.ok ? 'ok' : 'bad'}`}>
-                              <div style={{ fontWeight: 700, marginBottom: 4 }}>
-                                {mintPrep.simulation.ok
-                                  ? `SIMULATION PASSED (${mintPrep.simulation.unitsConsumed.toLocaleString()} CU)`
-                                  : `SIMULATION FAILED: ${JSON.stringify(mintPrep.simulation.err)}`}
-                              </div>
-                              <div>
-                                Deposit {mintPrep.solAmount} SOL -&gt; ~{mintPrep.estimatedToroOut.toFixed(6)} toroSOL to
-                                ATA {shortAddr(mintPrep.userAta, 5)}
-                              </div>
-                            </div>
-                          )}
-
-                          {mintErr && <div className="sim-box bad">{mintErr}</div>}
-
-                          {mintTx && (
-                            <div className="sim-box ok">
-                              Minted!{' '}
-                              <a
-                                href={`https://solscan.io/tx/${mintTx}`}
-                                target="_blank"
-                                rel="noreferrer"
-                                style={{ color: 'var(--emerald)' }}
-                              >
-                                View TX {shortAddr(mintTx, 6)} on Solscan
-                              </a>
-                            </div>
-                          )}
-
-                          {mintPrep && mintPrep.simulation.ok ? (
-                            <button
-                              type="button"
-                              className="cta-primary"
-                              disabled={mintBusy}
-                              onClick={() => void executeMint()}
-                            >
-                              <Zap size={17} />
-                              {mintBusy
-                                ? 'AWAITING WALLET SIGNATURE...'
-                                : `SIGN & MINT ${mintPrep.estimatedToroOut.toFixed(4)} toroSOL`}
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              className="cta-primary"
-                              disabled={mintBusy}
-                              onClick={() => void simulateMint()}
-                            >
-                              <ShieldCheck size={17} />
-                              {mintBusy
-                                ? 'SIMULATING ON MAINNET...'
-                                : wallet.connected
-                                  ? 'SIMULATE DIRECT MINT AT NAV'
-                                  : 'CONNECT WALLET TO MINT AT 0% NAV'}
-                            </button>
-                          )}
-                        </>
-                      ) : (
-                        <>
-                          <div className="input-box">
-                            <div className="input-top">
-                              <span>INSTANT EXIT toroSOL -&gt; SOL</span>
-                              <span>
-                                {wallet.connected && wallet.toroBalance !== null
-                                  ? `BAL: ${wallet.toroBalance.toFixed(4)} toro`
-                                  : '1-TX · 1-SIGNER'}
-                              </span>
-                            </div>
-                            <div className="amount-row">
-                              <input
-                                className="amount-input"
-                                type="number"
-                                min="0.001"
-                                step="0.05"
-                                value={redeemInput}
-                                onChange={(e) => setRedeemInput(e.target.value)}
-                                aria-label="toroSOL amount to redeem"
-                              />
-                              <span className="token-pill">toroSOL</span>
-                            </div>
-                            <div className="preset-row">
-                              {['0.05', '0.15', '1.10'].map((p) => (
-                                <button
-                                  key={p}
-                                  type="button"
-                                  className={`preset-btn ${redeemInput === p ? 'active' : ''}`}
-                                  onClick={() => setRedeemInput(p)}
-                                >
-                                  {p} toro
-                                </button>
-                              ))}
-                              <button
-                                type="button"
-                                className="preset-btn"
-                                onClick={() => {
-                                  if (wallet.connected && wallet.toroBalance && wallet.toroBalance > 0) {
-                                    setRedeemInput(wallet.toroBalance.toFixed(6).replace(/0+$/, '').replace(/\.$/, ''))
-                                  } else {
-                                    setRedeemInput('2.50')
-                                  }
-                                }}
-                              >
-                                {wallet.connected && wallet.toroBalance && wallet.toroBalance > 0 ? 'MAX' : '2.50 toro'}
-                              </button>
-                            </div>
-                          </div>
-
-                          <div className="redeem-route-row">
-                            {redeemQuote ? (
-                              <span
-                                className={`redeem-route-pill ${
-                                  redeemQuote.route === 'sanctum_reserve_atomic'
-                                    ? 'sanctum'
-                                    : redeemQuote.route === 'orca_jup_instant' ||
-                                        redeemQuote.route === 'sanctum_bridge_atomic'
-                                      ? 'midsize'
-                                      : 'reserve'
-                                }`}
-                              >
-                                {redeemQuote.routeLabel ||
-                                  (redeemQuote.route === 'sanctum_reserve_atomic'
-                                    ? `SANCTUM RESERVE ${Math.floor(redeemQuote.sanctumReserveSol / 1000)}k+ SOL (1-TX ATOMIC)`
-                                    : redeemQuote.route === 'orca_jup_instant'
-                                      ? 'ROUTE C · ORCA/JUP INSTANT (MID-SIZE)'
-                                      : redeemQuote.route === 'sanctum_bridge_atomic'
-                                        ? 'ROUTE C · SANCTUM 1-TX BRIDGE (MID-SIZE)'
-                                        : 'RESERVE STAKE (INSTANT)')}
-                              </span>
-                            ) : (
-                              <span className="redeem-route-pill reserve">
-                                {redeemQuoteLoading ? 'ROUTING LIVE EXIT...' : '3-WAY AUTO ROUTER (1-TX)'}
-                              </span>
-                            )}
-                            <span className="redeem-signer-tag">1 SIGNATURE</span>
-                          </div>
-
-                          <div className="quote-box">
-                            <div className="quote-row">
-                              <span style={{ color: 'var(--muted)' }}>EST. SOL OUTPUT</span>
-                              <strong className="pos">
-                                {redeemQuote
-                                  ? `${redeemQuote.estSolOut.toFixed(6)} SOL (~$${redeemQuote.estUsdOut.toFixed(2)})`
-                                  : redeemQuoteLoading
-                                    ? 'Quoting...'
-                                    : `${Math.max(0, (Number(redeemInput) || 0) * navSol * 0.995).toFixed(6)} SOL`}
-                              </strong>
-                            </div>
-                            <div className="quote-row">
-                              <span style={{ color: 'var(--muted)' }}>ALL-IN EXIT FEE</span>
-                              <span>
-                                {redeemQuote ? (
-                                  redeemQuote.route === 'orca_jup_instant' ? (
-                                    redeemQuote.feeBreakdown.totalFeeBps < 0 ? (
-                                      <strong className="pos">
-                                        +{Math.abs(redeemQuote.feeBreakdown.totalFeeBps).toFixed(1)} bps BONUS vs NAV
-                                      </strong>
-                                    ) : (
-                                      `${redeemQuote.feeBreakdown.totalFeeBps.toFixed(1)} bps vs NAV (Orca/Jup)`
-                                    )
-                                  ) : (
-                                    `${redeemQuote.feeBreakdown.totalFeeBps.toFixed(1)} bps (${redeemQuote.feeBreakdown.stakePoolFeeBps.toFixed(0)}bp pool${
-                                      redeemQuote.feeBreakdown.sanctumUnstakeFeeBps > 0
-                                        ? ` + ${redeemQuote.feeBreakdown.sanctumUnstakeFeeBps.toFixed(1)}bp Sanctum`
-                                        : ''
-                                    })`
-                                  )
-                                ) : (
-                                  '50.0 bps (0.50% pool)'
-                                )}
-                              </span>
-                            </div>
-                            {redeemQuote?.route === 'sanctum_bridge_atomic' &&
-                              redeemQuote.bridgeTopUpSol !== undefined && (
-                                <div className="quote-row">
-                                  <span style={{ color: 'var(--muted)' }}>ATOMIC BRIDGE TOP-UP</span>
-                                  <span style={{ color: 'var(--gold)' }}>
-                                    {redeemQuote.bridgeTopUpSol.toFixed(3)} SOL (returned in same tx)
-                                  </span>
-                                </div>
-                              )}
-                            <div className="quote-row">
-                              <span style={{ color: 'var(--muted)' }}>INSTANT EXIT CAP</span>
-                              <span className="cyan">
-                                {redeemQuote
-                                  ? `${redeemQuote.instantExitCapSol.toFixed(2)} SOL (Reserve ${redeemQuote.availableReserveSol.toFixed(3)} · Sanctum ${Math.floor(redeemQuote.sanctumReserveSol / 1000)}k+)`
-                                  : `Reserve ${liquidReserveSol.toFixed(3)} SOL + Sanctum 620k+ SOL`}
-                              </span>
-                            </div>
-                          </div>
-
-                          {redeemQuote?.bridgeNeedsSolBalance ? (
-                            <div className="sim-box bad">
-                              Orca DEX depth is momentarily refilling; 1-tx Sanctum Atomic Bridge needs{' '}
-                              {redeemQuote.bridgeNeedsSolBalance.toFixed(3)} SOL temporary wallet balance (returned in
-                              same tx).
-                            </div>
-                          ) : null}
-
-                          {redeemQuoteErr && <div className="sim-box bad">{redeemQuoteErr}</div>}
-                          {redeemErr && <div className="sim-box bad">{redeemErr}</div>}
-
-                          {redeemTx && (
-                            <div className="sim-box ok">
-                              Redeemed!{' '}
-                              <a
-                                href={`https://solscan.io/tx/${redeemTx}`}
-                                target="_blank"
-                                rel="noreferrer"
-                                style={{ color: 'var(--emerald)' }}
-                              >
-                                View TX {shortAddr(redeemTx, 6)} on Solscan
-                              </a>
-                            </div>
-                          )}
-
-                          <button
-                            type="button"
-                            className="cta-primary cta-redeem"
-                            disabled={
-                              redeemBusy ||
-                              redeemQuoteLoading ||
-                              Boolean(redeemQuoteErr) ||
-                              Boolean(wallet.connected && redeemQuote?.bridgeNeedsSolBalance)
-                            }
-                            onClick={() => void executeRedeem()}
-                          >
-                            <ArrowRightLeft size={17} />
-                            {redeemBusy
-                              ? 'PREPARING & AWAITING SIGNATURE...'
-                              : wallet.connected
-                                ? `REDEEM -> ${redeemQuote ? redeemQuote.estSolOut.toFixed(4) : ((Number(redeemInput) || 0) * navSol * 0.995).toFixed(4)} SOL`
-                                : 'CONNECT WALLET TO REDEEM -> SOL'}
-                          </button>
-                        </>
-                      )}
-
-                      <div className="cta-secondary-grid">
-                        <a className="cta-sec" href={LINKS.JUPITER} target="_blank" rel="noreferrer">
-                          JUPITER <ExternalLink size={13} />
-                        </a>
-                        <button type="button" className="cta-sec" onClick={() => copyText('mint-cta', CHAIN.TORO_MINT)}>
-                          {copiedKey === 'mint-cta' ? <Check size={13} className="pos" /> : <Copy size={13} />}
-                          {copiedKey === 'mint-cta' ? 'MINT COPIED' : 'COPY MINT'}
-                        </button>
-                      </div>
-                    </>
-                  )}
-
-                  {actionTab === 'burn' && (
-                    <BurnToNavPanel
-                      wallet={wallet}
-                      state={state}
-                      onOpenWalletPicker={() => setShowWalletPicker(true)}
-                      onBurnConfirmed={({ signature, burnToro, navBefore, navAfter, deltaPct, actor }) => {
-                        live.injectLocalEvent({
-                          id: signature,
-                          signature,
-                          blockTime: Math.floor(Date.now() / 1000),
-                          slot: live.liveSlot,
-                          kind: 'BURN_TO_NAV',
-                          label: 'BURN TO NAV FLOOR ↑',
-                          detail: `Burned ${burnToro.toFixed(4)} toroSOL · NAV ${navBefore.toFixed(6)} → ${navAfter.toFixed(6)} (+${deltaPct.toFixed(3)}%)`,
-                          toroDelta: -burnToro,
-                          solDelta: 0,
-                          actor,
-                          err: false,
-                        })
-                        void live.refresh()
-                        void wallet.refreshBalances()
-                      }}
-                    />
-                  )}
-
-                  {actionTab === 'swap' && (
-                    <>
-                      <div className="pool-card-mini">
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                          <strong>ORCA SOL / toroSOL (ts=8, 0.30%)</strong>
-                          <span className={`micro-tag ${state?.pools.solToro.active ? 'green' : 'gold'}`}>
-                            {state?.pools.solToro.active ? 'CLMM ACTIVE' : 'L = 0 RESTOCKING'}
-                          </span>
-                        </div>
-                        <div style={{ color: 'var(--muted)' }}>
-                          Vaults:{' '}
-                          <strong style={{ color: '#fff' }}>{(state?.pools.solToro.vaultSol ?? 0).toFixed(4)} SOL</strong>{' '}
-                          /{' '}
-                          <strong style={{ color: '#fff' }}>
-                            {(state?.pools.solToro.vaultToro ?? 0).toFixed(4)} toroSOL
-                          </strong>
-                        </div>
-                        <div style={{ color: 'var(--muted)' }}>
-                          Spot:{' '}
-                          <strong className="gold">{(state?.pools.solToro.spotSolPerToro ?? 0).toFixed(4)} SOL</strong>{' '}
-                          (Tick {state?.pools.solToro.tickCurrent ?? 0}) · <span className="pos">Virtually IL-Free</span>
-                        </div>
-                      </div>
-
-                      <div className="pool-card-mini">
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                          <strong>ORCA USDC / toroSOL (ts=64, 0.30%)</strong>
-                          <span className={`micro-tag ${state?.pools.usdcToro.active ? 'green' : 'crimson'}`}>
-                            {state?.pools.usdcToro.active ? 'CLMM ACTIVE' : 'L = 0 · 100% LP SHARE OPEN'}
-                          </span>
-                        </div>
-                        <div style={{ color: 'var(--muted)' }}>
-                          Vaults:{' '}
-                          <strong style={{ color: '#fff' }}>${(state?.pools.usdcToro.vaultUsdc ?? 0).toFixed(2)} USDC</strong>{' '}
-                          /{' '}
-                          <strong style={{ color: '#fff' }}>
-                            {(state?.pools.usdcToro.vaultToro ?? 0).toFixed(4)} toroSOL
-                          </strong>
-                        </div>
-                        <div style={{ color: 'var(--muted)' }}>
-                          Spot: <strong className="gold">${(state?.pools.usdcToro.spotUsdPerToro ?? 0).toFixed(2)}</strong>{' '}
-                          (Tick {state?.pools.usdcToro.tickCurrent ?? 0})
-                        </div>
-                      </div>
-
+              <TerminalChartView
+                mint={route.mint}
+                asset={activeTerminalAsset}
+                assets={indexer.assets}
+                tf={route.tf}
+                action={route.action}
+                refWallet={route.ref}
+                connectedWallet={wallet.connected?.address ?? null}
+                state={state}
+                candlesRes={indexer.candles}
+                candlesLoading={indexer.candlesLoading}
+                burnMarkers={indexer.burnMarkers}
+                events={indexer.events}
+                eventsSource={indexer.eventsSource}
+                streamStatus={indexer.streamStatus}
+                totalBurntToroSol={indexer.totalBurntToroSol}
+                totalBurnsCount={indexer.totalBurnsCount}
+                totalToroRigs={indexer.totalToroRigs}
+                odoTrigger={odoTrigger}
+                onChangeTf={(nextTf) => navigate({ ...route, tf: nextTf }, true)}
+                onChangeAction={(nextAction) => {
+                  if (nextAction === 'mint') setMintSubTab('mint')
+                  navigate({ ...route, action: nextAction }, true)
+                }}
+                onSelectAsset={(nextMint) =>
+                  navigate({ view: 'terminal', mint: nextMint, tf: route.tf, action: 'trade', ref: route.ref })
+                }
+                onOpenRouter={(inM, outM) =>
+                  navigate({ view: 'router', inMint: inM, outMint: outM, amount: '1.0', ref: route.ref })
+                }
+                onOpenCreateWrap={(underlyingMint) =>
+                  navigate({ view: 'create', mode: 'wrap', aggro: 'aggro', underlying: underlyingMint })
+                }
+                onRefresh={() => {
+                  void live.refresh()
+                  indexer.refreshAll()
+                }}
+                renderMintRedeemSlot={() => (
+                  <div className="v2-dock-panel">
+                    <div className="mint-redeem-switch" role="tablist" aria-label="Choose action">
                       <button
                         type="button"
-                        className="cta-primary"
-                        onClick={() => switchPageTab('fleet', true)}
+                        className={`mr-btn ${mintSubTab === 'mint' ? 'active' : ''}`}
+                        onClick={() => setMintSubTab('mint')}
                       >
-                        <Layers size={16} /> LP VIRTUALLY IL-FREE (75% FEES) → FLEET TAB
+                        <Zap size={12} /> Drop In
                       </button>
-
-                      <a className="cta-primary cta-crimson" href={LINKS.JUPITER} target="_blank" rel="noreferrer">
-                        TRADE toroSOL ON JUPITER <ExternalLink size={17} />
-                      </a>
-
-                      <div className="cta-secondary-grid">
-                        <a className="cta-sec" href={LINKS.ORCA_APP} target="_blank" rel="noreferrer">
-                          ORCA WHIRLPOOL <ExternalLink size={13} />
-                        </a>
-                        <a className="cta-sec" href={LINKS.ORCA_SOL_GECKO} target="_blank" rel="noreferrer">
-                          GECKOTERMINAL <ExternalLink size={13} />
-                        </a>
-                      </div>
-
-                      <button type="button" className="cta-sec" onClick={() => copyText('mint-swap', CHAIN.TORO_MINT)}>
-                        {copiedKey === 'mint-swap' ? <Check size={13} className="pos" /> : <Copy size={13} />}
-                        {copiedKey === 'mint-swap' ? 'COPIED MINT ADDRESS' : `MINT: ${CHAIN.TORO_MINT}`}
+                      <button
+                        type="button"
+                        className={`mr-btn mr-redeem ${mintSubTab === 'redeem' ? 'active' : ''}`}
+                        onClick={() => setMintSubTab('redeem')}
+                      >
+                        <ArrowRightLeft size={12} /> Exit Floor
                       </button>
-                    </>
-                  )}
-                </div>
-              </section>
-
-              {/* Since-First-Mint Yield Strip (Simple APR vs Compounding APY) */}
-              <YieldStrip state={state} navSol={navSol} solUsd={solUsd} />
-
-              {/* Live Mainnet Firehose */}
-              <section className="card section-gap">
-                <div className="sec-head">
-                  <div className="sec-title">
-                    <Activity size={18} style={{ color: 'var(--crimson)' }} />
-                    LIVE MAINNET FIREHOSE (SANCTUM + MINT + ORCA WEBSOCKETS)
-                  </div>
-                  <div className="pill pill-live">
-                    <span className="pulse-dot" />
-                    <span>100% REAL ON-CHAIN</span>
-                    {live.wsHits > 0 && <span>| {live.wsHits} LIVE HITS</span>}
-                  </div>
-                </div>
-
-                <div className="tape-list">
-                  {live.events.length === 0 ? (
-                    <div style={{ fontFamily: 'var(--font-mono)', fontSize: 12.5, color: 'var(--muted)', padding: 14 }}>
-                      Hydrating live mainnet signatures from StakePool, Token-2022 Mint, and Orca Whirlpools...
                     </div>
-                  ) : (
-                    live.events.map((ev) => (
-                      <div key={ev.id || ev.signature} className={`tape-row ${ev.isNew ? 'fresh' : ''}`}>
-                        <div>
-                          <span className={`ev-badge ev-${ev.kind}`}>{ev.label}</span>
-                        </div>
-                        <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {ev.detail}
-                          {ev.err && <span style={{ color: '#ff6b81', marginLeft: 8 }}>(reverted)</span>}
-                        </div>
-                        <div className="tape-hide-sm" style={{ color: 'var(--muted)' }}>
-                          {ev.actor ? shortAddr(ev.actor, 4) : 'mainnet'}
-                        </div>
-                        <div style={{ color: 'var(--muted)', textAlign: 'right' }}>{timeAgo(ev.blockTime)}</div>
-                        <div style={{ textAlign: 'right' }}>
-                          <a
-                            href={`https://solscan.io/tx/${ev.signature}`}
-                            target="_blank"
-                            rel="noreferrer"
-                            style={{ color: 'var(--gold)' }}
-                            title="Inspect transaction on Solscan"
-                          >
-                            <ExternalLink size={15} />
-                          </a>
-                        </div>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </section>
 
+                    {mintSubTab === 'mint' ? (
+                      <>
+                        <div className="d4-input-card">
+                          <div className="d4-input-top">
+                            <span>PAY SOL</span>
+                            <span className="pos">0% FEE</span>
+                          </div>
+                          <div className="d4-input-row">
+                            <input
+                              className="d4-num-input"
+                              type="number"
+                              min="0.001"
+                              step="0.1"
+                              value={solInput}
+                              onChange={(e) => setSolInput(e.target.value)}
+                              aria-label="SOL amount"
+                            />
+                            <span className="token-pill">SOL</span>
+                          </div>
+                          <div className="d4-chip-row">
+                            {['0.1', '0.5', '1.0', '5.0'].map((v) => (
+                              <button key={v} type="button" className="copy-mini" onClick={() => setSolInput(v)}>
+                                {v}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="d4-out-pill">
+                          <span>YOU GET</span>
+                          <strong className="pos">{estToroOut.toFixed(4)} toroSOL</strong>
+                        </div>
+
+                        {mintErr && <div className="sim-box bad">{mintErr}</div>}
+                        {mintTx && (
+                          <div className="sim-box ok d4-confirm-glow">
+                            Confirmed!{' '}
+                            <a href={`https://solscan.io/tx/${mintTx}`} target="_blank" rel="noreferrer" style={{ color: 'var(--emerald)' }}>
+                              {shortAddr(mintTx, 6)}
+                            </a>
+                          </div>
+                        )}
+                        {mintPrep && mintPrep.simulation.ok ? (
+                          <button type="button" className="cta-primary d4-cta-glow" disabled={mintBusy} onClick={() => void executeMint()}>
+                            <Zap size={15} />
+                            {mintBusy ? 'Signing...' : `Drop In · ${mintPrep.estimatedToroOut.toFixed(4)} toroSOL`}
+                          </button>
+                        ) : (
+                          <button type="button" className="cta-primary d4-cta-glow" disabled={mintBusy} onClick={() => void simulateMint()}>
+                            <ShieldCheck size={15} />
+                            {mintBusy ? 'Simulating...' : wallet.connected ? 'Drop In at 0% Floor (1 Tx)' : 'Drop In (Connect Wallet)'}
+                          </button>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <div className="d4-input-card">
+                          <div className="d4-input-top">
+                            <span>REDEEM toroSOL</span>
+                            <span>1-TX EXIT</span>
+                          </div>
+                          <div className="d4-input-row">
+                            <input
+                              className="d4-num-input"
+                              type="number"
+                              min="0.001"
+                              step="0.05"
+                              value={redeemInput}
+                              onChange={(e) => setRedeemInput(e.target.value)}
+                              aria-label="toroSOL amount"
+                            />
+                            <span className="token-pill">toroSOL</span>
+                          </div>
+                          <div className="d4-chip-row">
+                            {['0.05', '0.15', '0.50', '1.00'].map((v) => (
+                              <button key={v} type="button" className="copy-mini" onClick={() => setRedeemInput(v)}>
+                                {v}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="d4-out-pill">
+                          <span>YOU GET</span>
+                          <strong className="pos">
+                            {redeemQuote ? `${redeemQuote.estSolOut.toFixed(4)} SOL` : `${Math.max(0, (Number(redeemInput) || 0) * navSol * 0.995).toFixed(4)} SOL`}
+                          </strong>
+                        </div>
+
+                        {redeemErr && <div className="sim-box bad">{redeemErr}</div>}
+                        {redeemTx && (
+                          <div className="sim-box ok d4-confirm-glow">
+                            Confirmed!{' '}
+                            <a href={`https://solscan.io/tx/${redeemTx}`} target="_blank" rel="noreferrer" style={{ color: 'var(--emerald)' }}>
+                              {shortAddr(redeemTx, 6)}
+                            </a>
+                          </div>
+                        )}
+                        <button
+                          type="button"
+                          className="cta-primary cta-redeem d4-cta-glow"
+                          disabled={redeemBusy || redeemQuoteLoading}
+                          onClick={() => void executeRedeem()}
+                        >
+                          <ArrowRightLeft size={15} />
+                          {redeemBusy ? 'Preparing...' : wallet.connected ? 'Exit at Floor -> SOL (1 Tx)' : 'Exit at Floor (Connect)'}
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+              />
+
+              {route.mint === CHAIN.TORO_MINT && (
+                <div className="card d4-proofs-drawer section-gap">
+                  <button
+                    type="button"
+                    className="d4-drawer-sum"
+                    aria-expanded={proofsOpen}
+                    onClick={() => setProofsOpen((v) => !v)}
+                  >
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                      <ShieldCheck size={15} style={{ color: 'var(--emerald)' }} />
+                      Proofs, Yield &amp; Holders ({state?.backing.holderCount ?? 72} Holders · 100% SOL Backed)
+                    </span>
+                    <ChevronDown size={15} />
+                  </button>
+                  {proofsOpen && (
+                  <div className="d4-proofs-inner">
+                    <YieldStrip state={state} navSol={navSol} solUsd={solUsd} />
               {/* Proof Grid: Stake Backing + Holder Leaderboard */}
               <section className="proof-grid section-gap">
                 <div className="card">
@@ -1343,10 +905,155 @@ export function App() {
 
                 <HolderLeaderboard state={state} navSol={navSol} />
               </section>
+                  </div>
+                  )}
+                </div>
+              )}
             </>
+          ) : route.view === 'explore' ? (
+            /* =============================================================== */
+            /* ROUTE 2: EXPLORE & DISCOVERY (/explore)                         */
+            /* =============================================================== */
+            <ExploreDiscoveryView
+              assets={indexer.assets}
+              loading={indexer.assetsLoading}
+              totalToroRigs={indexer.totalToroRigs}
+              totalBurntToroSol={indexer.totalBurntToroSol}
+              totalVol24hUsd={vol24hUsd}
+              solUsd={solUsd}
+              toroNavSol={navSol}
+              sort={route.sort}
+              kind={route.kind}
+              aggro={route.aggro}
+              query={route.q}
+              walletAddress={wallet.connected?.address ?? null}
+              onSyncFilters={(patch) =>
+                navigate(
+                  {
+                    ...route,
+                    sort: patch.sort ?? route.sort,
+                    kind: patch.kind ?? route.kind,
+                    aggro: patch.aggro ?? route.aggro,
+                    q: patch.q ?? route.q,
+                  },
+                  true,
+                )
+              }
+              onSelectToken={(mint, opts) =>
+                navigate({
+                  view: 'terminal',
+                  mint,
+                  tf: '15m',
+                  action: opts?.action ?? 'trade',
+                  ref: null,
+                })
+              }
+              onNavigateCreate={(opts) =>
+                navigate({
+                  view: 'create',
+                  mode: opts?.mode ?? 'lst',
+                  aggro: opts?.aggro ?? 'aggro',
+                  underlying: opts?.underlying ?? '',
+                })
+              }
+            />
+          ) : route.view === 'create' ? (
+            /* =============================================================== */
+            /* ROUTE 3: LAUNCHPAD CREATE FLOW (/create)                        */
+            /* =============================================================== */
+            <CreateLaunchpadView
+              initialMode={route.mode}
+              initialAggro={route.aggro}
+              initialUnderlying={route.underlying}
+              walletAddress={wallet.connected?.address ?? null}
+              walletConnected={Boolean(wallet.connected)}
+              onOpenConnectWallet={() => setShowWalletPicker(true)}
+              onSyncQuery={(patch) =>
+                navigate(
+                  {
+                    ...route,
+                    mode: patch.mode ?? route.mode,
+                    aggro: patch.aggro ?? route.aggro,
+                    underlying: patch.underlying ?? route.underlying,
+                  },
+                  true,
+                )
+              }
+              onNavigateToken={(mint, opts) =>
+                navigate({
+                  view: 'terminal',
+                  mint,
+                  tf: '15m',
+                  action: opts?.action ?? 'trade',
+                  ref: wallet.connected?.address ?? null,
+                })
+              }
+              onNavigateExplore={() =>
+                navigate({ view: 'explore', sort: 'new', kind: 'all', aggro: 'all', q: '' })
+              }
+              toroNavSol={navSol}
+              solUsd={solUsd}
+            />
+          ) : route.view === 'router' ? (
+            /* =============================================================== */
+            /* ROUTE 4: PERMISSIONLESS ROUTER (/router)                        */
+            /* =============================================================== */
+            <RouterSwapView
+              inMint={route.inMint}
+              outMint={route.outMint}
+              amount={route.amount}
+              refWallet={route.ref}
+              state={state}
+              assets={indexer.assets}
+              walletConnected={Boolean(wallet.connected)}
+              walletAddress={wallet.connected?.address ?? null}
+              walletSolBalance={wallet.solBalance}
+              walletToroBalance={wallet.toroBalance}
+              onOpenConnectWallet={() => setShowWalletPicker(true)}
+              onSignAndBroadcast={wallet.signAndBroadcast}
+              onSyncQuery={(patch) =>
+                navigate(
+                  {
+                    ...route,
+                    inMint: patch.inMint ?? route.inMint,
+                    outMint: patch.outMint ?? route.outMint,
+                    amount: patch.amount ?? route.amount,
+                    ref: patch.ref !== undefined ? patch.ref : route.ref,
+                  },
+                  true,
+                )
+              }
+              onSelectTokenChart={(mint) =>
+                navigate({ view: 'terminal', mint, tf: '15m', action: 'trade', ref: route.ref })
+              }
+              onRefreshAfterTx={() => {
+                void live.refresh()
+                void wallet.refreshBalances()
+                indexer.refreshAll()
+              }}
+            />
+          ) : route.view === 'portfolio' ? (
+            /* =============================================================== */
+            /* ROUTE 5: LOCKER & CROWN STATS (/portfolio & /portfolio/:wallet) */
+            /* =============================================================== */
+            <PortfolioView
+              routeWallet={route.wallet}
+              connectedWallet={wallet.connected?.address ?? null}
+              onOpenConnectWallet={() => setShowWalletPicker(true)}
+              onSelectWallet={(w) => navigate({ view: 'portfolio', wallet: w })}
+              onOpenToken={(mint, act) =>
+                navigate({ view: 'terminal', mint, tf: '15m', action: act ?? 'trade', ref: null })
+              }
+              onOpenShieldWrap={(mint) =>
+                navigate({ view: 'create', mode: 'wrap', aggro: 'aggro', underlying: mint })
+              }
+              onOpenRouter={(inM, outM) =>
+                navigate({ view: 'router', inMint: inM, outMint: outM, amount: '1.0', ref: null })
+              }
+            />
           ) : (
             /* =============================================================== */
-            /* TAB 2: FLEET // 24/7 ARB INDUCTION + BROWSER-WALLET ORCA LPs    */
+            /* ROUTE 6: DYNAMIC BATTLE MAP & 51+ RIG EMPIRE (/fleet)           */
             /* =============================================================== */
             <FleetArbTab
               fleet={fleetData.fleet}
@@ -1354,6 +1061,19 @@ export function App() {
               loading={fleetData.loading}
               error={fleetData.error}
               onRefresh={() => void fleetData.refresh()}
+              subview={route.subview}
+              selectedRigPool={route.rig}
+              assets={indexer.assets}
+              indexerRigs={indexer.rigs}
+              totalToroRigs={indexer.totalToroRigs}
+              onChangeSubview={(sv) => navigate({ ...route, subview: sv }, true)}
+              onSelectRig={(pool) => navigate({ ...route, rig: pool }, true)}
+              onOpenToken={(mint, act) =>
+                navigate({ view: 'terminal', mint, tf: '15m', action: act ?? 'trade', ref: null })
+              }
+              onOpenCreate={() =>
+                navigate({ view: 'create', mode: 'lst', aggro: 'aggro', underlying: '' })
+              }
               lpSection={
                 <OrcaLpOpps
                   wallet={lpWalletProp}

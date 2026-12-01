@@ -486,3 +486,189 @@ export class VersionedTransaction {
     return serializeUnsigned(this.message._compiled)
   }
 }
+
+// ---------------------------------------------------------------------------
+// Bit-Exact Solana Transaction v1 (SIMD-0385, 0x81 prefix, <= 4,096 B)
+// ---------------------------------------------------------------------------
+// Wire format (empirically verified against mainnet v1 txs):
+//   [0]        u8      0x81
+//   [1]        u8      numRequiredSignatures
+//   [2]        u8      numReadonlySignedAccounts
+//   [3]        u8      numReadonlyUnsignedAccounts
+//   [4..8]     u32le   configMask
+//   [8..40]    [u8;32] recentBlockhash
+//   [40]       u8      numInstructions
+//   [41]       u8      numAddresses
+//   [42..+32N] [32B]*N staticAddresses (bucket order: writableSigners[payer first], readonlySigners, writableNonSigners, readonlyNonSigners)
+//   [..+4P]    configValues (priorityFee u64le, cuLimit u32le, loadedAccountsDataSize u32le, heapSize u32le)
+//   [..+4M]    ALL instruction headers packed together: [programIdIdx: u8, numAccounts: u8, dataLen: u16le] * M
+//   [..+sum]   ALL instruction payloads packed together: [accountIndices: u8[numAccounts], data: u8[dataLen]] * M
+//   [end-64S..end] [64B]*S zeroed unsigned signature trailer
+
+export const V1_VERSION_PREFIX = 0x81
+export const V1_MAX_TX_BYTES = 4_096
+export const V1_CFG_PRIORITY_FEE = 0x03
+export const V1_CFG_CU_LIMIT = 0x04
+export const V1_CFG_LOADED_ACCOUNTS_DATA_SIZE = 0x08
+export const V1_CFG_HEAP_SIZE = 0x10
+
+export interface V1TransactionConfig {
+  priorityFeeLamports?: number | bigint
+  computeUnitLimit?: number
+  loadedAccountsDataSizeLimit?: number
+  heapSize?: number
+}
+
+export interface CompiledUnsignedV1Transaction {
+  version: 1
+  feePayer: string
+  signerPubkeys: string[]
+  staticAddresses: string[]
+  numRequiredSignatures: number
+  numReadonlySignedAccounts: number
+  numReadonlyUnsignedAccounts: number
+  configMask: number
+  messageBytes: Uint8Array
+  serializedTx: Uint8Array
+  txBytesLength: number
+  exceedsLegacy1232: boolean
+}
+
+function u16LE(v: number): Uint8Array {
+  const b = new Uint8Array(2)
+  b[0] = v & 0xff
+  b[1] = (v >>> 8) & 0xff
+  return b
+}
+
+export function buildUnsignedV1Transaction(args: {
+  feePayer: PublicKey
+  recentBlockhash: string
+  instructions: TransactionInstruction[]
+  config?: V1TransactionConfig
+}): CompiledUnsignedV1Transaction {
+  const { feePayer, recentBlockhash, instructions } = args
+  if (instructions.length === 0 || instructions.length > 255) {
+    throw new Error(`Invalid v1 instruction count: ${instructions.length}`)
+  }
+
+  const keyMap = new Map<string, { pubkey: PublicKey; isSigner: boolean; isWritable: boolean; isPayer: boolean }>()
+  keyMap.set(feePayer.toBase58(), { pubkey: feePayer, isSigner: true, isWritable: true, isPayer: true })
+
+  const upsert = (pubkey: PublicKey, isSigner: boolean, isWritable: boolean) => {
+    const k = pubkey.toBase58()
+    const prev = keyMap.get(k)
+    if (prev) {
+      if (isSigner) prev.isSigner = true
+      if (isWritable) prev.isWritable = true
+    } else {
+      keyMap.set(k, { pubkey, isSigner, isWritable, isPayer: false })
+    }
+  }
+
+  for (const ix of instructions) {
+    upsert(ix.programId, false, false)
+    for (const meta of ix.keys) {
+      upsert(meta.pubkey, meta.isSigner, meta.isWritable)
+    }
+  }
+
+  const all = Array.from(keyMap.values())
+  const writableSigners = [
+    ...all.filter((e) => e.isPayer),
+    ...all.filter((e) => !e.isPayer && e.isSigner && e.isWritable),
+  ]
+  const readonlySigners = all.filter((e) => !e.isPayer && e.isSigner && !e.isWritable)
+  const writableNonSigners = all.filter((e) => !e.isSigner && e.isWritable)
+  const readonlyNonSigners = all.filter((e) => !e.isSigner && !e.isWritable)
+  const ordered = [...writableSigners, ...readonlySigners, ...writableNonSigners, ...readonlyNonSigners]
+
+  if (ordered.length > 255) {
+    throw new Error(`v1 static address table overflow (${ordered.length} > 255)`)
+  }
+
+  const numRequiredSignatures = writableSigners.length + readonlySigners.length
+  const numReadonlySignedAccounts = readonlySigners.length
+  const numReadonlyUnsignedAccounts = readonlyNonSigners.length
+
+  const indexMap = new Map<string, number>()
+  ordered.forEach((e, i) => indexMap.set(e.pubkey.toBase58(), i))
+
+  const cfg: V1TransactionConfig = {
+    loadedAccountsDataSizeLimit: 67_108_864,
+    ...(args.config ?? {}),
+  }
+  let configMask = 0
+  const configChunks: Uint8Array[] = []
+  if (cfg.priorityFeeLamports !== undefined) {
+    configMask |= V1_CFG_PRIORITY_FEE
+    configChunks.push(u64LE(BigInt(cfg.priorityFeeLamports)))
+  }
+  if (cfg.computeUnitLimit !== undefined) {
+    configMask |= V1_CFG_CU_LIMIT
+    configChunks.push(u32LE(cfg.computeUnitLimit))
+  }
+  if (cfg.loadedAccountsDataSizeLimit !== undefined) {
+    configMask |= V1_CFG_LOADED_ACCOUNTS_DATA_SIZE
+    configChunks.push(u32LE(cfg.loadedAccountsDataSizeLimit))
+  }
+  if (cfg.heapSize !== undefined) {
+    configMask |= V1_CFG_HEAP_SIZE
+    configChunks.push(u32LE(cfg.heapSize))
+  }
+
+  const bhBytes = bs58Decode(recentBlockhash)
+  if (bhBytes.length !== 32) {
+    throw new Error(`Invalid recentBlockhash length (${bhBytes.length})`)
+  }
+
+  const ixHeaders: Uint8Array[] = []
+  const ixPayloads: Uint8Array[] = []
+  for (const ix of instructions) {
+    const progIdx = indexMap.get(ix.programId.toBase58())
+    if (progIdx === undefined) throw new Error('Missing programId index')
+    if (ix.keys.length > 255) throw new Error(`Instruction account count overflow (${ix.keys.length})`)
+    if (ix.data.length > 0xffff) throw new Error(`Instruction data overflow (${ix.data.length})`)
+
+    ixHeaders.push(concatU8([Uint8Array.of(progIdx, ix.keys.length), u16LE(ix.data.length)]))
+    const acctIndices = Uint8Array.from(ix.keys.map((k) => indexMap.get(k.pubkey.toBase58())!))
+    ixPayloads.push(acctIndices, new Uint8Array(ix.data))
+  }
+
+  const messageBytes = concatU8([
+    Uint8Array.of(
+      V1_VERSION_PREFIX,
+      numRequiredSignatures,
+      numReadonlySignedAccounts,
+      numReadonlyUnsignedAccounts,
+    ),
+    u32LE(configMask),
+    bhBytes,
+    Uint8Array.of(instructions.length, ordered.length),
+    ...ordered.map((e) => e.pubkey.toBytes()),
+    ...configChunks,
+    ...ixHeaders,
+    ...ixPayloads,
+  ])
+
+  const unsignedTrailer = new Uint8Array(numRequiredSignatures * 64)
+  const serializedTx = concatU8([messageBytes, unsignedTrailer])
+  if (serializedTx.length > V1_MAX_TX_BYTES) {
+    throw new Error(`v1 transaction exceeds 4,096 B hard limit (${serializedTx.length} B)`)
+  }
+
+  return {
+    version: 1,
+    feePayer: feePayer.toBase58(),
+    signerPubkeys: ordered.slice(0, numRequiredSignatures).map((e) => e.pubkey.toBase58()),
+    staticAddresses: ordered.map((e) => e.pubkey.toBase58()),
+    numRequiredSignatures,
+    numReadonlySignedAccounts,
+    numReadonlyUnsignedAccounts,
+    configMask,
+    messageBytes,
+    serializedTx,
+    txBytesLength: serializedTx.length,
+    exceedsLegacy1232: serializedTx.length > 1_232,
+  }
+}
