@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "build:worker": "esbuild src/worker.ts --bundle --format=esm --minify --platform=browser --target=es2022 --conditions=workerd --outfile=dist-worker/worker.min.js",
     "typecheck": "tsc -b --noEmit",
     "preview": "vite preview --host 127.0.0.1 --port 4173",
     "deploy": "npm run build && npx wrangler deploy"

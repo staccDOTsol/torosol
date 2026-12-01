@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { useFxEnabled } from '../lib/fxContext'
 
 export function Odometer({
   value,
@@ -9,22 +10,35 @@ export function Odometer({
   className?: string
   flashTrigger?: number
 }) {
+  const fxEnabled = useFxEnabled()
   const prevRef = useRef(value)
   const [hotSet, setHotSet] = useState<Set<number>>(new Set())
 
   useEffect(() => {
     const prev = prevRef.current
+    prevRef.current = value
+    if (!fxEnabled) {
+      setHotSet(new Set())
+      return
+    }
     const changed = new Set<number>()
     for (let i = 0; i < value.length; i++) {
       if (value[i] !== prev[i]) changed.add(i)
     }
-    prevRef.current = value
     if (changed.size > 0 || flashTrigger > 0) {
       setHotSet(changed.size > 0 ? changed : new Set(value.split('').map((_, idx) => idx)))
       const t = window.setTimeout(() => setHotSet(new Set()), 850)
       return () => window.clearTimeout(t)
     }
-  }, [value, flashTrigger])
+  }, [value, flashTrigger, fxEnabled])
+
+  if (!fxEnabled) {
+    return (
+      <span className={`odometer odometer-static ${className}`} aria-label={value}>
+        {value}
+      </span>
+    )
+  }
 
   return (
     <span className={`odometer ${className}`} aria-label={value}>

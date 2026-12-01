@@ -133,10 +133,15 @@ export async function handleGetAssets(
     } else {
       const store = getIndexerStore(env)
 
-      // Hydrate live canonical toroSOL + discover all live mainnet toro-protocol LSTs & PR #694 Wraps in parallel
-      const [liveSnap, volInfo, mintEpochRes, burnSummary, sparkCandles, protocolDiscovery] = await Promise.all([
+      // Hydrate live canonical toroSOL first so fetchAndBackfillCandles reuses the warm 5s liveSpotNavCache
+      // (eliminating redundant concurrent RPC bursts) and protocolDiscovery receives live solUsd.
+      const [liveSnap, volInfo, burnSummary] = await Promise.all([
         fetchLiveToroSpotAndNav(env),
         fetchDeterministicVol24h(env),
+        store.getBurnSummary(ADDR.TORO_MINT),
+      ])
+
+      const [mintEpochRes, sparkCandles, protocolDiscovery] = await Promise.all([
         Promise.all([
           rpcCall<{ value: Array<{ data?: [string, string] } | null> }>(env, 'getMultipleAccounts', [
             [ADDR.TORO_MINT],
@@ -144,9 +149,8 @@ export async function handleGetAssets(
           ]).catch(() => ({ value: [] })),
           rpcCall<{ epoch: number }>(env, 'getEpochInfo', [{ commitment: 'confirmed' }]).catch(() => ({ epoch: 1100 })),
         ]),
-        store.getBurnSummary(ADDR.TORO_MINT),
         fetchAndBackfillCandles(env, store, ADDR.TORO_MINT, '1h', 24, ADDR.ORCA_SOL_POOL).catch(() => null),
-        discoverLiveToroProtocolAssets(env, store).catch(() => ({
+        discoverLiveToroProtocolAssets(env, store, liveSnap.solUsd).catch(() => ({
           discoveredCount: 0,
           protocolTotalTorosolBurned: 0,
           assets: [],
@@ -166,12 +170,14 @@ export async function handleGetAssets(
         ),
         6,
       )
+      const effectiveToroNav = Math.max(liveSnap.navSol, sparkCandles?.latestNavFloorSol ?? 0)
+      const effectiveToroSpot = Math.max(liveSnap.spotSol, effectiveToroNav)
 
       await store.upsertAsset({
         ...INITIAL_TOROSOL_ASSET,
         currentFeeBps: liveFeeBps,
-        navFloor: liveSnap.navSol,
-        spotPrice: liveSnap.spotSol,
+        navFloor: effectiveToroNav,
+        spotPrice: effectiveToroSpot,
         tvlSol: liveSnap.tvlSol,
         vol24hUsd: safeNonNeg(volInfo.vol24hUsd, 0),
         totalBurned: toroBurntTotal,
@@ -181,7 +187,45 @@ export async function handleGetAssets(
 
       const storedAssets = await store.getAssets()
       const assetMap = new Map(storedAssets.map((a) => [a.mint, a]))
-      const computeWrapLineage = (asset: (typeof storedAssets)[number]): { wrapDepth: number; stackedFloorMultiplier: number } => {
+      // Overlay live RPC discoveries & live toroSOL NAV directly so stale/lagged D1 rows can never mask live floors
+      const prevToro = assetMap.get(ADDR.TORO_MINT)
+      if (prevToro) {
+        assetMap.set(ADDR.TORO_MINT, {
+          ...prevToro,
+          currentFeeBps: liveFeeBps,
+          navFloor: Math.max(prevToro.navFloor, effectiveToroNav),
+          spotPrice: Math.max(effectiveToroSpot, effectiveToroNav),
+          tvlSol: Math.max(prevToro.tvlSol, liveSnap.tvlSol),
+          vol24hUsd: Math.max(prevToro.vol24hUsd, safeNonNeg(volInfo.vol24hUsd, 0)),
+          totalBurned: Math.max(prevToro.totalBurned, toroBurntTotal),
+          totalToroSolBurned: Math.max(prevToro.totalToroSolBurned, toroBurntTotal),
+        })
+      }
+      for (const live of protocolDiscovery.assets) {
+        const prev = assetMap.get(live.mint)
+        const liveNav = safePositive(live.navFloor, 1)
+        if (prev) {
+          const nextNav = Math.max(prev.navFloor, liveNav)
+          assetMap.set(live.mint, {
+            ...prev,
+            ...live,
+            navFloor: nextNav,
+            spotPrice: Math.max(safePositive(live.spotPrice, nextNav), nextNav),
+            totalBurned: Math.max(prev.totalBurned, safeNonNeg(live.totalBurned, 0)),
+            totalToroSolBurned: Math.max(prev.totalToroSolBurned, safeNonNeg(live.totalToroSolBurned, 0)),
+          })
+        } else {
+          assetMap.set(live.mint, {
+            ...INITIAL_TOROSOL_ASSET,
+            ...live,
+            mint: live.mint,
+            navFloor: liveNav,
+            spotPrice: Math.max(safePositive(live.spotPrice, liveNav), liveNav),
+          })
+        }
+      }
+      const liveAssetsList = Array.from(assetMap.values())
+      const computeWrapLineage = (asset: (typeof liveAssetsList)[number]): { wrapDepth: number; stackedFloorMultiplier: number } => {
         if (asset.kind !== 'WRAPPED_SPL_T22') {
           return { wrapDepth: 0, stackedFloorMultiplier: roundNum(safePositive(asset.navFloor, 1), 6) }
         }
@@ -203,10 +247,10 @@ export async function handleGetAssets(
       const toroSparkline =
         sparkCandles && sparkCandles.candles.length > 0
           ? sparkCandles.candles.slice(-24).map((c) => c.navFloor)
-          : [1.0, 1.25, 1.34, 1.81, liveSnap.navSol]
+          : [1.0, 1.25, 1.34, 1.81, effectiveToroNav]
 
       const assets: AssetScreenerItem[] = await Promise.all(
-        storedAssets.map(async (a) => {
+        liveAssetsList.map(async (a) => {
           const navFloorSol = safePositive(a.navFloor, 1)
           const spotPriceSol = safePositive(a.spotPrice, navFloorSol)
           const premiumBps = Math.round((spotPriceSol / navFloorSol - 1) * 10_000)
@@ -216,6 +260,9 @@ export async function handleGetAssets(
           if (sparkline.length === 0) {
             const c = await store.getCandles(a.mint, '1h', 24)
             sparkline = c.length > 0 ? c.map((bar) => bar.navFloor) : [1.0, navFloorSol]
+            if (sparkline.length > 0 && sparkline[sparkline.length - 1]! < navFloorSol) {
+              sparkline = [...sparkline, navFloorSol]
+            }
           }
           return {
             mint: a.mint,

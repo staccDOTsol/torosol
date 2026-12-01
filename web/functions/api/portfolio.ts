@@ -242,9 +242,55 @@ export async function handleGetPortfolio(
     } else if (knownAsset) {
       const aNav = safePositive(knownAsset.navFloorSol, 1)
       const aSpot = safePositive(knownAsset.spotPriceSol, aNav)
-      const floorVal = tok.amount * aNav
-      const spotVal = tok.amount * aSpot
-      const gainSol = tok.amount * Math.max(0, aNav - 1)
+      const stackedMult = safePositive(knownAsset.stackedFloorMultiplier, aNav)
+      const USD_MINTS = new Set([
+        ADDR.USDC_MINT,
+        ADDR.USDT_MINT,
+        '2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo',
+        '2u1tszSeqZ3qBWF3uNGPFc8TzMk2tdiwknnRMWGWjGWH',
+        'USDSwr9ApdHk5bvJKMjzff41FfuX8bSxdKcR81vTwcA',
+      ])
+      let rootMint = knownAsset.underlyingMint
+      let cursor: AssetScreenerItem | undefined = knownAsset
+      const seen = new Set<string>()
+      for (let d = 0; d < 8 && cursor && cursor.kind === 'WRAPPED_SPL_T22'; d += 1) {
+        if (seen.has(cursor.mint)) break
+        seen.add(cursor.mint)
+        rootMint = cursor.underlyingMint
+        const parent = assetByMint.get(cursor.underlyingMint)
+        if (!parent) break
+        cursor = parent
+      }
+      const isUsdWrapped =
+        knownAsset.kind === 'WRAPPED_SPL_T22' &&
+        (USD_MINTS.has(rootMint) || knownAsset.symbol.toUpperCase().includes('USD'))
+
+      let floorVal: number
+      let floorUsd: number
+      let spotVal: number
+      let gainSol: number
+      let gainPct: number
+      let unitNavSol: number
+      let unitSpotSol: number
+
+      if (isUsdWrapped) {
+        floorUsd = tok.amount * stackedMult
+        floorVal = solUsd > 0 ? floorUsd / solUsd : 0
+        spotVal = floorVal
+        gainSol = solUsd > 0 ? (tok.amount * Math.max(0, stackedMult - 1)) / solUsd : 0
+        gainPct = (stackedMult - 1) * 100
+        unitNavSol = solUsd > 0 ? stackedMult / solUsd : 0
+        unitSpotSol = unitNavSol
+      } else {
+        floorVal = tok.amount * aNav
+        floorUsd = floorVal * solUsd
+        spotVal = tok.amount * aSpot
+        gainSol = tok.amount * Math.max(0, aNav - 1)
+        gainPct = (aNav - 1) * 100
+        unitNavSol = aNav
+        unitSpotSol = aSpot
+      }
+
       totalFloorValueSol += floorVal
       totalSpotValueSol += spotVal
       autoFloorGainSol += gainSol
@@ -256,13 +302,13 @@ export async function handleGetPortfolio(
         tokenProgram: tok.tokenProgram,
         balance: roundNum(tok.amount, 6),
         decimals: tok.decimals,
-        navFloorSol: roundNum(aNav, 6),
-        spotPriceSol: roundNum(aSpot, 6),
+        navFloorSol: roundNum(unitNavSol, 6),
+        spotPriceSol: roundNum(unitSpotSol, 6),
         floorValueSol: roundNum(floorVal, 6),
-        floorValueUsd: roundNum(floorVal * solUsd, 2),
+        floorValueUsd: roundNum(floorUsd, 2),
         spotValueSol: roundNum(spotVal, 6),
         autoFloorGainSol: roundNum(gainSol, 6),
-        floorGainPct: roundNum((aNav - 1) * 100, 2),
+        floorGainPct: roundNum(gainPct, 2),
         aggroPreset: knownAsset.aggroPreset,
         imageUrl: knownAsset.imageUrl,
         sparkline: knownAsset.sparkline,

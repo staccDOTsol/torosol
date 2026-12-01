@@ -229,6 +229,12 @@ export class PublicKey {
     }
     throw new Error('Unable to find a viable program address nonce')
   }
+
+  static createWithSeedSync(fromPublicKey: PublicKey, seed: string, programId: PublicKey): PublicKey {
+    const seedBytes = new TextEncoder().encode(seed)
+    if (seedBytes.length > 32) throw new Error('Max seed length exceeded')
+    return new PublicKey(sha256Sync(concatU8([fromPublicKey._bytes, seedBytes, programId._bytes])))
+  }
 }
 
 export interface AccountMeta {
@@ -268,6 +274,8 @@ function u64LE(v: bigint): Uint8Array {
   return b
 }
 
+export const SYSVAR_RENT_PUBKEY = new PublicKey('SysvarRent111111111111111111111111111111111')
+
 export const SystemProgram = {
   programId: new PublicKey('11111111111111111111111111111111'),
   transfer(params: { fromPubkey: PublicKey; toPubkey: PublicKey; lamports: number | bigint }): TransactionInstruction {
@@ -280,10 +288,62 @@ export const SystemProgram = {
       data: concatU8([u32LE(2), u64LE(BigInt(params.lamports))]),
     })
   },
+  createAccountWithSeed(params: {
+    fromPubkey: PublicKey
+    newAccountPubkey: PublicKey
+    basePubkey: PublicKey
+    seed: string
+    lamports: number | bigint
+    space: number | bigint
+    programId: PublicKey
+  }): TransactionInstruction {
+    const seedBytes = new TextEncoder().encode(params.seed)
+    const keys: AccountMeta[] = [
+      { pubkey: params.fromPubkey, isSigner: true, isWritable: true },
+      { pubkey: params.newAccountPubkey, isSigner: false, isWritable: true },
+    ]
+    if (!params.basePubkey.equals(params.fromPubkey)) {
+      keys.push({ pubkey: params.basePubkey, isSigner: true, isWritable: false })
+    }
+    return new TransactionInstruction({
+      programId: SystemProgram.programId,
+      keys,
+      data: concatU8([
+        u32LE(3),
+        params.basePubkey.toBytes(),
+        u64LE(BigInt(seedBytes.length)),
+        seedBytes,
+        u64LE(BigInt(params.lamports)),
+        u64LE(BigInt(params.space)),
+        params.programId.toBytes(),
+      ]),
+    })
+  },
 }
 
 export const StakeProgram = {
   programId: new PublicKey('Stake11111111111111111111111111111111111111'),
+  initialize(params: {
+    stakePubkey: PublicKey
+    staker: PublicKey
+    withdrawer: PublicKey
+  }): TransactionInstruction {
+    return new TransactionInstruction({
+      programId: StakeProgram.programId,
+      keys: [
+        { pubkey: params.stakePubkey, isSigner: false, isWritable: true },
+        { pubkey: SYSVAR_RENT_PUBKEY, isSigner: false, isWritable: false },
+      ],
+      data: concatU8([
+        u32LE(0),
+        params.staker.toBytes(),
+        params.withdrawer.toBytes(),
+        u64LE(0n),
+        u64LE(0n),
+        new Uint8Array(32),
+      ]),
+    })
+  },
 }
 
 export const SYSVAR_CLOCK_PUBKEY = new PublicKey('SysvarC1ock11111111111111111111111111111111')
@@ -327,11 +387,25 @@ interface CompiledMessageParts {
   serializedMessage: Uint8Array
 }
 
+export interface EdgeAddressLookupTable {
+  key: PublicKey
+  addresses: PublicKey[]
+}
+
+export function parseAddressLookupTableEdge(key: PublicKey, data: Uint8Array): EdgeAddressLookupTable {
+  const addresses: PublicKey[] = []
+  for (let off = 56; off + 32 <= data.length; off += 32) {
+    addresses.push(new PublicKey(data.subarray(off, off + 32)))
+  }
+  return { key, addresses }
+}
+
 function compileSolanaMessage(
   payerKey: PublicKey,
   recentBlockhash: string,
   instructions: TransactionInstruction[],
   version: 'legacy' | 'v0',
+  lookupTables: EdgeAddressLookupTable[] = [],
 ): CompiledMessageParts {
   const payerStr = payerKey.toBase58()
   const keyMap = new Map<string, { pubkey: PublicKey; isSigner: boolean; isWritable: boolean; isPayer: boolean }>()
@@ -348,12 +422,50 @@ function compileSolanaMessage(
     }
   }
 
+  const invokedProgramIds = new Set<string>()
   for (const ix of instructions) {
+    invokedProgramIds.add(ix.programId.toBase58())
     upsert(ix.programId, false, false)
     for (const meta of ix.keys) upsert(meta.pubkey, meta.isSigner, meta.isWritable)
   }
 
-  const entries = Array.from(keyMap.values())
+  const allEntries = Array.from(keyMap.values())
+  const tableLookups: Array<{ key: PublicKey; writableIndexes: number[]; readonlyIndexes: number[] }> = []
+  const altWritableKeys: string[] = []
+  const altReadonlyKeys: string[] = []
+  const compressedKeys = new Set<string>()
+
+  if (version === 'v0' && lookupTables.length > 0) {
+    for (const alt of lookupTables) {
+      const addrIndex = new Map<string, number>()
+      alt.addresses.forEach((pk, idx) => {
+        const b58 = pk.toBase58()
+        if (!addrIndex.has(b58)) addrIndex.set(b58, idx)
+      })
+      const wIdx: number[] = []
+      const rIdx: number[] = []
+      for (const e of allEntries) {
+        const b58 = e.pubkey.toBase58()
+        if (e.isSigner || e.isPayer || invokedProgramIds.has(b58) || compressedKeys.has(b58)) continue
+        const found = addrIndex.get(b58)
+        if (found !== undefined && found < 256) {
+          compressedKeys.add(b58)
+          if (e.isWritable) {
+            wIdx.push(found)
+            altWritableKeys.push(b58)
+          } else {
+            rIdx.push(found)
+            altReadonlyKeys.push(b58)
+          }
+        }
+      }
+      if (wIdx.length > 0 || rIdx.length > 0) {
+        tableLookups.push({ key: alt.key, writableIndexes: wIdx, readonlyIndexes: rIdx })
+      }
+    }
+  }
+
+  const entries = allEntries.filter((e) => !compressedKeys.has(e.pubkey.toBase58()))
   if (version === 'legacy') {
     // Matches @solana/web3.js Transaction.compileMessage() exact sort order
     entries.sort((a, b) => {
@@ -394,6 +506,9 @@ function compileSolanaMessage(
       numReadonlyUnsignedAccounts++
     }
   }
+  let dynIdx = entries.length
+  for (const b58 of altWritableKeys) indexMap.set(b58, dynIdx++)
+  for (const b58 of altReadonlyKeys) indexMap.set(b58, dynIdx++)
 
   const blockhashBytes = bs58Decode(recentBlockhash)
   if (blockhashBytes.length !== 32) throw new Error('Invalid recentBlockhash')
@@ -412,7 +527,16 @@ function compileSolanaMessage(
     parts.push(encodeShortVec(ix.data.length))
     parts.push(ix.data)
   }
-  if (version === 'v0') parts.push(Uint8Array.of(0)) // 0 address table lookups
+  if (version === 'v0') {
+    parts.push(encodeShortVec(tableLookups.length))
+    for (const l of tableLookups) {
+      parts.push(l.key.toBytes())
+      parts.push(encodeShortVec(l.writableIndexes.length))
+      parts.push(Uint8Array.from(l.writableIndexes))
+      parts.push(encodeShortVec(l.readonlyIndexes.length))
+      parts.push(Uint8Array.from(l.readonlyIndexes))
+    }
+  }
 
   return { numRequiredSignatures, serializedMessage: concatU8(parts) }
 }
@@ -468,9 +592,9 @@ export class TransactionMessage {
     this.instructions = opts.instructions
   }
 
-  compileToV0Message(): CompiledV0Message {
+  compileToV0Message(lookupTables: EdgeAddressLookupTable[] = []): CompiledV0Message {
     return {
-      _compiled: compileSolanaMessage(this.payerKey, this.recentBlockhash, this.instructions, 'v0'),
+      _compiled: compileSolanaMessage(this.payerKey, this.recentBlockhash, this.instructions, 'v0', lookupTables),
     }
   }
 }

@@ -3,9 +3,20 @@ import type { ArenaEventKind } from './types'
 class ArenaAudioEngine {
   ctx: AudioContext | null = null
   enabled = false
+  masterEnabled = true
+
+  setMasterEnabled(enabled: boolean): void {
+    this.masterEnabled = enabled
+    if (!enabled) {
+      this.enabled = false
+      if (this.ctx && this.ctx.state === 'running') {
+        void this.ctx.suspend().catch(() => {})
+      }
+    }
+  }
 
   ensure(): AudioContext | null {
-    if (!this.enabled || typeof window === 'undefined') return null
+    if (!this.masterEnabled || !this.enabled || typeof window === 'undefined') return null
     if (!this.ctx) {
       const AC = window.AudioContext || (window as any).webkitAudioContext
       if (!AC) return null
@@ -18,6 +29,7 @@ class ArenaAudioEngine {
   }
 
   unlock(): void {
+    if (!this.masterEnabled) return
     this.enabled = true
     const ctx = this.ensure()
     if (!ctx) return
@@ -28,6 +40,9 @@ class ArenaAudioEngine {
 
   mute(): void {
     this.enabled = false
+    if (this.ctx && this.ctx.state === 'running') {
+      void this.ctx.suspend().catch(() => {})
+    }
   }
 
   private tone(

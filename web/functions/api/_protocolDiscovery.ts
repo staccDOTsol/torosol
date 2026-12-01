@@ -54,6 +54,16 @@ const KNOWN_UNDERLYING_SYMBOLS: Record<string, string> = {
   [ADDR.INF_MINT]: 'INF',
 }
 
+// Canonical mainnet toroWtvp PDAs used as a zero-429 getMultipleAccounts fallback
+// whenever getProgramAccounts is rate-limited or blocked on public RPC endpoints.
+const KNOWN_PROTOCOL_PDAS: readonly string[] = [
+  '5kk4kMach5poWsQcs7pqUWgyd5ALW7xAw7sLatyxfSkf', // ProtocolConfig
+  'CVMAcNmYUkDAJG6Zo2n2imxiXkurhWhUvVbWmZcjkzYS', // LaunchedLst toroLST-ARpP
+  '54gbPDBLWzNP3bjFVfc43cMp4QNUeFVucUkwADDPZsDL', // WrapVault toroUSDC (d=1)
+  '7pK3m1kMLgzGgyNvXAqKvdyWmk497ELJv8QujJptCPqt', // WrapVault toro2USDC (d=2)
+  'DnNSoB1KQrrue2rZdjDgc8eYxBU7KnE1o4AQDZPZ3LNr', // ManagedPair toroUSDC/toroSOL
+]
+
 /**
  * Parses Token-2022 `TokenMetadata` extension (TLV type = 19) directly from raw mint bytes.
  */
@@ -131,13 +141,41 @@ export async function discoverLiveToroProtocolAssets(
       ],
     )
   } catch {
-    return { discoveredCount: 0, protocolTotalTorosolBurned: 0, assets: [] }
+    rawAccounts = []
+  }
+
+  // Fallback to 1 lightweight getMultipleAccounts on known toroWtvp PDAs if getProgramAccounts
+  // was rate-limited or rejected on public RPC, so live WrapVault/LST floors always stay fresh!
+  if (!Array.isArray(rawAccounts) || rawAccounts.length === 0) {
+    try {
+      const fallbackKeys = new Set<string>(KNOWN_PROTOCOL_PDAS)
+      const stored = await store.getAssets().catch(() => [])
+      for (const a of stored) {
+        if (a.torosolPool && a.torosolPool.length >= 32 && a.mint !== ADDR.TORO_MINT) {
+          fallbackKeys.add(a.torosolPool)
+        }
+      }
+      const keyList = Array.from(fallbackKeys).slice(0, 64)
+      const multiFallback = await rpcCall<{ value: Array<{ data?: [string, string] } | null> }>(
+        env,
+        'getMultipleAccounts',
+        [keyList, { encoding: 'base64', commitment: 'confirmed' }],
+      )
+      const recovered: Array<{ pubkey: string; account: { data: [string, string] } }> = []
+      for (let i = 0; i < keyList.length; i += 1) {
+        const entry = multiFallback?.value?.[i]
+        if (entry?.data?.[0]) {
+          recovered.push({ pubkey: keyList[i]!, account: { data: entry.data } })
+        }
+      }
+      rawAccounts = recovered
+    } catch {
+      return { discoveredCount: 0, protocolTotalTorosolBurned: 0, assets: [] }
+    }
   }
 
   if (!Array.isArray(rawAccounts) || rawAccounts.length === 0) {
-    const empty: DiscoveredProtocolSummary = { discoveredCount: 0, protocolTotalTorosolBurned: 0, assets: [] }
-    discoveryCache = { data: empty, at: now }
-    return empty
+    return { discoveredCount: 0, protocolTotalTorosolBurned: 0, assets: [] }
   }
 
   let protocolTotalTorosolBurned = 0
@@ -394,6 +432,10 @@ export async function discoverLiveToroProtocolAssets(
     protocolTotalTorosolBurned,
     assets: upserts,
   }
-  discoveryCache = { data: summary, at: now }
+  const hasHydratedAccounts =
+    fetchKeys.length === 0 || (Array.isArray(multiRes?.value) && multiRes.value.some((v) => Boolean(v?.data?.[0])))
+  if (upserts.length > 0 && hasHydratedAccounts) {
+    discoveryCache = { data: summary, at: now }
+  }
   return summary
 }

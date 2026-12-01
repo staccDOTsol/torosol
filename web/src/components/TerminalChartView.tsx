@@ -14,6 +14,7 @@ import {
   type ISeriesApi,
   type ISeriesMarkersPluginApi,
   type LineData,
+  type LogicalRange,
   type SeriesMarker,
   type Time,
   type UTCTimestamp,
@@ -123,6 +124,13 @@ export function TerminalChartView({
   const volSeriesRef = useRef<ISeriesApi<'Histogram', Time> | null>(null)
   const markersPluginRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null)
   const barByTimeRef = useRef<Map<number, CandleBar>>(new Map())
+  const barTimesRef = useRef<number[]>([])
+  const lastFittedKeyRef = useRef<string | null>(null)
+  const lastFittedSourceRef = useRef<string>('')
+  const userModifiedViewportRef = useRef<boolean>(false)
+  const lastChartSizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 })
+  const lastMarkersSigRef = useRef<string>('')
+  const prevSeriesMetaRef = useRef<{ key: string; firstTime: number; lastTime: number; len: number } | null>(null)
 
   const [hoverReadout, setHoverReadout] = useState<CrosshairReadout | null>(null)
   const [eventFilter, setEventFilter] = useState<(typeof EVENT_FILTERS)[number]>('ALL')
@@ -134,6 +142,8 @@ export function TerminalChartView({
   }, [action])
 
   const solUsd = state?.prices.solUsd ?? 71.5
+  const solUsdRef = useRef(solUsd)
+  solUsdRef.current = solUsd
   const isToroSol = mint === CHAIN.TORO_MINT
   const latestSpot = candlesRes?.latestSpotSol || asset.spotPriceSol || state?.pools.solToro.spotSolPerToro || 0
   const latestFloor = candlesRes?.latestNavFloorSol || asset.navFloorSol || state?.prices.navSol || 0
@@ -153,9 +163,13 @@ export function TerminalChartView({
     const el = chartWrapRef.current
     if (!el) return
 
+    const initialW = Math.max(280, el.clientWidth)
+    const initialH = window.innerWidth < 640 ? 290 : 395
+    lastChartSizeRef.current = { w: initialW, h: initialH }
+
     const chart = createChart(el, {
-      width: Math.max(280, el.clientWidth),
-      height: window.innerWidth < 640 ? 290 : 395,
+      width: initialW,
+      height: initialH,
       layout: {
         background: { type: ColorType.Solid, color: '#07080d' },
         textColor: '#8b93a7',
@@ -225,6 +239,16 @@ export function TerminalChartView({
       if (bar) setHoverReadout({ close: bar.close, navFloor: bar.navFloor, volSol: bar.volSol })
     })
 
+    // Only genuine user DOM gestures lock the viewport (never async rAF range notifications from our own setData/fitContent!)
+    const markUserInteraction = () => {
+      if (lastFittedKeyRef.current !== null && barTimesRef.current.length > 1) {
+        userModifiedViewportRef.current = true
+      }
+    }
+    el.addEventListener('wheel', markUserInteraction, { passive: true })
+    el.addEventListener('pointerdown', markUserInteraction, { passive: true })
+    el.addEventListener('touchstart', markUserInteraction, { passive: true })
+
     chartRef.current = chart
     candleSeriesRef.current = candleSeries
     floorSeriesRef.current = floorSeries
@@ -234,15 +258,23 @@ export function TerminalChartView({
     const ro = new ResizeObserver((entries) => {
       const rect = entries[0]?.contentRect
       if (!rect || rect.width <= 0) return
-      chart.applyOptions({
-        width: Math.floor(rect.width),
-        height: window.innerWidth < 640 ? 290 : 395,
-      })
+      const nextW = Math.floor(rect.width)
+      const nextH = window.innerWidth < 640 ? 290 : 395
+      if (nextW === lastChartSizeRef.current.w && nextH === lastChartSizeRef.current.h) return
+      lastChartSizeRef.current = { w: nextW, h: nextH }
+      const savedRange = userModifiedViewportRef.current ? chart.timeScale().getVisibleLogicalRange() : null
+      chart.applyOptions({ width: nextW, height: nextH })
+      if (savedRange) {
+        chart.timeScale().setVisibleLogicalRange(savedRange)
+      }
     })
     ro.observe(el)
 
     return () => {
       ro.disconnect()
+      el.removeEventListener('wheel', markUserInteraction)
+      el.removeEventListener('pointerdown', markUserInteraction)
+      el.removeEventListener('touchstart', markUserInteraction)
       markersPlugin.setMarkers([])
       chart.remove()
       chartRef.current = null
@@ -250,62 +282,201 @@ export function TerminalChartView({
       floorSeriesRef.current = null
       volSeriesRef.current = null
       markersPluginRef.current = null
+      lastFittedKeyRef.current = null
+      lastFittedSourceRef.current = ''
+      userModifiedViewportRef.current = false
+      prevSeriesMetaRef.current = null
+      lastMarkersSigRef.current = ''
     }
   }, [])
 
+  // OHLCV + Floor + Volume updates: fit cleanly through initial hydration, NEVER reset post-load user viewport!
   useEffect(() => {
+    const chart = chartRef.current
     const candleSeries = candleSeriesRef.current
     const floorSeries = floorSeriesRef.current
     const volSeries = volSeriesRef.current
-    const markersPlugin = markersPluginRef.current
-    if (!candleSeries || !floorSeries || !volSeries || !markersPlugin) return
+    if (!chart || !candleSeries || !floorSeries || !volSeries) return
 
+    // Ignore stale candles belonging to a previous mint/tf during route switch
+    if (candlesRes && (candlesRes.mint !== mint || candlesRes.tf !== tf)) return
+
+    const viewKey = `${mint}:${tf}:SOL`
     const bars = candlesRes?.candles ?? []
+    const prevMeta = prevSeriesMetaRef.current
+    const isSameViewKey = prevMeta?.key === viewKey
+
+    if (bars.length === 0) {
+      if (!isSameViewKey) {
+        barByTimeRef.current = new Map()
+        barTimesRef.current = []
+        candleSeries.setData([])
+        floorSeries.setData([])
+        volSeries.setData([])
+        lastFittedKeyRef.current = null
+        lastFittedSourceRef.current = ''
+        userModifiedViewportRef.current = false
+        prevSeriesMetaRef.current = null
+      }
+      return
+    }
+
+    const curSolUsd = solUsdRef.current
+    const toCandle = (b: CandleBar): CandlestickData<Time> => ({
+      time: b.time as UTCTimestamp,
+      open: b.open,
+      high: b.high,
+      low: b.low,
+      close: b.close,
+    })
+    const toFloor = (b: CandleBar): LineData<Time> => ({
+      time: b.time as UTCTimestamp,
+      value: b.navFloor,
+    })
+    const toVol = (b: CandleBar): HistogramData<Time> => ({
+      time: b.time as UTCTimestamp,
+      value: b.volSol > 0 ? b.volSol : b.volUsd > 0 && curSolUsd > 0 ? b.volUsd / curSolUsd : 0,
+      color: b.close >= b.open ? 'rgba(0, 255, 148, 0.25)' : 'rgba(255, 30, 66, 0.25)',
+    })
+
     const map = new Map<number, CandleBar>()
+    const times: number[] = []
+    for (const b of bars) {
+      map.set(b.time, b)
+      times.push(b.time)
+    }
+    const firstTime = times[0]!
+    const lastTime = times[times.length - 1]!
+    const nextSource = candlesRes?.source ?? ''
+    const isFallback = (src: string) => src === '' || src === 'onchain-nav-history'
+
+    // Fast-path incremental tip update: preserves exact zoom, pan, and Y-axis scale with zero relayout
+    const canIncrementalUpdate =
+      isSameViewKey &&
+      lastFittedKeyRef.current === viewKey &&
+      !isFallback(lastFittedSourceRef.current) &&
+      prevMeta !== null &&
+      firstTime === prevMeta.firstTime &&
+      bars.length >= prevMeta.len &&
+      bars.length - prevMeta.len <= 2 &&
+      lastTime >= prevMeta.lastTime
+
+    if (canIncrementalUpdate) {
+      barByTimeRef.current = map
+      barTimesRef.current = times
+      const startIdx = Math.max(0, prevMeta.len - 1)
+      let incrementalOk = true
+      try {
+        for (let i = startIdx; i < bars.length; i++) {
+          const b = bars[i]!
+          candleSeries.update(toCandle(b))
+          floorSeries.update(toFloor(b))
+          volSeries.update(toVol(b))
+        }
+      } catch {
+        incrementalOk = false
+      }
+      if (incrementalOk) {
+        prevSeriesMetaRef.current = { key: viewKey, firstTime, lastTime, len: bars.length }
+        return
+      }
+    }
+
+    // Full series load or backfill hydration
+    const alreadyFittedForKey = lastFittedKeyRef.current === viewKey
+    const prevRange: LogicalRange | null = alreadyFittedForKey ? chart.timeScale().getVisibleLogicalRange() : null
+    const prevFirstTime = prevMeta?.key === viewKey ? prevMeta.firstTime : null
+    const prevTimes = prevMeta?.key === viewKey ? barTimesRef.current : []
+
     const candleData: CandlestickData<Time>[] = []
     const floorData: LineData<Time>[] = []
     const volData: HistogramData<Time>[] = []
-
     for (const b of bars) {
-      map.set(b.time, b)
-      const t = b.time as UTCTimestamp
-      candleData.push({ time: t, open: b.open, high: b.high, low: b.low, close: b.close })
-      floorData.push({ time: t, value: b.navFloor })
-      volData.push({
-        time: t,
-        value: b.volSol > 0 ? b.volSol : b.volUsd > 0 && solUsd > 0 ? b.volUsd / solUsd : 0,
-        color: b.close >= b.open ? 'rgba(0, 255, 148, 0.25)' : 'rgba(255, 30, 66, 0.25)',
-      })
+      candleData.push(toCandle(b))
+      floorData.push(toFloor(b))
+      volData.push(toVol(b))
     }
+
     barByTimeRef.current = map
+    barTimesRef.current = times
+
+    // Allow clean fit through initial hydration stages (1-bar fallback -> fleet navHistory -> real /api/candles)
+    // until user interacts OR real candles have been fitted once for this viewKey
+    const isFallbackGrowth =
+      alreadyFittedForKey &&
+      !userModifiedViewportRef.current &&
+      isFallback(lastFittedSourceRef.current) &&
+      isFallback(nextSource) &&
+      bars.length > (prevMeta?.len ?? 0)
+    const isRealCandlesHydration =
+      alreadyFittedForKey &&
+      !userModifiedViewportRef.current &&
+      isFallback(lastFittedSourceRef.current) &&
+      !isFallback(nextSource)
 
     candleSeries.setData(candleData)
     floorSeries.setData(floorData)
     volSeries.setData(volData)
 
-    if (bars.length > 0 && burnMarkers.length > 0) {
-      const firstT = bars[0]!.time
-      const lastT = bars[bars.length - 1]!.time
-      const seen = new Set<number>()
-      const markers: SeriesMarker<Time>[] = []
-      for (const m of burnMarkers) {
-        if (m.time < firstT || m.time > lastT || seen.has(m.time)) continue
-        seen.add(m.time)
-        markers.push({
-          time: m.time as UTCTimestamp,
-          position: 'belowBar',
-          color: '#ffb800',
-          shape: 'arrowUp',
-          text: 'BURN',
-        })
+    if (!alreadyFittedForKey) {
+      userModifiedViewportRef.current = false
+      chart.timeScale().fitContent()
+      lastFittedKeyRef.current = viewKey
+      lastFittedSourceRef.current = nextSource
+    } else if (isFallbackGrowth || isRealCandlesHydration) {
+      chart.timeScale().fitContent()
+      lastFittedSourceRef.current = nextSource
+    } else if (prevRange !== null) {
+      // Shift logical range if the rolling window added or dropped bars on the left so the exact same window stays in view
+      let shift = 0
+      if (prevFirstTime !== null && firstTime < prevFirstTime) {
+        const added = times.findIndex((t) => t >= prevFirstTime)
+        if (added > 0) shift = added
+      } else if (prevFirstTime !== null && firstTime > prevFirstTime && prevTimes.length > 0) {
+        const dropped = prevTimes.findIndex((t) => t >= firstTime)
+        if (dropped > 0) shift = -dropped
       }
-      markersPlugin.setMarkers(markers)
-    } else {
-      markersPlugin.setMarkers([])
+      chart.timeScale().setVisibleLogicalRange({
+        from: prevRange.from + shift,
+        to: prevRange.to + shift,
+      })
     }
 
-    if (candleData.length > 0) chartRef.current?.timeScale().fitContent()
-  }, [candlesRes, burnMarkers, solUsd])
+    prevSeriesMetaRef.current = { key: viewKey, firstTime, lastTime, len: bars.length }
+  }, [candlesRes, mint, tf])
+
+  // Burn markers update independently: NEVER touches setData or timeScale viewport!
+  useEffect(() => {
+    const markersPlugin = markersPluginRef.current
+    if (!markersPlugin) return
+    const times = barTimesRef.current
+    if (times.length === 0 || burnMarkers.length === 0) {
+      if (lastMarkersSigRef.current !== '') {
+        lastMarkersSigRef.current = ''
+        markersPlugin.setMarkers([])
+      }
+      return
+    }
+    const firstT = times[0]!
+    const lastT = times[times.length - 1]!
+    const seen = new Set<number>()
+    const markers: SeriesMarker<Time>[] = []
+    for (const m of burnMarkers) {
+      if (m.time < firstT || m.time > lastT || seen.has(m.time)) continue
+      seen.add(m.time)
+      markers.push({
+        time: m.time as UTCTimestamp,
+        position: 'belowBar',
+        color: '#ffb800',
+        shape: 'arrowUp',
+        text: 'BURN',
+      })
+    }
+    const sig = markers.map((m) => String(m.time)).join(',')
+    if (sig === lastMarkersSigRef.current) return
+    lastMarkersSigRef.current = sig
+    markersPlugin.setMarkers(markers)
+  }, [burnMarkers, candlesRes, mint, tf])
 
   const filteredEvents = useMemo(() => {
     if (eventFilter === 'ALL') return events

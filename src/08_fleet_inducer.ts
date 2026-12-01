@@ -68,7 +68,15 @@ import {
   loadManagerKeypair,
   loadOrcaAuthKeypair,
 } from './config'
-import { parseStakePoolData } from './sanctum'
+import { fetchMintTransferFeeBps, parseStakePoolData } from './sanctum'
+import {
+  checkUnderlyingSafety,
+  discoverProtocolSnapshot,
+  FLASH_DEFENSE_FEE_RATE,
+  isExplicitlyWhitelistedRoot,
+  type ProtocolDiscoverySnapshot,
+  type UnderlyingSafetyReport,
+} from './lib/underlying_safety'
 import { log, simulateOrSendTx, sleep } from './tx'
 import {
   accruePendingProceedsSplit,
@@ -100,7 +108,7 @@ import {
 } from './whirlpool'
 
 // ------------------------------------------------------------------- runtime flags & guardrails
-const ENGINE_VERSION = '2.6.14'
+const ENGINE_VERSION = '2.6.15'
 const FLEET_SPLIT_MIN_POST_FLUSH_SOL = 0.251 // strictly respects MIN_SOL_POST_BURN = 0.25 SOL!
 
 async function getMultipleAccountsChunked(
@@ -170,6 +178,8 @@ const ARB_OPPS_FILE = path.join(STATE_DIR, 'arb_opportunities.json')
 const KINGMAKER_FILE = path.join(STATE_DIR, 'kingmaker_blueprint.json')
 const KINGMAKER_RIGS_FILE = path.join(STATE_DIR, 'kingmaker_rigs.json')
 const GRAPH_BRIDGE_RIGS_FILE = path.join(STATE_DIR, 'graph_bridge_rigs.json')
+const PROTOCOL_KINGMAKER_RIGS_FILE = path.join(STATE_DIR, 'protocol_kingmaker_rigs.json')
+const PROTOCOL_DISCOVERY_POLL_MS = Math.min(90_000, Math.max(30_000, Number(process.env.FLEET_PROTO_DISCOVERY_MS ?? '60000')))
 const T22_SCAN_FILE = path.join(STATE_DIR, 'fee_sweep_t22.json')
 const PROTOCOL_DIALS_STATE_FILE = path.join(STATE_DIR, 'protocol_dials_state.json')
 const DOUBLE_BURN_BRIDGE_STATE_FILE = path.join(STATE_DIR, 'double_burn_bridge_state.json')
@@ -252,6 +262,9 @@ const KNOWN_SYMBOLS: Record<string, string> = {
   [USDC_MINT.toBase58()]: 'USDC',
   [USDT_MINT]: 'USDT',
   [TOROSOL_MINT]: 'toroSOL',
+  FYyD1er1MQAquZBfncbVbUcoQyrcucyMLrpMTQnUwwG4: 'toroUSDC',
+  '3Sa4PBbWekqtzRZ4ks8zXAyjtgR2fANCFY8nFwWkzKde': 'toro2USDC',
+  ARpP8tFULRYiqoMmdAi4yMycVEuqgBnMkUbj8qBmE1av: 'toroLST-ARpP',
   [JITOSOL_MINT]: 'JitoSOL',
   [MSOL_MINT]: 'mSOL',
   [INF_MINT]: 'INF',
@@ -729,6 +742,8 @@ interface KingmakerRigSpec {
   tickUpper: number
   depositedSolEq?: number
   isGraphBridge?: boolean
+  isProtocolKingmaker?: boolean
+  protocolCategory?: 'USD_ANCHOR' | 'SOL_ANCHOR' | 'SOL_USD_BRIDGE'
   ownedBacking?: string
 }
 
@@ -2812,14 +2827,203 @@ function loadKingmakerRigsCached(
     } catch {}
   }
 
+  // Wave 13 v2.6.15: Hot-load state/protocol_kingmaker_rigs.json (6 MostAggro K1..K6 rigs on 2JFwRaPC proto25!)
+  if (pollDue) {
+    try {
+      if (fs.existsSync(PROTOCOL_KINGMAKER_RIGS_FILE)) {
+        const stat = fs.statSync(PROTOCOL_KINGMAKER_RIGS_FILE)
+        if (stat.mtimeMs !== ctx.protocolRigsMtimeMs) {
+          const parsed = readJsonSafe<{ rigs?: any[] }>(PROTOCOL_KINGMAKER_RIGS_FILE)
+          ctx.protocolRigsMtimeMs = stat.mtimeMs
+          const rawProto = Array.isArray(parsed?.rigs)
+            ? parsed!.rigs.filter(
+                (r) =>
+                  Boolean(r?.whirlpool && r?.config && r.whirlpool !== TOROSOL_FLAGSHIP_POOL) &&
+                  String(r.status || 'live').toLowerCase() !== 'pruned',
+              )
+            : []
+          ctx.cachedProtocolKingmakerSpecs = rawProto.map((r) => {
+            const cat =
+              r.category === 'USD_ANCHOR' || r.category === 'SOL_ANCHOR' || r.category === 'SOL_USD_BRIDGE'
+                ? r.category
+                : 'SOL_USD_BRIDGE'
+            return {
+              id: String(r.id || `proto-${String(r.whirlpool).slice(0, 6)}`),
+              rigKey: String(r.rigKey || `proto:${String(r.code || r.id || '').toLowerCase()}`),
+              tier: cat === 'SOL_USD_BRIDGE' ? 5 : 4,
+              tierLabel: `Tier ${cat === 'SOL_USD_BRIDGE' ? 5 : 4} Protocol Kingmaker (${cat})`,
+              pair: String(r.pair || `${r.tokenSymbolA || 'A'} / ${r.tokenSymbolB || 'B'}`),
+              status: String(r.status || 'live'),
+              config: String(r.config),
+              whirlpool: String(r.whirlpool),
+              tickSpacing: Number(r.tickSpacing || 8),
+              feeRate: Number(r.feeRate || (cat === 'SOL_USD_BRIDGE' ? 25_000 : 10_000)),
+              feeBps: Number(r.feeBps || (cat === 'SOL_USD_BRIDGE' ? 250 : 100)),
+              protocolFeeRate: Number(r.protocolFeeRate || 2500),
+              tokenMintA: String(r.tokenMintA),
+              tokenMintB: String(r.tokenMintB),
+              tokenSymbolA: String(r.tokenSymbolA || KNOWN_SYMBOLS[String(r.tokenMintA)] || String(r.tokenMintA).slice(0, 6)),
+              tokenSymbolB: String(r.tokenSymbolB || KNOWN_SYMBOLS[String(r.tokenMintB)] || String(r.tokenMintB).slice(0, 6)),
+              position: String(r.position || ''),
+              tickLower: Number(r.tickLower ?? 0),
+              tickUpper: Number(r.tickUpper ?? 0),
+              depositedSolEq: Number(r.depositedSolEq ?? 0.25),
+              isGraphBridge: false,
+              isProtocolKingmaker: true,
+              protocolCategory: cat,
+              ownedBacking: typeof r.ownedBacking === 'string' ? r.ownedBacking : 'toroWtvp Protocol Kingmaker (12N proto25)',
+            }
+          })
+          graphBridgeReloaded = true
+          if (ctx.cachedProtocolKingmakerSpecs.length > 0) {
+            log(
+              `[fleet-hotload] protocol_kingmaker_rigs.json synced: ${ctx.cachedProtocolKingmakerSpecs.length} MostAggro protocol rigs`,
+            )
+          }
+        }
+      }
+    } catch {}
+  }
+
   const seen = new Set<string>()
   const toroRigs: KingmakerRigSpec[] = []
-  for (const r of [...ctx.cachedKingmakerRigSpecs, ...ctx.cachedGraphBridgeRigSpecs]) {
+  // Order: core kingmaker_rigs -> protocol_kingmaker_rigs (K1..K6) -> auto-enrolled WL protocol launches -> graph_bridge_rigs (deduped!)
+  for (const r of [
+    ...ctx.cachedKingmakerRigSpecs,
+    ...ctx.cachedProtocolKingmakerSpecs,
+    ...ctx.protocolAutoEnrolledSpecs,
+    ...ctx.cachedGraphBridgeRigSpecs,
+  ]) {
     if (seen.has(r.whirlpool)) continue
     seen.add(r.whirlpool)
     toroRigs.push(r)
   }
   return { toroRigs, nonToroDropIns: ctx.cachedDropInNonToroRigs, graphBridgeReloaded }
+}
+
+/**
+ * Wave 13 v2.6.15: Auto-discovers ALL live `toroWtvp...` WrapVault, LaunchedLst & ManagedPair
+ * accounts every 60s, enforces the fail-closed Explicit-Whitelist safety gate (`#842`), caches
+ * deterministic rising fair-value NAVs (`escrow/supply` & canonical StakePool NAV), and
+ * auto-enrolls verified explicit-WL `12Nqk2jy` pools into the `MostAggro` flash-detonator!
+ */
+async function refreshProtocolLaunchesAndOracles(
+  ctx: TickContext,
+  solPriceUsd: number,
+  now: number,
+): Promise<void> {
+  if (ctx.lastProtocolDiscoveryMs > 0 && now - ctx.lastProtocolDiscoveryMs < PROTOCOL_DISCOVERY_POLL_MS) {
+    return
+  }
+  ctx.lastProtocolDiscoveryMs = now
+  try {
+    const snap = await discoverProtocolSnapshot(ctx.conn)
+    ctx.cachedProtocolSnapshot = snap
+
+    // Refresh live toroSOL T22 fee bps once per discovery cycle
+    try {
+      const fToro = await fetchMintTransferFeeBps(ctx.conn, new PublicKey(TOROSOL_MINT))
+      ctx.protocolT22BpsByMint.set(TOROSOL_MINT, fToro.bps)
+    } catch {}
+
+    const discoveredMints = new Set<string>([
+      ...snap.wrapVaultByWrappedMint.keys(),
+      ...snap.launchedLstByMint.keys(),
+    ])
+    const ownedConfigs12N = new Set<string>([
+      '2JFwRaPCGHEaMKBqHWzAx4bZS8ZRQ9GohUzG3fKYB52Z',
+      'sLWvboLYSsJi2uEKfwT6GcCdb5aGJZEv4qKfZgE9eW9',
+      ...ctx.scan.pools.filter((p) => p.feeAuth).map((p) => p.config),
+    ])
+    const alreadyKnownPools = new Set<string>([
+      TOROSOL_FLAGSHIP_POOL,
+      ...ctx.cachedKingmakerRigSpecs.map((r) => r.whirlpool),
+      ...ctx.cachedProtocolKingmakerSpecs.map((r) => r.whirlpool),
+      ...ctx.cachedGraphBridgeRigSpecs.map((r) => r.whirlpool),
+    ])
+
+    const nextAutoEnrolled: KingmakerRigSpec[] = []
+    for (const mintStr of discoveredMints) {
+      const rep = await checkUnderlyingSafety(ctx.conn, mintStr, {
+        protocolSnapshot: snap,
+        solUsdPrice: solPriceUsd > 1 ? solPriceUsd : undefined,
+      })
+      ctx.protocolSafetyByMint.set(mintStr, rep)
+
+      try {
+        const tf = await fetchMintTransferFeeBps(ctx.conn, new PublicKey(mintStr))
+        ctx.protocolT22BpsByMint.set(mintStr, tf.bps)
+      } catch {}
+
+      if (!rep.whitelisted || !rep.safe) {
+        if (!ctx.protocolRejectedLogged.has(mintStr)) {
+          ctx.protocolRejectedLogged.add(mintStr)
+          log(
+            `[proto-safety] SAFETY_REJECTED ${mintStr.slice(0, 8)} (root=${rep.rootUnderlying.slice(0, 8)}): ` +
+              `${rep.reasons.join(', ')} — ZERO capital / ZERO 2bp flash!`,
+          )
+        }
+        continue
+      }
+
+      // Auto-enroll verified explicit-WL launch if it already has a 12Nqk2jy ManagedPair Whirlpool
+      const mp = snap.managedPairByAssetMint.get(mintStr)
+      if (mp) {
+        const wpStr = mp.whirlpool.toBase58()
+        const cfgStr = mp.whirlpoolsConfig.toBase58()
+        if (ownedConfigs12N.has(cfgStr) && !alreadyKnownPools.has(wpStr)) {
+          try {
+            const wpAcc = await ctx.conn.getAccountInfo(mp.whirlpool, 'confirmed')
+            if (wpAcc && wpAcc.data.length >= 245) {
+              const wp = parseWhirlpool(Buffer.from(wpAcc.data))
+              const mA = wp.tokenMintA.toBase58()
+              const mB = wp.tokenMintB.toBase58()
+              const symA = KNOWN_SYMBOLS[mA] || (mA === mintStr ? `toro${rep.rootSymbol ?? mintStr.slice(0, 4)}` : mA.slice(0, 6))
+              const symB = KNOWN_SYMBOLS[mB] || (mB === mintStr ? `toro${rep.rootSymbol ?? mintStr.slice(0, 4)}` : mB.slice(0, 6))
+              const isSolLst = rep.assetKind === 'LAUNCHED_LST' && rep.rootUnderlying === WSOL_MINT.toBase58()
+              const cat: 'USD_ANCHOR' | 'SOL_ANCHOR' | 'SOL_USD_BRIDGE' =
+                isSolLst && (mA === TOROSOL_MINT || mB === TOROSOL_MINT || mA === WSOL_MINT.toBase58() || mB === WSOL_MINT.toBase58())
+                  ? 'SOL_ANCHOR'
+                  : 'SOL_USD_BRIDGE'
+              nextAutoEnrolled.push({
+                id: `auto-proto-${wpStr.slice(0, 8).toLowerCase()}`,
+                rigKey: `auto:${wpStr.slice(0, 8).toLowerCase()}`,
+                tier: cat === 'SOL_USD_BRIDGE' ? 5 : 4,
+                tierLabel: `Auto-Enrolled WL Protocol Kingmaker (${cat})`,
+                pair: `${symA} / ${symB}`,
+                status: 'live',
+                config: cfgStr,
+                whirlpool: wpStr,
+                tickSpacing: wp.tickSpacing,
+                feeRate: cat === 'SOL_USD_BRIDGE' ? 25_000 : 10_000,
+                feeBps: cat === 'SOL_USD_BRIDGE' ? 250 : 100,
+                protocolFeeRate: wp.protocolFeeRate || 2500,
+                tokenMintA: mA,
+                tokenMintB: mB,
+                tokenSymbolA: symA,
+                tokenSymbolB: symB,
+                position: mp.position.toBase58(),
+                tickLower: wp.tickCurrentIndex - 1200,
+                tickUpper: wp.tickCurrentIndex + 1200,
+                depositedSolEq: 0.05,
+                isGraphBridge: false,
+                isProtocolKingmaker: true,
+                protocolCategory: cat,
+                ownedBacking: `Auto-Enrolled toroWtvp WL (${rep.rootSymbol}, depth=${rep.wrapChain.length})`,
+              })
+              alreadyKnownPools.add(wpStr)
+              log(
+                `[proto-auto-enroll] ENROLLED verified WL launch ${symA}/${symB} (${wpStr.slice(0, 8)}, root=${rep.rootSymbol}, floorMult=${rep.stackedFloorMultiplier.toFixed(6)})`,
+              )
+            }
+          } catch {}
+        }
+      }
+    }
+    ctx.protocolAutoEnrolledSpecs = nextAutoEnrolled
+  } catch (e) {
+    log(`[proto-discovery] err (fail-closed): ${sanitizeErr(e)}`)
+  }
 }
 
 // ------------------------------------------------------------------- Phase B + C + D: Main Tick
@@ -2846,6 +3050,15 @@ interface TickContext {
   graphBridgeLastPollMs: number
   cachedGraphBridgeRigSpecs: KingmakerRigSpec[]
   cachedDropInNonToroRigs: DropInNonToroRigSpec[]
+  protocolRigsMtimeMs: number
+  cachedProtocolKingmakerSpecs: KingmakerRigSpec[]
+  lastProtocolDiscoveryMs: number
+  cachedProtocolSnapshot: ProtocolDiscoverySnapshot | null
+  protocolSafetyByMint: Map<string, UnderlyingSafetyReport>
+  protocolT22BpsByMint: Map<string, number>
+  protocolAutoEnrolledSpecs: KingmakerRigSpec[]
+  protocolRejectedLogged: Set<string>
+  lastAllPoolAggroMs: number
   lastIngestMs: number
   lastIngestSigKey: string
   ingestInFlight: boolean
@@ -2973,6 +3186,9 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
     jupPrices[WSOL_MINT.toBase58()] = solPriceUsd
   }
   if (!jupPrices[USDC_MINT.toBase58()]) jupPrices[USDC_MINT.toBase58()] = 1.0
+
+  // Wave 13 v2.6.15: Auto-discover all toroWtvp... WrapVault/LaunchedLst/ManagedPair accounts & refresh deterministic rising floors
+  await refreshProtocolLaunchesAndOracles(ctx, solPriceUsd, now)
   if (solPriceUsd > 1) setProceedsSplitSolUsdPrice(solPriceUsd, 'fleet-oracle')
 
   // Wave 10 Beat #2: 400ms CEX-Volatility LVR-Killer Fee Surge Engine (0 extra RPCs; 2m calm decay latch!)
@@ -3097,6 +3313,57 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
   const flagshipSpotSol = flagshipRig?.spotSolPerToro ?? 0
   const flagshipFeeBp = flagshipRig?.feeRateBp ?? 30
 
+  // Wave 13 v2.6.15: Deterministic Attack-C-Safe Fair-Value Oracle Resolver for toroWtvp WrapVaults & LaunchedLsts
+  const resolveDeterministicFairUsd = (
+    mintStr: string,
+  ): { usd: number; tau: number; trusted: boolean; isProtoAsset: boolean } => {
+    if (mintStr === TOROSOL_MINT) {
+      return {
+        usd: liveNavSol * solPriceUsd,
+        tau: ctx.protocolT22BpsByMint.get(TOROSOL_MINT) ?? 200,
+        trusted: liveNavSol > 0 && solPriceUsd > 1,
+        isProtoAsset: true,
+      }
+    }
+    if (mintStr === WSOL_MINT.toBase58()) {
+      return { usd: solPriceUsd, tau: 0, trusted: solPriceUsd > 1, isProtoAsset: false }
+    }
+    if (mintStr === USDC_MINT.toBase58() || mintStr === USDT_MINT) {
+      const px = jupPrices[mintStr] || 1.0
+      return { usd: px, tau: 0, trusted: px > 0.98 && px < 1.02, isProtoAsset: false }
+    }
+    const rep = ctx.protocolSafetyByMint.get(mintStr)
+    if (rep) {
+      const rootPx =
+        rep.rootUnderlying === WSOL_MINT.toBase58()
+          ? solPriceUsd
+          : rep.rootUnderlying === USDC_MINT.toBase58() || rep.rootUnderlying === USDT_MINT
+            ? jupPrices[rep.rootUnderlying] || 1.0
+            : rep.rootUsdPrice ?? (jupPrices[rep.rootUnderlying] || 0)
+      const usd = rootPx > 0 ? rootPx * rep.stackedFloorMultiplier : 0
+      const trusted =
+        rep.safe &&
+        rep.whitelisted &&
+        rep.oracleTrusted &&
+        rep.allowedForFlashDetonation &&
+        usd > 0 &&
+        (rep.referenceRoundTripLossPct ?? 0) < 1.5
+      return {
+        usd,
+        tau: ctx.protocolT22BpsByMint.get(mintStr) ?? 200,
+        trusted,
+        isProtoAsset: true,
+      }
+    }
+    const px = jupPrices[mintStr] || 0
+    return {
+      usd: px,
+      tau: mintMeta.get(mintStr)?.transferFeeBps ?? 0,
+      trusted: (freshJupPrices[mintStr] ?? 0) > 0,
+      isProtoAsset: false,
+    }
+  }
+
   for (let i = 0; i < rigSpecs.length; i++) {
     const spec = rigSpecs[i]!
     const acc = rigWpAccs[i]
@@ -3104,37 +3371,84 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
     if (!acc || acc.data.length < 245) continue
     const wp = parseWhirlpool(acc.data)
     rigWpByPool.set(spec.whirlpool, wp)
+    const isProtoRig = Boolean(spec.isProtocolKingmaker)
+    const hasToroSolMint = spec.tokenMintA === TOROSOL_MINT || spec.tokenMintB === TOROSOL_MINT
     const toroIsA = spec.tokenMintA === TOROSOL_MINT
     const quoteMint = toroIsA ? spec.tokenMintB : spec.tokenMintA
     const isUsdStableQuote = quoteMint === USDC_MINT.toBase58() || quoteMint === USDT_MINT
-    const decQuote = mintMeta.get(quoteMint)?.decimals ?? (isUsdStableQuote || spec.isGraphBridge ? 6 : 9)
-    const decA = toroIsA ? 9 : decQuote
-    const decB = toroIsA ? decQuote : 9
-    const hasReliableQuotePx =
-      isUsdStableQuote ||
-      quoteMint === WSOL_MINT.toBase58() ||
-      (jupPrices[quoteMint] ?? 0) > 0 ||
-      (mintMeta.get(quoteMint)?.dsPriceUsd ?? 0) > 0
-    const quoteUsdPx =
-      isUsdStableQuote
-        ? jupPrices[quoteMint] || 1.0
-        : quoteMint === WSOL_MINT.toBase58()
-          ? solPriceUsd
-          : jupPrices[quoteMint] || mintMeta.get(quoteMint)?.dsPriceUsd || 0
+    const knownDec = (m: string): number => {
+      const metaDec = mintMeta.get(m)?.decimals
+      if (typeof metaDec === 'number') return metaDec
+      if (m === TOROSOL_MINT || m === WSOL_MINT.toBase58() || m === 'ARpP8tFULRYiqoMmdAi4yMycVEuqgBnMkUbj8qBmE1av') return 9
+      if (
+        m === USDC_MINT.toBase58() ||
+        m === USDT_MINT ||
+        m === 'FYyD1er1MQAquZBfncbVbUcoQyrcucyMLrpMTQnUwwG4' ||
+        m === '3Sa4PBbWekqtzRZ4ks8zXAyjtgR2fANCFY8nFwWkzKde'
+      ) {
+        return 6
+      }
+      return spec.isGraphBridge ? 6 : 9
+    }
+    const decA = isProtoRig ? knownDec(spec.tokenMintA) : toroIsA ? 9 : knownDec(quoteMint)
+    const decB = isProtoRig ? knownDec(spec.tokenMintB) : toroIsA ? knownDec(quoteMint) : 9
+
+    const fairA = isProtoRig ? resolveDeterministicFairUsd(spec.tokenMintA) : null
+    const fairB = isProtoRig ? resolveDeterministicFairUsd(spec.tokenMintB) : null
+    const protoOracleTrusted = Boolean(fairA?.trusted && fairB?.trusted && fairA.usd > 0 && fairB.usd > 0)
+
+    const protoQuoteFair = !isProtoRig ? resolveDeterministicFairUsd(quoteMint) : null
+    const hasReliableQuotePx = isProtoRig
+      ? protoOracleTrusted
+      : isUsdStableQuote ||
+        quoteMint === WSOL_MINT.toBase58() ||
+        Boolean(protoQuoteFair?.isProtoAsset && protoQuoteFair.trusted) ||
+        (jupPrices[quoteMint] ?? 0) > 0 ||
+        (mintMeta.get(quoteMint)?.dsPriceUsd ?? 0) > 0
+    const quoteUsdPx = isProtoRig
+      ? fairA?.usd ?? 0
+      : protoQuoteFair?.isProtoAsset && protoQuoteFair.usd > 0
+        ? protoQuoteFair.usd
+        : isUsdStableQuote
+          ? jupPrices[quoteMint] || 1.0
+          : quoteMint === WSOL_MINT.toBase58()
+            ? solPriceUsd
+            : jupPrices[quoteMint] || mintMeta.get(quoteMint)?.dsPriceUsd || 0
+
     const rawPx = sqrtPriceX64ToPrice(wp.sqrtPrice, decA, decB) // tokenB per tokenA
-    // If toroIsA: rawPx = quote per toroSOL; else: rawPx = toroSOL per quote -> quote per toroSOL = 1 / rawPx
-    const quotePerToro = toroIsA ? rawPx : rawPx > 0 ? 1 / rawPx : 0
-    const spotUsdcPerToro = hasReliableQuotePx && quotePerToro > 0 && quoteUsdPx > 0 ? quotePerToro * quoteUsdPx : null
-    const spotSolPerToro = spotUsdcPerToro && solPriceUsd > 0 ? spotUsdcPerToro / solPriceUsd : 0
-    const premBps = liveNavSol > 0 && spotSolPerToro > 0 ? ((spotSolPerToro - liveNavSol) / liveNavSol) * 10_000 : null
-    const crossPoolDiscountBps =
-      flagshipSpotSol > 0 && spotSolPerToro > 0 ? ((flagshipSpotSol - spotSolPerToro) / spotSolPerToro) * 10_000 : null
+    let spotUsdcPerToro: number | null = null
+    let spotSolPerToro = 0
+    let premBps: number | null = null
+    let crossPoolDiscountBps: number | null = null
+
+    if (isProtoRig && fairA && fairB && fairA.usd > 0 && fairB.usd > 0 && rawPx > 0) {
+      const fairPriceBPerA = fairA.usd / fairB.usd
+      premBps = ((rawPx - fairPriceBPerA) / fairPriceBPerA) * 10_000
+      if (hasToroSolMint) {
+        const quotePerToro = toroIsA ? rawPx : 1 / rawPx
+        const qUsd = toroIsA ? fairB.usd : fairA.usd
+        spotUsdcPerToro = quotePerToro * qUsd
+        spotSolPerToro = solPriceUsd > 0 ? spotUsdcPerToro / solPriceUsd : 0
+        crossPoolDiscountBps =
+          flagshipSpotSol > 0 && spotSolPerToro > 0 ? ((flagshipSpotSol - spotSolPerToro) / spotSolPerToro) * 10_000 : null
+      }
+    } else {
+      const quotePerToro = toroIsA ? rawPx : rawPx > 0 ? 1 / rawPx : 0
+      spotUsdcPerToro = hasReliableQuotePx && quotePerToro > 0 && quoteUsdPx > 0 ? quotePerToro * quoteUsdPx : null
+      spotSolPerToro = spotUsdcPerToro && solPriceUsd > 0 ? spotUsdcPerToro / solPriceUsd : 0
+      premBps = liveNavSol > 0 && spotSolPerToro > 0 ? ((spotSolPerToro - liveNavSol) / liveNavSol) * 10_000 : null
+      crossPoolDiscountBps =
+        flagshipSpotSol > 0 && spotSolPerToro > 0 ? ((flagshipSpotSol - spotSolPerToro) / spotSolPerToro) * 10_000 : null
+    }
+
+    const pMintA = isProtoRig ? fairA?.usd ?? 0 : toroIsA ? toroUsdPx : quoteUsdPx
+    const pMintB = isProtoRig ? fairB?.usd ?? 0 : toroIsA ? quoteUsdPx : toroUsdPx
 
     let posL = 0n
     let tickLower = spec.tickLower
     let tickUpper = spec.tickUpper
-    let bidAmountAUi = 0 // quote asset amount (SOL, USDC, or JitoSOL)
-    let askToroUi = 0 // toroSOL amount
+    let bidAmountAUi = 0 // quote asset amount (SOL, USDC, or tokenA on proto rigs)
+    let askToroUi = 0 // toroSOL amount (or tokenB on proto rigs)
     let tvlUsd = (spec.depositedSolEq ?? 0) * solPriceUsd
     if (pAcc && pAcc.data.length >= 144) {
       const pos = parsePosition(pAcc.data)
@@ -3144,13 +3458,17 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
       const { reqA, reqB } = computeAmountsForLiquidity(wp.sqrtPrice, tickLower, tickUpper, posL)
       const uiA = Number(reqA) / 10 ** decA
       const uiB = Number(reqB) / 10 ** decB
-      askToroUi = toroIsA ? uiA : uiB
-      bidAmountAUi = toroIsA ? uiB : uiA
-      tvlUsd = bidAmountAUi * quoteUsdPx + askToroUi * toroUsdPx
+      if (isProtoRig) {
+        bidAmountAUi = uiA
+        askToroUi = uiB
+        tvlUsd = uiA * pMintA + uiB * pMintB
+      } else {
+        askToroUi = toroIsA ? uiA : uiB
+        bidAmountAUi = toroIsA ? uiB : uiA
+        tvlUsd = bidAmountAUi * quoteUsdPx + askToroUi * toroUsdPx
+      }
     }
     const inRange = wp.liquidity > 0n && wp.tickCurrentIndex >= tickLower && wp.tickCurrentIndex < tickUpper
-    const pMintA = toroIsA ? toroUsdPx : quoteUsdPx
-    const pMintB = toroIsA ? quoteUsdPx : toroUsdPx
     const owedUsd =
       (Number(wp.protocolFeeOwedA) / 10 ** decA) * pMintA +
       (Number(wp.protocolFeeOwedB) / 10 ** decB) * pMintB
@@ -3314,10 +3632,114 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
 
     // Dynamic Kingmaker Cascade Detonator, CEX-Vol LVR-Killer & Funnel Fee-Surfing (NEVER touches 3m5V1Ufe flagship; never collects/swaps 559rsvoX!)
     const detonateRestoreDue = Boolean(tr.detonateUntilMs && (now >= tr.detonateUntilMs || fillJustArrived))
-    const rigLvrBypass = Boolean((dSpec || spec.isGraphBridge) && !tr.detonateUntilMs && (volState.volRegime === 'SHOCK' || lvrUrgentFlip))
-    if (wp.liquidity > 0n && (now - tr.lastFeeChangeMs >= 90_000 || detonateRestoreDue || rigLvrBypass)) {
+    const rigLvrBypass = Boolean(
+      (dSpec || spec.isGraphBridge || spec.isProtocolKingmaker) &&
+        !tr.detonateUntilMs &&
+        (volState.volRegime === 'SHOCK' || lvrUrgentFlip || (spec.isProtocolKingmaker && !protoOracleTrusted)),
+    )
+    if (wp.liquidity > 0n && (now - tr.lastFeeChangeMs >= (spec.isProtocolKingmaker ? 30_000 : 90_000) || detonateRestoreDue || rigLvrBypass)) {
       const curFee = wp.feeRate
-      if (spec.tier === 2 && spec.whirlpool !== TOROSOL_FLAGSHIP_POOL && spec.whirlpool !== TOROSOL_USDC_POOL) {
+      if (spec.isProtocolKingmaker && spec.whirlpool !== TOROSOL_FLAGSHIP_POOL) {
+        // Wave 13 v2.6.15 (#844/#865): MostAggro Protocol Kingmaker Clique (K1..K12 + Auto-Enrolled WL Launches)
+        // - Attack C Circuit Breaker: if deterministic/reference oracle untrusted or spread >= 150bp -> LOCK 250bp!
+        // - Same-beta Anchors (K1/K2/K3/K4/K7): calm 100bp -> flash 2bp when |div| >= (tauA + tauB + 8bp)
+        // - Vol Cross-Pairs (K5/K6/K8..K12): calm 250bp -> flash 2bp when |div| >= (tauA + tauB + 12bp)
+        // - Instant snap-back to calm fee on fill arrival, spread closing, or 60s window expiry!
+        const isAnchor = spec.protocolCategory === 'USD_ANCHOR' || spec.protocolCategory === 'SOL_ANCHOR'
+        const calmFee = isAnchor ? 10_000 : 25_000
+        const volTargetBaseFee = volState.volRegime === 'SHOCK' ? FLASH_DEFENSE_FEE_RATE : calmFee
+        const tauSum = (fairA?.tau ?? 0) + (fairB?.tau ?? 0)
+        const flashTrigBp = tauSum + (isAnchor ? 8 : 12)
+        const absDiv = premBps !== null ? Math.abs(premBps) : 0
+        const protoFlashRate = 200 // 2.00 bp flash detonation!
+
+        if (!protoOracleTrusted) {
+          // Attack C Defense: block 2bp flash detonation and lock at 250bp defense wall!
+          if (curFee !== FLASH_DEFENSE_FEE_RATE) {
+            rigFeeUpdates.push({
+              spec,
+              rig: liveRig,
+              curFee,
+              targetFee: FLASH_DEFENSE_FEE_RATE,
+              reason: `ATTACK-C ORACLE CIRCUIT BREAKER (${spec.pair}): reference untrusted/widened -> lock 250.00bp`,
+              kind: 'FEE_SURF',
+              onCommit: (t) => {
+                t.detonateUntilMs = 0
+                t.detonatorHitInWindow = false
+              },
+            })
+          }
+        } else if (tr.detonateUntilMs && (now >= tr.detonateUntilMs || fillJustArrived || absDiv < Math.max(8, tauSum))) {
+          const wasHit = Boolean(fillJustArrived || tr.detonatorHitInWindow)
+          if (curFee !== volTargetBaseFee) {
+            rigFeeUpdates.push({
+              spec,
+              rig: liveRig,
+              curFee,
+              targetFee: volTargetBaseFee,
+              reason:
+                `PROTO-KINGMAKER ${spec.pair} instant snap-back -> ${(volTargetBaseFee / 100).toFixed(2)}bp (` +
+                `${wasHit ? 'arb fill landed!' : absDiv < Math.max(8, tauSum) ? 'spread closed' : '60s flash window ended'})`,
+              kind: 'CASCADE_DETONATE',
+              onCommit: (t) => {
+                t.detonateUntilMs = 0
+                t.lastDetonateEndMs = now
+                t.detonatorHitInWindow = false
+                if (wasHit) t.detonatorConsecMisses = 0
+              },
+            })
+          }
+        } else if (!tr.detonateUntilMs && volState.volRegime === 'SHOCK') {
+          if (curFee !== FLASH_DEFENSE_FEE_RATE) {
+            rigFeeUpdates.push({
+              spec,
+              rig: liveRig,
+              curFee,
+              targetFee: FLASH_DEFENSE_FEE_RATE,
+              reason: `LVR SHOCK WALL ${spec.pair} (sol1m=${volState.solMove1mBps.toFixed(1)}bp) -> 250.00bp`,
+              kind: 'FEE_SURF',
+            })
+          }
+        } else if (
+          !tr.detonateUntilMs &&
+          premBps !== null &&
+          absDiv >= flashTrigBp &&
+          absDiv < 2500 &&
+          curFee > protoFlashRate &&
+          now - (tr.lastDetonateEndMs ?? 0) >= 60_000
+        ) {
+          if (hasToroSolMint && !flagshipSolHealthyForDetonate) {
+            deferredForFlagshipSol.push(`${spec.whirlpool.slice(0, 8)}:${spec.id}`)
+          } else {
+            rigFeeUpdates.push({
+              spec,
+              rig: liveRig,
+              curFee,
+              targetFee: protoFlashRate,
+              reason:
+                `PROTO-KINGMAKER FLASH DETONATE (${spec.pair}, ${spec.protocolCategory}): ` +
+                `|div|=${absDiv.toFixed(1)}bp >= ${flashTrigBp}bp (tau=${tauSum}bp) -> 2.00bp (60s window)`,
+              kind: 'CASCADE_DETONATE',
+              onCommit: (t) => {
+                t.detonateUntilMs = now + 60_000
+                t.detonations = (t.detonations ?? 0) + 1
+                t.detonatorAttempts = (t.detonatorAttempts ?? 0) + 1
+                t.detonatorHitInWindow = false
+                st.detonationsTotal = (st.detonationsTotal ?? 0) + 1
+              },
+            })
+          }
+        } else if (!tr.detonateUntilMs && curFee !== volTargetBaseFee) {
+          rigFeeUpdates.push({
+            spec,
+            rig: liveRig,
+            curFee,
+            targetFee: volTargetBaseFee,
+            reason: `PROTO-KINGMAKER ${spec.pair} stationary ${(volTargetBaseFee / 100).toFixed(2)}bp (|div|=${absDiv.toFixed(1)}bp < ${flashTrigBp}bp)`,
+            kind: 'FEE_SURF',
+          })
+        }
+      } else if (spec.tier === 2 && spec.whirlpool !== TOROSOL_FLAGSHIP_POOL && spec.whirlpool !== TOROSOL_USDC_POOL) {
         // Tier 2 FOMO Capture & Fee-Flip Detonator (6hJBEo9z, base 600bp = 60000 Orca max for 98.16 FTDI!):
         // Hold 600bp FOMO ask shield while bid SOL < 0.005 SOL; drop 600bp -> 5bp ONLY when FOMO buys have
         // loaded >= 0.005 SOL bid AND pool is fee-locked >= +300bp vs NAV (10m cooldown), restoring 600bp on fill or 2m expiry!
@@ -3586,7 +4008,10 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
           crossPoolDiscountBps >= aggroBridgeCrossTrigBp &&
           crossPoolDiscountBps < 2500 &&
           askToroUi >= 0.002
-        const bridgeTriggered = hasReliableQuotePx && (hasDiscountArb || hasPremiumArb || hasCrossArb)
+        // #848 Attack-C Thin-Oracle Guard: NEVER flash-detonate micro-cap thin-oracle bridges (BUCKINGHAM/LIQENG/TOKEN) to 2bp!
+        const THIN_ORACLE_NO_FLASH_MINTS = new Set<string>([BUCKINGHAM_MINT, LIQENG_MINT, TOKEN_EVULON_MINT])
+        const isThinOracleBridge = THIN_ORACLE_NO_FLASH_MINTS.has(quoteMint)
+        const bridgeTriggered = !isThinOracleBridge && hasReliableQuotePx && (hasDiscountArb || hasPremiumArb || hasCrossArb)
         const bridgeCleared =
           (premBps === null || Math.abs(premBps) < Math.max(175, aggroBridgeTrigBp - 30)) &&
           (crossPoolDiscountBps === null || crossPoolDiscountBps < aggroBridgeCrossTrigBp - 45)
@@ -4708,6 +5133,206 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
     }
   } else if (feeUpdates.length > 0) {
     log(`[fleet-surf] deferring ${feeUpdates.length} fee updates: native SOL ${solBal.toFixed(4)} < ${MIN_SOL_FEE_GUARD}`)
+  }
+
+  // Wave 13 v2.6.15 (#865): TRUE ALL-POOL MostAggro Dynamic Fee Engine across ALL remaining active 12Nqk2jy pools (178 -> 188+!)
+  // Excludes keeper pools, watched pools (handled by dedicated bandits above), rigSpecs, closed-locker pools, and TransferHook pools.
+  // Bounded to max 2 batched txs (18 pools/tick) with Attack-C multi-venue oracle guard (untrusted -> 250bp lock)!
+  const SAME_BETA_USD_MINTS = new Set<string>([
+    USDC_MINT.toBase58(),
+    USDT_MINT,
+    '2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo',
+    '2u1tszSeqZ3qBWF3uNGPFc8TzMk2tdiwknnRMWGWjGWH',
+    'USDSwr9ApdHk5bvJKMjzff41FfuX8bSxdKcR81vTwcA',
+  ])
+  const SAME_BETA_SOL_MINTS = new Set<string>([
+    WSOL_MINT.toBase58(),
+    TOROSOL_MINT,
+    JITOSOL_MINT,
+    MSOL_MINT,
+    INF_MINT,
+    'bSo13r4TkiE4KumL71LsHTPpL2euBYLFx6h9HP3piy1',
+    'jupSoLaHXQiZZTSfEWMTRRgpnyFm8f6sZdosWBjx93v',
+    'he1iusmfkpAdwvxLNGV8Y1iSbj4rUy6yMhEA3fotn9A',
+  ])
+  const handledPoolSet = new Set<string>([
+    TOROSOL_FLAGSHIP_POOL,
+    ...keeperPools,
+    ...watched.map((p) => p.pool),
+    ...rigSpecs.map((r) => r.whirlpool),
+    ...CLOSED_LOCKER_POOLS,
+  ])
+  const extraAggroCandidates = scan.pools.filter(
+    (p) => p.feeAuth && !handledPoolSet.has(p.pool),
+  )
+  let allPoolAggroManagedCount = watched.length + rigSpecs.length + extraAggroCandidates.length
+  if (extraAggroCandidates.length > 0 && solBal >= MIN_SOL_FEE_GUARD && (ctx.lastAllPoolAggroMs === 0 || now - ctx.lastAllPoolAggroMs >= 120_000)) {
+    ctx.lastAllPoolAggroMs = now
+    try {
+      const [extraAccs, extraJupPrices] = await Promise.all([
+        getMultipleAccountsChunked(
+          conn,
+          extraAggroCandidates.map((p) => new PublicKey(p.pool)),
+          'allpool-aggro',
+        ),
+        fetchJupPrices(
+          extraAggroCandidates
+            .flatMap((p) => [p.mintA, p.mintB])
+            .filter((m) => !(m in freshJupPrices))
+            .slice(0, 90),
+        ),
+      ])
+      const allPoolFreshPx: Record<string, number> = { ...freshJupPrices, ...extraJupPrices }
+      const extraUpdates: Array<{ pool: ScannedPool; curFee: number; targetFee: number; reason: string; isFlash: boolean }> = []
+      for (let idx = 0; idx < extraAggroCandidates.length; idx++) {
+        const p = extraAggroCandidates[idx]!
+        const acc = extraAccs[idx]
+        if (!acc || acc.data.length < 245) continue
+        const wp = parseWhirlpool(acc.data)
+        if (wp.liquidity <= 0n) continue
+        const mA = mintMeta.get(p.mintA)
+        const mB = mintMeta.get(p.mintB)
+        if (mA?.hasTransferHook || mB?.hasTransferHook) continue
+        const curFee = wp.feeRate
+        const tr = st.pools[p.pool] ?? {
+          lastOwedKey: `${wp.protocolFeeOwedA}:${wp.protocolFeeOwedB}`,
+          lastActivityMs: now,
+          lastFeeChangeMs: 0,
+          pulseUntilMs: 0,
+          baseFeeRate: curFee,
+          feeChanges: 0,
+          harvests: 0,
+          fills: 0,
+          inducedVolumeUsd: 0,
+          clearingFeeBp: null,
+          lastFillMs: 0,
+        }
+        st.pools[p.pool] = tr
+
+        const isSameBeta =
+          (SAME_BETA_USD_MINTS.has(p.mintA) && SAME_BETA_USD_MINTS.has(p.mintB)) ||
+          (SAME_BETA_SOL_MINTS.has(p.mintA) && SAME_BETA_SOL_MINTS.has(p.mintB))
+        const calmFee = isSameBeta ? 10_000 : 25_000
+        const tauSum = (mA?.transferFeeBps ?? 0) + (mB?.transferFeeBps ?? 0)
+        // High-T22 tax tokens (>=300bp) keep lean 3bp Orca fee so AMM never walls off arbs
+        if (tauSum >= 300) continue
+
+        const jA = allPoolFreshPx[p.mintA] ?? 0
+        const jB = allPoolFreshPx[p.mintB] ?? 0
+        // #875 Attack-C Strict Guard: allow 2bp flash-detonation ONLY when BOTH mints are explicitly
+        // whitelisted (or verified explicit-WL protocol launches with allowedForFlashDetonation=true),
+        // neither is a thin-oracle bridge mint, AND fresh multi-venue Jupiter prices are live!
+        const THIN_ORACLE_BLOCK = new Set<string>([BUCKINGHAM_MINT, LIQENG_MINT, TOKEN_EVULON_MINT])
+        const isVerifiedFlashMint = (m: string): boolean => {
+          if (THIN_ORACLE_BLOCK.has(m)) return false
+          if (isExplicitlyWhitelistedRoot(m)) return true
+          const rep = ctx.protocolSafetyByMint.get(m)
+          return Boolean(rep?.whitelisted && rep.safe && rep.allowedForFlashDetonation)
+        }
+        const oracleFreshTrusted =
+          jA > 0 && jB > 0 && isVerifiedFlashMint(p.mintA) && isVerifiedFlashMint(p.mintB)
+        const poolPx = sqrtPriceX64ToPrice(wp.sqrtPrice, p.decA, p.decB)
+        const refPx = oracleFreshTrusted ? jA / jB : 0
+        const absGap = refPx > 0 && poolPx > 0 ? Math.abs(((poolPx - refPx) / refPx) * 10_000) : null
+        const flashTrigBp = tauSum + (isSameBeta ? 8 : tauSum > 0 ? 12 : 15)
+
+        if (!oracleFreshTrusted) {
+          // Non-WL / unverified-oracle pools NEVER flash-detonate to 2bp: hold MostAggro calm 100/250bp LVR wall!
+          const defenseFee = isSameBeta ? 10_000 : FLASH_DEFENSE_FEE_RATE
+          if (curFee !== defenseFee && now - tr.lastFeeChangeMs >= 600_000) {
+            extraUpdates.push({
+              pool: p,
+              curFee,
+              targetFee: defenseFee,
+              reason: `ALL-POOL ATTACK-C DEFENSE (${p.pool.slice(0, 8)}): non-WL/unverified oracle -> ${(defenseFee / 100).toFixed(2)}bp lock (0 flash)`,
+              isFlash: false,
+            })
+          }
+        } else if (tr.detonateUntilMs && (now >= tr.detonateUntilMs || (absGap !== null && absGap < Math.max(8, tauSum)))) {
+          if (curFee !== calmFee) {
+            extraUpdates.push({
+              pool: p,
+              curFee,
+              targetFee: calmFee,
+              reason: `ALL-POOL SNAP-BACK -> ${(calmFee / 100).toFixed(2)}bp`,
+              isFlash: false,
+            })
+          }
+        } else if (
+          !tr.detonateUntilMs &&
+          volState.volRegime !== 'SHOCK' &&
+          absGap !== null &&
+          absGap >= flashTrigBp &&
+          absGap < 2500 &&
+          curFee > 200 &&
+          now - (tr.lastDetonateEndMs ?? 0) >= 120_000
+        ) {
+          extraUpdates.push({
+            pool: p,
+            curFee,
+            targetFee: 200,
+            reason: `ALL-POOL FLASH DETONATE |gap|=${absGap.toFixed(1)}bp >= ${flashTrigBp}bp -> 2.00bp`,
+            isFlash: true,
+          })
+        } else if (!tr.detonateUntilMs && curFee !== calmFee && now - tr.lastFeeChangeMs >= 600_000) {
+          extraUpdates.push({
+            pool: p,
+            curFee,
+            targetFee: calmFee,
+            reason: `ALL-POOL MostAggro calm ${(calmFee / 100).toFixed(2)}bp`,
+            isFlash: false,
+          })
+        }
+        if (extraUpdates.length >= 18) break // max 2 batched txs/cycle
+      }
+
+      for (let i = 0; i < extraUpdates.length; i += 9) {
+        const chunk = extraUpdates.slice(i, i + 9)
+        const ixs = chunk.map((u) =>
+          ixSetFeeRate({
+            config: new PublicKey(u.pool.config),
+            whirlpool: new PublicKey(u.pool.pool),
+            feeAuthority: orcaAuth.publicKey,
+            feeRate: u.targetFee,
+          }),
+        )
+        const res = await simulateOrSendTx(conn, ixs, manager, [orcaAuth], {
+          cuLimit: 20_000 + chunk.length * 10_000,
+          cuPriceMicroLamports: PRIO_FEE,
+          dryRun: DRY_RUN,
+          label: `fleet:allPoolAggro(${chunk.length} pools)`,
+        })
+        feeChanges += chunk.length
+        if (!DRY_RUN) {
+          for (const u of chunk) {
+            const tr = st.pools[u.pool.pool]!
+            tr.lastFeeChangeMs = now
+            tr.feeChanges += 1
+            if (u.isFlash) {
+              tr.detonateUntilMs = now + 60_000
+              tr.detonations = (tr.detonations ?? 0) + 1
+              st.detonationsTotal = (st.detonationsTotal ?? 0) + 1
+            } else {
+              tr.detonateUntilMs = 0
+              tr.lastDetonateEndMs = now
+            }
+            pushAction(st, {
+              ts: nowIso,
+              kind: u.isFlash ? 'CASCADE_DETONATE' : 'FEE_SURF',
+              pool: u.pool.pool,
+              pair: `${u.pool.mintA.slice(0, 4)}/${u.pool.mintB.slice(0, 4)}`,
+              detail: u.reason,
+              feeBeforeBp: round(u.curFee / 100, 2),
+              feeAfterBp: round(u.targetFee / 100, 2),
+              sig: res.sig,
+            })
+          }
+          st.feeChangesTotal += chunk.length
+        }
+      }
+    } catch (e) {
+      log(`[allpool-aggro] err: ${sanitizeErr(e)}`)
+    }
   }
 
   // 3. Strictly EV-Gated Atomic 0%-Fee Gap Induction / Self-Arb Check
@@ -6203,6 +6828,36 @@ function buildTelemetryPayload(args: {
       arbOpportunitiesLoaded: Boolean(arbOpps),
       kingmakerBlueprintLoaded: Boolean(kingmaker),
       kingmakerRigsLoaded: fs.existsSync(KINGMAKER_RIGS_FILE) && liveKingmakerRigs.length > 1,
+      protocolKingmakerRigsLoaded: fs.existsSync(PROTOCOL_KINGMAKER_RIGS_FILE),
+    },
+    protocolAutoDiscovery: {
+      policy: 'EXPLICIT_WHITELIST_ONLY',
+      programId: 'toroWtvp7DNVwSBp3RiYf3g8yydrmRUgmmvfHkwBbqG',
+      lastScanMs: ctx.lastProtocolDiscoveryMs,
+      enrolledCliqueCount: ctx.cachedProtocolKingmakerSpecs.length,
+      autoEnrolledCount: ctx.protocolAutoEnrolledSpecs.length,
+      whitelistedAssets: Array.from(ctx.protocolSafetyByMint.values())
+        .filter((r) => r.whitelisted && r.safe)
+        .map((r) => ({
+          mint: r.inputMint,
+          symbol: KNOWN_SYMBOLS[r.inputMint] || r.inputMint.slice(0, 6),
+          rootSymbol: r.rootSymbol,
+          assetKind: r.assetKind,
+          wrapDepth: r.wrapChain.length,
+          floorMult: round(r.stackedFloorMultiplier, 6),
+          fairValueUsd: r.fairValueUsd ? round(r.fairValueUsd, 6) : null,
+          t22Bps: ctx.protocolT22BpsByMint.get(r.inputMint) ?? null,
+          oracleTrusted: r.oracleTrusted,
+          allowedForFlashDetonation: r.allowedForFlashDetonation,
+        })),
+      rejectedAssets: Array.from(ctx.protocolSafetyByMint.values())
+        .filter((r) => !r.whitelisted || !r.safe)
+        .map((r) => ({
+          mint: r.inputMint,
+          rootUnderlying: r.rootUnderlying,
+          reasons: r.reasons,
+          capitalDeployedUsd: 0,
+        })),
     },
     navHistory: ctx.navHistory,
     recentFills: (st.recentFills ?? []).slice(0, 20),
@@ -6251,9 +6906,17 @@ async function main() {
   const bootGraphBridgeMints = Array.isArray(bootGraphBridgeFile?.rigs)
     ? bootGraphBridgeFile!.rigs.flatMap((r) => [String(r.tokenMintA || ''), String(r.tokenMintB || '')]).filter(Boolean)
     : []
+  const bootProtoFile = readJsonSafe<{ rigs?: any[] }>(PROTOCOL_KINGMAKER_RIGS_FILE)
+  const bootProtoMints = Array.isArray(bootProtoFile?.rigs)
+    ? bootProtoFile!.rigs.flatMap((r) => [String(r.tokenMintA || ''), String(r.tokenMintB || '')]).filter(Boolean)
+    : []
   const allMetaMints = [
     ...watched.flatMap((p) => [p.mintA, p.mintB]),
     ...bootGraphBridgeMints,
+    ...bootProtoMints,
+    'FYyD1er1MQAquZBfncbVbUcoQyrcucyMLrpMTQnUwwG4',
+    '3Sa4PBbWekqtzRZ4ks8zXAyjtgR2fANCFY8nFwWkzKde',
+    'ARpP8tFULRYiqoMmdAi4yMycVEuqgBnMkUbj8qBmE1av',
     WSOL_MINT.toBase58(),
     USDC_MINT.toBase58(),
     USDT_MINT,
@@ -6326,6 +6989,15 @@ async function main() {
     graphBridgeLastPollMs: 0,
     cachedGraphBridgeRigSpecs: [],
     cachedDropInNonToroRigs: [],
+    protocolRigsMtimeMs: 0,
+    cachedProtocolKingmakerSpecs: [],
+    lastProtocolDiscoveryMs: 0,
+    cachedProtocolSnapshot: null,
+    protocolSafetyByMint: new Map(),
+    protocolT22BpsByMint: new Map(),
+    protocolAutoEnrolledSpecs: [],
+    protocolRejectedLogged: new Set(),
+    lastAllPoolAggroMs: 0,
     lastIngestMs: 0,
     lastIngestSigKey: '',
     ingestInFlight: false,

@@ -55,6 +55,7 @@ export const LINKS = {
   ORCA_APP: `https://www.orca.so/?tokenIn=${CHAIN.WSOL_MINT}&tokenOut=${CHAIN.TORO_MINT}`,
   SOLSCAN_MINT: `https://solscan.io/token/${CHAIN.TORO_MINT}`,
   GITHUB: 'https://github.com/staccDOTsol/torosol',
+  GITHUB_PROTOCOL: 'https://github.com/staccDOTsol/toro-protocol',
   RECEIPTS: 'https://github.com/staccDOTsol/torosol/blob/main/RECEIPTS.md',
   TOKEN_IMAGE: 'https://i.imgur.com/vAs7XNs.jpeg',
   AICHAT: 'https://aichat.fyi',

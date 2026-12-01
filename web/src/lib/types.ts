@@ -935,6 +935,8 @@ export interface CreateLaunchpadViewProps {
   walletAddress: string | null
   walletConnected: boolean
   onOpenConnectWallet: () => void
+  onSignAndBroadcast?: (unsignedTxBase64: string) => Promise<string>
+  onRefreshBalances?: () => Promise<void> | void
   onSyncQuery: (patch: { mode?: 'lst' | 'wrap'; aggro?: AggroSlug; underlying?: string }) => void
   onNavigateToken: (mint: string, opts?: { action?: TokenActionKey }) => void
   onNavigateExplore: () => void

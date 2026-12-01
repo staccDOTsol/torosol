@@ -346,25 +346,38 @@ export function useIndexerLive(args: {
   }, [mint, tf])
 
   // Merge live on-chain fallback if /api/candles hasn't populated yet
+  // Depend on primitive liveNav/liveSpot rather than whole state/fleet objects so unchanged polls never churn references
+  const liveNavForChart = state?.prices.navSol ?? fleet?.summary.navSol ?? 0
+  const liveSpotForChart = state?.pools.solToro.spotSolPerToro ?? 0
+  const fallbackNavHistory = fleet?.navHistory
   const effectiveCandles: CandlesResponse | null = useMemo(() => {
     if (candlesRes && candlesRes.mint === mint && candlesRes.tf === tf && candlesRes.candles.length > 0) {
-      // Live-patch the latest bar with current mainnet NAV/spot if newer
-      const liveNav = state?.prices.navSol ?? 0
-      const liveSpot = state?.pools.solToro.spotSolPerToro ?? 0
-      if (mint === CHAIN.TORO_MINT && liveNav > 0 && liveSpot > 0) {
+      // Live-patch the latest bar with current mainnet NAV/spot only if values actually moved
+      if (mint === CHAIN.TORO_MINT && liveNavForChart > 0 && liveSpotForChart > 0) {
         const last = candlesRes.candles[candlesRes.candles.length - 1]
         if (last) {
+          const nextHigh = Math.max(last.high, liveSpotForChart)
+          const nextLow = Math.min(last.low, liveSpotForChart)
+          const nextFloor = Math.max(last.navFloor, liveNavForChart)
+          if (
+            Math.abs(last.close - liveSpotForChart) < 1e-9 &&
+            Math.abs(last.high - nextHigh) < 1e-9 &&
+            Math.abs(last.low - nextLow) < 1e-9 &&
+            Math.abs(last.navFloor - nextFloor) < 1e-9
+          ) {
+            return candlesRes
+          }
           const updatedLast: CandleBar = {
             ...last,
-            close: liveSpot,
-            high: Math.max(last.high, liveSpot),
-            low: Math.min(last.low, liveSpot),
-            navFloor: Math.max(last.navFloor, liveNav),
+            close: liveSpotForChart,
+            high: nextHigh,
+            low: nextLow,
+            navFloor: nextFloor,
           }
           return {
             ...candlesRes,
-            latestSpotSol: liveSpot,
-            latestNavFloorSol: liveNav,
+            latestSpotSol: liveSpotForChart,
+            latestNavFloorSol: liveNavForChart,
             candles: [...candlesRes.candles.slice(0, -1), updatedLast],
           }
         }
@@ -372,7 +385,8 @@ export function useIndexerLive(args: {
       return candlesRes
     }
     return deriveLiveFallbackCandles(mint, tf, state, fleet)
-  }, [candlesRes, mint, tf, state, fleet])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [candlesRes, mint, tf, liveNavForChart, liveSpotForChart, fallbackNavHistory])
 
   // Merge live WebSocket / RPC events with /api/events without duplicates
   const mergedEvents: ProtocolEventItem[] = useMemo(() => {

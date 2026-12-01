@@ -83,6 +83,8 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
     walletAddress,
     walletConnected,
     onOpenConnectWallet,
+    onSignAndBroadcast,
+    onRefreshBalances,
     onSyncQuery,
     onNavigateToken,
     onNavigateExplore,
@@ -112,11 +114,13 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
   const [launching, setLaunching] = useState(false)
+  const [launchStatus, setLaunchStatus] = useState<string | null>(null)
   const [launchErr, setLaunchErr] = useState<string | null>(null)
   const [launchOutcome, setLaunchOutcome] = useState<{
     mint: string
     txBytes: number
     note: string
+    signatures: string[]
   } | null>(null)
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
   const [advOpen, setAdvOpen] = useState(false)
@@ -245,9 +249,27 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
     onSyncQuery({ mode: next })
   }
 
+  const waitForTxConfirm = async (sig: string): Promise<void> => {
+    for (let attempt = 0; attempt < 25; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 1_100))
+      try {
+        const r = await fetch(`/api/tx?sig=${encodeURIComponent(sig)}`, { cache: 'no-store' })
+        if (r.ok) {
+          const parsed = (await r.json().catch(() => null)) as { err?: boolean } | null
+          if (parsed?.err) throw new Error(`Transaction ${sig.slice(0, 8)}... failed on-chain`)
+          return
+        }
+      } catch (err: any) {
+        if (err?.message?.includes('failed on-chain')) throw err
+      }
+    }
+  }
+
   const handleLaunch = async () => {
     setLaunchErr(null)
-    if (!walletConnected || !walletAddress) {
+    setLaunchOutcome(null)
+    const creatorAddr = (walletAddress || '').trim()
+    if (!walletConnected || !creatorAddr) {
       onOpenConnectWallet()
       return
     }
@@ -261,9 +283,11 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
     }
 
     setLaunching(true)
+    setLaunchStatus('Preparing on-chain launch...')
     try {
       let metaUrl = uploadResult?.metadataUrl
       if (!metaUrl && selectedFile) {
+        setLaunchStatus('Uploading token metadata...')
         const up = await uploadAssetMetadata({
           file: selectedFile,
           name: name.trim(),
@@ -277,36 +301,85 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
         metaUrl = up.metadataUrl
       }
 
+      setLaunchStatus('Simulating on Solana mainnet...')
       const res = await fetch('/api/prepare-create', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          payer: walletAddress,
+          creator: creatorAddr,
+          payer: creatorAddr,
           mode,
           name: name.trim(),
           symbol: symbol.trim(),
           aggroPreset: presetToUploadSlug(aggro),
           feeMode,
-          seedSol: Number(seedSol) || 0.5,
+          seedSol: Number(seedSol) || 0.1,
           underlyingMint: mode === 'wrap' ? underlyingMint.trim() : CHAIN.WSOL_MINT,
+          metadataUri: metaUrl || undefined,
           metadataUrl: metaUrl || undefined,
           referralBps,
           creatorHarvestBps,
+          slotReferenceFee: slotRefEnabled,
           slotRefEnabled,
+          whirlpoolsConfig:
+            whirlpoolConfigMode === 'custom' && isLikelyPubkey(customConfigAddr)
+              ? customConfigAddr.trim()
+              : CHAIN.ORCA_CONFIG,
         }),
       })
-      const json = await res.json().catch(() => ({}))
+      const json = (await res.json().catch(() => ({}))) as {
+        error?: string
+        mint?: string
+        previewMint?: string
+        txBytes?: number
+        unsignedTxBase64?: string
+        walletTransactions?: Array<{ step: number; totalSteps: number; label: string; unsignedTxBase64: string; bytes: number }>
+        simulation?: { ok: boolean; err: unknown; unitsConsumed: number } | null
+      }
       if (!res.ok) throw new Error(json?.error || `Launch prepare HTTP ${res.status}`)
 
+      if (json.simulation && !json.simulation.ok) {
+        const simMsg = typeof json.simulation.err === 'string' ? json.simulation.err : JSON.stringify(json.simulation.err)
+        throw new Error(`Mainnet pre-flight simulation failed: ${simMsg}`)
+      }
+
+      const steps =
+        Array.isArray(json.walletTransactions) && json.walletTransactions.length > 0
+          ? json.walletTransactions
+          : json.unsignedTxBase64
+            ? [{ step: 1, totalSteps: 1, label: `Launch ${symbol.trim()}`, unsignedTxBase64: json.unsignedTxBase64, bytes: Number(json.txBytes || 0) }]
+            : []
+
+      const signatures: string[] = []
+      if (onSignAndBroadcast && steps.length > 0) {
+        for (let i = 0; i < steps.length; i += 1) {
+          const step = steps[i]!
+          setLaunchStatus(`Approve in wallet (${step.label})...`)
+          const sig = await onSignAndBroadcast(step.unsignedTxBase64)
+          signatures.push(sig)
+          if (i < steps.length - 1) {
+            setLaunchStatus(`Confirming ${step.step}/${step.totalSteps} on mainnet...`)
+            await waitForTxConfirm(sig)
+          }
+        }
+        void onRefreshBalances?.()
+      }
+
+      const launchedMint = String(json.mint || json.previewMint || previewMint)
       setLaunchOutcome({
-        mint: String(json.previewMint || json.mint || previewMint),
+        mint: launchedMint,
         txBytes: Number(json.txBytes || v1Packet?.totalBytes || 831),
-        note: `1x Atomic TxV1 (0x81 · ${json.txBytes || v1Packet?.totalBytes || 831} / 4096 B) ready`,
+        signatures,
+        note:
+          signatures.length > 0
+            ? `Launched ${symbol.trim()} live on Solana mainnet (${signatures.length} tx confirmed)!`
+            : `Launch tx ready (${json.txBytes || v1Packet?.totalBytes || 831} B)`,
       })
     } catch (e: any) {
-      setLaunchErr(e?.message || 'Failed to prepare launch transaction')
+      setLaunchErr(e?.message || 'Failed to launch token')
     } finally {
       setLaunching(false)
+      setLaunchStatus(null)
     }
   }
 
@@ -519,9 +592,11 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
         >
           {walletConnected ? <Rocket size={17} /> : <Wallet size={17} />}
           {launching
-            ? 'Packing 1x TxV1...'
+            ? launchStatus || 'Launching on Solana...'
             : walletConnected
-              ? `Launch ${symbol || 'Token'} in 1 Tx`
+              ? mode === 'wrap'
+                ? `Launch ${symbol || 'Wrap'} in 1 Tx`
+                : `Launch ${symbol || 'LST'} on Mainnet`
               : 'Connect Wallet to Launch'}
         </button>
 
@@ -530,6 +605,23 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
         {launchOutcome && (
           <div className="sim-box ok d4-confirm-glow">
             <div style={{ fontWeight: 700, marginBottom: 6 }}>{launchOutcome.note}</div>
+            <div style={{ fontSize: 12, opacity: 0.85, marginBottom: 8, wordBreak: 'break-all' }}>
+              Mint: <code>{launchOutcome.mint}</code>
+              {launchOutcome.signatures.length > 0 && (
+                <>
+                  {' '}
+                  ·{' '}
+                  <a
+                    href={`https://solscan.io/tx/${launchOutcome.signatures[launchOutcome.signatures.length - 1]}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    style={{ color: 'var(--emerald)', textDecoration: 'underline' }}
+                  >
+                    View Tx on Solscan
+                  </a>
+                </>
+              )}
+            </div>
             <div className="v2-dock-btn-row">
               <button type="button" className="cta-sec" onClick={() => onNavigateToken(launchOutcome.mint, { action: 'trade' })}>
                 Open Chart <ArrowRight size={13} />

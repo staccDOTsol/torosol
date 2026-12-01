@@ -5564,3 +5564,216 @@ details[open] > .d4-drawer-sum svg:last-child,
     display: none;
   }
 }
+
+/* ========================================================================= */
+/* MASTER FX SWITCH (HUD BAR) & COMPLETE [data-fx="off"] KILL-SWITCH         */
+/* ========================================================================= */
+
+.hud-btn.fx-switch {
+  gap: 7px;
+  padding: 5px 9px 5px 10px;
+  border-radius: 999px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.hud-btn.fx-switch.is-on {
+  border-color: rgba(255, 184, 0, 0.55);
+  background: rgba(255, 184, 0, 0.12);
+  color: var(--gold);
+}
+
+.hud-btn.fx-switch.is-off {
+  border-color: rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--muted);
+}
+
+.hud-btn.fx-switch.is-off:hover {
+  color: var(--text);
+  border-color: rgba(255, 255, 255, 0.36);
+}
+
+.fx-switch-label {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  line-height: 1;
+}
+
+.fx-switch-track {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 28px;
+  height: 16px;
+  padding: 2px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.hud-btn.fx-switch.is-on .fx-switch-track {
+  background: rgba(0, 255, 148, 0.3);
+  border-color: rgba(0, 255, 148, 0.72);
+}
+
+.fx-switch-thumb {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #9aa3b8;
+  transform: translateX(0);
+  transition: transform 0.14s ease, background 0.14s ease;
+}
+
+.hud-btn.fx-switch.is-on .fx-switch-thumb {
+  background: var(--emerald);
+  transform: translateX(12px);
+}
+
+.hud-btn.hud-audio-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.hud-btn.hud-audio-btn:disabled:hover {
+  border-color: var(--border);
+  background: #ffffff0d;
+  transform: none;
+}
+
+@media (max-width: 640px) {
+  .hud-btn.fx-switch {
+    padding: 5px 8px;
+    gap: 5px;
+  }
+}
+
+/* Complete FX Kill-Switch when data-fx="off" */
+html[data-fx="off"] body::before {
+  background: none !important;
+}
+
+html[data-fx="off"] *:not(.lp-spin),
+html[data-fx="off"] *::before,
+html[data-fx="off"] *::after,
+[data-fx="off"] *:not(.lp-spin),
+[data-fx="off"] *::before,
+[data-fx="off"] *::after {
+  animation: none !important;
+}
+
+html[data-fx="off"] .dopamine-canvas,
+html[data-fx="off"] .screen-flash,
+[data-fx="off"] .dopamine-canvas,
+[data-fx="off"] .screen-flash,
+[data-fx="off"] .combo-badge,
+[data-fx="off"] .heat-bar-wrap {
+  display: none !important;
+}
+
+html[data-fx="off"] .arena-shell,
+[data-fx="off"].arena-shell {
+  transform: none !important;
+}
+
+html[data-fx="off"] .pulse-dot,
+html[data-fx="off"] .pulse-dot.amber,
+[data-fx="off"] .pulse-dot,
+[data-fx="off"] .pulse-dot.amber {
+  box-shadow: none !important;
+  opacity: 1 !important;
+  transform: none !important;
+}
+
+html[data-fx="off"] .odometer,
+html[data-fx="off"] .odometer-hero,
+html[data-fx="off"] .odo-col.odo-hot .odo-digit,
+[data-fx="off"] .odometer,
+[data-fx="off"] .odometer-hero,
+[data-fx="off"] .odo-col.odo-hot .odo-digit {
+  text-shadow: none !important;
+}
+
+html[data-fx="off"] .odo-track,
+[data-fx="off"] .odo-track {
+  transition: none !important;
+}
+
+html[data-fx="off"] .v2-row-flash,
+[data-fx="off"] .v2-row-flash {
+  background: transparent !important;
+}
+
+html[data-fx="off"] .d4-flow-beam,
+[data-fx="off"] .d4-flow-beam {
+  background: rgba(0, 229, 255, 0.35) !important;
+  background-size: 100% 100% !important;
+}
+
+html[data-fx="off"] .d4-flow-beam.gold,
+[data-fx="off"] .d4-flow-beam.gold {
+  background: rgba(255, 184, 0, 0.4) !important;
+  background-size: 100% 100% !important;
+}
+
+html[data-fx="off"] .brand-avatar,
+html[data-fx="off"] .card.overdrive,
+html[data-fx="off"] .d4-cta-glow,
+html[data-fx="off"] .d4-cta-glow:hover:not(:disabled),
+html[data-fx="off"] .cta-primary,
+html[data-fx="off"] .cta-primary:hover,
+html[data-fx="off"] .cta-redeem,
+html[data-fx="off"] .cta-redeem:hover,
+html[data-fx="off"] .hud-btn.wallet-btn,
+html[data-fx="off"] .hud-btn.active-audio,
+html[data-fx="off"] .d4-race-fill.win,
+html[data-fx="off"] .gain-chip,
+html[data-fx="off"] .d4-confirm-glow,
+[data-fx="off"] .brand-avatar,
+[data-fx="off"] .card.overdrive,
+[data-fx="off"] .d4-cta-glow,
+[data-fx="off"] .d4-cta-glow:hover:not(:disabled),
+[data-fx="off"] .cta-primary,
+[data-fx="off"] .cta-primary:hover,
+[data-fx="off"] .cta-redeem,
+[data-fx="off"] .cta-redeem:hover,
+[data-fx="off"] .hud-btn.wallet-btn,
+[data-fx="off"] .hud-btn.active-audio,
+[data-fx="off"] .d4-race-fill.win,
+[data-fx="off"] .gain-chip,
+[data-fx="off"] .d4-confirm-glow {
+  box-shadow: none !important;
+}
+
+html[data-fx="off"] .site-nav-btn.active,
+[data-fx="off"] .site-nav-btn.active {
+  box-shadow: inset 0 0 0 1px rgba(255, 184, 0, 0.55) !important;
+}
+
+html[data-fx="off"] .site-nav-btn.active.fleet-active,
+[data-fx="off"] .site-nav-btn.active.fleet-active {
+  box-shadow: inset 0 0 0 1px rgba(0, 229, 255, 0.55) !important;
+}
+
+html[data-fx="off"] .hud-btn:hover,
+html[data-fx="off"] .hud-btn:active,
+html[data-fx="off"] .cta-primary:hover,
+html[data-fx="off"] .d4-cta-glow:hover:not(:disabled),
+[data-fx="off"] .hud-btn:hover,
+[data-fx="off"] .hud-btn:active,
+[data-fx="off"] .cta-primary:hover,
+[data-fx="off"] .d4-cta-glow:hover:not(:disabled) {
+  transform: none !important;
+}
+
+html[data-fx="off"] .fx-switch-track,
+html[data-fx="off"] .fx-switch-thumb,
+[data-fx="off"] .fx-switch-track,
+[data-fx="off"] .fx-switch-thumb {
+  transition: none !important;
+}

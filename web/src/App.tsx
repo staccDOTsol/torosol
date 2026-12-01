@@ -34,6 +34,7 @@ import { useIndexerLive } from './hooks/useIndexerLive'
 import { useSolanaWallet } from './hooks/useSolanaWallet'
 import { arenaAudio } from './lib/audio'
 import { CHAIN, LINKS, shortAddr } from './lib/constants'
+import { FX_STORAGE_KEY, FxContext, getInitialFxEnabled } from './lib/fxContext'
 import { parseRouteFromLocation, pushRoute } from './lib/router'
 import type {
   AppRoute,
@@ -61,7 +62,9 @@ export function App() {
   const [proofsOpen, setProofsOpen] = useState(false)
 
   const [audioOn, setAudioOn] = useState(false)
-  const [reducedFx, setReducedFx] = useState(false)
+  const [fxEnabled, setFxEnabled] = useState<boolean>(getInitialFxEnabled)
+  const fxEnabledRef = useRef(fxEnabled)
+  fxEnabledRef.current = fxEnabled
   const [flashClass, setFlashClass] = useState('')
   const [flashKey, setFlashKey] = useState(0)
   const [odoTrigger, setOdoTrigger] = useState(0)
@@ -88,41 +91,56 @@ export function App() {
   const wallet = useSolanaWallet()
   const fleetData = useFleetData()
 
-  const handleDetonate = useCallback(
-    (ev: ArenaEvent, combo: number) => {
-      const flash =
-        ev.kind === 'BURN_CRANK' || ev.kind === 'BURN_TO_NAV'
-          ? 'flash-burn'
-          : ev.kind === 'MINT_NAV' || ev.kind === 'ORCA_BUY'
-            ? 'flash-buy'
-            : ev.kind === 'LP_SHIFT' || ev.kind === 'STAKE_CRANK'
-              ? 'flash-lp'
-              : 'flash-sell'
-      setFlashClass(flash)
-      setFlashKey((k) => k + 1)
-      if (!reducedFx && shellRef.current) {
-        const cls = ev.kind === 'BURN_CRANK' || ev.kind === 'BURN_TO_NAV' || combo >= 3 ? 'shake-heavy' : 'shake-mild'
-        const el = shellRef.current
-        el.classList.remove('shake-mild', 'shake-heavy')
-        void el.offsetWidth
-        el.classList.add(cls)
-        if (shakeTimerRef.current !== null) window.clearTimeout(shakeTimerRef.current)
-        shakeTimerRef.current = window.setTimeout(() => {
-          shellRef.current?.classList.remove('shake-mild', 'shake-heavy')
-          shakeTimerRef.current = null
-        }, 520)
-      }
-      setOdoTrigger((t) => t + 1)
-      const prefix = combo >= 2 ? `${combo}x ` : ''
-      canvasRef.current?.detonate(ev.kind, `${prefix}${ev.label}`, ev.detail, combo)
-      arenaAudio.playEvent(ev.kind, combo)
-    },
-    [reducedFx],
-  )
+  const handleDetonate = useCallback((ev: ArenaEvent, combo: number) => {
+    if (!fxEnabledRef.current) return
+    const flash =
+      ev.kind === 'BURN_CRANK' || ev.kind === 'BURN_TO_NAV'
+        ? 'flash-burn'
+        : ev.kind === 'MINT_NAV' || ev.kind === 'ORCA_BUY'
+          ? 'flash-buy'
+          : ev.kind === 'LP_SHIFT' || ev.kind === 'STAKE_CRANK'
+            ? 'flash-lp'
+            : 'flash-sell'
+    setFlashClass(flash)
+    setFlashKey((k) => k + 1)
+    if (shellRef.current) {
+      const cls = ev.kind === 'BURN_CRANK' || ev.kind === 'BURN_TO_NAV' || combo >= 3 ? 'shake-heavy' : 'shake-mild'
+      const el = shellRef.current
+      el.classList.remove('shake-mild', 'shake-heavy')
+      void el.offsetWidth
+      el.classList.add(cls)
+      if (shakeTimerRef.current !== null) window.clearTimeout(shakeTimerRef.current)
+      shakeTimerRef.current = window.setTimeout(() => {
+        shellRef.current?.classList.remove('shake-mild', 'shake-heavy')
+        shakeTimerRef.current = null
+      }, 520)
+    }
+    setOdoTrigger((t) => t + 1)
+    const prefix = combo >= 2 ? `${combo}x ` : ''
+    canvasRef.current?.detonate(ev.kind, `${prefix}${ev.label}`, ev.detail, combo)
+    arenaAudio.playEvent(ev.kind, combo)
+  }, [])
 
   const handleSlotBeat = useCallback(() => {
+    if (!fxEnabledRef.current) return
     canvasRef.current?.pulseSlot()
   }, [])
+
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.dataset.fx = fxEnabled ? 'on' : 'off'
+    }
+    arenaAudio.setMasterEnabled(fxEnabled)
+    if (!fxEnabled) {
+      if (shakeTimerRef.current !== null) {
+        window.clearTimeout(shakeTimerRef.current)
+        shakeTimerRef.current = null
+      }
+      shellRef.current?.classList.remove('shake-mild', 'shake-heavy')
+      setFlashClass('')
+      setAudioOn(false)
+    }
+  }, [fxEnabled])
 
   const live = useArenaLive({
     onDetonate: handleDetonate,
@@ -222,7 +240,34 @@ export function App() {
     }
   }, [])
 
+  const toggleFx = useCallback(() => {
+    setFxEnabled((prev) => {
+      const next = !prev
+      fxEnabledRef.current = next
+      try {
+        window.localStorage.setItem(FX_STORAGE_KEY, next ? '1' : '0')
+      } catch {
+        // Ignore storage errors
+      }
+      if (typeof document !== 'undefined') {
+        document.documentElement.dataset.fx = next ? 'on' : 'off'
+      }
+      arenaAudio.setMasterEnabled(next)
+      if (!next) {
+        if (shakeTimerRef.current !== null) {
+          window.clearTimeout(shakeTimerRef.current)
+          shakeTimerRef.current = null
+        }
+        shellRef.current?.classList.remove('shake-mild', 'shake-heavy')
+        setFlashClass('')
+        setAudioOn(false)
+      }
+      return next
+    })
+  }, [])
+
   const toggleAudio = () => {
+    if (!fxEnabled) return
     if (audioOn) {
       arenaAudio.mute()
       setAudioOn(false)
@@ -416,11 +461,11 @@ export function App() {
   }
 
   return (
-    <>
-      <DopamineCanvas ref={canvasRef} reducedFx={reducedFx} />
-      {flashClass && <div key={flashKey} className={`screen-flash ${flashClass}`} />}
+    <FxContext.Provider value={fxEnabled}>
+      {fxEnabled && <DopamineCanvas ref={canvasRef} enabled={fxEnabled} />}
+      {fxEnabled && flashClass && <div key={flashKey} className={`screen-flash ${flashClass}`} />}
 
-      <div ref={shellRef} className="arena-shell">
+      <div ref={shellRef} className="arena-shell" data-fx={fxEnabled ? 'on' : 'off'}>
         {/* =============================================================== */}
         {/* STICKY HUD BAR WITH TOP-LEVEL 2-TAB NAVIGATION                  */}
         {/* =============================================================== */}
@@ -501,7 +546,7 @@ export function App() {
               </button>
             </nav>
 
-            {live.combo >= 2 && (
+            {fxEnabled && live.combo >= 2 && (
               <div key={`c-${live.combo}`} className="combo-badge">
                 <Flame size={14} />
                 {live.combo}x {live.combo >= 4 ? 'FRENZY' : 'COMBO'}
@@ -518,30 +563,45 @@ export function App() {
               </span>
               <span className="d4-hud-sep">·</span>
               <span className="d4-hud-elim">
-                <Odometer value={indexer.totalBurntToroSol.toFixed(2)} flashTrigger={odoTrigger} /> ELIM
+                <Odometer value={indexer.totalBurntToroSol.toFixed(2)} flashTrigger={fxEnabled ? odoTrigger : 0} /> ELIM
               </span>
               <span className="d4-hud-sep">·</span>
               <span className="d4-hud-floor">
-                FLOOR <Odometer value={navSol.toFixed(3)} flashTrigger={odoTrigger} /> SOL
+                FLOOR <Odometer value={navSol.toFixed(3)} flashTrigger={fxEnabled ? odoTrigger : 0} /> SOL
               </span>
             </div>
 
             <button
               type="button"
-              className={`hud-btn ${audioOn ? 'active-audio' : ''}`}
-              onClick={toggleAudio}
-              title="Toggle arena sound FX"
+              role="switch"
+              aria-checked={fxEnabled}
+              aria-label={fxEnabled ? 'FX enabled. Click to turn off all FX.' : 'FX disabled. Click to turn on FX.'}
+              data-testid="fx-switch"
+              className={`hud-btn fx-switch ${fxEnabled ? 'is-on' : 'is-off'}`}
+              onClick={toggleFx}
+              title={
+                fxEnabled
+                  ? 'FX: ON (click to turn off all particles, popups, shake, glows, animations, and sound)'
+                  : 'FX: OFF (all visual and audio FX disabled)'
+              }
             >
-              {audioOn ? <Volume2 size={13} /> : <VolumeX size={13} />}
+              <Sparkles size={12} aria-hidden="true" />
+              <span className="fx-switch-label">{fxEnabled ? 'FX: ON' : 'FX: OFF'}</span>
+              <span className="fx-switch-track" aria-hidden="true">
+                <span className="fx-switch-thumb" />
+              </span>
             </button>
 
             <button
               type="button"
-              className="hud-btn"
-              onClick={() => setReducedFx((r) => !r)}
-              title="Toggle FX intensity"
+              className={`hud-btn hud-audio-btn ${fxEnabled && audioOn ? 'active-audio' : ''}`}
+              onClick={toggleAudio}
+              disabled={!fxEnabled}
+              aria-pressed={fxEnabled && audioOn}
+              aria-label={fxEnabled && audioOn ? 'Mute arena sound FX' : 'Enable arena sound FX'}
+              title={fxEnabled ? 'Toggle arena sound FX' : 'Sound FX disabled while FX is OFF'}
             >
-              <Sparkles size={13} />
+              {fxEnabled && audioOn ? <Volume2 size={13} /> : <VolumeX size={13} />}
             </button>
 
             {wallet.connected ? (
@@ -572,9 +632,11 @@ export function App() {
           </div>
         </header>
 
-        <div className="heat-bar-wrap" aria-hidden="true">
-          <div className="heat-bar-fill" style={{ width: `${Math.max(4, live.heat)}%` }} />
-        </div>
+        {fxEnabled && (
+          <div className="heat-bar-wrap" aria-hidden="true">
+            <div className="heat-bar-fill" style={{ width: `${Math.max(4, live.heat)}%` }} />
+          </div>
+        )}
 
         <main className="container">
           {/* Global wallet picker modal/drawer when triggered from Header or Tab 2 */}
@@ -644,7 +706,7 @@ export function App() {
                 totalBurntToroSol={indexer.totalBurntToroSol}
                 totalBurnsCount={indexer.totalBurnsCount}
                 totalToroRigs={indexer.totalToroRigs}
-                odoTrigger={odoTrigger}
+                odoTrigger={fxEnabled ? odoTrigger : 0}
                 onChangeTf={(nextTf) => navigate({ ...route, tf: nextTf }, true)}
                 onChangeAction={(nextAction) => {
                   if (nextAction === 'mint') setMintSubTab('mint')
@@ -968,6 +1030,8 @@ export function App() {
               walletAddress={wallet.connected?.address ?? null}
               walletConnected={Boolean(wallet.connected)}
               onOpenConnectWallet={() => setShowWalletPicker(true)}
+              onSignAndBroadcast={wallet.signAndBroadcast}
+              onRefreshBalances={wallet.refreshBalances}
               onSyncQuery={(patch) =>
                 navigate(
                   {
@@ -1110,17 +1174,26 @@ export function App() {
               <span>toroSOL // Unmodified Sanctum SP12tWFx + Token-2022 2% Burn Floor + 384-Config Arb-Induction Fleet</span>
               <span style={{ color: 'var(--text)' }}>
                 if you like real novel tekk:{' '}
+                <a href={LINKS.GITHUB} target="_blank" rel="noreferrer" style={{ color: 'var(--emerald)', textDecoration: 'underline' }}>
+                  github.com/staccDOTsol/torosol
+                </a>{' '}
+                ·{' '}
+                <a href={LINKS.GITHUB_PROTOCOL} target="_blank" rel="noreferrer" style={{ color: 'var(--gold)', textDecoration: 'underline' }}>
+                  github.com/staccDOTsol/toro-protocol
+                </a>{' '}
+                ·{' '}
                 <a href={LINKS.AICHAT} target="_blank" rel="noreferrer" style={{ color: 'var(--gold)', textDecoration: 'underline' }}>
                   aichat.fyi
                 </a>{' '}
-                and/or{' '}
+                ·{' '}
                 <a href={LINKS.AGAVE} target="_blank" rel="noreferrer" style={{ color: 'var(--cyan)', textDecoration: 'underline' }}>
                   github.com/staccdotsol/agave
                 </a>
               </span>
             </div>
-            <div style={{ display: 'flex', gap: 14 }}>
-              <a href={LINKS.GITHUB} target="_blank" rel="noreferrer">GitHub</a>
+            <div style={{ display: 'flex', gap: 14, flexWrap: 'wrap' }}>
+              <a href={LINKS.GITHUB} target="_blank" rel="noreferrer">torosol GH</a>
+              <a href={LINKS.GITHUB_PROTOCOL} target="_blank" rel="noreferrer">toro-protocol GH</a>
               <a href={LINKS.SOLSCAN_MINT} target="_blank" rel="noreferrer">Solscan</a>
               <a href={LINKS.JUPITER} target="_blank" rel="noreferrer">Jupiter</a>
               <a href={LINKS.ORCA_SOL_GECKO} target="_blank" rel="noreferrer">GeckoTerminal</a>
@@ -1128,6 +1201,6 @@ export function App() {
           </footer>
         </main>
       </div>
-    </>
+    </FxContext.Provider>
   )
 }
