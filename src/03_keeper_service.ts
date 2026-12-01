@@ -73,6 +73,11 @@ import { getTokenBalanceAndWithheld, log, parseTokenBalanceAndWithheld, simulate
 import { ACTIVE_AGGRO_PRESET, ACTIVE_AGGRO_PROFILE, runUniversalProtocolDials } from './lib_protocol_dials'
 import { computeKeeperBandBounds, computeKeeperSurgeThresholdsPct } from './lib/epoch_fee_math'
 import {
+  ANTI_PINGPONG_CROSS_COOLDOWN_MS,
+  computeSolReplenishPolicy,
+  shouldRunCompactAskRestock,
+} from './lib/keeper_inventory_math'
+import {
   buildAtomicProceedsSplitIx,
   computeProceedsSplitLamports,
   flushCombinedProceedsSplits,
@@ -2300,37 +2305,33 @@ async function main() {
     const epochFreshForWithdraw =
       snap.curEpoch === undefined || Number(poolState.lastUpdateEpoch) >= snap.curEpoch
     const availToroInventory = lpToro + toroWallet.spendable
-    const solInventoryTight =
-      estMuletaSolAvail < 220_000_000n || (nativeNow < 450_000_000n && lpSol < 150_000_000n)
-    const minToroForReplenish = estMuletaSolAvail < MIN_WAVE_SOL_BID * 3n ? 180_000_000n : 250_000_000n
-    if (
-      solIsA &&
-      epochFreshForWithdraw &&
-      Date.now() - lastSolReplenishMs >= SOL_REPLENISH_COOLDOWN_MS &&
-      nativeNow + 50_000_000n < SOL_REPLENISH_TARGET_LAM &&
-      solInventoryTight &&
-      availToroInventory >= minToroForReplenish &&
-      maxResTokens >= 15_000_000n &&
-      poolState.totalLamports > 0n
-    ) {
-      const needSolLam = SOL_REPLENISH_TARGET_LAM - nativeNow
-      const needToroTotal = (needSolLam * poolState.poolTokenSupply) / poolState.totalLamports + 2_000_000n
-      const keepWalletToro = 10_000_000n
-      const walletExcessToro =
-        toroWallet.spendable > keepWalletToro ? toroWallet.spendable - keepWalletToro : 0n
-      const needFromLp = needToroTotal > walletExcessToro ? needToroTotal - walletExcessToro : 0n
-      // Preserve >= 0.50 toroSOL ask when Flagship holds >= 0.70 toroSOL; when Flagship is smaller, preserve >= max(35%, 0.12 toroSOL) ask depth!
-      const pct35Ask = (lpToro * 35n) / 100n
-      const minAskToro =
-        lpToro >= 700_000_000n
-          ? 500_000_000n
-          : lpToro >= 300_000_000n
-            ? pct35Ask > 120_000_000n
-              ? pct35Ask
-              : 120_000_000n
-            : 100_000_000n
-      const maxFromLp = lpToro > minAskToro ? lpToro - minAskToro : 0n
-      const wantFromLp = needFromLp < maxFromLp ? needFromLp : maxFromLp
+    const replenishNowMs = Date.now()
+    const replenishPlan = computeSolReplenishPolicy({
+      solIsA,
+      epochFreshForWithdraw,
+      nowMs: replenishNowMs,
+      lastSolReplenishMs,
+      solReplenishCooldownMs: SOL_REPLENISH_COOLDOWN_MS,
+      nativeNowLam: nativeNow,
+      lpSolLam: lpSol,
+      lpToroAtoms: lpToro,
+      walletToroAtoms: toroWallet.spendable,
+      estMuletaSolAvailLam: estMuletaSolAvail,
+      minWaveSolBidLam: MIN_WAVE_SOL_BID,
+      solReplenishTargetLam: SOL_REPLENISH_TARGET_LAM,
+      compactAskMinNativeLam: COMPACT_ASK_MIN_NATIVE_LAM,
+      maxResTokens,
+      totalLamports: poolState.totalLamports,
+      poolTokenSupply: poolState.poolTokenSupply,
+    })
+    if (replenishPlan.eligible) {
+      const {
+        needToroTotal,
+        walletExcessToro,
+        needFromLp,
+        minAskToro,
+        wantFromLp,
+      } = replenishPlan
 
       // Case 1: wallet alone covers the replenish (or LP is already at minAskToro floor — zero Orca touch needed!)
       if ((needFromLp === 0n || wantFromLp < 15_000_000n) && walletExcessToro >= 15_000_000n) {
@@ -2849,18 +2850,22 @@ async function main() {
     //     (lpToro + toroWallet) ran dry (< 0.12 toroSOL, or < 0.14 while L < 8B), preventing [recover] & [muleta]
     //     from building L >= 8B. Atomically mints balanced toroSOL via DepositSol at NAV while strictly preserving
     //     >= 0.30 SOL native (>> 0.25 SOL_DEPLOY_FLOOR) & leaving ~45%+ excess SOL for the bid side!
-    const compactAskDry =
-      availToroInventory < COMPACT_ASK_MIN_TORO_ATOMS ||
-      (pos.liquidity < MIN_WAVE_LIQUIDITY && availToroInventory < COMPACT_ASK_DUST_L_TORO_ATOMS)
-    if (
-      solIsA &&
-      epochFreshForWithdraw &&
-      Date.now() - lastCompactAskRestockMs >= COMPACT_ASK_COOLDOWN_MS &&
-      nativeNow >= COMPACT_ASK_MIN_NATIVE_LAM &&
-      compactAskDry &&
-      poolState.totalLamports > 0n &&
-      poolState.poolTokenSupply > 0n
-    ) {
+    const compactAskPolicy = shouldRunCompactAskRestock({
+      solIsA,
+      epochFreshForWithdraw,
+      nowMs: Date.now(),
+      lastCompactAskRestockMs,
+      lastSolReplenishMs,
+      compactAskCooldownMs: COMPACT_ASK_COOLDOWN_MS,
+      crossCooldownMs: ANTI_PINGPONG_CROSS_COOLDOWN_MS,
+      nativeNowLam: nativeNow,
+      compactAskMinNativeLam: COMPACT_ASK_MIN_NATIVE_LAM,
+      availToroInventoryAtoms: availToroInventory,
+      compactAskMinToroAtoms: COMPACT_ASK_MIN_TORO_ATOMS,
+      totalLamports: poolState.totalLamports,
+      poolTokenSupply: poolState.poolTokenSupply,
+    })
+    if (compactAskPolicy.eligible) {
       const missingToro =
         COMPACT_ASK_TARGET_TORO_ATOMS > availToroInventory ? COMPACT_ASK_TARGET_TORO_ATOMS - availToroInventory : 0n
       const needSol = (missingToro * poolState.totalLamports) / poolState.poolTokenSupply
