@@ -93,11 +93,84 @@ export const MIN_SOL_RECENTER_GUARD = 0.24
 export const KEEPER_TORO_CUSHION_ATOMS = 20_000_000n // preserve >= 0.020 toroSOL for keeper waves
 export const PRIO_FEE_MICRO_LAMPORTS = Number(process.env.PROTOCOL_DIALS_PRIO_FEE ?? '4000')
 
-// Dial bounds & cooldowns
-export const T22_MIN_BPS = 125
-export const T22_MAX_BPS = 250
-export const T22_STEP_BPS = 25
-export const T22_COOLDOWN_MS = 6 * 3_600_000 // 6h
+// 3-Tier Auto-TWAP Aggro Presets (default: 'most-aggro' for live toroSOL!)
+export type AggroPreset = 'chill' | 'balanced' | 'most-aggro'
+
+export interface AggroPresetProfile {
+  preset: AggroPreset
+  t22MinBps: number
+  t22MaxBps: number
+  t22InitBps: number
+  t22StepBps: number
+  t22CooldownMs: number
+  lpBaseBps: number
+  lpElevatedBps: number
+  lpShockBps: number
+  lpFlashBps: number
+  bridgeDetonCooldownMs: number
+  bridgeTriggerDiscountBp: number
+}
+
+export const AGGRO_PRESET_PROFILES: Record<AggroPreset, AggroPresetProfile> = {
+  chill: {
+    preset: 'chill',
+    t22MinBps: 25,
+    t22MaxBps: 100,
+    t22InitBps: 50,
+    t22StepBps: 15,
+    t22CooldownMs: 6 * 3_600_000,
+    lpBaseBps: 15,
+    lpElevatedBps: 30,
+    lpShockBps: 60,
+    lpFlashBps: 2,
+    bridgeDetonCooldownMs: 600_000,
+    bridgeTriggerDiscountBp: 225,
+  },
+  balanced: {
+    preset: 'balanced',
+    t22MinBps: 50,
+    t22MaxBps: 250,
+    t22InitBps: 150,
+    t22StepBps: 35,
+    t22CooldownMs: 6 * 3_600_000,
+    lpBaseBps: 25,
+    lpElevatedBps: 45,
+    lpShockBps: 120,
+    lpFlashBps: 2,
+    bridgeDetonCooldownMs: 450_000,
+    bridgeTriggerDiscountBp: 215,
+  },
+  'most-aggro': {
+    preset: 'most-aggro',
+    t22MinBps: 150,
+    t22MaxBps: 500, // strictly <= 500bp safe cap so Jupiter/DEX routing stays 100% healthy!
+    t22InitBps: 300,
+    t22StepBps: 75,
+    t22CooldownMs: 2 * 3_600_000, // 2h fast TWAP ratchet
+    lpBaseBps: 30,
+    lpElevatedBps: 75,
+    lpShockBps: 250, // 30..250bp shock capture!
+    lpFlashBps: 2, // aggressive 2bp flash detonation!
+    bridgeDetonCooldownMs: 240_000, // 4m fast re-detonation cooldown
+    bridgeTriggerDiscountBp: 205, // faster stale-divergence flash triggers
+  },
+}
+
+export function resolveAggroPreset(raw?: string): AggroPreset {
+  const v = (raw ?? process.env.AGGRO_PRESET ?? 'most-aggro').trim().toLowerCase()
+  if (v === 'chill' || v === '0') return 'chill'
+  if (v === 'balanced' || v === '1') return 'balanced'
+  return 'most-aggro'
+}
+
+export const ACTIVE_AGGRO_PRESET: AggroPreset = resolveAggroPreset()
+export const ACTIVE_AGGRO_PROFILE: AggroPresetProfile = AGGRO_PRESET_PROFILES[ACTIVE_AGGRO_PRESET]
+
+// Dial bounds & cooldowns (driven by ACTIVE_AGGRO_PRESET; T22 strictly <= 500bp safe cap!)
+export const T22_MIN_BPS = ACTIVE_AGGRO_PROFILE.t22MinBps
+export const T22_MAX_BPS = Math.min(500, ACTIVE_AGGRO_PROFILE.t22MaxBps)
+export const T22_STEP_BPS = ACTIVE_AGGRO_PROFILE.t22StepBps
+export const T22_COOLDOWN_MS = ACTIVE_AGGRO_PROFILE.t22CooldownMs
 
 export const LST_SOL_DEPOSIT_MIN_BPS = 0
 export const LST_SOL_DEPOSIT_MAX_BPS = 25
@@ -654,14 +727,20 @@ export async function evaluateT22TransferFeeDial(args: {
   const referenceBps = cfg.newerBps
 
   let targetBps = referenceBps
-  let reason = `External velocity steady (${args.telemetry.externalFillsPerHr} fills/hr, hitRate=${args.telemetry.detonatorHitRate}, org24h=$${args.telemetry.organic24hUsd}) — holding ${referenceBps}bp`
+  let reason = `External velocity steady (${args.telemetry.externalFillsPerHr} fills/hr, hitRate=${args.telemetry.detonatorHitRate}, org24h=$${args.telemetry.organic24hUsd}, preset=${ACTIVE_AGGRO_PRESET}) — holding ${referenceBps}bp`
 
-  if (args.telemetry.externalFillsPerHr >= 3.0 || args.telemetry.organic24hUsd >= 10_000) {
+  if (
+    referenceBps < ACTIVE_AGGRO_PROFILE.t22InitBps &&
+    (ACTIVE_AGGRO_PRESET === 'most-aggro' || args.telemetry.externalFillsPerHr >= 0.5)
+  ) {
+    targetBps = clamp(ACTIVE_AGGRO_PROFILE.t22InitBps, T22_MIN_BPS, T22_MAX_BPS)
+    reason = `Preset '${ACTIVE_AGGRO_PRESET}' init target (${ACTIVE_AGGRO_PROFILE.t22InitBps}bp, env ${T22_MIN_BPS}..${T22_MAX_BPS}bp) — step UP ${referenceBps}bp -> ${targetBps}bp for Epoch+2 Burn-to-NAV`
+  } else if (args.telemetry.externalFillsPerHr >= 3.0 || args.telemetry.organic24hUsd >= 10_000) {
     targetBps = clamp(referenceBps + T22_STEP_BPS, T22_MIN_BPS, T22_MAX_BPS)
-    reason = `High external velocity (${args.telemetry.externalFillsPerHr} fills/hr, org24h=$${args.telemetry.organic24hUsd}) — step UP +${T22_STEP_BPS}bp to ${targetBps}bp to accelerate Burn-to-NAV`
+    reason = `High external velocity (${args.telemetry.externalFillsPerHr} fills/hr, org24h=$${args.telemetry.organic24hUsd}, preset=${ACTIVE_AGGRO_PRESET}) — step UP +${T22_STEP_BPS}bp to ${targetBps}bp to accelerate Burn-to-NAV`
   } else if (args.telemetry.externalFillsPerHr < 0.5 && args.telemetry.detonatorHitRate < 0.15) {
     targetBps = clamp(referenceBps - T22_STEP_BPS, T22_MIN_BPS, T22_MAX_BPS)
-    reason = `Sluggish external velocity (${args.telemetry.externalFillsPerHr} fills/hr, hitRate=${args.telemetry.detonatorHitRate}) — step DOWN -${T22_STEP_BPS}bp to ${targetBps}bp to cut cross-DEX arb friction`
+    reason = `Sluggish external velocity (${args.telemetry.externalFillsPerHr} fills/hr, hitRate=${args.telemetry.detonatorHitRate}, preset=${ACTIVE_AGGRO_PRESET}) — step DOWN -${T22_STEP_BPS}bp to ${targetBps}bp to cut cross-DEX arb friction`
   }
 
   // Idempotency: skip if newerTransferFee already matches targetBps
@@ -733,7 +812,7 @@ export async function evaluateT22TransferFeeDial(args: {
         detonatorHitRate: args.telemetry.detonatorHitRate,
         organic24hUsd: args.telemetry.organic24hUsd,
         action: 'skipped_cooldown',
-        reason: `Cooldown active (${(cooldownLeftMs / 60_000).toFixed(1)}m remaining of 6h) for ${cfg.newerBps}bp -> ${targetBps}bp`,
+        reason: `Cooldown active (${(cooldownLeftMs / 60_000).toFixed(1)}m remaining of ${(T22_COOLDOWN_MS / 3_600_000).toFixed(1)}h) for ${cfg.newerBps}bp -> ${targetBps}bp`,
         dryRun: args.dryRun,
         simulated: false,
         simOk: true,

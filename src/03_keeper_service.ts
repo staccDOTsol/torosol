@@ -70,7 +70,7 @@ import {
   validatorStakePairs,
 } from './sanctum'
 import { getTokenBalanceAndWithheld, log, parseTokenBalanceAndWithheld, simulateOrSendTx, sleep } from './tx'
-import { runUniversalProtocolDials } from './lib_protocol_dials'
+import { ACTIVE_AGGRO_PRESET, ACTIVE_AGGRO_PROFILE, runUniversalProtocolDials } from './lib_protocol_dials'
 import {
   buildAtomicProceedsSplitIx,
   computeProceedsSplitLamports,
@@ -154,6 +154,18 @@ const SOL_REPLENISH_TARGET_SOL = Math.max(
 ) // Top 331n liquid SOL up to ~0.65 SOL via fee-waived WithdrawSol whenever SOL inventory runs tight!
 const SOL_REPLENISH_TARGET_LAM = BigInt(Math.floor(SOL_REPLENISH_TARGET_SOL * LAMPORTS_PER_SOL))
 const SOL_REPLENISH_COOLDOWN_MS = Number(process.env.SOL_REPLENISH_COOLDOWN_MS ?? '45000')
+// v2.73 2-Tier Anti-Silence Self-Recovery Ladder (Principal Rebalance — NEVER taxed by 1% proceeds split!)
+const COMPACT_ASK_MIN_TORO_ATOMS = 120_000_000n // 0.12 toroSOL ask floor before Tier 1A compact ask-restock
+const COMPACT_ASK_DUST_L_TORO_ATOMS = 140_000_000n // 0.14 toroSOL floor when Flagship L < MIN_WAVE_LIQUIDITY
+const COMPACT_ASK_TARGET_TORO_ATOMS = 160_000_000n // 0.16 toroSOL post-restock target (disjoint from -0.25 >= 0.18!)
+const COMPACT_ASK_MIN_NATIVE_LAM = 400_000_000n // >= 0.40 SOL native required to run Tier 1A DepositSol
+const COMPACT_ASK_POST_FLOOR_LAM = 300_000_000n // strictly keep >= 0.30 SOL native post-mint (>> 0.25 SOL_DEPLOY_FLOOR)
+const COMPACT_ASK_MAX_MINT_LAM = 250_000_000n // <= 0.25 SOL max mint per Tier 1A restock
+const COMPACT_ASK_MIN_MINT_LAM = 50_000_000n // >= 0.05 SOL min mint per Tier 1A restock
+const COMPACT_ASK_COOLDOWN_MS = Number(process.env.COMPACT_ASK_COOLDOWN_MS ?? '45000')
+const SILENCE_WATCHDOG_MS = Number(process.env.SILENCE_WATCHDOG_MS ?? '60000') // 60s continuous silence before Tier 2 Core trim
+const SILENCE_TRIM_COOLDOWN_MS = Number(process.env.SILENCE_TRIM_COOLDOWN_MS ?? '180000') // 180s anti-thrash cooldown on Tier 2
+const SILENCE_TRIM_PCT = 9n // 9% trim of single deepest Core SOL/toroSOL rig (NEVER closes position, 0% split!)
 const MAX_FLAGSHIP_SOL_DEPLOY_LOW = Math.max(0.05, Number(process.env.MAX_FLAGSHIP_SOL_DEPLOY_LOW ?? '0.22')) // Tier 0 (<0.50 SOL): 0.22 SOL
 const MAX_FLAGSHIP_SOL_DEPLOY_BASE = Math.max(
   MAX_FLAGSHIP_SOL_DEPLOY_LOW,
@@ -604,6 +616,10 @@ async function main() {
   let lastFullGpaBurnMs = 0
   let lastGasRefillMs = 0
   let lastSolReplenishMs = 0
+  let lastCompactAskRestockMs = 0
+  let lastSilenceCoreTrimMs = 0
+  let flagshipSilentSinceMs: number | null = null
+  let muletaSkippedLowInventoryThisTick = false
   let lastAutoDelegateMs = 0
   let lastDustRecoverMs = 0
   let lastSideRigCollectMs = 0
@@ -680,7 +696,7 @@ async function main() {
   }
 
   log(
-    `=== 03_keeper_service v2.72 — ${BURN_RATIO_PCT}% BURN / ${REDEEM_RATIO_PCT}% SOL REDEEM + 1% SPLIT(>=$${PROCEEDS_SPLIT_MIN_USD.toFixed(2)} batch)→${PROCEEDS_SPLIT_RECIPIENT_STR.slice(0, 6)} + SOL-REPLENISH(${SOL_REPLENISH_TARGET_SOL}) + DYNAMIC LP CAP (floor=${SOL_DEPLOY_FLOOR}, lp=${MAX_FLAGSHIP_SOL_DEPLOY_LOW}/${MAX_FLAGSHIP_SOL_DEPLOY_BASE}/${MAX_FLAGSHIP_SOL_DEPLOY_MID}/${MAX_FLAGSHIP_SOL_DEPLOY_HIGH}/${MAX_FLAGSHIP_SOL_DEPLOY_DEEP}, maxRigs=${MAX_TRACKED_SIDE_RIGS}) (${DRY_RUN ? 'DRY-RUN' : 'LIVE'}) ===`,
+    `=== 03_keeper_service v2.73 — ${BURN_RATIO_PCT}% BURN / ${REDEEM_RATIO_PCT}% SOL REDEEM + 1% SPLIT(>=$${PROCEEDS_SPLIT_MIN_USD.toFixed(2)} batch)→${PROCEEDS_SPLIT_RECIPIENT_STR.slice(0, 6)} + AGGRO(${ACTIVE_AGGRO_PRESET}:t22=${ACTIVE_AGGRO_PROFILE.t22MinBps}..${ACTIVE_AGGRO_PROFILE.t22MaxBps}bp) + ANTI-SILENCE(T1:askRestock+SOL-REPLENISH(${SOL_REPLENISH_TARGET_SOL})/T2:coreTrim${SILENCE_TRIM_PCT}%) + DYNAMIC LP CAP (floor=${SOL_DEPLOY_FLOOR}, lp=${MAX_FLAGSHIP_SOL_DEPLOY_LOW}/${MAX_FLAGSHIP_SOL_DEPLOY_BASE}/${MAX_FLAGSHIP_SOL_DEPLOY_MID}/${MAX_FLAGSHIP_SOL_DEPLOY_HIGH}/${MAX_FLAGSHIP_SOL_DEPLOY_DEEP}, maxRigs=${MAX_TRACKED_SIDE_RIGS}) (${DRY_RUN ? 'DRY-RUN' : 'LIVE'}) ===`,
   )
   log(`pool=${whirlpoolPk.toBase58()} | pos=${positionPk.toBase58()} | mint=${mint.toBase58()}`)
   const initBandTight = computeBandBounds(false)
@@ -1816,18 +1832,19 @@ async function main() {
     },
   ): Promise<boolean> {
     const bandWidth = pos.tickUpperIndex - pos.tickLowerIndex
+    const existing = computeAmountsForLiquidity(wp.sqrtPrice, pos.tickLowerIndex, pos.tickUpperIndex, pos.liquidity)
+    const exSol = solIsA ? existing.reqA : existing.reqB
+    const exToro = solIsA ? existing.reqB : existing.reqA
     const isDustL = pos.liquidity < MIN_WAVE_LIQUIDITY
     const isBlownBand = bandWidth > MAX_POSITION_WIDTH_TICKS
-    if (!isDustL && !isBlownBand) return false
+    const hasIdleToroForThinLp = exToro < 60_000_000n && snap.toroWallet.spendable >= 40_000_000n
+    if (!isDustL && !isBlownBand && !hasIdleToroForThinLp) return false
     if (ks.pendingWaveCheck && Date.now() - ks.pendingWaveSentMs < MULETA_UNSNIPED_MS) return false
     if (Date.now() - lastDustRecoverMs < 20_000) return false
 
     const deployFloorLam = BigInt(Math.floor(SOL_DEPLOY_FLOOR * LAMPORTS_PER_SOL))
     const solBal = snap.nativeNow
     const freeSol = solBal > deployFloorLam + 2_000_000n ? solBal - deployFloorLam - 2_000_000n : 0n
-    const existing = computeAmountsForLiquidity(wp.sqrtPrice, pos.tickLowerIndex, pos.tickUpperIndex, pos.liquidity)
-    const exSol = solIsA ? existing.reqA : existing.reqB
-    const exToro = solIsA ? existing.reqB : existing.reqA
     const rawSolAvail = ((exSol + snap.wsolWallet.spendable + freeSol) * 985n) / 1000n
     const maxLpSolLam = dynamicMaxFlagshipSolDeployLam(solBal)
     const totalSolAvail = rawSolAvail > maxLpSolLam ? maxLpSolLam : rawSolAvail
@@ -1840,7 +1857,14 @@ async function main() {
       return false
     }
 
-    // Tight in-range recovery band strictly inside already-initialized tick arrays near spot (0 rent!)
+    // Fold freshly minted/trimmed wallet toroSOL aggressively when Flagship ask is thin (keep tiny 0.005 cushion vs 0.02 normal)
+    const walletToroCushion = exToro < 50_000_000n ? 5_000_000n : 20_000_000n
+    const maxWalletToro =
+      snap.toroWallet.spendable > walletToroCushion ? snap.toroWallet.spendable - walletToroCushion : 0n
+    const availToro = exToro + (maxWalletToro * BigInt(10_000 - t22Bps - 50)) / 10_000n
+
+    // Tight in-range recovery band strictly inside already-initialized tick arrays near spot (0 rent!):
+    // Dynamically balance effLower to match totalSolAvail & availToro so compact inventories pack dense L (>> 50B)!
     const { bandLowMult } = computeBandBounds(Boolean(ks.autoDials?.organicTurboActive))
     let effLower: number
     let effUpper: number
@@ -1848,7 +1872,19 @@ async function main() {
       effUpper = alignTickCeil(priceToTickIndex(1.0 / (nav * bandLowMult), 9, 9), tickSpacing)
       const minUpper = alignTickCeil(wp.tickCurrentIndex + tickSpacing, tickSpacing)
       if (effUpper < minUpper) effUpper = minUpper
-      effLower = alignTickFloor(wp.tickCurrentIndex - tickSpacing * 40, tickSpacing)
+      const sqrtB = tickIndexToSqrtPriceX64(effUpper)
+      const lBid =
+        sqrtB > wp.sqrtPrice ? (((totalSolAvail * wp.sqrtPrice) / Q64) * sqrtB) / (sqrtB - wp.sqrtPrice) : 0n
+      const deltaSqrt = lBid > 0n && availToro > 0n ? (availToro * Q64) / lBid : 0n
+      const sqrtAExact =
+        deltaSqrt > 0n && wp.sqrtPrice > deltaSqrt ? wp.sqrtPrice - deltaSqrt : wp.sqrtPrice / 2n
+      const exactTickLow = Math.floor((2 * Math.log(Number(sqrtAExact) / Number(Q64))) / Math.log(1.0001))
+      const minLower = alignTickFloor(wp.tickCurrentIndex - tickSpacing * 40, tickSpacing)
+      const maxLower = alignTickFloor(wp.tickCurrentIndex - tickSpacing * 3, tickSpacing)
+      effLower =
+        deltaSqrt > 0n
+          ? Math.max(minLower, Math.min(alignTickFloor(exactTickLow, tickSpacing), maxLower))
+          : minLower
     } else {
       effLower = alignTickFloor(priceToTickIndex(nav * bandLowMult, 9, 9), tickSpacing)
       const maxLower = alignTickFloor(wp.tickCurrentIndex - tickSpacing, tickSpacing)
@@ -1856,8 +1892,6 @@ async function main() {
       effUpper = alignTickCeil(wp.tickCurrentIndex + tickSpacing * 40, tickSpacing)
     }
 
-    const maxWalletToro = snap.toroWallet.spendable > 20_000_000n ? snap.toroWallet.spendable - 20_000_000n : 0n
-    const availToro = exToro + (maxWalletToro * BigInt(10_000 - t22Bps - 50)) / 10_000n
     const { liquidity: newL, reqA: newA, reqB: newB } = computeLiquidityForAmounts(
       wp.sqrtPrice,
       effLower,
@@ -1868,7 +1902,7 @@ async function main() {
     if (newL < MIN_WAVE_LIQUIDITY) {
       log(
         `[recover] skip — computed recovery L=${(Number(newL) / 1e9).toFixed(2)}B < ${(Number(MIN_WAVE_LIQUIDITY) / 1e9).toFixed(0)}B ` +
-          `(band=[${effLower},${effUpper}], availSol=${(Number(totalSolAvail) / 1e9).toFixed(4)})`,
+          `(band=[${effLower},${effUpper}], availSol=${(Number(totalSolAvail) / 1e9).toFixed(4)}, availToro=${(Number(availToro) / 1e9).toFixed(4)})`,
       )
       return false
     }
@@ -2260,13 +2294,14 @@ async function main() {
     const availToroInventory = lpToro + toroWallet.spendable
     const solInventoryTight =
       estMuletaSolAvail < 220_000_000n || (nativeNow < 450_000_000n && lpSol < 150_000_000n)
+    const minToroForReplenish = estMuletaSolAvail < MIN_WAVE_SOL_BID * 3n ? 180_000_000n : 250_000_000n
     if (
       solIsA &&
       epochFreshForWithdraw &&
       Date.now() - lastSolReplenishMs >= SOL_REPLENISH_COOLDOWN_MS &&
       nativeNow + 50_000_000n < SOL_REPLENISH_TARGET_LAM &&
       solInventoryTight &&
-      availToroInventory >= 250_000_000n &&
+      availToroInventory >= minToroForReplenish &&
       maxResTokens >= 15_000_000n &&
       poolState.totalLamports > 0n
     ) {
@@ -2801,6 +2836,66 @@ async function main() {
       }
     }
 
+    // 1b) TIER 1A COMPACT-LP ASK RESTOCK (v2.73 Anti-Silence, Principal Rebalance — 0% Sanctum fee, 0% proceeds split!):
+    //     Fixes compact-LP deadlock where 331n has liquid SOL (>= 0.40 SOL) while Flagship ask inventory
+    //     (lpToro + toroWallet) ran dry (< 0.12 toroSOL, or < 0.14 while L < 8B), preventing [recover] & [muleta]
+    //     from building L >= 8B. Atomically mints balanced toroSOL via DepositSol at NAV while strictly preserving
+    //     >= 0.30 SOL native (>> 0.25 SOL_DEPLOY_FLOOR) & leaving ~45%+ excess SOL for the bid side!
+    const compactAskDry =
+      availToroInventory < COMPACT_ASK_MIN_TORO_ATOMS ||
+      (pos.liquidity < MIN_WAVE_LIQUIDITY && availToroInventory < COMPACT_ASK_DUST_L_TORO_ATOMS)
+    if (
+      solIsA &&
+      epochFreshForWithdraw &&
+      Date.now() - lastCompactAskRestockMs >= COMPACT_ASK_COOLDOWN_MS &&
+      nativeNow >= COMPACT_ASK_MIN_NATIVE_LAM &&
+      compactAskDry &&
+      poolState.totalLamports > 0n &&
+      poolState.poolTokenSupply > 0n
+    ) {
+      const missingToro =
+        COMPACT_ASK_TARGET_TORO_ATOMS > availToroInventory ? COMPACT_ASK_TARGET_TORO_ATOMS - availToroInventory : 0n
+      const needSol = (missingToro * poolState.totalLamports) / poolState.poolTokenSupply
+      const safeHeadroom = nativeNow > COMPACT_ASK_POST_FLOOR_LAM ? nativeNow - COMPACT_ASK_POST_FLOOR_LAM : 0n
+      const halfHeadroom = (safeHeadroom * 55n) / 100n
+      let mintSol = needSol < halfHeadroom ? needSol : halfHeadroom
+      if (mintSol > safeHeadroom) mintSol = safeHeadroom
+      if (mintSol > COMPACT_ASK_MAX_MINT_LAM) mintSol = COMPACT_ASK_MAX_MINT_LAM
+      if (mintSol >= COMPACT_ASK_MIN_MINT_LAM && nativeNow - mintSol >= COMPACT_ASK_POST_FLOOR_LAM) {
+        const estToroMinted = Number((mintSol * poolState.poolTokenSupply) / poolState.totalLamports) / 1e9
+        log(
+          `[rebalance] TIER-1A COMPACT-LP ASK RESTOCK (principal rebalance, 0% fee, 0% split): ` +
+            `L=${(Number(pos.liquidity) / 1e9).toFixed(2)}B, lpToro=${(Number(lpToro) / 1e9).toFixed(4)}, ` +
+            `walletToro=${(Number(toroWallet.spendable) / 1e9).toFixed(4)}, native=${(Number(nativeNow) / 1e9).toFixed(4)} → ` +
+            `DepositSol ${(Number(mintSol) / 1e9).toFixed(4)} SOL (≈+${estToroMinted.toFixed(4)} toroSOL, postNative≈${(Number(nativeNow - mintSol) / 1e9).toFixed(4)})`,
+        )
+        await simulateOrSendTx(
+          conn,
+          [
+            ixDepositSol({
+              stakePool,
+              reserveStake: poolState.reserveStake,
+              funder: manager.publicKey,
+              destinationTokenAccount: toroAta,
+              managerFeeAccount: poolState.managerFeeAccount,
+              referrerTokenAccount: toroAta,
+              poolMint: mint,
+              lamports: mintSol,
+            }),
+          ],
+          manager,
+          [],
+          { cuLimit: 100_000, cuPriceMicroLamports: PRIO_FEE, dryRun: DRY_RUN, label: 'rebalance:compact-lp-ask-restock' },
+        )
+        lastCompactAskRestockMs = Date.now()
+        if (!DRY_RUN) {
+          ks.lastRebalanceMs = Date.now()
+          saveKeeperState(ks)
+        }
+        return true
+      }
+    }
+
     // ONLY mint fresh toroSOL via SP12tWFx when organic buyers ACTUALLY drained our LP ask (lpToro + wallet < 0.35)
     // AND cap both mintSol and CLMM top-up strictly by MAX_FLAGSHIP_SOL_DEPLOY so multi-SOL warchest stays liquid!
     if (orcaRebalReady && totalIdleSol > 1_800_000_000n && lpToro + toroWallet.spendable < 350_000_000n) {
@@ -3100,7 +3195,10 @@ async function main() {
       solIsA ? 0n : (toroInPos * 9998n) / 10000n,
       solIsA ? (toroInPos * 9998n) / 10000n : 0n,
     )
-    if (parkL <= 0n) return false
+    if (parkL <= 0n) {
+      muletaSkippedLowInventoryThisTick = true
+      return false
+    }
 
     // Precompute deterministic post-walk anchor ticks at sqrtPriceLimit (0ms empty-book gap — ALL IN 1 ATOMIC TX!)
     let anchorLow: number
@@ -3113,6 +3211,7 @@ async function main() {
     const maxLpSolLam = dynamicMaxFlagshipSolDeployLam(solBal)
     const totalSolAvail = rawSolAvail > maxLpSolLam ? maxLpSolLam : rawSolAvail
     if (totalSolAvail < MIN_WAVE_SOL_BID) {
+      muletaSkippedLowInventoryThisTick = true
       log(
         `[muleta] skip — totalSolAvail ${(Number(totalSolAvail) / 1e9).toFixed(4)} < ${(Number(MIN_WAVE_SOL_BID) / 1e9).toFixed(4)} SOL ` +
           `(lpSOL=${(Number(exSol) / 1e9).toFixed(4)}, native=${(Number(solBal) / 1e9).toFixed(4)}, floor=${SOL_DEPLOY_FLOOR})`,
@@ -3168,9 +3267,10 @@ async function main() {
       solIsA ? (parkReqB * 9998n) / 10000n : totalSolAvail,
     )
     if (ancL < MIN_WAVE_LIQUIDITY) {
+      muletaSkippedLowInventoryThisTick = true
       log(
         `[muleta] skip — ancL=${(Number(ancL) / 1e9).toFixed(2)}B < ${(Number(MIN_WAVE_LIQUIDITY) / 1e9).toFixed(0)}B ` +
-          `(band=[${anchorLow},${anchorHigh}], availSol=${(Number(totalSolAvail) / 1e9).toFixed(4)})`,
+          `(band=[${anchorLow},${anchorHigh}], availSol=${(Number(totalSolAvail) / 1e9).toFixed(4)}, toroInPos=${(Number(toroInPos) / 1e9).toFixed(4)})`,
       )
       return false
     }
@@ -3477,6 +3577,124 @@ async function main() {
     ks.pendingWavePings = 0
     ks.totalArbWaves += 1
     saveKeeperState(ks)
+    return true
+  }
+
+  // v2.73 Tier-2 Silence Watchdog -> Small-% (9%) Core SOL/toroSOL Rig LP Trim Fallback (0% Principal Split!)
+  // Fires ONLY if Flagship remains unable to anchor/walk (L < 8B, totalSolAvail < 0.01 SOL, ask < 0.04 toroSOL, or
+  // Muleta low-inventory skip) continuously for >= SILENCE_WATCHDOG_MS (60s) despite Tier 1A/1B, with 180s cooldown.
+  // NEVER closes the position, NEVER touches Flagship or Holosol stake, NEVER accrues 1% proceeds split!
+  async function maybeSilenceWatchdogCoreTrim(
+    rigRefs: KingmakerRigRef[],
+    rigAccs: (Awaited<ReturnType<typeof conn.getAccountInfo>> | null)[],
+    navSolPerToken: number,
+    nativeLamports: bigint,
+    nowMs: number,
+  ): Promise<boolean> {
+    if (flagshipSilentSinceMs === null) return false
+    if (nowMs - flagshipSilentSinceMs < SILENCE_WATCHDOG_MS) return false
+    if (nowMs - lastSilenceCoreTrimMs < SILENCE_TRIM_COOLDOWN_MS) return false
+    if (ks.pendingWaveCheck && nowMs - ks.pendingWaveSentMs < MULETA_UNSNIPED_MS) return false
+    if (nativeLamports < 5_000_000n) return false
+
+    type TrimCandidate = {
+      rig: KingmakerRigRef
+      rWp: ReturnType<typeof parseWhirlpool>
+      rPos: ReturnType<typeof parsePosition>
+      inRange: boolean
+      totalSolEq: number
+      rSolIsA: boolean
+    }
+    let best: TrimCandidate | null = null
+    for (let i = 0; i < rigRefs.length; i++) {
+      const rig = rigRefs[i]!
+      if (rig.whirlpool.equals(whirlpoolPk) || rig.position.equals(positionPk)) continue
+      const wpAcc = rigAccs[i * 2]
+      const posAcc = rigAccs[i * 2 + 1]
+      if (!wpAcc || !posAcc) continue
+      try {
+        const rWp = parseWhirlpool(wpAcc.data)
+        const rPos = parsePosition(posAcc.data)
+        if (rPos.liquidity < 10_000_000n) continue
+        const isSolA = rWp.tokenMintA.equals(WSOL_MINT) && rWp.tokenMintB.equals(mint)
+        const isSolB = rWp.tokenMintA.equals(mint) && rWp.tokenMintB.equals(WSOL_MINT)
+        if (!isSolA && !isSolB) continue
+        const amts = computeAmountsForLiquidity(rWp.sqrtPrice, rPos.tickLowerIndex, rPos.tickUpperIndex, rPos.liquidity)
+        const rSol = Number(isSolA ? amts.reqA : amts.reqB) / 1e9
+        const rToro = Number(isSolA ? amts.reqB : amts.reqA) / 1e9
+        const totalSolEq = rSol + rToro * navSolPerToken
+        if (totalSolEq < 0.12) continue
+        const inRange = rWp.tickCurrentIndex >= rPos.tickLowerIndex && rWp.tickCurrentIndex < rPos.tickUpperIndex
+        if (
+          !best ||
+          (inRange && !best.inRange) ||
+          (inRange === best.inRange && totalSolEq > best.totalSolEq)
+        ) {
+          best = { rig, rWp, rPos, inRange, totalSolEq, rSolIsA: isSolA }
+        }
+      } catch {
+        /* ignore malformed side rig */
+      }
+    }
+    if (!best) return false
+
+    const { rig, rWp, rPos, rSolIsA, totalSolEq, inRange } = best
+    const pullL = (rPos.liquidity * SILENCE_TRIM_PCT) / 100n
+    if (pullL <= 0n || pullL >= rPos.liquidity) return false
+    const pulled = computeAmountsForLiquidity(rWp.sqrtPrice, rPos.tickLowerIndex, rPos.tickUpperIndex, pullL)
+    const pulledSol = Number(rSolIsA ? pulled.reqA : pulled.reqB) / 1e9
+    const pulledToro = Number(rSolIsA ? pulled.reqB : pulled.reqA) / 1e9
+    const rPosTokenAta = rig.positionTokenAccount ?? deriveAta(manager.publicKey, rPos.positionMint, TOKEN_PROGRAM)
+    const rProgA = rig.tokenProgramA ?? (rWp.tokenMintA.equals(mint) ? TOKEN_2022_PROGRAM : TOKEN_PROGRAM)
+    const rProgB = rig.tokenProgramB ?? (rWp.tokenMintB.equals(mint) ? TOKEN_2022_PROGRAM : TOKEN_PROGRAM)
+    const rOwnerAtaA = rSolIsA ? wsolAta : toroAta
+    const rOwnerAtaB = rSolIsA ? toroAta : wsolAta
+    const rTs = rWp.tickSpacing
+    const taLow = deriveTickArrayPda(rig.whirlpool, getStartTickIndex(rPos.tickLowerIndex, rTs))
+    const taHigh = deriveTickArrayPda(rig.whirlpool, getStartTickIndex(rPos.tickUpperIndex, rTs))
+
+    log(
+      `[watchdog] TIER-2 SILENCE FALLBACK (${Math.round((nowMs - flagshipSilentSinceMs) / 1000)}s silent, principal rebalance, 0% split): ` +
+        `trimming ${SILENCE_TRIM_PCT}% of Core ${rig.label} (${rig.whirlpool.toBase58().slice(0, 8)}, inRange=${inRange}, eq=${totalSolEq.toFixed(3)} SOL) ` +
+        `→ +${pulledSol.toFixed(4)} SOL & +${pulledToro.toFixed(4)} toroSOL (position stays 91% open!)`,
+    )
+    await simulateOrSendTx(
+      conn,
+      [
+        createAssociatedTokenAccountIdempotentInstruction(manager.publicKey, wsolAta, manager.publicKey, WSOL_MINT, TOKEN_PROGRAM),
+        ixDecreaseLiquidityV2({
+          whirlpool: rig.whirlpool,
+          tokenProgramA: rProgA,
+          tokenProgramB: rProgB,
+          positionAuthority: manager.publicKey,
+          position: rig.position,
+          positionTokenAccount: rPosTokenAta,
+          tokenMintA: rWp.tokenMintA,
+          tokenMintB: rWp.tokenMintB,
+          tokenOwnerAccountA: rOwnerAtaA,
+          tokenOwnerAccountB: rOwnerAtaB,
+          tokenVaultA: rWp.tokenVaultA,
+          tokenVaultB: rWp.tokenVaultB,
+          tickArrayLower: taLow,
+          tickArrayUpper: taHigh,
+          liquidityAmount: pullL,
+          tokenMinA: 0n,
+          tokenMinB: 0n,
+        }),
+        ixWithdrawWithheldFromAccounts({
+          mint,
+          destination: toroAta,
+          authority: manager.publicKey,
+          sources: [toroAta],
+        }),
+        createCloseAccountInstruction(wsolAta, manager.publicKey, manager.publicKey, [], TOKEN_PROGRAM),
+      ],
+      manager,
+      [],
+      { cuLimit: 140_000, cuPriceMicroLamports: PRIO_FEE, dryRun: DRY_RUN, label: `watchdog:core-rig-trim-${SILENCE_TRIM_PCT}pct` },
+    )
+    lastSilenceCoreTrimMs = Date.now()
+    flagshipSilentSinceMs = null
     return true
   }
 
@@ -4476,9 +4694,33 @@ async function main() {
       }
 
       // 5. Self-tuning Muleta upward walk (t=0s in-tx live SwapV2 bot trigger + snapshot reuse!)
+      muletaSkippedLowInventoryThisTick = false
       if (await maybeWaveMuleta(wp, pos, poolState.navSolPerToken, t22Bps, poolState, equitySol, walletSnap)) {
+        flagshipSilentSinceMs = null
         await sleep(2500)
         continue
+      }
+
+      // 5a. v2.73 Tier-2 Silence Watchdog: if Flagship stays blocked (L < 8B, availSol < 0.01, ask < 0.04, or
+      //     Muleta low-inventory skip) for >= 60s despite Tier 1A/1B, trim 9% of deepest Core SOL/toroSOL rig (0% split!)
+      const wdDeployFloor = BigInt(Math.floor(SOL_DEPLOY_FLOOR * LAMPORTS_PER_SOL))
+      const wdFreeSol = nativeLamports > wdDeployFloor + 2_000_000n ? nativeLamports - wdDeployFloor - 2_000_000n : 0n
+      const wdExSol = solIsA ? posAmts.reqA : posAmts.reqB
+      const wdExToro = solIsA ? posAmts.reqB : posAmts.reqA
+      const wdAvailSol = wdExSol + wsolSnap.spendable + wdFreeSol
+      const flagshipBlockedThisTick =
+        pos.liquidity < MIN_WAVE_LIQUIDITY ||
+        wdAvailSol < MIN_WAVE_SOL_BID ||
+        wdExToro + toroSnap.spendable < 40_000_000n ||
+        muletaSkippedLowInventoryThisTick
+      if (flagshipBlockedThisTick) {
+        if (flagshipSilentSinceMs === null) flagshipSilentSinceMs = nowTick
+        if (await maybeSilenceWatchdogCoreTrim(rigRefs, rigAccs, poolState.navSolPerToken, nativeLamports, nowTick)) {
+          await sleep(2000)
+          continue
+        }
+      } else {
+        flagshipSilentSinceMs = null
       }
 
       // 5b. Wave 10 Bidirectional Below-NAV Reverse-Arb Wave on ENoKoKnK (2bp funnel — 0 rent, 0% T22 loss!)
@@ -4519,7 +4761,7 @@ async function main() {
         try {
           const pdState = await runUniversalProtocolDials({ conn, manager, orcaAuth, dryRun: DRY_RUN })
           log(
-            `[protocol-dials] t22=${pdState.t22.currentActiveBps}bp(${pdState.t22.action}) ` +
+            `[protocol-dials] preset=${ACTIVE_AGGRO_PRESET} t22=${pdState.t22.currentActiveBps}bp->${pdState.t22.targetBps}bp(${pdState.t22.action}) ` +
               `lst=${pdState.lst.solDepositCurrentBps}/${pdState.lst.solWithdrawalCurrentBps}bp(${pdState.lst.action}) ` +
               `sideRigs=${pdState.sideRigs.checkedCount}(oor=${pdState.sideRigs.outOfRangeCount},plan=${pdState.sideRigs.recenterPlannedCount}) ` +
               `protoRake=${pdState.protoRake.updatesPlanned} planned=${pdState.summary.totalActionsPlanned} ` +

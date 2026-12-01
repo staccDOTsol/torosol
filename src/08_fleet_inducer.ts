@@ -81,6 +81,7 @@ import {
   recordAtomicProceedsSplit,
   setProceedsSplitSolUsdPrice,
 } from './lib_proceeds_split'
+import { ACTIVE_AGGRO_PRESET, ACTIVE_AGGRO_PROFILE } from './lib_protocol_dials'
 import {
   computeAmountsForLiquidity,
   deriveAta,
@@ -99,7 +100,7 @@ import {
 } from './whirlpool'
 
 // ------------------------------------------------------------------- runtime flags & guardrails
-const ENGINE_VERSION = '2.6.13'
+const ENGINE_VERSION = '2.6.14'
 const FLEET_SPLIT_MIN_POST_FLUSH_SOL = 0.251 // strictly respects MIN_SOL_POST_BURN = 0.25 SOL!
 
 async function getMultipleAccountsChunked(
@@ -3406,13 +3407,15 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
           dSpec.minBucketFeeRate,
           nominalBaseFee,
         )
+        const aggroShockFee = Math.max(dSpec.shockFeeRate, ACTIVE_AGGRO_PROFILE.lpShockBps * 100)
+        const aggroDetonCooldownMs = ACTIVE_AGGRO_PROFILE.bridgeDetonCooldownMs
         const volTargetBaseFee =
           volState.volRegime === 'SHOCK'
-            ? Math.max(effectiveBaseFee, dSpec.shockFeeRate)
+            ? Math.max(effectiveBaseFee, aggroShockFee)
             : volState.volRegime === 'ELEVATED'
               ? Math.min(dSpec.maxBucketFeeRate, effectiveBaseFee + 1500)
               : effectiveBaseFee
-        const maxSurgeFee = Math.max(2500, nominalBaseFee * 2, dSpec.shockFeeRate)
+        const maxSurgeFee = Math.max(2500, nominalBaseFee * 2, aggroShockFee)
         const hasAskForBurn = askToroUi >= 0.005
         const discountTriggered =
           hasReliableQuotePx &&
@@ -3436,7 +3439,7 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
             : effectiveBaseFee
           const restoreFee =
             volState.volRegime === 'SHOCK'
-              ? Math.max(restoreBase, dSpec.shockFeeRate)
+              ? Math.max(restoreBase, aggroShockFee)
               : volState.volRegime === 'ELEVATED'
                 ? Math.min(dSpec.maxBucketFeeRate, restoreBase + 1500)
                 : restoreBase
@@ -3499,7 +3502,7 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
           hasAskForBurn &&
           discountTriggered &&
           curFee > dSpec.detonFeeRate &&
-          now - (tr.lastDetonateEndMs ?? 0) >= 600_000
+          now - (tr.lastDetonateEndMs ?? 0) >= aggroDetonCooldownMs
         ) {
           if (!flagshipSolHealthyForDetonate) {
             deferredForFlagshipSol.push(`${spec.whirlpool.slice(0, 8)}:${spec.id}`)
@@ -3557,27 +3560,36 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
           })
         }
       } else if (spec.isGraphBridge && spec.whirlpool !== TOROSOL_FLAGSHIP_POOL) {
-        // Wave 12: Graph-Bridge Double-Burn Flash Detonator (BUCKINGHAM FvxCdprw, LIQENG FtPsvqKx, TOKEN 5YDXHw9F):
-        // - Stationary 30bp (3000); ELEVATED vol -> 45bp (4500); SHOCK vol -> instant 60bp (6000) LVR wall!
-        // - Flash discount 30bp -> 2.00bp (200) for 3m (180s) whenever PumpSwap/Jupiter price opens >= 225bp
-        //   clearing spread vs toroSOL NAV (or >= 445bp cross-pool double-burn) & flagshipLpSol >= 0.04,
-        //   auto-restoring 30bp immediately on fill, 3m timeout, inventory flush, or spread close!
-        const baseFee = spec.feeRate || 3000
+        // Wave 12 + AggroPreset ('most-aggro' default for toroSOL): Graph-Bridge Double-Burn Flash Detonator
+        // - Stationary lpBaseBps (30bp on most-aggro); ELEVATED -> lpElevatedBps (75bp); SHOCK -> lpShockBps (250bp) LVR wall!
+        // - Flash discount -> lpFlashBps (2.00bp) for 3m whenever divergence opens >= bridgeTriggerDiscountBp (205bp)
+        //   or cross-pool double-burn >= 430bp (most-aggro) & flagshipLpSol >= 0.04, with bridgeDetonCooldownMs (4m)!
+        const aggroBaseRate = ACTIVE_AGGRO_PROFILE.lpBaseBps * 100
+        const aggroElevatedRate = ACTIVE_AGGRO_PROFILE.lpElevatedBps * 100
+        const aggroShockRate = ACTIVE_AGGRO_PROFILE.lpShockBps * 100
+        const aggroFlashRate = ACTIVE_AGGRO_PROFILE.lpFlashBps * 100
+        const aggroBridgeTrigBp = ACTIVE_AGGRO_PROFILE.bridgeTriggerDiscountBp
+        const aggroBridgeCrossTrigBp = ACTIVE_AGGRO_PRESET === 'most-aggro' ? 430 : 445
+        const aggroDetonCooldownMs = ACTIVE_AGGRO_PROFILE.bridgeDetonCooldownMs
+        const baseFee = Math.max(spec.feeRate || aggroBaseRate, aggroBaseRate)
         const volTargetBaseFee =
           volState.volRegime === 'SHOCK'
-            ? 6000
+            ? aggroShockRate
             : volState.volRegime === 'ELEVATED'
-              ? Math.max(baseFee, 4500)
+              ? Math.max(baseFee, aggroElevatedRate)
               : baseFee
         const bidUsd = bidAmountAUi * quoteUsdPx
-        const hasDiscountArb = premBps !== null && premBps <= -225 && premBps > -2500 && askToroUi >= 0.002
-        const hasPremiumArb = premBps !== null && premBps >= 225 && premBps < 2500 && bidUsd >= 0.25
+        const hasDiscountArb = premBps !== null && premBps <= -aggroBridgeTrigBp && premBps > -2500 && askToroUi >= 0.002
+        const hasPremiumArb = premBps !== null && premBps >= aggroBridgeTrigBp && premBps < 2500 && bidUsd >= 0.25
         const hasCrossArb =
-          crossPoolDiscountBps !== null && crossPoolDiscountBps >= 445 && crossPoolDiscountBps < 2500 && askToroUi >= 0.002
+          crossPoolDiscountBps !== null &&
+          crossPoolDiscountBps >= aggroBridgeCrossTrigBp &&
+          crossPoolDiscountBps < 2500 &&
+          askToroUi >= 0.002
         const bridgeTriggered = hasReliableQuotePx && (hasDiscountArb || hasPremiumArb || hasCrossArb)
         const bridgeCleared =
-          (premBps === null || Math.abs(premBps) < 190) &&
-          (crossPoolDiscountBps === null || crossPoolDiscountBps < 400)
+          (premBps === null || Math.abs(premBps) < Math.max(175, aggroBridgeTrigBp - 30)) &&
+          (crossPoolDiscountBps === null || crossPoolDiscountBps < aggroBridgeCrossTrigBp - 45)
         const bridgeHasInv = askToroUi >= 0.002 || bidUsd >= 0.25
 
         if (tr.detonateUntilMs && (now >= tr.detonateUntilMs || fillJustArrived || !bridgeHasInv || bridgeCleared)) {
@@ -3607,15 +3619,15 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
               rig: liveRig,
               curFee,
               targetFee: volTargetBaseFee,
-              reason: `LVR SHOCK WALL Graph Bridge ${spec.pair} (sol1m=${volState.solMove1mBps.toFixed(1)}bp) → 60.0bp`,
+              reason: `LVR SHOCK WALL Graph Bridge ${spec.pair} (sol1m=${volState.solMove1mBps.toFixed(1)}bp, ${ACTIVE_AGGRO_PRESET}) → ${(volTargetBaseFee / 100).toFixed(1)}bp`,
               kind: 'FEE_SURF',
             })
           }
         } else if (
           !tr.detonateUntilMs &&
           bridgeTriggered &&
-          curFee > 200 &&
-          now - (tr.lastDetonateEndMs ?? 0) >= 600_000
+          curFee > aggroFlashRate &&
+          now - (tr.lastDetonateEndMs ?? 0) >= aggroDetonCooldownMs
         ) {
           if (!flagshipSolHealthyForDetonate) {
             deferredForFlagshipSol.push(`${spec.whirlpool.slice(0, 8)}:${spec.id}`)
@@ -3624,10 +3636,10 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
               spec,
               rig: liveRig,
               curFee,
-              targetFee: 200, // 2.00bp flash discount for 3m!
+              targetFee: aggroFlashRate, // 2.00bp flash discount for 3m!
               reason:
-                `GRAPH-BRIDGE FLASH DETONATE (${spec.pair}): prem=${premBps?.toFixed(1) ?? 'n/a'}bp (trig>=225bp), ` +
-                `cross=${crossPoolDiscountBps?.toFixed(0) ?? 'n/a'}bp → 2.00bp (3m burn window)`,
+                `GRAPH-BRIDGE FLASH DETONATE (${spec.pair}, ${ACTIVE_AGGRO_PRESET}): prem=${premBps?.toFixed(1) ?? 'n/a'}bp (trig>=${aggroBridgeTrigBp}bp), ` +
+                `cross=${crossPoolDiscountBps?.toFixed(0) ?? 'n/a'}bp → ${(aggroFlashRate / 100).toFixed(2)}bp (3m burn window)`,
               kind: 'CASCADE_DETONATE',
               onCommit: (t) => {
                 t.detonateUntilMs = now + 180_000 // 3m flash window
@@ -3646,8 +3658,8 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
             targetFee: volTargetBaseFee,
             reason:
               volState.volRegime === 'ELEVATED'
-                ? `Graph Bridge ${spec.pair} ELEVATED vol add-on → 45.0bp`
-                : `Graph Bridge ${spec.pair} restore stationary 30.0bp`,
+                ? `Graph Bridge ${spec.pair} ELEVATED vol add-on (${ACTIVE_AGGRO_PRESET}) → ${(volTargetBaseFee / 100).toFixed(1)}bp`
+                : `Graph Bridge ${spec.pair} restore stationary ${(volTargetBaseFee / 100).toFixed(1)}bp (${ACTIVE_AGGRO_PRESET})`,
             kind: 'FEE_SURF',
           })
         }
@@ -5269,7 +5281,7 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
   const activeGraphBridges = liveKingmakerRigs.filter((r) => r.isGraphBridge && r.active).length
   const kbi = telemetry.kingmakerScorecard.kingmakerBlessingIndex
   log(
-    `[fleet-tick] v${ENGINE_VERSION} watched=${live.length} bandits=${telemetry.autoDials.banditPools.length} vol=${ctx.volRegime}(${ctx.solMove1mBps.toFixed(1)}bp) ` +
+    `[fleet-tick] v${ENGINE_VERSION}(${ACTIVE_AGGRO_PRESET}) watched=${live.length} bandits=${telemetry.autoDials.banditPools.length} vol=${ctx.volRegime}(${ctx.solMove1mBps.toFixed(1)}bp) ` +
       `toroRigs=${activeToroCount}/${totalToroRigs}(bridges=${activeGraphBridges}) KBI=${kbi.toroSolOnlyScore}/${kbi.blendedEmpireScore} ` +
       `active=${telemetry.headline.activePoolsCount} proto25=${telemetry.headline.proto25Count} holosol=${liveHolosolStakedSol.toFixed(4)} sol=${solBal.toFixed(4)} ` +
       `bsdd=${bsddGapStr} owed=$${totalOwedWatched.toFixed(4)} fills=${st.fillsTotal ?? 0} feeChanges=${feeChanges}(tot=${st.feeChangesTotal}) ` +
@@ -6230,7 +6242,7 @@ async function main() {
   )
 
   log(
-    `=== 08_fleet_inducer v${ENGINE_VERSION} (${DRY_RUN ? 'DRY-RUN' : 'LIVE'}) | auth=${orcaAuth.publicKey.toBase58().slice(0, 8)}.. ` +
+    `=== 08_fleet_inducer v${ENGINE_VERSION} (${DRY_RUN ? 'DRY-RUN' : 'LIVE'}, aggro=${ACTIVE_AGGRO_PRESET}:lp=${ACTIVE_AGGRO_PROFILE.lpBaseBps}/${ACTIVE_AGGRO_PROFILE.lpElevatedBps}/${ACTIVE_AGGRO_PROFILE.lpShockBps}bp) | auth=${orcaAuth.publicKey.toBase58().slice(0, 8)}.. ` +
       `| payer=${manager.publicKey.toBase58().slice(0, 8)}.. | configs=${scan.totalConfigs} | active=${scan.pools.length} | watched=${watched.length} ===`,
   )
 
