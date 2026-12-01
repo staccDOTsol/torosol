@@ -22,6 +22,7 @@ import {
   type IndexerStore,
   type StoredLaunchedAsset,
 } from './_indexerStore'
+import { resolveImageUrlFromMetadataUri } from './_mediaStore'
 
 function anchorAccountDisc(name: string): Uint8Array {
   return sha256Sync(new TextEncoder().encode(`account:${name}`)).slice(0, 8)
@@ -44,7 +45,8 @@ function readPk(buf: Uint8Array, off: number): string {
   return new PublicKey(buf.subarray(off, off + 32)).toBase58()
 }
 
-const KNOWN_UNDERLYING_SYMBOLS: Record<string, string> = {
+// Canonical base Solana mint symbols used ONLY when an underlying SPL token lacks T22 TokenMetadata
+const BASE_SOLANA_SYMBOLS: Record<string, string> = {
   [ADDR.WSOL_MINT]: 'SOL',
   [ADDR.USDC_MINT]: 'USDC',
   [ADDR.USDT_MINT]: 'USDT',
@@ -54,20 +56,69 @@ const KNOWN_UNDERLYING_SYMBOLS: Record<string, string> = {
   [ADDR.INF_MINT]: 'INF',
 }
 
-// Canonical mainnet toroWtvp PDAs used as a zero-429 getMultipleAccounts fallback
-// whenever getProgramAccounts is rate-limited or blocked on public RPC endpoints.
-const KNOWN_PROTOCOL_PDAS: readonly string[] = [
-  '5kk4kMach5poWsQcs7pqUWgyd5ALW7xAw7sLatyxfSkf', // ProtocolConfig
-  'CVMAcNmYUkDAJG6Zo2n2imxiXkurhWhUvVbWmZcjkzYS', // LaunchedLst toroLST-ARpP
-  '54gbPDBLWzNP3bjFVfc43cMp4QNUeFVucUkwADDPZsDL', // WrapVault toroUSDC (d=1)
-  '7pK3m1kMLgzGgyNvXAqKvdyWmk497ELJv8QujJptCPqt', // WrapVault toro2USDC (d=2)
-  'DnNSoB1KQrrue2rZdjDgc8eYxBU7KnE1o4AQDZPZ3LNr', // ManagedPair toroUSDC/toroSOL
-]
+// Dynamically learned toroWtvp PDAs (zero hardcoded launches/wraps/pairs!).
+// Populated on every successful getProgramAccounts scan and mirrored in ToroIndexerDO SQLite.
+const dynamicDiscoveredPdas = new Set<string>()
+
+function deriveProtocolConfigPda(): string {
+  return PublicKey.findProgramAddressSync(
+    [new TextEncoder().encode('protocol-config')],
+    new PublicKey(ADDR.TORO_PROTOCOL_PROGRAM),
+  )[0].toBase58()
+}
+
+function deriveLaunchedLstPda(mint: string): string | null {
+  try {
+    return PublicKey.findProgramAddressSync(
+      [new TextEncoder().encode('launched-lst'), new PublicKey(mint).toBytes()],
+      new PublicKey(ADDR.TORO_PROTOCOL_PROGRAM),
+    )[0].toBase58()
+  } catch {
+    return null
+  }
+}
+
+async function persistDiscoveredPdasToDo(
+  env: WorkerEnv,
+  pdas: Array<{ pubkey: string; kind: string }>,
+): Promise<void> {
+  if (!env.TORO_INDEXER_DO || pdas.length === 0) return
+  try {
+    const id = env.TORO_INDEXER_DO.idFromName('global-hub')
+    const stub = env.TORO_INDEXER_DO.get(id)
+    await stub.fetch('https://toro-do.internal/internal/pdas', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pdas }),
+    })
+  } catch {}
+}
+
+async function loadDiscoveredPdasFromDo(env: WorkerEnv): Promise<string[]> {
+  if (!env.TORO_INDEXER_DO) return []
+  try {
+    const id = env.TORO_INDEXER_DO.idFromName('global-hub')
+    const stub = env.TORO_INDEXER_DO.get(id)
+    const res = await stub.fetch('https://toro-do.internal/internal/pdas', { method: 'GET' })
+    if (!res.ok) return []
+    const json = (await res.json()) as { pdas?: unknown }
+    return Array.isArray(json?.pdas)
+      ? json.pdas.filter((p): p is string => typeof p === 'string' && p.length >= 32)
+      : []
+  } catch {
+    return []
+  }
+}
+
+const ZERO_PK_STR = '11111111111111111111111111111111'
+const TORO_ORCA_CONFIG_STR = '2JFwRaPCGHEaMKBqHWzAx4bZS8ZRQ9GohUzG3fKYB52Z'
 
 /**
  * Parses Token-2022 `TokenMetadata` extension (TLV type = 19) directly from raw mint bytes.
  */
-export function parseT22TokenMetadata(d: Uint8Array): { name?: string; symbol?: string; uri?: string } {
+export function parseT22TokenMetadata(
+  d: Uint8Array,
+): { updateAuthority?: string; name?: string; symbol?: string; uri?: string } {
   if (d.length <= 166 || d[165] !== 1) return {}
   let off = 166
   const dec = new TextDecoder()
@@ -76,6 +127,8 @@ export function parseT22TokenMetadata(d: Uint8Array): { name?: string; symbol?: 
     const len = readU16LE(d, off + 2)
     if (type === 0) break
     if (type === 19 && off + 4 + len <= d.length) {
+      const uaRaw = readPk(d, off + 4)
+      const updateAuthority = uaRaw && uaRaw !== ZERO_PK_STR ? uaRaw : ''
       let cur = off + 4 + 64 // skip update_authority(32) + mint(32)
       const end = off + 4 + len
       const readStr = (): string => {
@@ -91,6 +144,7 @@ export function parseT22TokenMetadata(d: Uint8Array): { name?: string; symbol?: 
       const symbol = readStr()
       const uri = readStr()
       return {
+        ...(updateAuthority ? { updateAuthority } : {}),
         ...(name ? { name } : {}),
         ...(symbol ? { symbol } : {}),
         ...(uri ? { uri } : {}),
@@ -104,6 +158,13 @@ export function parseT22TokenMetadata(d: Uint8Array): { name?: string; symbol?: 
 export interface DiscoveredProtocolSummary {
   discoveredCount: number
   protocolTotalTorosolBurned: number
+  protocolSlotRef?: {
+    enabled: boolean
+    floorBps: number
+    capBps: number
+    slowFloorBps: number
+    slowCapBps: number
+  }
   assets: Array<Partial<StoredLaunchedAsset> & { mint: string }>
 }
 
@@ -112,13 +173,15 @@ let discoveryCache: { data: DiscoveredProtocolSummary; at: number } | null = nul
 
 export function resetProtocolDiscoveryCacheForTest(): void {
   discoveryCache = null
+  dynamicDiscoveredPdas.clear()
 }
 
 /**
  * Queries live Solana mainnet `toroWtvp7DNVwSBp3RiYf3g8yydrmRUgmmvfHkwBbqG` accounts,
  * computes exact on-chain floor NAVs (`StakePool totalLamports / supply` for LSTs and
- * PR #694 `escrow / wrappedSupply` for WrapVaults), reads T22 TokenMetadata, and upserts
- * into `IndexerStore` (D1 or memory — ZERO KV writes!).
+ * PR #694 `escrow / wrappedSupply` for WrapVaults), reads T22 TokenMetadata, hydrates real
+ * token `imageUrl` from metadata JSON (zero-hop DO/R2/D1 or fast HTTPS fetch), and upserts
+ * into `IndexerStore` (D1 or memory; ZERO KV writes!).
  */
 export async function discoverLiveToroProtocolAssets(
   env: WorkerEnv,
@@ -131,31 +194,88 @@ export async function discoverLiveToroProtocolAssets(
   }
 
   let rawAccounts: Array<{ pubkey: string; account: { data: [string, string] } }> = []
+  let rawToroPools: Array<{ pubkey: string; account: { data: [string, string] } }> = []
+  let fromProgramScan = false
   try {
-    rawAccounts = await rpcCall<Array<{ pubkey: string; account: { data: [string, string] } }>>(
-      env,
-      'getProgramAccounts',
-      [
+    const [toroAccsRes, poolsRes] = await Promise.all([
+      rpcCall<Array<{ pubkey: string; account: { data: [string, string] } }>>(env, 'getProgramAccounts', [
         ADDR.TORO_PROTOCOL_PROGRAM,
         { encoding: 'base64', commitment: 'confirmed' },
-      ],
-    )
+      ]).catch(() => []),
+      rpcCall<Array<{ pubkey: string; account: { data: [string, string] } }>>(env, 'getProgramAccounts', [
+        ADDR.ORCA_PROGRAM,
+        {
+          encoding: 'base64',
+          commitment: 'confirmed',
+          filters: [{ dataSize: 653 }, { memcmp: { offset: 8, bytes: TORO_ORCA_CONFIG_STR } }],
+        },
+      ]).catch(() => []),
+    ])
+    rawAccounts = Array.isArray(toroAccsRes) ? toroAccsRes : []
+    rawToroPools = Array.isArray(poolsRes) ? poolsRes : []
+    if (rawAccounts.length > 0) {
+      fromProgramScan = true
+    }
   } catch {
     rawAccounts = []
   }
 
-  // Fallback to 1 lightweight getMultipleAccounts on known toroWtvp PDAs if getProgramAccounts
-  // was rate-limited or rejected on public RPC, so live WrapVault/LST floors always stay fresh!
+  // Dynamically map every live `<asset> / toroSOL` Whirlpool & vault under 2JFwRaPC... (ZERO static pool tables!)
+  const liveWhirlpoolByMint = new Map<string, { pubkey: string; liq: bigint }>()
+  const vaultsByMint = new Map<string, Set<string>>()
+  const addVaultForMint = (m: string, v: string) => {
+    if (!m || !v || v === ZERO_PK_STR) return
+    let s = vaultsByMint.get(m)
+    if (!s) {
+      s = new Set<string>()
+      vaultsByMint.set(m, s)
+    }
+    if (s.size < 4) s.add(v)
+  }
+  for (const p of rawToroPools) {
+    const b64 = p?.account?.data?.[0]
+    if (!b64) continue
+    const d = base64ToBytes(b64)
+    if (d.length < 245) continue
+    const liq = readU64LE(d, 49) + (readU64LE(d, 57) << 64n)
+    if (liq <= 0n) continue
+    const mA = readPk(d, 101)
+    const vA = readPk(d, 133)
+    const mB = readPk(d, 181)
+    const vB = readPk(d, 213)
+    addVaultForMint(mA, vA)
+    addVaultForMint(mB, vB)
+    const other = mA === ADDR.TORO_MINT ? mB : mB === ADDR.TORO_MINT ? mA : null
+    if (!other || other === ADDR.WSOL_MINT || other === ADDR.USDC_MINT) continue
+    const prev = liveWhirlpoolByMint.get(other)
+    if (!prev || liq > prev.liq) {
+      liveWhirlpoolByMint.set(other, { pubkey: p.pubkey, liq })
+    }
+  }
+
+  // Fallback to 1 lightweight getMultipleAccounts using ONLY dynamically learned PDAs
+  // (ToroIndexerDO SQLite + isolate memory + D1 assets + canonical ProtocolConfig PDA).
+  // ZERO static launch/wrap/pair tables!
   if (!Array.isArray(rawAccounts) || rawAccounts.length === 0) {
     try {
-      const fallbackKeys = new Set<string>(KNOWN_PROTOCOL_PDAS)
-      const stored = await store.getAssets().catch(() => [])
+      const fallbackKeys = new Set<string>([deriveProtocolConfigPda(), ...dynamicDiscoveredPdas])
+      const [doPdas, stored] = await Promise.all([
+        loadDiscoveredPdasFromDo(env),
+        store.getAssets().catch(() => []),
+      ])
+      for (const p of doPdas) fallbackKeys.add(p)
       for (const a of stored) {
-        if (a.torosolPool && a.torosolPool.length >= 32 && a.mint !== ADDR.TORO_MINT) {
-          fallbackKeys.add(a.torosolPool)
+        if (a.mint && a.mint !== ADDR.TORO_MINT) {
+          if (a.kind === 'LAUNCHED_LST') {
+            const lstPda = deriveLaunchedLstPda(a.mint)
+            if (lstPda) fallbackKeys.add(lstPda)
+          }
+          if (a.torosolPool && a.torosolPool.length >= 32) {
+            fallbackKeys.add(a.torosolPool)
+          }
         }
       }
-      const keyList = Array.from(fallbackKeys).slice(0, 64)
+      const keyList = Array.from(fallbackKeys).slice(0, 100)
       const multiFallback = await rpcCall<{ value: Array<{ data?: [string, string] } | null> }>(
         env,
         'getMultipleAccounts',
@@ -179,6 +299,11 @@ export async function discoverLiveToroProtocolAssets(
   }
 
   let protocolTotalTorosolBurned = 0
+  let globalProtocolSinkBps = 1000
+  let globalCrankTipBps = 150
+  let protocolSlotRef:
+    | { enabled: boolean; floorBps: number; capBps: number; slowFloorBps: number; slowCapBps: number }
+    | undefined
   const launchedLsts: Array<{
     pda: string
     mint: string
@@ -189,8 +314,19 @@ export async function discoverLiveToroProtocolAssets(
     totalTorosolBurned: bigint
     launchSlot: number
     transferFeeBps: number
+    creatorHarvestBps: number
+    burnShareBps: number
+    addLiqShareBps: number
     aggroPreset: number
     decimals: number
+    hasManagedPair: boolean
+    solDepositFeeBpsPacked: number
+    solWithdrawalFeeBpsPacked: number
+    slotRefEnabled: boolean
+    slotRefFloorBps: number
+    slotRefCapBps: number
+    slotRefSlowFloorBps: number
+    slotRefSlowCapBps: number
   }> = []
 
   const wrapVaults: Array<{
@@ -200,12 +336,23 @@ export async function discoverLiveToroProtocolAssets(
     escrow: string
     creator: string
     managedPair: string
+    vaultId: bigint
     totalWrappedBurned: bigint
     totalTorosolBurned: bigint
     protocolFeeBps: number
+    crankTipBps: number
+    creatorHarvestBps: number
+    burnShareBps: number
     aggroPreset: number
     unwrappedDecimals: number
     wrapDepth: number
+    wrapFeeBps: number
+    unwrapFeeBps: number
+    slotRefEnabled: boolean
+    slotRefFloorBps: number
+    slotRefCapBps: number
+    slotRefSlowFloorBps: number
+    slotRefSlowCapBps: number
   }> = []
 
   const managedPairByMint = new Map<
@@ -215,10 +362,17 @@ export async function discoverLiveToroProtocolAssets(
       whirlpool: string
       whirlpoolFeeBps: number
       feeMode: number
+      burnShareBps: number
+      creatorHarvestBps: number
+      crankTipBps: number
+      protocolSinkBps: number
+      creator: string
       totalAssetBurned: bigint
       totalTorosolBurned: bigint
     }
   >()
+
+  const discoveredPdaRecords: Array<{ pubkey: string; kind: string }> = []
 
   for (const acc of rawAccounts) {
     const rawB64 = acc?.account?.data?.[0]
@@ -226,9 +380,22 @@ export async function discoverLiveToroProtocolAssets(
     const buf = base64ToBytes(rawB64)
     if (buf.length < 16) continue
 
-    if (buf.length >= 200 && hasDisc(buf, DISC_PROTOCOL_CONFIG)) {
+    if (buf.length >= 368 && hasDisc(buf, DISC_PROTOCOL_CONFIG)) {
       protocolTotalTorosolBurned = roundNum(Number(readU64LE(buf, 144)) / 1e9, 6)
-    } else if (buf.length >= 432 && hasDisc(buf, DISC_LAUNCHED_LST)) {
+      globalProtocolSinkBps = readU16LE(buf, 184) || 1000
+      globalCrankTipBps = readU16LE(buf, 186) || 150
+      protocolSlotRef = {
+        enabled: (buf[364] ?? 0) !== 0,
+        floorBps: readU16LE(buf, 352),
+        capBps: readU16LE(buf, 354),
+        slowFloorBps: readU16LE(buf, 358),
+        slowCapBps: readU16LE(buf, 360),
+      }
+      dynamicDiscoveredPdas.add(acc.pubkey)
+      discoveredPdaRecords.push({ pubkey: acc.pubkey, kind: 'ProtocolConfig' })
+    } else if (buf.length >= 544 && hasDisc(buf, DISC_LAUNCHED_LST)) {
+      dynamicDiscoveredPdas.add(acc.pubkey)
+      discoveredPdaRecords.push({ pubkey: acc.pubkey, kind: 'LaunchedLst' })
       launchedLsts.push({
         pda: acc.pubkey,
         mint: readPk(buf, 8),
@@ -239,10 +406,24 @@ export async function discoverLiveToroProtocolAssets(
         totalTorosolBurned: readU64LE(buf, 352),
         launchSlot: Number(readU64LE(buf, 376)),
         transferFeeBps: readU16LE(buf, 412),
+        creatorHarvestBps: readU16LE(buf, 414),
+        burnShareBps: readU16LE(buf, 416) || 6000,
+        addLiqShareBps: readU16LE(buf, 418) || 4000,
         aggroPreset: buf[422] ?? 2,
         decimals: buf[423] ?? 9,
+        hasManagedPair: (buf[425] ?? 0) !== 0,
+        // #[repr(C)] aligned LaunchedLst pool-fee tail (+8 disc): flags@427, sol_deposit_fee_bps@428, sol_withdrawal_fee_bps@430
+        solDepositFeeBpsPacked: (buf[427] ?? 0) !== 0 ? readU16LE(buf, 428) : 0,
+        solWithdrawalFeeBpsPacked: (buf[427] ?? 0) !== 0 ? readU16LE(buf, 430) : 0,
+        slotRefEnabled: (buf[540] ?? 0) !== 0,
+        slotRefFloorBps: readU16LE(buf, 528),
+        slotRefCapBps: readU16LE(buf, 530),
+        slotRefSlowFloorBps: readU16LE(buf, 534),
+        slotRefSlowCapBps: readU16LE(buf, 536),
       })
     } else if (buf.length >= 1744 && hasDisc(buf, DISC_WRAP_VAULT)) {
+      dynamicDiscoveredPdas.add(acc.pubkey)
+      discoveredPdaRecords.push({ pubkey: acc.pubkey, kind: 'WrapVault' })
       wrapVaults.push({
         pda: acc.pubkey,
         unwrappedMint: readPk(buf, 8),
@@ -250,24 +431,47 @@ export async function discoverLiveToroProtocolAssets(
         escrow: readPk(buf, 104),
         creator: readPk(buf, 200),
         managedPair: readPk(buf, 264),
+        vaultId: readU64LE(buf, 296),
         totalWrappedBurned: readU64LE(buf, 328),
         totalTorosolBurned: readU64LE(buf, 336),
-        protocolFeeBps: readU16LE(buf, 1720),
+        protocolFeeBps: readU16LE(buf, 1720) || 1000,
+        crankTipBps: readU16LE(buf, 1722) || 150,
+        creatorHarvestBps: readU16LE(buf, 1724),
+        burnShareBps: readU16LE(buf, 1726) || 6000,
         aggroPreset: buf[1728] ?? 2,
         unwrappedDecimals: buf[1730] ?? 9,
         wrapDepth: buf[1736] || 1,
+        // #[repr(C)] aligned WrapVault tail (+8 disc, #1024): wrap_fee_flags@1737, wrap_fee_bps@1738, min@1740, max@1742
+        wrapFeeBps: ((buf[1737] ?? 0) & 0x01) !== 0 ? readU16LE(buf, 1738) : 0,
+        unwrapFeeBps: readU16LE(buf, 512),
+        slotRefEnabled: (buf[644] ?? 0) !== 0,
+        slotRefFloorBps: readU16LE(buf, 632),
+        slotRefCapBps: readU16LE(buf, 634),
+        slotRefSlowFloorBps: readU16LE(buf, 638),
+        slotRefSlowCapBps: readU16LE(buf, 640),
       })
     } else if (buf.length >= 1984 && hasDisc(buf, DISC_MANAGED_PAIR)) {
+      dynamicDiscoveredPdas.add(acc.pubkey)
+      discoveredPdaRecords.push({ pubkey: acc.pubkey, kind: 'ManagedPair' })
       const assetMint = readPk(buf, 1464)
       managedPairByMint.set(assetMint, {
         pda: acc.pubkey,
         whirlpool: readPk(buf, 1592),
         whirlpoolFeeBps: readU16LE(buf, 1080),
         feeMode: buf[1094] ?? 1,
+        burnShareBps: readU16LE(buf, 1104) || 6000,
+        creatorHarvestBps: readU16LE(buf, 1450),
+        crankTipBps: readU16LE(buf, 1452) || 150,
+        protocolSinkBps: readU16LE(buf, 1454) || 1000,
+        creator: readPk(buf, 1880),
         totalAssetBurned: readU64LE(buf, 1232),
         totalTorosolBurned: readU64LE(buf, 1240),
       })
     }
+  }
+
+  if (fromProgramScan && discoveredPdaRecords.length > 0) {
+    void persistDiscoveredPdasToDo(env, discoveredPdaRecords)
   }
 
   // Batch-read all linked StakePools, Mints, and Escrows in ONE RPC call
@@ -283,20 +487,39 @@ export async function discoverLiveToroProtocolAssets(
   for (const lst of launchedLsts) {
     addKey(lst.stakePool)
     addKey(lst.mint)
+    for (const v of vaultsByMint.get(lst.mint) ?? []) addKey(v)
   }
   for (const wv of wrapVaults) {
     addKey(wv.wrappedMint)
     addKey(wv.escrow)
+    for (const v of vaultsByMint.get(wv.wrappedMint) ?? []) addKey(v)
+  }
+
+  const parseT22AcctWithheld = (buf: Uint8Array | null): bigint => {
+    if (!buf || buf.length <= 166 || buf[165] !== 2) return 0n
+    let off = 166
+    while (off + 4 <= buf.length) {
+      const t = readU16LE(buf, off)
+      const l = readU16LE(buf, off + 2)
+      if (t === 0) break
+      if (t === 2 && l >= 8 && off + 4 + 8 <= buf.length) {
+        return readU64LE(buf, off + 4)
+      }
+      off += 4 + l
+    }
+    return 0n
   }
 
   const [multiRes, epochInfo] = await Promise.all([
     fetchKeys.length > 0
-      ? rpcCall<{ value: Array<{ data?: [string, string] } | null> }>(env, 'getMultipleAccounts', [
+      ? rpcCall<{ value: Array<{ data?: [string, string]; owner?: string } | null> }>(env, 'getMultipleAccounts', [
           fetchKeys.slice(0, 100),
           { encoding: 'base64', commitment: 'confirmed' },
         ]).catch(() => ({ value: [] }))
       : Promise.resolve({ value: [] }),
-    rpcCall<{ epoch: number }>(env, 'getEpochInfo', [{ commitment: 'confirmed' }]).catch(() => ({ epoch: 1100 })),
+    rpcCall<{ epoch: number; slotIndex?: number; slotsInEpoch?: number }>(env, 'getEpochInfo', [
+      { commitment: 'confirmed' },
+    ]).catch(() => ({ epoch: 1102, slotIndex: 0, slotsInEpoch: 432_000 })),
   ])
 
   const getRaw = (k: string): Uint8Array | null => {
@@ -306,22 +529,60 @@ export async function discoverLiveToroProtocolAssets(
     return b64 ? base64ToBytes(b64) : null
   }
 
-  const curEpoch = Number(epochInfo?.epoch ?? 1100)
+  const curEpoch = Number(epochInfo?.epoch ?? 1102)
+  const epochMeta = {
+    epoch: curEpoch,
+    slotIndex: epochInfo?.slotIndex,
+    slotsInEpoch: epochInfo?.slotsInEpoch,
+  }
+  const classifyFeeAuth = (
+    authAddr: string | null,
+    knownPdaSet: Set<string>,
+  ): { owner: string | null; kind: 'EOA Wallet' | 'Program PDA' | 'Program Account' | 'Revoked' } => {
+    if (!authAddr) return { owner: null, kind: 'Revoked' }
+    if (knownPdaSet.has(authAddr)) {
+      return { owner: ADDR.TORO_PROTOCOL_PROGRAM, kind: 'Program PDA' }
+    }
+    return { owner: '11111111111111111111111111111111', kind: 'EOA Wallet' }
+  }
+  const knownToroPdas = new Set<string>([
+    ...launchedLsts.map((l) => l.pda),
+    ...wrapVaults.map((w) => w.pda),
+    ...Array.from(managedPairByMint.values()).map((m) => m.pda),
+  ])
   const upserts: Array<Partial<StoredLaunchedAsset> & { mint: string }> = []
   const nowIso = new Date(now).toISOString()
 
   // Sort wrap vaults by wrapDepth ascending so parent symbols resolve before child wraps (e.g. USDC -> toroUSDC -> toro2USDC)
   const sortedWraps = [...wrapVaults].sort((a, b) => a.wrapDepth - b.wrapDepth)
-  const resolvedSymByMint = new Map<string, string>(Object.entries(KNOWN_UNDERLYING_SYMBOLS))
+  const resolvedSymByMint = new Map<string, string>(Object.entries(BASE_SOLANA_SYMBOLS))
+
+  // Resolve real token images from on-chain T22 TokenMetadata.uri concurrently (zero-hop DO/R2/D1 + fast HTTPS fallback)
+  const metaImageEntries = await Promise.all([
+    ...launchedLsts.map(async (lst) => {
+      const mintBytes = getRaw(lst.mint)
+      const t22Meta = mintBytes ? parseT22TokenMetadata(mintBytes) : {}
+      const img = await resolveImageUrlFromMetadataUri(env, t22Meta.uri, lst.mint)
+      return [lst.mint, img] as const
+    }),
+    ...sortedWraps.map(async (wv) => {
+      const mintBytes = getRaw(wv.wrappedMint)
+      const t22Meta = mintBytes ? parseT22TokenMetadata(mintBytes) : {}
+      const img = await resolveImageUrlFromMetadataUri(env, t22Meta.uri, wv.wrappedMint)
+      return [wv.wrappedMint, img] as const
+    }),
+  ])
+  const resolvedImageByMint = new Map<string, string>(metaImageEntries)
 
   // 1. Hydrate LaunchedLst assets
   for (const lst of launchedLsts) {
     const spBytes = getRaw(lst.stakePool)
     const mintBytes = getRaw(lst.mint)
     const sp = spBytes && spBytes.length >= 282 ? parseStakePool(spBytes) : null
-    const parsedMint = mintBytes ? parseMintT22(mintBytes, curEpoch) : null
+    const parsedMint = mintBytes ? parseMintT22(mintBytes, curEpoch, epochMeta) : null
     const t22Meta = mintBytes ? parseT22TokenMetadata(mintBytes) : {}
     const pair = managedPairByMint.get(lst.mint)
+    const feeAuthClass = classifyFeeAuth(parsedMint?.transferFeeConfigAuthority || null, knownToroPdas)
 
     const navFloor = sp && Number.isFinite(sp.navSol) && sp.navSol > 0 ? roundNum(sp.navSol, 6) : 1.0
     const tvlSol = sp ? roundNum(Number(sp.totalLamports) / 1e9, 4) : 0
@@ -330,16 +591,60 @@ export async function discoverLiveToroProtocolAssets(
     const name = t22Meta.name || `toroLST (${lst.mint.slice(0, 6)})`
     resolvedSymByMint.set(lst.mint, symbol)
 
+    const isNonZeroPk = (k?: string) => Boolean(k && k !== ZERO_PK_STR)
+    const liveWp = liveWhirlpoolByMint.get(lst.mint)?.pubkey
+    const displayCreator = isNonZeroPk(lst.creator)
+      ? lst.creator
+      : t22Meta.updateAuthority || (spBytes && spBytes.length >= 33 ? readPk(spBytes, 1) : '')
+    const burnShareBps = pair?.burnShareBps ?? lst.burnShareBps
+    let pendingWithheld = parsedMint?.withheldInMint ?? 0n
+    for (const v of vaultsByMint.get(lst.mint) ?? []) {
+      pendingWithheld += parseT22AcctWithheld(getRaw(v))
+    }
+    const lstSupply = parsedMint?.supply ?? sp?.poolTokenSupply ?? 0n
+    const pendingLiftPct =
+      lstSupply > 0n && pendingWithheld > 0n
+        ? roundNum(((Number(pendingWithheld) * (burnShareBps / 10_000)) / Number(lstSupply)) * 100, 3)
+        : 0
     const patch: Partial<StoredLaunchedAsset> & { mint: string } = {
       mint: lst.mint,
       symbol,
       name,
       kind: 'LAUNCHED_LST',
       underlyingMint: ADDR.WSOL_MINT,
-      torosolPool: pair?.whirlpool || lst.managedPairPda || ADDR.ORCA_SOL_POOL,
+      torosolPool: isNonZeroPk(pair?.whirlpool) ? pair!.whirlpool : liveWp || '',
       aggroPreset: aggroU8ToName(lst.aggroPreset),
       feeMode: pair ? feeModeU8ToName(pair.feeMode) : 'AutoTwap',
       currentFeeBps: feeBps,
+      nextEpochFeeBps: parsedMint?.nextEpochFeeBps ?? null,
+      nextFeeEpoch: parsedMint?.nextFeeEpoch ?? null,
+      scheduledFeeEtaHours: parsedMint?.scheduledFeeEtaHours ?? null,
+      pendingWithheldAtoms: pendingWithheld.toString(),
+      pendingLiftPct,
+      authorities: {
+        mintAuthority: parsedMint?.mintAuthority ?? null,
+        freezeAuthority: parsedMint?.freezeAuthority ?? null,
+        transferFeeConfigAuthority: parsedMint?.transferFeeConfigAuthority || null,
+        withdrawWithheldAuthority: parsedMint?.withdrawWithheldAuthority || null,
+        feeAuthorityOwner: feeAuthClass.owner,
+        feeAuthorityKind: feeAuthClass.kind,
+      },
+      feeRails: {
+        transferFeeBps: feeBps,
+        nextEpochTransferFeeBps: parsedMint?.nextEpochFeeBps ?? null,
+        nextTransferFeeEpoch: parsedMint?.nextFeeEpoch ?? null,
+        scheduledFeeEtaHours: parsedMint?.scheduledFeeEtaHours ?? null,
+        solDepositFeeBps: sp?.solDepositFeeBps ?? lst.solDepositFeeBpsPacked,
+        solWithdrawalFeeBps: sp?.solWithdrawalFeeBps ?? lst.solWithdrawalFeeBpsPacked,
+        nextSolWithdrawalFeeBps: sp?.nextSolWithdrawalFeeBps ?? null,
+        wrapFeeBps: 0,
+        unwrapFeeBps: 0,
+        slotRefEnabled: lst.slotRefEnabled,
+        slotRefFloorBps: lst.slotRefFloorBps,
+        slotRefCapBps: lst.slotRefCapBps,
+        slotRefSlowFloorBps: lst.slotRefSlowFloorBps,
+        slotRefSlowCapBps: lst.slotRefSlowCapBps,
+      },
       navFloor,
       spotPrice: navFloor,
       tvlSol,
@@ -348,11 +653,21 @@ export async function discoverLiveToroProtocolAssets(
         Number(lst.totalTorosolBurned + (pair?.totalTorosolBurned ?? 0n)) / 1e9,
         6,
       ),
-      creator: lst.creator,
+      creator: displayCreator,
+      onChainCreator: isNonZeroPk(lst.creator) ? lst.creator : '',
+      creatorRenounced: !isNonZeroPk(lst.creator),
       createdSlot: lst.launchSlot,
+      imageUrl: resolvedImageByMint.get(lst.mint) || '',
       metadataUrl: t22Meta.uri || '',
       liveOnChain: true,
       updatedAt: nowIso,
+      protocolSinkBps: pair?.protocolSinkBps ?? globalProtocolSinkBps,
+      crankTipBps: pair?.crankTipBps ?? globalCrankTipBps,
+      creatorHarvestBps: pair?.creatorHarvestBps ?? lst.creatorHarvestBps,
+      burnShareBps,
+      addLiqShareBps: Math.max(0, 10_000 - burnShareBps),
+      managedPairPda: pair?.pda || (isNonZeroPk(lst.managedPairPda) ? lst.managedPairPda : ''),
+      hasManagedPair: Boolean(pair) || lst.hasManagedPair,
     }
     await store.upsertAsset(patch)
     upserts.push(patch)
@@ -362,9 +677,10 @@ export async function discoverLiveToroProtocolAssets(
   for (const wv of sortedWraps) {
     const mintBytes = getRaw(wv.wrappedMint)
     const escrowBytes = getRaw(wv.escrow)
-    const parsedMint = mintBytes ? parseMintT22(mintBytes, curEpoch) : null
+    const parsedMint = mintBytes ? parseMintT22(mintBytes, curEpoch, epochMeta) : null
     const t22Meta = mintBytes ? parseT22TokenMetadata(mintBytes) : {}
     const pair = managedPairByMint.get(wv.wrappedMint)
+    const feeAuthClass = classifyFeeAuth(parsedMint?.transferFeeConfigAuthority || null, knownToroPdas)
 
     const escrowAtoms = escrowBytes && escrowBytes.length >= 72 ? readU64LE(escrowBytes, 64) : 0n
     const wrappedSupply = parsedMint?.supply ?? 0n
@@ -395,21 +711,56 @@ export async function discoverLiveToroProtocolAssets(
         ? roundNum(solUsd > 0 ? escrowUi / solUsd : 0, 4)
         : roundNum(escrowUi, 4)
 
-    const isNonZeroPk = (k?: string) => Boolean(k && k !== '11111111111111111111111111111111')
+    const isNonZeroPk = (k?: string) => Boolean(k && k !== ZERO_PK_STR)
+    const liveWp = liveWhirlpoolByMint.get(wv.wrappedMint)?.pubkey
+    const burnShareBps = pair?.burnShareBps ?? wv.burnShareBps
+    let pendingWithheld = parsedMint?.withheldInMint ?? 0n
+    for (const v of vaultsByMint.get(wv.wrappedMint) ?? []) {
+      pendingWithheld += parseT22AcctWithheld(getRaw(v))
+    }
+    const pendingLiftPct =
+      wrappedSupply > 0n && pendingWithheld > 0n
+        ? roundNum(((Number(pendingWithheld) * (burnShareBps / 10_000)) / Number(wrappedSupply)) * 100, 3)
+        : 0
     const patch: Partial<StoredLaunchedAsset> & { mint: string } = {
       mint: wv.wrappedMint,
       symbol,
       name,
       kind: 'WRAPPED_SPL_T22',
       underlyingMint: wv.unwrappedMint,
-      torosolPool: isNonZeroPk(pair?.whirlpool)
-        ? pair!.whirlpool
-        : isNonZeroPk(wv.managedPair)
-          ? wv.managedPair
-          : wv.pda,
+      torosolPool: isNonZeroPk(pair?.whirlpool) ? pair!.whirlpool : liveWp || '',
       aggroPreset: aggroU8ToName(wv.aggroPreset),
       feeMode: pair ? feeModeU8ToName(pair.feeMode) : 'AutoTwap',
       currentFeeBps: parsedMint?.transferFeeBps ?? wv.protocolFeeBps,
+      nextEpochFeeBps: parsedMint?.nextEpochFeeBps ?? null,
+      nextFeeEpoch: parsedMint?.nextFeeEpoch ?? null,
+      scheduledFeeEtaHours: parsedMint?.scheduledFeeEtaHours ?? null,
+      pendingWithheldAtoms: pendingWithheld.toString(),
+      pendingLiftPct,
+      authorities: {
+        mintAuthority: parsedMint?.mintAuthority ?? null,
+        freezeAuthority: parsedMint?.freezeAuthority ?? null,
+        transferFeeConfigAuthority: parsedMint?.transferFeeConfigAuthority || null,
+        withdrawWithheldAuthority: parsedMint?.withdrawWithheldAuthority || null,
+        feeAuthorityOwner: feeAuthClass.owner,
+        feeAuthorityKind: feeAuthClass.kind,
+      },
+      feeRails: {
+        transferFeeBps: parsedMint?.transferFeeBps ?? wv.protocolFeeBps,
+        nextEpochTransferFeeBps: parsedMint?.nextEpochFeeBps ?? null,
+        nextTransferFeeEpoch: parsedMint?.nextFeeEpoch ?? null,
+        scheduledFeeEtaHours: parsedMint?.scheduledFeeEtaHours ?? null,
+        solDepositFeeBps: 0,
+        solWithdrawalFeeBps: 0,
+        nextSolWithdrawalFeeBps: null,
+        wrapFeeBps: wv.wrapFeeBps,
+        unwrapFeeBps: wv.unwrapFeeBps,
+        slotRefEnabled: wv.slotRefEnabled,
+        slotRefFloorBps: wv.slotRefFloorBps,
+        slotRefCapBps: wv.slotRefCapBps,
+        slotRefSlowFloorBps: wv.slotRefSlowFloorBps,
+        slotRefSlowCapBps: wv.slotRefSlowCapBps,
+      },
       navFloor: safePositive(navFloor, 1.0),
       spotPrice: safePositive(navFloor, 1.0),
       tvlSol,
@@ -418,10 +769,21 @@ export async function discoverLiveToroProtocolAssets(
         Number(wv.totalTorosolBurned + (pair?.totalTorosolBurned ?? 0n)) / 1e9,
         6,
       ),
-      creator: wv.creator,
+      creator: isNonZeroPk(wv.creator) ? wv.creator : t22Meta.updateAuthority || '',
+      onChainCreator: isNonZeroPk(wv.creator) ? wv.creator : '',
+      creatorRenounced: !isNonZeroPk(wv.creator),
+      imageUrl: resolvedImageByMint.get(wv.wrappedMint) || '',
       metadataUrl: t22Meta.uri || '',
       liveOnChain: true,
       updatedAt: nowIso,
+      protocolSinkBps: pair?.protocolSinkBps ?? wv.protocolFeeBps,
+      crankTipBps: pair?.crankTipBps ?? wv.crankTipBps,
+      creatorHarvestBps: pair?.creatorHarvestBps ?? wv.creatorHarvestBps,
+      burnShareBps,
+      addLiqShareBps: Math.max(0, 10_000 - burnShareBps),
+      managedPairPda: pair?.pda || (isNonZeroPk(wv.managedPair) ? wv.managedPair : ''),
+      hasManagedPair: Boolean(pair),
+      vaultId: wv.vaultId.toString(),
     }
     await store.upsertAsset(patch)
     upserts.push(patch)
@@ -430,6 +792,7 @@ export async function discoverLiveToroProtocolAssets(
   const summary: DiscoveredProtocolSummary = {
     discoveredCount: upserts.length,
     protocolTotalTorosolBurned,
+    protocolSlotRef,
     assets: upserts,
   }
   const hasHydratedAccounts =

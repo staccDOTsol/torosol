@@ -71,6 +71,7 @@ import {
 } from './sanctum'
 import { getTokenBalanceAndWithheld, log, parseTokenBalanceAndWithheld, simulateOrSendTx, sleep } from './tx'
 import { ACTIVE_AGGRO_PRESET, ACTIVE_AGGRO_PROFILE, runUniversalProtocolDials } from './lib_protocol_dials'
+import { computeKeeperBandBounds, computeKeeperSurgeThresholdsPct } from './lib/epoch_fee_math'
 import {
   buildAtomicProceedsSplitIx,
   computeProceedsSplitLamports,
@@ -198,13 +199,12 @@ function dynamicMaxFlagshipSolDeployLam(nativeLamports: bigint): bigint {
 const RESERVE_CUSHION_SOL = Number(process.env.RESERVE_CUSHION_SOL ?? '0.005') // Liquid cushion kept in ReserveStake (>2x above 0.00228 rent floor)
 const TARGET_MAX_STAKE_RATIO = Number(process.env.TARGET_MAX_STAKE_RATIO ?? '0.20') // Stacc 20/80 policy: max 20% staked on Holosol, >=80% liquid ReserveStake for holder exits!
 const AUTO_DELEGATE_AMOUNT_SOL = Number(process.env.AUTO_DELEGATE_AMOUNT_SOL ?? '1.0')
-// Wave 10 Dynamic Flagship Band-Width Auto-Dial (calm tight max-L vs organic momentum burst wide)
+// Wave 10 Dynamic Flagship Band-Width Auto-Dial (calm tight max-L vs organic momentum burst wide),
+// anchored dynamically to live T22 mint-arb break-even be = 1 / (1 - t22Bps / 10_000):
+//   Tight: [be * 1.0028, be * 1.0080] (at 200bp: [1.0233x, 1.0286x]; at 300bp: [1.0338x, 1.0392x]; at 150bp: [1.0181x, 1.0234x])
+//   Wide:  [be * 1.0020, be * 1.0128] (at 200bp: [1.0224x, 1.0335x]; at 300bp: [1.0330x, 1.0441x]; at 150bp: [1.0173x, 1.0282x])
 const BAND_LOW_MULT_OVERRIDE = process.env.BAND_LOW_MULT ? Number(process.env.BAND_LOW_MULT) : null
 const BAND_HIGH_MULT_OVERRIDE = process.env.BAND_HIGH_MULT ? Number(process.env.BAND_HIGH_MULT) : null
-const BAND_TIGHT_LOW_MULT = 1.0233 // Calm cruise tight band [1.0233x, 1.0285x] (~+15% higher L on same capital!)
-const BAND_TIGHT_HIGH_MULT = 1.0285
-const BAND_WIDE_LOW_MULT = 1.0225 // Organic burst wide band [1.0225x, 1.0335x] (absorbs larger sweeps without OOR!)
-const BAND_WIDE_HIGH_MULT = 1.0335
 // Wave 10 Bidirectional Below-NAV Reverse-Arb Wave on ENoKoKnK (2bp SOL/toroSOL funnel — 0 rent, 0% T22 loss!)
 const REVERSE_MULETA_ENABLED = process.env.REVERSE_MULETA_ENABLED !== '0'
 const REVERSE_MULETA_POOL = process.env.REVERSE_MULETA_POOL ?? 'ENoKoKnK5rooSn7Xu4vqdaJF2q3DxT3AfawLsFRfBy8A'
@@ -626,18 +626,24 @@ async function main() {
   let lastProtocolDialsMs = Date.now() - PROTOCOL_DIALS_TICK_MS + 25_000
   let lastProceedsSplitFlushMs = Date.now() - PROCEEDS_SPLIT_FLUSH_TICK_MS + 30_000
 
-  function computeBandBounds(organicTurboActive: boolean): {
+  function computeBandBounds(
+    organicTurboActive: boolean,
+    t22Bps: number,
+  ): {
     bandLowMult: number
     bandHighMult: number
     bandMode: BandMode
   } {
-    const bandMode: BandMode = organicTurboActive ? 'wide-organic' : 'tight-max-L'
-    const defaultLow = organicTurboActive ? BAND_WIDE_LOW_MULT : BAND_TIGHT_LOW_MULT
-    const defaultHigh = organicTurboActive ? BAND_WIDE_HIGH_MULT : BAND_TIGHT_HIGH_MULT
+    const res = computeKeeperBandBounds({
+      organicTurboActive,
+      t22Bps,
+      lowOverride: BAND_LOW_MULT_OVERRIDE,
+      highOverride: BAND_HIGH_MULT_OVERRIDE,
+    })
     return {
-      bandLowMult: BAND_LOW_MULT_OVERRIDE ?? defaultLow,
-      bandHighMult: BAND_HIGH_MULT_OVERRIDE ?? defaultHigh,
-      bandMode,
+      bandLowMult: res.bandLowMult,
+      bandHighMult: res.bandHighMult,
+      bandMode: res.bandMode,
     }
   }
 
@@ -699,10 +705,11 @@ async function main() {
     `=== 03_keeper_service v2.73 — ${BURN_RATIO_PCT}% BURN / ${REDEEM_RATIO_PCT}% SOL REDEEM + 1% SPLIT(>=$${PROCEEDS_SPLIT_MIN_USD.toFixed(2)} batch)→${PROCEEDS_SPLIT_RECIPIENT_STR.slice(0, 6)} + AGGRO(${ACTIVE_AGGRO_PRESET}:t22=${ACTIVE_AGGRO_PROFILE.t22MinBps}..${ACTIVE_AGGRO_PROFILE.t22MaxBps}bp) + ANTI-SILENCE(T1:askRestock+SOL-REPLENISH(${SOL_REPLENISH_TARGET_SOL})/T2:coreTrim${SILENCE_TRIM_PCT}%) + DYNAMIC LP CAP (floor=${SOL_DEPLOY_FLOOR}, lp=${MAX_FLAGSHIP_SOL_DEPLOY_LOW}/${MAX_FLAGSHIP_SOL_DEPLOY_BASE}/${MAX_FLAGSHIP_SOL_DEPLOY_MID}/${MAX_FLAGSHIP_SOL_DEPLOY_HIGH}/${MAX_FLAGSHIP_SOL_DEPLOY_DEEP}, maxRigs=${MAX_TRACKED_SIDE_RIGS}) (${DRY_RUN ? 'DRY-RUN' : 'LIVE'}) ===`,
   )
   log(`pool=${whirlpoolPk.toBase58()} | pos=${positionPk.toBase58()} | mint=${mint.toBase58()}`)
-  const initBandTight = computeBandBounds(false)
-  const initBandWide = computeBandBounds(true)
+  const initBandTight = computeBandBounds(false, 200)
+  const initBandWide = computeBandBounds(true, 200)
+  const initBandTight300 = computeBandBounds(false, 300)
   log(
-    `band=tight[${initBandTight.bandLowMult}x,${initBandTight.bandHighMult}x]/wide[${initBandWide.bandLowMult}x,${initBandWide.bandHighMult}x] | idle=${MULETA_IDLE_OVERRIDE_MS ? `${MULETA_IDLE_OVERRIDE_MS / 1000}s(override)` : `10-12s(turbo)/${EV_THROTTLE_MIN_MS / 1000}-${EV_THROTTLE_MAX_MS / 1000}s(+evThrottle)`} | fastTick=${FAST_TICK_MS / 1000}s | ` +
+    `band(@200bp)=tight[${initBandTight.bandLowMult}x,${initBandTight.bandHighMult}x]/wide[${initBandWide.bandLowMult}x,${initBandWide.bandHighMult}x] (dynamic @300bp=[${initBandTight300.bandLowMult}x,${initBandTight300.bandHighMult}x]) | idle=${MULETA_IDLE_OVERRIDE_MS ? `${MULETA_IDLE_OVERRIDE_MS / 1000}s(override)` : `10-12s(turbo)/${EV_THROTTLE_MIN_MS / 1000}-${EV_THROTTLE_MAX_MS / 1000}s(+evThrottle)`} | fastTick=${FAST_TICK_MS / 1000}s | ` +
       `edgeBandit=${ks.adaptiveEdgeBps}bps (absFloor 7/8/10..${MULETA_MAX_EDGE_BPS}, probe=${EDGE_PROBE_STREAK}x<=6s, unsniped=${MULETA_UNSNIPED_MS / 1000}s) | ` +
       `revMuleta=${REVERSE_MULETA_ENABLED ? `${REVERSE_MULETA_POOL.slice(0, 8)}(-${REVERSE_MULETA_EDGE_BPS}bp,${REVERSE_MULETA_IDLE_MS / 1000}s,res>=${REVERSE_MULETA_MIN_RESERVE_SOL})` : 'off'} | ` +
       `protoDials=${PROTOCOL_DIALS_TICK_MS / 60_000}m | ` +
@@ -888,20 +895,21 @@ async function main() {
     return computeCadenceState(now, liquidity, equitySol).effectiveIdleMs
   }
 
-  function computeDesiredFeeWithMode(spot: number, nav: number): { fee: number; mode: FeeMode } {
+  function computeDesiredFeeWithMode(spot: number, nav: number, t22Bps: number): { fee: number; mode: FeeMode } {
     const premiumPct = (spot / nav - 1) * 100
     if (ks.pendingWaveCheck && Date.now() - ks.pendingWaveSentMs < MULETA_UNSNIPED_MS) {
       return { fee: FEE_ARBER_INVITE, mode: 'muleta-30bp' }
     }
-    if (premiumPct <= -1.2) return { fee: FEE_DIP_INVITE, mode: 'dip-invite-15bp' }
-    if (premiumPct >= 6.0) return { fee: FEE_SURGE_HIGH, mode: 'chase-250bp' }
-    if (premiumPct >= 3.4) return { fee: FEE_SURGE_MID, mode: 'chase-180bp' }
-    if (premiumPct >= 2.55) return { fee: FEE_SURGE_CHASE, mode: 'chase-100bp' }
+    const { dipInvitePct, chasePct, midPct, highPct } = computeKeeperSurgeThresholdsPct(t22Bps)
+    if (premiumPct <= dipInvitePct) return { fee: FEE_DIP_INVITE, mode: 'dip-invite-15bp' }
+    if (premiumPct >= highPct) return { fee: FEE_SURGE_HIGH, mode: 'chase-250bp' }
+    if (premiumPct >= midPct) return { fee: FEE_SURGE_MID, mode: 'chase-180bp' }
+    if (premiumPct >= chasePct) return { fee: FEE_SURGE_CHASE, mode: 'chase-100bp' }
     return { fee: FEE_NORMAL, mode: 'normal-30bp' }
   }
 
-  function computeDesiredFee(spot: number, nav: number): number {
-    return computeDesiredFeeWithMode(spot, nav).fee
+  function computeDesiredFee(spot: number, nav: number, t22Bps: number): number {
+    return computeDesiredFeeWithMode(spot, nav, t22Bps).fee
   }
 
   let limitsEpoch = -1
@@ -1799,10 +1807,10 @@ async function main() {
   }
 
   // ----------------------------------------------------------------- Dynamic Fee Surfing
-  async function maybeSurfFee(wp: ReturnType<typeof parseWhirlpool>, nav: number) {
+  async function maybeSurfFee(wp: ReturnType<typeof parseWhirlpool>, nav: number, t22Bps: number) {
     const spot = spotSolPerToro(wp.sqrtPrice, solIsA)
     const premiumPct = (spot / nav - 1) * 100
-    const desiredFee = computeDesiredFee(spot, nav)
+    const desiredFee = computeDesiredFee(spot, nav, t22Bps)
 
     if (wp.feeRate !== desiredFee) {
       log(
@@ -1865,7 +1873,7 @@ async function main() {
 
     // Tight in-range recovery band strictly inside already-initialized tick arrays near spot (0 rent!):
     // Dynamically balance effLower to match totalSolAvail & availToro so compact inventories pack dense L (>> 50B)!
-    const { bandLowMult } = computeBandBounds(Boolean(ks.autoDials?.organicTurboActive))
+    const { bandLowMult } = computeBandBounds(Boolean(ks.autoDials?.organicTurboActive), t22Bps)
     let effLower: number
     let effUpper: number
     if (solIsA) {
@@ -2005,7 +2013,7 @@ async function main() {
     },
   ): Promise<boolean> {
     const spot = spotSolPerToro(wp.sqrtPrice, solIsA)
-    const { bandLowMult, bandHighMult, bandMode } = computeBandBounds(Boolean(ks.autoDials?.organicTurboActive))
+    const { bandLowMult, bandHighMult, bandMode } = computeBandBounds(Boolean(ks.autoDials?.organicTurboActive), t22Bps)
     const pLow = solIsA ? 1.0 / (nav * bandHighMult) : nav * bandLowMult
     const pHigh = solIsA ? 1.0 / (nav * bandLowMult) : nav * bandHighMult
     const targetLower = alignTickFloor(priceToTickIndex(pLow, 9, 9), tickSpacing)
@@ -3219,7 +3227,7 @@ async function main() {
       return false
     }
 
-    const { bandLowMult, bandHighMult, bandMode } = computeBandBounds(Boolean(ks.autoDials?.organicTurboActive))
+    const { bandLowMult, bandHighMult, bandMode } = computeBandBounds(Boolean(ks.autoDials?.organicTurboActive), t22Bps)
     if (solIsA) {
       anchorHigh = alignTickCeil(priceToTickIndex(1.0 / (nav * bandLowMult), 9, 9), tickSpacing)
       if (anchorHigh <= alignedBase + tickSpacing * 2) {
@@ -4532,7 +4540,7 @@ async function main() {
       })
 
       // 0. Instant epoch-rollover crank (curEpoch + validator list + reserve + ALL 8 vault withholdings fetched in 1 batch!)
-      const desiredFeeInfo = computeDesiredFeeWithMode(spot, poolState.navSolPerToken)
+      const desiredFeeInfo = computeDesiredFeeWithMode(spot, poolState.navSolPerToken, t22Bps)
       const desiredFee = desiredFeeInfo.fee
       const primVaultWithheld = parseTokenBalanceAndWithheld(primToroVaultAcc?.data).withheld
       const usdcVaultWithheld = parseTokenBalanceAndWithheld(usdcToroVaultAcc?.data).withheld
@@ -4569,7 +4577,7 @@ async function main() {
 
       // Compute & persist live Wave 9/10/12 autoDials every tick + log whenever any dial shifts!
       const cadence = computeCadenceState(nowTick, pos.liquidity, equitySol)
-      const bandBounds = computeBandBounds(cadence.organicTurboActive)
+      const bandBounds = computeBandBounds(cadence.organicTurboActive, t22Bps)
       const effEdgeNow = computeTargetEdgeBps(pos.liquidity, nowTick)
       const trackedToroVaults = 1 + sideRigVaults.length
       const prevDials = ks.autoDials
@@ -4667,7 +4675,7 @@ async function main() {
       }
 
       // 2. Dynamic fee surf (only sends standalone tx if no burn-loop ran this tick!)
-      await maybeSurfFee(wp, poolState.navSolPerToken)
+      await maybeSurfFee(wp, poolState.navSolPerToken, t22Bps)
 
       // 2b. Auto-delegate excess ReserveStake (>= 1.85 SOL, leaving >= 0.85 SOL liquid for deep 2T+ L) -> Holosol!
       if (await maybeAutoDelegateHolosol(poolState, parsedValidators, reserveLamports)) {

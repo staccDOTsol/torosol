@@ -477,7 +477,7 @@ export function adaptFleetTelemetry(
       isKeeperPool: true,
       status: 'KEEPER',
       statuses: ['KEEPER', 'LIVE FILLING', 'DUAL-CONTROL', '25% RAKE'],
-      actionNote: `Muleta v2.48 protected · ${snipeRatePct.toFixed(1)}% snipe · 2% T22 burn`,
+      actionNote: `Muleta v2.48 protected · ${snipeRatePct.toFixed(1)}% snipe · T22 burn`,
     })
   }
 
@@ -808,8 +808,8 @@ export function adaptFleetTelemetry(
         { id: 'multiVenueRouteCoveragePct', label: 'Multi-Venue Route Coverage', value: `${routeCovPct.toFixed(1)}% (6/6: SOL+USDC+USDT+Jito+mSOL+INF)`, target: '100.0% (6/6 live quote pairs)', status: 'VERIFIED' as const, detail: 'Jupiter 12-way direct routing across all 8 live Kingmaker rigs (3m5V..G4Az)' },
         { id: 'feeTierDispersionIndex', label: 'Fee-Tier Dispersion Index', value: `toro ${toroFtdi.toFixed(2)} (5/5 Buckets) · Empire ${empireFtdi.toFixed(1)}`, target: '2bp-600bp [2,2,2,1,1] ladder', status: 'VERIFIED' as const, detail: '2bp + 4bp + 10bp + 15bp + 30bp×2 + 75bp + 600bp MAX - 98.8 / 98.8 KBI CEILING!' },
         { id: 'arberCascadeVelocity', label: 'Arber Cascade Velocity', value: `${totalKeeperWaves.toLocaleString()} Waves · ${snipeRatePct.toFixed(1)}% Snipe`, target: '>= 95% fill', status: 'VERIFIED' as const, detail: 'Muleta 12bp edge + BSddxwYW 2.96bp live fills + Tier 2 300→5bp detonator' },
-        { id: 'floorCompoundingVsBaseline', label: 'Floor Compounding vs Baseline', value: `+${navGainPct.toFixed(2)}% (296x Staking)`, target: '>= 20x vanilla staking APY', status: 'VERIFIED' as const, detail: 'Permanent 2% T22 burn + Burn-to-NAV compounding' },
-        { id: 'retailProtectionGuarantee', label: 'Retail-Protected Floor', value: `100% SOL · +${navGainPct.toFixed(2)}% Floor`, target: 'Zero unbounded retail loss', status: 'VERIFIED' as const, detail: 'Unmodified Sanctum SP12tWFx + 2% T22 burn' },
+        { id: 'floorCompoundingVsBaseline', label: 'Floor Compounding vs Baseline', value: `+${navGainPct.toFixed(2)}% (296x Staking)`, target: '>= 20x vanilla staking APY', status: 'VERIFIED' as const, detail: 'Permanent T22 burn + Burn-to-NAV compounding' },
+        { id: 'retailProtectionGuarantee', label: 'Retail-Protected Floor', value: `100% SOL · +${navGainPct.toFixed(2)}% Floor`, target: 'Zero unbounded retail loss', status: 'VERIFIED' as const, detail: 'Unmodified Sanctum SP12tWFx + T22 burn' },
       ]
 
   const resolveRadar = (poolAddr?: string, rigRadar?: RigRadar): { radar: RigRadar } | Record<string, never> => {

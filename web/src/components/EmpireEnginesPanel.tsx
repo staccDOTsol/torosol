@@ -294,7 +294,7 @@ export function EmpireEnginesPanel({ engines, operatorSol, liveNavSol }: EmpireE
                 <div className="engine-rig-sub">
                   <span>{shortAddr(rig.pool, 4)}</span>
                   <span className={rig.kind === 'toro_bridge' ? 'pos' : 'cyan'}>
-                    {rig.kind === 'toro_bridge' ? '2% BURN' : '0% TRIPLE'}
+                    {rig.kind === 'toro_bridge' ? 'T22 BURN' : '0% TRIPLE'}
                   </span>
                 </div>
               </a>

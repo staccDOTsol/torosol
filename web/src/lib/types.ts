@@ -174,6 +174,9 @@ export interface ArenaState {
     liquidReserveSol?: number
     operatorSol: number
     transferFeeBps: number
+    nextEpochFeeBps?: number | null
+    nextFeeEpoch?: number | null
+    scheduledFeeEtaHours?: number | null
     freezeAuthority: string | null
     transferFeeConfigAuthority: string
     managerFeeAccount: string
@@ -803,6 +806,53 @@ export interface LaunchedAssetItem {
   sparkline?: number[]
   floorGainPct?: number
   wrapDepth?: number
+  stackedFloorMultiplier?: number
+  protocolSinkBps?: number
+  crankTipBps?: number
+  creatorHarvestBps?: number
+  burnShareBps?: number
+  addLiqShareBps?: number
+  managedPairPda?: string
+  hasManagedPair?: boolean
+  onChainCreator?: string
+  creatorRenounced?: boolean
+  vaultId?: string
+  nextEpochFeeBps?: number | null
+  nextFeeEpoch?: number | null
+  scheduledFeeEtaHours?: number | null
+  pendingWithheldAtoms?: string
+  pendingLiftPct?: number
+  authorities?: {
+    mintAuthority: string | null
+    freezeAuthority: string | null
+    transferFeeConfigAuthority: string | null
+    withdrawWithheldAuthority: string | null
+    feeAuthorityOwner: string | null
+    feeAuthorityKind: 'EOA Wallet' | 'Program PDA' | 'Program Account' | 'Revoked'
+  }
+  programAuthority?: {
+    programId: string
+    programData: string
+    upgradeAuthority: string | null
+    lastDeploySlot: number
+    auditStatus: string
+  }
+  feeRails?: {
+    transferFeeBps: number
+    nextEpochTransferFeeBps: number | null
+    nextTransferFeeEpoch: number | null
+    scheduledFeeEtaHours: number | null
+    solDepositFeeBps: number
+    solWithdrawalFeeBps: number
+    nextSolWithdrawalFeeBps: number | null
+    wrapFeeBps: number
+    unwrapFeeBps: number
+    slotRefEnabled: boolean
+    slotRefFloorBps: number
+    slotRefCapBps: number
+    slotRefSlowFloorBps: number
+    slotRefSlowCapBps: number
+  }
 }
 
 export interface AssetsResponse {
@@ -932,6 +982,7 @@ export interface CreateLaunchpadViewProps {
   initialMode: 'lst' | 'wrap'
   initialAggro: AggroSlug
   initialUnderlying: string
+  assets?: LaunchedAssetItem[]
   walletAddress: string | null
   walletConnected: boolean
   onOpenConnectWallet: () => void
@@ -965,4 +1016,5 @@ export interface ExploreDiscoveryViewProps {
   }) => void
   onSelectToken: (mint: string, opts?: { action?: TokenActionKey }) => void
   onNavigateCreate: (opts?: { mode?: 'lst' | 'wrap'; aggro?: AggroSlug; underlying?: string }) => void
+  onOpenSwap?: (inMint: string, outMint: string, amount?: string) => void
 }

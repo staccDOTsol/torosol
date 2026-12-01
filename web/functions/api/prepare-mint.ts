@@ -4,15 +4,26 @@ import {
   base64ToBytes,
   bytesToBase64,
   deriveAta,
+  deriveTransientStakeAccount,
+  deriveValidatorStakeAccount,
   ixCreateAtaIdempotent,
   ixDepositSol,
+  ixUpdateStakePoolBalance,
   jsonResponse,
   parseStakePool,
+  parseValidatorList,
   rpcCall,
   type WorkerEnv,
 } from './_shared'
+import {
+  ixCleanupRemovedValidatorEntries,
+  ixUpdateValidatorListBalanceOpt,
+} from './_sanctumReserve'
 
-export async function handlePrepareMint(env: WorkerEnv, body: { payer?: string; solAmount?: number }) {
+export async function handlePrepareMint(
+  env: WorkerEnv,
+  body: { payer?: string; solAmount?: number; referrer?: string },
+) {
   const payerStr = String(body.payer || '').trim()
   const solAmount = Number(body.solAmount)
   if (!payerStr) throw new Error('Missing payer pubkey')
@@ -25,25 +36,64 @@ export async function handlePrepareMint(env: WorkerEnv, body: { payer?: string; 
   const mintPk = new PublicKey(ADDR.TORO_MINT)
   const token22Pk = new PublicKey(ADDR.TOKEN_2022_PROGRAM)
   const userAta = deriveAta(payer, mintPk, token22Pk)
+  const refPk = body.referrer && body.referrer.trim().length >= 32 ? new PublicKey(body.referrer.trim()) : null
+  const refAta = refPk ? deriveAta(refPk, mintPk, token22Pk) : null
 
-  const [spAcc, epochInfo, bhRes] = await Promise.all([
-    rpcCall<{ value: { data: [string, string] } | null }>(env, 'getAccountInfo', [
-      ADDR.STAKE_POOL,
+  const keysToFetch: string[] = [ADDR.STAKE_POOL, ADDR.VALIDATOR_LIST]
+  if (refAta) keysToFetch.push(refAta.toBase58())
+
+  const [multiRes, epochInfo, bhRes] = await Promise.all([
+    rpcCall<{ value: Array<{ data?: [string, string] } | null> }>(env, 'getMultipleAccounts', [
+      keysToFetch,
       { encoding: 'base64', commitment: 'confirmed' },
     ]),
     rpcCall<{ epoch: number }>(env, 'getEpochInfo', [{ commitment: 'confirmed' }]),
     rpcCall<{ value: { blockhash: string } }>(env, 'getLatestBlockhash', [{ commitment: 'confirmed' }]),
   ])
 
-  if (!spAcc?.value?.data?.[0]) throw new Error('StakePool account not found')
-  const sp = parseStakePool(base64ToBytes(spAcc.value.data[0]))
+  const spRaw = multiRes?.value?.[0]?.data?.[0]
+  if (!spRaw) throw new Error('StakePool account not found')
+  const sp = parseStakePool(base64ToBytes(spRaw))
+  const vListRaw = multiRes?.value?.[1]?.data?.[0]
+  const refAtaExists = Boolean(refAta && multiRes?.value?.[2])
   const lamports = BigInt(Math.round(solAmount * 1e9))
   const estimatedToroOut = sp.navSol > 0 ? solAmount / sp.navSol : solAmount
+  const needsEpochCrank = sp.lastUpdateEpoch < epochInfo.epoch
 
   const tx = new Transaction({
     feePayer: payer,
     recentBlockhash: bhRes.value.blockhash,
   })
+
+  // Auto-prepend epoch sync whenever StakePool hasn't rolled into current epoch yet (#929 #1)
+  if (needsEpochCrank && vListRaw) {
+    const validators = parseValidatorList(base64ToBytes(vListRaw))
+    const valPairs = validators.map((v) => ({
+      validatorStake: deriveValidatorStakeAccount(v.voteAccount, stakePoolPk, v.validatorSeedSuffix),
+      transientStake: deriveTransientStakeAccount(v.voteAccount, stakePoolPk, v.transientSeedSuffix),
+    }))
+    tx.add(
+      ixUpdateValidatorListBalanceOpt({
+        stakePool: stakePoolPk,
+        validatorList: sp.validatorList,
+        reserveStake: sp.reserveStake,
+        noMerge: false,
+        validatorPairs: valPairs,
+      }),
+      ixUpdateStakePoolBalance({
+        stakePool: stakePoolPk,
+        validatorList: sp.validatorList,
+        reserveStake: sp.reserveStake,
+        managerFeeAccount: sp.managerFeeAccount,
+        poolMint: mintPk,
+      }),
+      ixCleanupRemovedValidatorEntries({
+        stakePool: stakePoolPk,
+        validatorList: sp.validatorList,
+      }),
+    )
+  }
+
   tx.add(
     ixCreateAtaIdempotent(payer, userAta, payer, mintPk, token22Pk),
     ixDepositSol({
@@ -52,7 +102,7 @@ export async function handlePrepareMint(env: WorkerEnv, body: { payer?: string; 
       funder: payer,
       destinationTokenAccount: userAta,
       managerFeeAccount: sp.managerFeeAccount,
-      referrerTokenAccount: userAta,
+      referrerTokenAccount: refAta && refAtaExists ? refAta : userAta,
       poolMint: mintPk,
       lamports,
     }),
@@ -73,7 +123,7 @@ export async function handlePrepareMint(env: WorkerEnv, body: { payer?: string; 
     solAmount,
     estimatedToroOut,
     navSol: sp.navSol,
-    needsEpochCrank: sp.lastUpdateEpoch < epochInfo.epoch,
+    needsEpochCrank,
     simulation: {
       ok: sim?.value?.err === null,
       err: sim?.value?.err ?? null,
@@ -85,7 +135,7 @@ export async function handlePrepareMint(env: WorkerEnv, body: { payer?: string; 
 
 export const onRequestPost: PagesFunction<WorkerEnv> = async ({ request, env }) => {
   try {
-    const body = (await request.json()) as { payer?: string; solAmount?: number }
+    const body = (await request.json()) as { payer?: string; solAmount?: number; referrer?: string }
     const result = await handlePrepareMint(env, body)
     return jsonResponse(result, 200)
   } catch (e: any) {

@@ -259,6 +259,7 @@ export function calcCrankWaterfall(args: {
   protocolSinkBps?: number
   crankTipBps?: number
   creatorHarvestBps?: number
+  burnShareBps?: number
 }): {
   protocolSinkPct: number
   crankTipPct: number
@@ -267,11 +268,12 @@ export function calcCrankWaterfall(args: {
   addPolLiqPct: number
 } {
   const sink = Math.min(2000, Math.max(500, args.protocolSinkBps ?? 1000))
-  const tip = Math.min(200, Math.max(0, args.crankTipBps ?? 50))
-  const creator = Math.min(2000, Math.max(0, args.creatorHarvestBps ?? 0))
+  const tip = Math.min(200, Math.max(0, args.crankTipBps ?? 150))
+  const creator = Math.min(1000, Math.max(0, args.creatorHarvestBps ?? 0))
+  const burnFrac = Math.min(9000, Math.max(5000, args.burnShareBps ?? 6000)) / 10_000
   const rem = Math.max(0, 10_000 - sink - tip - creator)
-  const burn = rem * 0.6
-  const addLiq = rem * 0.4
+  const burn = rem * burnFrac
+  const addLiq = rem * (1 - burnFrac)
   return {
     protocolSinkPct: sink / 100,
     crankTipPct: tip / 100,

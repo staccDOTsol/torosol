@@ -1,14 +1,15 @@
 // Hosted Image & Spec-Compliant Token-2022 Metadata Store
-// Security-hardened: strict magic-byte MIME validation (PNG/JPEG/WEBP/GIF ONLY — SVG/HTML hard-blocked!),
+// Security-hardened: strict magic-byte MIME validation (PNG/JPEG/WEBP/GIF ONLY; SVG/HTML hard-blocked!),
 // <= 1.5 MB byte cap, per-IP sliding-window rate limiter, SHA-256 content-addressed storage across
-// Cloudflare R2 (`TOROSOL_MEDIA`) -> Cloudflare D1 (`hosted_media` / `hosted_metadata`) -> Isolate Memory.
-// ZERO KV writes!
+// ToroIndexerDO SQLite (5M free writes/day, immune to D1 100k cap!) -> R2 (`TOROSOL_MEDIA`) ->
+// D1 (`hosted_media` / `hosted_metadata`) -> Isolate Memory. ZERO KV writes!
 
-import { type WorkerEnv } from './_shared'
+import { ADDR, type WorkerEnv } from './_shared'
 import { sha256Sync } from './_sol'
 
 export const MAX_IMAGE_BYTES = 1_572_864 // 1.5 MiB exact
 export const HASH_HEX_RE = /^[a-f0-9]{64}$/
+export const CANONICAL_TOROSOL_AVATAR_URL = 'https://i.imgur.com/vAs7XNs.jpeg'
 
 export type AllowedImageMime = 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'
 
@@ -161,18 +162,44 @@ export function resetMediaStoreForTest(): void {
   memMedia.clear()
   memMeta.clear()
   memMetaByMint.clear()
+  resolvedUriImageCache.clear()
   uploadRateBuckets.clear()
+  mediaD1CooldownUntil = 0
+}
+
+let mediaD1CooldownUntil = 0
+function isMediaD1Available(env: WorkerEnv): boolean {
+  return Boolean(env.TORO_DB) && Date.now() >= mediaD1CooldownUntil
+}
+function markMediaD1Error(err: unknown): void {
+  const msg = String((err as { message?: string })?.message ?? err ?? '')
+  if (msg.includes('7500') || msg.toLowerCase().includes('limit') || msg.toLowerCase().includes('exceeded')) {
+    mediaD1CooldownUntil = Date.now() + 60_000
+  }
 }
 
 // ---------------------------------------------------------------------------
-// Tiered Storage: R2 (`TOROSOL_MEDIA`) -> D1 (`hosted_media`/`hosted_metadata`) -> Memory LRU
+// Tiered Storage: ToroIndexerDO SQLite (5M writes/day) -> R2 (`TOROSOL_MEDIA`) ->
+// D1 (`hosted_media`/`hosted_metadata`, best-effort) -> Memory LRU. ZERO KV writes!
 // ---------------------------------------------------------------------------
+
+export type MediaStorageTier = 'do' | 'r2' | 'd1' | 'memory'
 
 const MAX_MEM_MEDIA = 64
 const MAX_MEM_META = 256
 const memMedia = new Map<string, StoredMediaObject>()
 const memMeta = new Map<string, StoredMetadataObject>()
 const memMetaByMint = new Map<string, StoredMetadataObject>()
+
+function getIndexerDoStub(env: WorkerEnv): DurableObjectStub | null {
+  if (!env.TORO_INDEXER_DO) return null
+  try {
+    const id = env.TORO_INDEXER_DO.idFromName('global-hub')
+    return env.TORO_INDEXER_DO.get(id)
+  } catch {
+    return null
+  }
+}
 
 function putMemMedia(obj: StoredMediaObject): void {
   memMedia.set(obj.hash, obj)
@@ -191,13 +218,54 @@ function putMemMeta(obj: StoredMetadataObject): void {
   }
 }
 
+function hydrateMetadataRow(row: Record<string, unknown>, fallbackMint = ''): StoredMetadataObject | null {
+  if (!row || typeof row.raw_json !== 'string') return null
+  try {
+    const metadata = JSON.parse(row.raw_json) as TokenMetadataJson
+    return {
+      hash: String(row.hash || ''),
+      imageHash: String(row.image_hash || ''),
+      mint: String(row.mint || fallbackMint),
+      name: String(row.name || metadata.name || ''),
+      symbol: String(row.symbol || metadata.symbol || ''),
+      kind: (String(row.kind || 'lst') as 'lst' | 'wrap'),
+      aggroPreset: (String(row.aggro_preset || 'most-aggro') as 'chill' | 'balanced' | 'most-aggro'),
+      rawJson: row.raw_json,
+      metadata,
+      createdAt: String(row.created_at || ''),
+    }
+  } catch {
+    return null
+  }
+}
+
 export async function saveHostedMedia(
   env: WorkerEnv,
   obj: StoredMediaObject,
-): Promise<'r2' | 'd1' | 'memory'> {
+): Promise<MediaStorageTier> {
   putMemMedia(obj)
-  let storage: 'r2' | 'd1' | 'memory' = 'memory'
+  let storage: MediaStorageTier = 'memory'
 
+  // 1. Primary durable tier: ToroIndexerDO SQLite (5M free writes/day, never hits D1 100k cap!)
+  const doStub = getIndexerDoStub(env)
+  if (doStub) {
+    try {
+      const res = await doStub.fetch(`https://toro-do.internal/internal/media/${obj.hash}`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          'X-Content-Type': obj.contentType,
+          'X-Created-At': obj.createdAt,
+        },
+        body: new Uint8Array(obj.data),
+      })
+      if (res.ok) storage = 'do'
+    } catch {
+      // Fall through cleanly to R2 / D1 / memory
+    }
+  }
+
+  // 2. Co-primary durable object store: Cloudflare R2 (`TOROSOL_MEDIA`) if bound
   if (env.TOROSOL_MEDIA) {
     try {
       await env.TOROSOL_MEDIA.put(`img/${obj.hash}`, obj.data, {
@@ -210,24 +278,26 @@ export async function saveHostedMedia(
           createdAt: obj.createdAt,
         },
       })
-      storage = 'r2'
+      if (storage === 'memory') storage = 'r2'
     } catch {
-      // Fall through to D1 / memory
+      // Retain DO / memory tier
     }
   }
 
-  if (env.TORO_DB && storage !== 'r2') {
+  // 3. Best-effort D1 mirror (swallows free-tier 100k write-cap / 7500 errors cleanly)
+  if (isMediaD1Available(env)) {
     try {
-      await env.TORO_DB
+      await env.TORO_DB!
         .prepare(
           `INSERT OR IGNORE INTO hosted_media (hash, content_type, bytes, data, created_at)
            VALUES (?1, ?2, ?3, ?4, ?5)`,
         )
         .bind(obj.hash, obj.contentType, obj.bytes, obj.data, obj.createdAt)
         .run()
-      storage = 'd1'
-    } catch {
-      // Memory fallback retained
+      if (storage === 'memory') storage = 'd1'
+    } catch (err) {
+      markMediaD1Error(err)
+      // DO / R2 / memory fallback retained
     }
   }
 
@@ -237,12 +307,37 @@ export async function saveHostedMedia(
 export async function loadHostedMedia(
   env: WorkerEnv,
   hash: string,
+  waitUntil?: (p: Promise<unknown>) => void,
 ): Promise<StoredMediaObject | null> {
   if (!HASH_HEX_RE.test(hash)) return null
 
   const mem = memMedia.get(hash)
   if (mem) return mem
 
+  // 1. Primary durable tier: ToroIndexerDO SQLite
+  const doStub = getIndexerDoStub(env)
+  if (doStub) {
+    try {
+      const res = await doStub.fetch(`https://toro-do.internal/internal/media/${hash}`, { method: 'GET' })
+      if (res.ok) {
+        const buf = new Uint8Array(await res.arrayBuffer())
+        const mime = detectImageMimeFromMagicBytes(buf)
+        if (mime) {
+          const hydrated: StoredMediaObject = {
+            hash,
+            contentType: mime,
+            bytes: buf.byteLength,
+            data: buf,
+            createdAt: res.headers.get('X-Created-At') ?? new Date().toISOString(),
+          }
+          putMemMedia(hydrated)
+          return hydrated
+        }
+      }
+    } catch {}
+  }
+
+  // 2. Cloudflare R2 (`TOROSOL_MEDIA`)
   if (env.TOROSOL_MEDIA) {
     try {
       const obj = await env.TOROSOL_MEDIA.get(`img/${hash}`)
@@ -264,9 +359,10 @@ export async function loadHostedMedia(
     } catch {}
   }
 
-  if (env.TORO_DB) {
+  // 3. Cloudflare D1 read fallback (preserves all previously uploaded media & auto-migrates to DO SQLite!)
+  if (isMediaD1Available(env)) {
     try {
-      const row = await env.TORO_DB
+      const row = await env.TORO_DB!
         .prepare('SELECT hash, content_type, bytes, data, created_at FROM hosted_media WHERE hash = ?1')
         .bind(hash)
         .first<{ hash: string; content_type: string; bytes: number; data: ArrayBuffer | Uint8Array | number[]; created_at: string }>()
@@ -287,10 +383,27 @@ export async function loadHostedMedia(
             createdAt: row.created_at,
           }
           putMemMedia(hydrated)
+          if (doStub) {
+            const mirrorTask = doStub
+              .fetch(`https://toro-do.internal/internal/media/${hydrated.hash}`, {
+                method: 'PUT',
+                headers: {
+                  'Content-Type': 'application/octet-stream',
+                  'X-Content-Type': hydrated.contentType,
+                  'X-Created-At': hydrated.createdAt,
+                },
+                body: new Uint8Array(hydrated.data),
+              })
+              .catch(() => {})
+            if (waitUntil) waitUntil(mirrorTask)
+            else await mirrorTask
+          }
           return hydrated
         }
       }
-    } catch {}
+    } catch (err) {
+      markMediaD1Error(err)
+    }
   }
 
   return null
@@ -299,10 +412,33 @@ export async function loadHostedMedia(
 export async function saveHostedMetadata(
   env: WorkerEnv,
   obj: StoredMetadataObject,
-): Promise<'r2' | 'd1' | 'memory'> {
+): Promise<MediaStorageTier> {
   putMemMeta(obj)
-  let storage: 'r2' | 'd1' | 'memory' = 'memory'
+  let storage: MediaStorageTier = 'memory'
 
+  // 1. Primary durable tier: ToroIndexerDO SQLite (5M free writes/day!)
+  const doStub = getIndexerDoStub(env)
+  if (doStub) {
+    try {
+      const res = await doStub.fetch(`https://toro-do.internal/internal/meta/${obj.hash}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          imageHash: obj.imageHash,
+          mint: obj.mint,
+          name: obj.name,
+          symbol: obj.symbol,
+          kind: obj.kind,
+          aggroPreset: obj.aggroPreset,
+          rawJson: obj.rawJson,
+          createdAt: obj.createdAt,
+        }),
+      })
+      if (res.ok) storage = 'do'
+    } catch {}
+  }
+
+  // 2. Co-primary Cloudflare R2 (`TOROSOL_MEDIA`)
   if (env.TOROSOL_MEDIA) {
     try {
       await env.TOROSOL_MEDIA.put(`meta/${obj.hash}.json`, obj.rawJson, {
@@ -316,13 +452,14 @@ export async function saveHostedMetadata(
           symbol: obj.symbol,
         },
       })
-      storage = 'r2'
+      if (storage === 'memory') storage = 'r2'
     } catch {}
   }
 
-  if (env.TORO_DB) {
+  // 3. Best-effort D1 mirror
+  if (isMediaD1Available(env)) {
     try {
-      await env.TORO_DB
+      await env.TORO_DB!
         .prepare(
           `INSERT OR IGNORE INTO hosted_metadata (hash, image_hash, mint, name, symbol, kind, aggro_preset, raw_json, created_at)
            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)`,
@@ -340,7 +477,9 @@ export async function saveHostedMetadata(
         )
         .run()
       if (storage === 'memory') storage = 'd1'
-    } catch {}
+    } catch (err) {
+      markMediaD1Error(err)
+    }
   }
 
   return storage
@@ -349,12 +488,30 @@ export async function saveHostedMetadata(
 export async function loadHostedMetadata(
   env: WorkerEnv,
   hash: string,
+  waitUntil?: (p: Promise<unknown>) => void,
 ): Promise<StoredMetadataObject | null> {
   if (!HASH_HEX_RE.test(hash)) return null
 
   const mem = memMeta.get(hash)
   if (mem) return mem
 
+  // 1. Primary durable tier: ToroIndexerDO SQLite
+  const doStub = getIndexerDoStub(env)
+  if (doStub) {
+    try {
+      const res = await doStub.fetch(`https://toro-do.internal/internal/meta/${hash}`, { method: 'GET' })
+      if (res.ok) {
+        const row = (await res.json()) as Record<string, unknown>
+        const hydrated = hydrateMetadataRow(row)
+        if (hydrated) {
+          putMemMeta(hydrated)
+          return hydrated
+        }
+      }
+    } catch {}
+  }
+
+  // 2. Cloudflare R2 (`TOROSOL_MEDIA`)
   if (env.TOROSOL_MEDIA) {
     try {
       const obj = await env.TOROSOL_MEDIA.get(`meta/${hash}.json`)
@@ -379,32 +536,43 @@ export async function loadHostedMetadata(
     } catch {}
   }
 
-  if (env.TORO_DB) {
+  // 3. Cloudflare D1 read fallback (auto-migrates to ToroIndexerDO SQLite on read!)
+  if (isMediaD1Available(env)) {
     try {
-      const row = await env.TORO_DB
+      const row = await env.TORO_DB!
         .prepare(
           'SELECT hash, image_hash, mint, name, symbol, kind, aggro_preset, raw_json, created_at FROM hosted_metadata WHERE hash = ?1',
         )
         .bind(hash)
         .first<Record<string, unknown>>()
-      if (row && typeof row.raw_json === 'string') {
-        const metadata = JSON.parse(row.raw_json) as TokenMetadataJson
-        const hydrated: StoredMetadataObject = {
-          hash: String(row.hash),
-          imageHash: String(row.image_hash || ''),
-          mint: String(row.mint || ''),
-          name: String(row.name || metadata.name),
-          symbol: String(row.symbol || metadata.symbol),
-          kind: (String(row.kind || 'lst') as 'lst' | 'wrap'),
-          aggroPreset: (String(row.aggro_preset || 'most-aggro') as 'chill' | 'balanced' | 'most-aggro'),
-          rawJson: row.raw_json,
-          metadata,
-          createdAt: String(row.created_at || ''),
-        }
+      const hydrated = row ? hydrateMetadataRow(row) : null
+      if (hydrated) {
         putMemMeta(hydrated)
+        if (doStub) {
+          const mirrorTask = doStub
+            .fetch(`https://toro-do.internal/internal/meta/${hydrated.hash}`, {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                imageHash: hydrated.imageHash,
+                mint: hydrated.mint,
+                name: hydrated.name,
+                symbol: hydrated.symbol,
+                kind: hydrated.kind,
+                aggroPreset: hydrated.aggroPreset,
+                rawJson: hydrated.rawJson,
+                createdAt: hydrated.createdAt,
+              }),
+            })
+            .catch(() => {})
+          if (waitUntil) waitUntil(mirrorTask)
+          else await mirrorTask
+        }
         return hydrated
       }
-    } catch {}
+    } catch (err) {
+      markMediaD1Error(err)
+    }
   }
 
   return null
@@ -418,9 +586,29 @@ export async function loadHostedMetadataByMint(
   const mem = memMetaByMint.get(mint)
   if (mem) return mem
 
-  if (env.TORO_DB) {
+  // 1. ToroIndexerDO SQLite
+  const doStub = getIndexerDoStub(env)
+  if (doStub) {
     try {
-      const row = await env.TORO_DB
+      const res = await doStub.fetch(
+        `https://toro-do.internal/internal/meta-by-mint/${encodeURIComponent(mint)}`,
+        { method: 'GET' },
+      )
+      if (res.ok) {
+        const row = (await res.json()) as Record<string, unknown>
+        const hydrated = hydrateMetadataRow(row, mint)
+        if (hydrated) {
+          putMemMeta(hydrated)
+          return hydrated
+        }
+      }
+    } catch {}
+  }
+
+  // 2. D1 read fallback
+  if (isMediaD1Available(env)) {
+    try {
+      const row = await env.TORO_DB!
         .prepare(
           `SELECT hash, image_hash, mint, name, symbol, kind, aggro_preset, raw_json, created_at
            FROM hosted_metadata
@@ -430,25 +618,164 @@ export async function loadHostedMetadataByMint(
         )
         .bind(mint)
         .first<Record<string, unknown>>()
-      if (row && typeof row.raw_json === 'string') {
-        const metadata = JSON.parse(row.raw_json) as TokenMetadataJson
-        const hydrated: StoredMetadataObject = {
-          hash: String(row.hash),
-          imageHash: String(row.image_hash || ''),
-          mint: String(row.mint || mint),
-          name: String(row.name || metadata.name),
-          symbol: String(row.symbol || metadata.symbol),
-          kind: (String(row.kind || 'lst') as 'lst' | 'wrap'),
-          aggroPreset: (String(row.aggro_preset || 'most-aggro') as 'chill' | 'balanced' | 'most-aggro'),
-          rawJson: row.raw_json,
-          metadata,
-          createdAt: String(row.created_at || ''),
-        }
+      const hydrated = row ? hydrateMetadataRow(row, mint) : null
+      if (hydrated) {
         putMemMeta(hydrated)
         return hydrated
       }
-    } catch {}
+    } catch (err) {
+      markMediaD1Error(err)
+    }
   }
 
   return null
+}
+
+// ---------------------------------------------------------------------------
+// On-Chain TokenMetadata.uri -> Real Avatar Image URL Resolution
+// ---------------------------------------------------------------------------
+
+const DIRECT_IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif)(\?.*)?$/i
+const SAME_ORIGIN_META_RE = /\/api\/meta\/([a-f0-9]{64})(?:\.json)?(?:[?#].*)?$/i
+const SAME_ORIGIN_IMG_RE = /\/api\/(?:img|media)\/([a-f0-9]{64})(?:\.(?:png|jpe?g|webp|gif))?(?:[?#].*)?$/i
+const OG_BANNER_PATH_RE = /(?:^|\/)(?:og-torosol\.png|api\/og\/)/i
+
+const URI_IMAGE_OK_TTL_MS = 10 * 60 * 1000 // 10 minutes
+const URI_IMAGE_MISS_TTL_MS = 60 * 1000 // 60 seconds
+const resolvedUriImageCache = new Map<string, { url: string; at: number }>()
+
+function normalizeSafeMediaUrl(raw: unknown): string {
+  let s = String(raw ?? '').trim()
+  if (!s) return ''
+  if (s.startsWith('ipfs://')) {
+    s = `https://ipfs.io/ipfs/${s.slice('ipfs://'.length).replace(/^ipfs\//, '')}`
+  }
+  if (s.startsWith('/api/img/') || s.startsWith('/api/media/')) {
+    return s
+  }
+  if (!/^https?:\/\//i.test(s)) return ''
+  try {
+    const parsed = new URL(s)
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return ''
+    if (/\.svg(\?|$)/i.test(parsed.pathname)) return ''
+    return parsed.toString()
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * Strips wide 1200x630 OG banners (`/og-torosol.png`, `/api/og/*`) so they NEVER masquerade
+ * as circular/square token avatars. Returns the canonical square bull logo ONLY for `toroSOL`.
+ */
+export function sanitizeTokenAvatarUrl(rawUrl: string | undefined | null, mint?: string): string {
+  const safe = normalizeSafeMediaUrl(rawUrl)
+  if (safe && !OG_BANNER_PATH_RE.test(safe)) {
+    return safe
+  }
+  if (mint === ADDR.TORO_MINT) {
+    return CANONICAL_TOROSOL_AVATAR_URL
+  }
+  return ''
+}
+
+/**
+ * Resolves a token's real avatar URL from its on-chain Token-2022 `TokenMetadata.uri` (and/or mint):
+ *   1. Direct `/api/img/<hash>` or `.png/.jpg/.webp/.gif` URL -> returned immediately
+ *   2. Hosted `/api/meta/<64-hex>.json` -> zero-hop `loadHostedMetadata(env, hash)` (DO/R2/D1/mem)
+ *   3. Off-origin HTTPS/IPFS Metaplex JSON -> fast `2.5s` fetch extracting `json.image` (cached 10m)
+ *   4. Mint lookup fallback in `loadHostedMetadataByMint(env, mint)`
+ */
+export async function resolveImageUrlFromMetadataUri(
+  env: WorkerEnv,
+  metadataUri: string | undefined | null,
+  mint?: string,
+): Promise<string> {
+  const origin = (env.PUBLIC_ORIGIN || 'https://torosol.fun').replace(/\/$/, '')
+  const trimmed = String(metadataUri ?? '').trim()
+
+  if (trimmed) {
+    // 1. Direct hosted image route or direct raster image URL
+    if (SAME_ORIGIN_IMG_RE.test(trimmed) || DIRECT_IMAGE_EXT_RE.test(trimmed)) {
+      const safe = sanitizeTokenAvatarUrl(trimmed, mint)
+      if (safe) return safe
+    }
+
+    // 2. Zero-hop hosted metadata JSON lookup (`/api/meta/<64-hex>.json`)
+    const metaMatch = trimmed.match(SAME_ORIGIN_META_RE)
+    if (metaMatch?.[1]) {
+      const metaHash = metaMatch[1].toLowerCase()
+      const hosted = await loadHostedMetadata(env, metaHash).catch(() => null)
+      if (hosted) {
+        const fromMeta = sanitizeTokenAvatarUrl(
+          hosted.metadata?.image || (hosted.imageHash ? `${origin}/api/img/${hosted.imageHash}` : ''),
+          mint,
+        )
+        if (fromMeta) return fromMeta
+      }
+    }
+
+    // 3. Cached or fast off-origin HTTPS / IPFS JSON fetch
+    const normalizedUri = normalizeSafeMediaUrl(trimmed)
+    if (normalizedUri) {
+      const now = Date.now()
+      const cached = resolvedUriImageCache.get(normalizedUri)
+      if (cached) {
+        const ttl = cached.url ? URI_IMAGE_OK_TTL_MS : URI_IMAGE_MISS_TTL_MS
+        if (now - cached.at < ttl) {
+          return cached.url || (mint === ADDR.TORO_MINT ? CANONICAL_TOROSOL_AVATAR_URL : '')
+        }
+      }
+
+      let resolved = ''
+      try {
+        const res = await fetch(normalizedUri, {
+          method: 'GET',
+          headers: { Accept: 'application/json, image/*;q=0.8' },
+          signal: AbortSignal.timeout(2_500),
+        })
+        if (res.ok) {
+          const ct = (res.headers.get('Content-Type') || '').toLowerCase()
+          if (ct.startsWith('image/') && !ct.includes('svg')) {
+            resolved = sanitizeTokenAvatarUrl(normalizedUri, mint)
+          } else {
+            const text = await res.text()
+            if (text.length <= 65_536) {
+              const parsed = JSON.parse(text) as { image?: unknown; properties?: { files?: Array<{ uri?: unknown }> } }
+              const candidate =
+                typeof parsed?.image === 'string'
+                  ? parsed.image
+                  : typeof parsed?.properties?.files?.[0]?.uri === 'string'
+                    ? parsed.properties.files[0].uri
+                    : ''
+              resolved = sanitizeTokenAvatarUrl(candidate, mint)
+            }
+          }
+        }
+      } catch {
+        resolved = ''
+      }
+
+      resolvedUriImageCache.set(normalizedUri, { url: resolved, at: now })
+      if (resolvedUriImageCache.size > 512) {
+        const first = resolvedUriImageCache.keys().next().value
+        if (first) resolvedUriImageCache.delete(first)
+      }
+      if (resolved) return resolved
+    }
+  }
+
+  // 4. Mint-keyed hosted metadata fallback
+  if (mint) {
+    const byMint = await loadHostedMetadataByMint(env, mint).catch(() => null)
+    if (byMint) {
+      const fromMint = sanitizeTokenAvatarUrl(
+        byMint.metadata?.image || (byMint.imageHash ? `${origin}/api/img/${byMint.imageHash}` : ''),
+        mint,
+      )
+      if (fromMint) return fromMint
+    }
+  }
+
+  return mint === ADDR.TORO_MINT ? CANONICAL_TOROSOL_AVATAR_URL : ''
 }

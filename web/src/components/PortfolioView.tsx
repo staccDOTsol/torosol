@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import {
+  ArrowRightLeft,
   ArrowUpRight,
   Check,
   Crown,
@@ -18,6 +19,7 @@ import { CHAIN, formatUsd, shortAddr, timeAgo } from '../lib/constants'
 import { buildAbsoluteShareUrl, isLikelyPubkey } from '../lib/router'
 import type { PortfolioHoldingItem, PortfolioResponse } from '../lib/types'
 import { Odometer } from './Odometer'
+import { TokenAvatar } from './TokenAvatar'
 
 export interface PortfolioViewProps {
   routeWallet: string | null
@@ -300,9 +302,13 @@ export function PortfolioView({
                 {data.holdings.map((h: PortfolioHoldingItem) => (
                   <div key={h.mint} className="d4-holding-row">
                     <div className="d4-holding-id">
-                      <div className="d4-avatar-xs">
-                        {h.imageUrl ? <img src={h.imageUrl} alt={h.symbol} /> : h.symbol.slice(0, 2)}
-                      </div>
+                      <TokenAvatar
+                        src={h.imageUrl}
+                        mint={h.mint}
+                        symbol={h.symbol}
+                        name={h.name}
+                        className="d4-avatar-xs"
+                      />
                       <div>
                         <div className="d4-pill-pair" style={{ gap: 6 }}>
                           <strong className="d4-card-sym">{h.symbol}</strong>
@@ -330,9 +336,22 @@ export function PortfolioView({
                       <button
                         type="button"
                         className="copy-mini"
+                        onClick={() =>
+                          onOpenRouter(
+                            CHAIN.WSOL_MINT,
+                            h.mint === CHAIN.WSOL_MINT ? CHAIN.TORO_MINT : h.mint,
+                          )
+                        }
+                        title={`Quick swap ${h.symbol} without leaving Locker`}
+                      >
+                        <ArrowRightLeft size={11} style={{ color: 'var(--gold)' }} /> Swap
+                      </button>
+                      <button
+                        type="button"
+                        className="copy-mini"
                         onClick={() => onOpenToken(h.mint === CHAIN.WSOL_MINT ? CHAIN.TORO_MINT : h.mint, 'trade')}
                       >
-                        Trade <ArrowUpRight size={11} />
+                        Chart <ArrowUpRight size={11} />
                       </button>
                       {h.mint !== CHAIN.WSOL_MINT && (
                         <button

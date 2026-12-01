@@ -207,7 +207,7 @@ export async function handleMetadataUpload(
     symbol,
     description:
       description ||
-      `${name} (${symbol}) launched on torosol.fun with 0-custody 60/40 POL paired with toroSOL.`,
+      `${name} (${symbol}) launched on torosol.fun with PDA-owned 60/40 POL paired with toroSOL.`,
     image: imageUrl,
     external_url: externalUrl,
     attributes: [

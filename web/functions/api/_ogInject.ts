@@ -57,7 +57,7 @@ export async function resolveDynamicOgTags(
     const image = hostedMeta?.metadata?.image || asset?.imageUrl || defaultImage
     return {
       title: `${symbol} (${name}) | ${navStr} on torosol.fun`,
-      description: `Trade, wrap, or crank ${symbol} (${name}) paired with toroSOL on torosol.fun. ${preset} AutoTwap fee levers, 0-custody 60/40 POL, and burnt-toroSOL sink.`,
+      description: `Trade, wrap, or crank ${symbol} (${name}) paired with toroSOL on torosol.fun. ${preset} AutoTwap fee levers, PDA-owned 60/40 POL, and burnt-toroSOL sink.`,
       image,
       url: `${origin}/token/${encodeURIComponent(rawMint)}`,
     }
@@ -66,7 +66,7 @@ export async function resolveDynamicOgTags(
   if (pathname === '/create') {
     return {
       title: 'Launch StakePool LST or PR #694 Wrapper | torosol.fun',
-      description: '1-click atomic TransactionV1 launchpad for Token-2022 transfer-fee StakePool LSTs and Any-SPL appreciating wrappers paired with toroSOL and 0-custody 60/40 POL.',
+      description: '1-click atomic TransactionV1 launchpad for Token-2022 transfer-fee StakePool LSTs and Any-SPL appreciating wrappers paired with toroSOL and PDA-owned 60/40 POL.',
       image: defaultImage,
       url: `${origin}/create`,
     }

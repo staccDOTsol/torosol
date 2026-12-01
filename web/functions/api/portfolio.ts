@@ -16,6 +16,7 @@ import {
   safePositive,
 } from './_indexerStore'
 import { fetchLiveToroSpotAndNav } from './_candlesEngine'
+import { sanitizeTokenAvatarUrl } from './_mediaStore'
 import { handleGetAssets, type AssetScreenerItem } from './assets'
 
 export interface PortfolioAllocationSlice {
@@ -151,7 +152,7 @@ export async function handleGetPortfolio(
     return memHit.data
   }
 
-  const edgeUrl = `https://torosol.fun/__internal_cache/portfolio_v2/${encodeURIComponent(wallet)}`
+  const edgeUrl = `https://torosol.fun/__internal_cache/portfolio_v3/${encodeURIComponent(wallet)}`
   const edgeHit = await matchEdgeCache<PortfolioApiResponse>(edgeUrl)
   if (edgeHit && edgeHit.updatedAt && now - Date.parse(edgeHit.updatedAt) < PORTFOLIO_EDGE_TTL_MS) {
     isolatePortfolioCache.set(wallet, { data: edgeHit, at: now })
@@ -236,7 +237,7 @@ export async function handleGetPortfolio(
         autoFloorGainSol: roundNum(gainSol, 6),
         floorGainPct: roundNum((navSol - 1) * 100, 2),
         aggroPreset: knownAsset?.aggroPreset ?? 'MostAggro',
-        imageUrl: knownAsset?.imageUrl ?? 'https://torosol.fun/og-torosol.png',
+        imageUrl: sanitizeTokenAvatarUrl(knownAsset?.imageUrl, ADDR.TORO_MINT),
         sparkline: knownAsset?.sparkline ?? [1.0, 1.34, 1.81, navSol],
       })
     } else if (knownAsset) {
@@ -310,7 +311,7 @@ export async function handleGetPortfolio(
         autoFloorGainSol: roundNum(gainSol, 6),
         floorGainPct: roundNum(gainPct, 2),
         aggroPreset: knownAsset.aggroPreset,
-        imageUrl: knownAsset.imageUrl,
+        imageUrl: sanitizeTokenAvatarUrl(knownAsset.imageUrl, mint),
         sparkline: knownAsset.sparkline,
       })
     } else if (mint === ADDR.WSOL_MINT) {

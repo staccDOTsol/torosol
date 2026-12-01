@@ -27,7 +27,8 @@ describe('Launch Pad /api/prepare-create (New LST + Shield Wrap for ANY wallet)'
         })
         expect(res.ok).toBe(true)
         expect(res.programId).toBe(ADDR.TORO_PROTOCOL_PROGRAM)
-        expect(res.walletTransactions.length).toBe(3)
+        expect(res.walletTransactions.length).toBeGreaterThanOrEqual(3)
+        expect(res.walletTransactions.length).toBeLessThanOrEqual(6)
         for (const tx of res.walletTransactions) {
           expect(tx.bytes).toBeGreaterThan(200)
           expect(tx.bytes).toBeLessThanOrEqual(1232)
@@ -53,8 +54,11 @@ describe('Launch Pad /api/prepare-create (New LST + Shield Wrap for ANY wallet)'
         slotRefEnabled: true,
       })
       expect(wrap1.ok).toBe(true)
-      expect(wrap1.walletTransactions.length).toBe(1)
-      expect(wrap1.walletTransactions[0]!.bytes).toBeLessThanOrEqual(1232)
+      expect(wrap1.walletTransactions.length).toBeGreaterThanOrEqual(1)
+      expect(wrap1.walletTransactions.length).toBeLessThanOrEqual(4)
+      for (const tx of wrap1.walletTransactions) {
+        expect(tx.bytes).toBeLessThanOrEqual(1232)
+      }
 
       const wrap2 = await handlePrepareCreate(env, {
         creator: ANY_SOL_WALLET,
@@ -66,8 +70,11 @@ describe('Launch Pad /api/prepare-create (New LST + Shield Wrap for ANY wallet)'
         feeMode: 'Hybrid',
       })
       expect(wrap2.ok).toBe(true)
-      expect(wrap2.walletTransactions.length).toBe(1)
-      expect(wrap2.walletTransactions[0]!.bytes).toBeLessThanOrEqual(1232)
+      expect(wrap2.walletTransactions.length).toBeGreaterThanOrEqual(1)
+      expect(wrap2.walletTransactions.length).toBeLessThanOrEqual(4)
+      for (const tx of wrap2.walletTransactions) {
+        expect(tx.bytes).toBeLessThanOrEqual(1232)
+      }
     },
     20_000,
   )

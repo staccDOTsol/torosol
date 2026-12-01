@@ -528,13 +528,13 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
             Deposit directly from Phantom, Solflare, or Backpack into our owned Orca Whirlpools (Token-2022 native,
             dynamic tick arrays, automatic transfer-fee gross-up). Start with{' '}
             <strong>virtually IL-free SOL / toroSOL</strong> - earning <strong>75% of every Muleta arb swap</strong>{' '}
-            while every 2% burn permanently lifts the Sanctum SOL floor!
+            while every {(toroTransferFeeBps / 100).toFixed(toroTransferFeeBps % 100 === 0 ? 0 : 2)}% burn permanently lifts the Sanctum SOL floor!
           </p>
           <div className="lp-zero-il-toll">
             <ShieldCheck size={13} style={{ flexShrink: 0, color: 'var(--emerald)' }} />
             <span>
               <strong>EXTERNAL LP ZERO-IL TOLL:</strong> LP earns Orca fees · protocol tolls{' '}
-              <strong>200bp T22 + 25% rake</strong> → up-only NAV floor
+              <strong>{toroTransferFeeBps}bp T22 + 25% rake</strong> → up-only NAV floor
             </span>
           </div>
         </div>
@@ -765,7 +765,7 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
             </div>
             <div className="lp-why-tile">
               <strong>MONOTONIC SANCTUM FLOOR</strong>
-              Unmodified SP12tWFx backing + 2% T22 burn tax lifts NAV strictly upward (+{((navSol - 1) * 100).toFixed(1)}
+              Unmodified SP12tWFx backing + {(toroTransferFeeBps / 100).toFixed(toroTransferFeeBps % 100 === 0 ? 0 : 2)}% T22 burn tax lifts NAV strictly upward (+{((navSol - 1) * 100).toFixed(1)}
               % since launch).
             </div>
             <div className="lp-why-tile">
@@ -1172,7 +1172,7 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
               </div>
               <div className="lp-input-wrap">
                 <div className="lp-input-head">
-                  <span>{usdcAutoMint ? 'AUTO-MINT toroSOL' : 'toroSOL (INCL. 2% T22)'}</span>
+                  <span>{usdcAutoMint ? 'AUTO-MINT toroSOL' : `toroSOL (INCL. ${(toroTransferFeeBps / 100).toFixed(toroTransferFeeBps % 100 === 0 ? 0 : 2)}% T22)`}</span>
                   <span>{usdcAnchor === 'B' ? 'ANCHOR' : 'PAIRED'}</span>
                 </div>
                 <input
@@ -1202,7 +1202,7 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
               </span>
             </div>
             <div className="lp-quote-row">
-              <span className="lp-quote-k">T22 Gross-Up (2.00% burn floor lift)</span>
+              <span className="lp-quote-k">T22 Gross-Up ({(toroTransferFeeBps / 100).toFixed(2)}% burn floor lift)</span>
               <span className="lp-quote-v gold">+{fmtNum(usdcQuote.uiT22FeeB, 5)} toroSOL</span>
             </div>
             {usdcAutoMint && usdcQuote.autoMintSolLamports > 0n && (

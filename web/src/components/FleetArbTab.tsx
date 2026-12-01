@@ -60,6 +60,10 @@ interface FleetArbTabProps {
   onSelectRig?: (pool: string | null) => void
   onOpenToken?: (mint: string, action?: TokenActionKey) => void
   onOpenCreate?: () => void
+  walletAddress?: string | null
+  walletConnected?: boolean
+  onOpenConnectWallet?: () => void
+  onSignAndBroadcast?: (unsignedTxBase64: string) => Promise<string>
 }
 
 const STATUS_FILTERS: Array<'ALL' | FleetPoolStatus> = [
@@ -96,6 +100,10 @@ export function FleetArbTab({
   onSelectRig,
   onOpenToken,
   onOpenCreate,
+  walletAddress,
+  walletConnected,
+  onOpenConnectWallet,
+  onSignAndBroadcast,
 }: FleetArbTabProps) {
   const [statusFilter, setStatusFilter] = useState<'ALL' | FleetPoolStatus>('ALL')
   const [opsOpen, setOpsOpen] = useState(subview === 'dials')
@@ -117,6 +125,9 @@ export function FleetArbTab({
   const sum = fleet?.summary
   const liveNavSol = state?.prices.navSol ?? sum?.navSol ?? 1.296
   const liveNavGain = state?.prices.navGainPct ?? sum?.navGainPct ?? 29.6
+  const liveT22Bps = state?.backing.transferFeeBps ?? 200
+  const liveT22PctLabel = `${(liveT22Bps / 100).toFixed(liveT22Bps % 100 === 0 ? 0 : 2)}%`
+  const liveBurnBaitRatio = (liveT22Bps / 12).toFixed(1)
   const stateHolosolSol = (state?.stakes ?? [])
     .filter((s) => s.voter === CHAIN.HOLOSOL_VOTE)
     .reduce((acc, s) => acc + s.sol, 0)
@@ -262,6 +273,11 @@ export function FleetArbTab({
         onOpenToken={(mint, act) => onOpenToken?.(mint, act)}
         onOpenCreate={() => onOpenCreate?.()}
         renderPolWalletSlot={() => lpSection ?? null}
+        walletAddress={walletAddress}
+        walletConnected={walletConnected}
+        onOpenConnectWallet={onOpenConnectWallet}
+        onSignAndBroadcast={onSignAndBroadcast}
+        onRefreshAfterTx={onRefresh}
       />
 
       {/* ================================================================= */}
@@ -346,7 +362,7 @@ export function FleetArbTab({
           <div className="fleet-kpi-card accent-crimson">
             <div className="kpi-label"><span>NAV Floor &amp; Burn Leverage</span><Flame size={13} style={{ color: 'var(--crimson)' }} /></div>
             <div className="fleet-kpi-big" style={{ color: '#fff' }}>+{liveNavGain.toFixed(2)}%</div>
-            <div className="kpi-sub">{liveNavSol.toFixed(6)} SOL · 16.7x burn/bait (200bp/12bp)</div>
+            <div className="kpi-sub">{liveNavSol.toFixed(6)} SOL · {liveBurnBaitRatio}x burn/bait ({liveT22Bps}bp/12bp)</div>
           </div>
 
           <div className="fleet-kpi-card">
@@ -582,7 +598,7 @@ export function FleetArbTab({
             </div>
             <div style={{ fontSize: 13, color: 'var(--text)', lineHeight: 1.45 }}>
               {fleet?.kingmaker.thesisHeadline ??
-                'Dunn (2026) proved side-pool liquidity rigs drive +6.4pp (2.14x) breakout lift with unbounded retail loss on memecoins - toroSOL inverts this via unmodified Sanctum SP12tWFx backing + 2% T22 burn so every side-pool arb cascade permanently raises SOL/toroSOL NAV.'}
+                `Dunn (2026) proved side-pool liquidity rigs drive +6.4pp (2.14x) breakout lift with unbounded retail loss on memecoins - toroSOL inverts this via unmodified Sanctum SP12tWFx backing + ${liveT22PctLabel} T22 burn so every side-pool arb cascade permanently raises SOL/toroSOL NAV.`}
             </div>
           </div>
           <div className="km-index-box">
@@ -1025,7 +1041,7 @@ export function FleetArbTab({
               2. DYNAMIC FEE-LEVER ENGINE f*(Δ_net, f_ext, L_usd)
             </text>
             <text x="340" y="142" textAnchor="middle" fill="#e6ecf8" fontFamily="JetBrains Mono, monospace" fontSize="9.6">
-              ixSetFeeRate (0–600bp) · 25% Proto Rake · 200bp T22 Tax · EV Guard (-87.5% blocked)
+              ixSetFeeRate (0-600bp) · 25% Proto Rake · {liveT22Bps}bp T22 Tax · EV Guard (-87.5% blocked)
             </text>
 
             {/* 3 Parallel Arrows */}
@@ -1045,7 +1061,7 @@ export function FleetArbTab({
               {(sum?.totalKeeperWaves ?? 1867).toLocaleString()} Waves · {(sum?.snipeRatePct ?? 99.0).toFixed(1)}% Snipe
             </text>
             <text x="118" y="276" textAnchor="middle" fill="#00ff94" fontFamily="JetBrains Mono, monospace" fontSize="10">
-              16.7x Burn/Bait · 2% T22 Tax
+              {liveBurnBaitRatio}x Burn/Bait · {liveT22PctLabel} T22 Tax
             </text>
 
             {/* Node 3B: Rank #2 BSdd SOL/USDC */}

@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useState } from 'react'
 import {
+  ArrowRightLeft,
   ArrowUpRight,
   Check,
   Crown,
@@ -10,7 +11,7 @@ import {
   Shield,
   TrendingUp,
 } from 'lucide-react'
-import { CHAIN, LINKS, formatUsd } from '../lib/constants'
+import { CHAIN, formatUsd } from '../lib/constants'
 import { AGGRO_PRESETS } from '../lib/protocolMath'
 import { aggroPresetToSlug, buildAbsoluteShareUrl, buildTokenPath } from '../lib/router'
 import type {
@@ -20,6 +21,7 @@ import type {
   ExploreSortKey,
   LaunchedAssetItem,
 } from '../lib/types'
+import { TokenAvatar } from './TokenAvatar'
 import './ExploreDiscoveryView.css'
 
 function getAggroColor(preset: AggroPresetKey): string {
@@ -95,17 +97,15 @@ function FloorSpotSparkline({ asset, idSuffix }: { asset: LaunchedAssetItem; idS
 }
 
 function AssetAvatar({ asset }: { asset: LaunchedAssetItem }) {
-  const imgSrc = asset.imageUrl || (asset.mint === CHAIN.TORO_MINT ? LINKS.TOKEN_IMAGE : '')
-  if (imgSrc) {
-    return <img src={imgSrc} alt={asset.symbol} className="edv-avatar-sm" loading="lazy" />
-  }
   return (
-    <div
-      className="edv-avatar-sm edv-monogram"
-      style={{ background: `linear-gradient(135deg, ${getAggroColor(asset.aggroPreset)}, #ffb800)` }}
-    >
-      {asset.symbol.slice(0, 3).toUpperCase()}
-    </div>
+    <TokenAvatar
+      src={asset.imageUrl}
+      mint={asset.mint}
+      symbol={asset.symbol}
+      name={asset.name}
+      accentColor={getAggroColor(asset.aggroPreset)}
+      className="edv-avatar-sm"
+    />
   )
 }
 
@@ -126,6 +126,7 @@ export function ExploreDiscoveryView(props: ExploreDiscoveryViewProps) {
     onSyncFilters,
     onSelectToken,
     onNavigateCreate,
+    onOpenSwap,
   } = props
 
   const [copiedMint, setCopiedMint] = useState<string | null>(null)
@@ -174,20 +175,29 @@ export function ExploreDiscoveryView(props: ExploreDiscoveryViewProps) {
             </span>
           </div>
           <div className="d4-stat-pills">
-            <span className="d4-stat-chip pos">
-              <TrendingUp size={13} /> +{topGainPct.toFixed(1)}% #1 Floor
+            <span
+              className="d4-stat-chip pos"
+              title="Historical Floor Since Inception. New mints enter at today's floor; future floor growth depends strictly on future fee burns + base staking yield."
+            >
+              <TrendingUp size={13} /> +{topGainPct.toFixed(1)}% Historical Floor
             </span>
             <span className="d4-stat-chip gold">
               <Flame size={13} /> {totalBurntToroSol.toFixed(2)} ELIM
             </span>
             <span className="d4-stat-chip cyan">
-              {totalToroRigs} Live Rigs
+              {totalToroRigs} Operator Rigs
             </span>
             {totalVol24hUsd > 0 && (
-              <span className="d4-stat-chip">
-                {formatUsd(totalVol24hUsd, 0)} 24h
+              <span
+                className="d4-stat-chip"
+                title="Declared Keeper-Induced Arb Flow + Organic DEX Tape across tracked Orca pools"
+              >
+                {formatUsd(totalVol24hUsd, 0)} 24h (Arb + Organic)
               </span>
             )}
+          </div>
+          <div className="muted" style={{ fontSize: 11, marginTop: 4 }}>
+            Historical floor since inception shown above. New mints enter at today&apos;s on-chain floor; future growth depends on fee burns + staking yield.
           </div>
           <div className="d4-race-wrap compact" aria-label="toroSOL vs SOL race">
             <div className="d4-race-row">
@@ -334,15 +344,30 @@ export function ExploreDiscoveryView(props: ExploreDiscoveryViewProps) {
                 <div className="d4-card-metrics">
                   <div>
                     <span>FLOOR</span>
-                    <strong className="pos">{a.navFloorSol.toFixed(4)} SOL</strong>
+                    <strong className="pos">
+                      {a.navFloorSol.toFixed(4)} SOL
+                      {(a.pendingLiftPct ?? 0) >= 0.01 && (
+                        <small style={{ display: 'block', fontSize: 10, color: 'var(--gold)', fontWeight: 600 }}>
+                          +{a.pendingLiftPct!.toFixed(2)}% pending
+                        </small>
+                      )}
+                    </strong>
                   </div>
                   <div>
                     <span>TVL</span>
                     <strong>{formatUsd(a.tvlSol * safeSolUsd, 0)}</strong>
                   </div>
                   <div>
-                    <span>ELIM</span>
-                    <strong className="gold">{a.totalToroSolBurned.toFixed(2)}</strong>
+                    <span>FEE / ELIM</span>
+                    <strong className="gold">
+                      {a.totalToroSolBurned.toFixed(2)}
+                      <small style={{ display: 'block', fontSize: 10, color: 'var(--muted)', fontWeight: 600 }}>
+                        {(a.currentFeeBps / 100).toFixed(a.currentFeeBps % 100 === 0 ? 0 : 2)}%
+                        {a.nextEpochFeeBps != null && a.nextEpochFeeBps !== a.currentFeeBps
+                          ? ` -> ${(a.nextEpochFeeBps / 100).toFixed(a.nextEpochFeeBps % 100 === 0 ? 0 : 1)}% ep ${a.nextFeeEpoch}`
+                          : ' T22'}
+                      </small>
+                    </strong>
                   </div>
                 </div>
 
@@ -366,6 +391,17 @@ export function ExploreDiscoveryView(props: ExploreDiscoveryViewProps) {
                       <Shield size={11} style={{ color: 'var(--cyan)' }} />
                       +1 Shield
                     </button>
+                    {onOpenSwap && (
+                      <button
+                        type="button"
+                        className="copy-mini"
+                        onClick={() => onOpenSwap(CHAIN.WSOL_MINT, a.mint, '0.05')}
+                        title={`Quick swap ${a.symbol} in-place`}
+                      >
+                        <ArrowRightLeft size={11} style={{ color: 'var(--gold)' }} />
+                        Swap
+                      </button>
+                    )}
                   </div>
                   <button
                     type="button"

@@ -1260,7 +1260,9 @@ export async function renderPortfolioOgPng(data: PortfolioOgData): Promise<Uint8
       const by = barY0 + i * stepY
       const col = HOLDING_COLORS[i % HOLDING_COLORS.length]!
       drawText(s, hItem.symbol, cx + 22, by, 19, C_WHITE, { weight: 0.125 })
-      drawText(s, hItem.balanceText, cx + 160, by + 3, 15, C_SLATE, { weight: 0.09 })
+      const symEndX = cx + 22 + measureTextWidth(hItem.symbol, 19, 0.05)
+      const balanceX = Math.max(cx + 188, Math.ceil(symEndX + 18))
+      drawText(s, hItem.balanceText, balanceX, by + 3, 15, C_SLATE, { weight: 0.09 })
       drawText(s, hItem.valueText, cx + cw - 22, by, 18, col, { align: 'right', weight: 0.12 })
 
       // Bar track + fill
@@ -1391,7 +1393,7 @@ export async function renderLaunchpadOrRouterOgPng(data: LaunchpadOgData): Promi
   drawText(
     s,
     isCreate
-      ? '0% Wrap Mint. 0-Custody 60/40 Auto-POL. Burnt-toroSOL Sink.'
+      ? '0% Wrap Mint. PDA-Owned 60/40 Auto-POL. Burnt-toroSOL Sink.'
       : 'Exact post-T22-fee quotes across 178+ Orca pools in 1x 4KB TxV1.',
     48,
     300,

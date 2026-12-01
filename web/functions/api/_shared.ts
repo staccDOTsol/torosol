@@ -368,12 +368,96 @@ export interface ParsedStakePool {
   poolTokenSupply: bigint
   lastUpdateEpoch: number
   navSol: number
+  epochFeeBps: number
+  solDepositFeeBps: number
+  solWithdrawalFeeBps: number
+  nextSolWithdrawalFeeBps: number | null
+  solReferralFeePct: number
+}
+
+function feeFractionToBps(numerator: bigint, denominator: bigint): number {
+  if (denominator <= 0n || numerator <= 0n) return 0
+  return Math.min(10_000, Math.round((Number(numerator) * 10_000) / Number(denominator)))
 }
 
 export function parseStakePool(d: Uint8Array): ParsedStakePool {
   const totalLamports = readU64LE(d, 258)
   const poolTokenSupply = readU64LE(d, 266)
   const lastUpdateEpoch = Number(readU64LE(d, 274))
+
+  // Sequential Borsh fee fields begin at offset 330 (matching toro-common/src/stake_pool.rs bit-for-bit!)
+  let epochFeeBps = 0
+  let solDepositFeeBps = 0
+  let solWithdrawalFeeBps = 0
+  let nextSolWithdrawalFeeBps: number | null = null
+  let solReferralFeePct = 0
+
+  if (d.length >= 346) {
+    let o = 330
+    const readFee = (): { num: bigint; den: bigint } | null => {
+      if (o + 16 > d.length) return null
+      const den = readU64LE(d, o)
+      const num = readU64LE(d, o + 8)
+      o += 16
+      return { num, den }
+    }
+    const readFutureFee = (): { num: bigint; den: bigint } | null => {
+      if (o >= d.length) return null
+      const tag = d[o]!
+      o += 1
+      if (tag === 1 || tag === 2) {
+        if (o + 16 > d.length) return null
+        const den = readU64LE(d, o)
+        const num = readU64LE(d, o + 8)
+        o += 16
+        return { num, den }
+      }
+      return null
+    }
+    const skipOptPk = (): boolean => {
+      if (o >= d.length) return false
+      const tag = d[o]!
+      o += 1
+      if (tag === 1) {
+        if (o + 32 > d.length) return false
+        o += 32
+      }
+      return true
+    }
+
+    const ef = readFee()
+    if (ef) {
+      epochFeeBps = feeFractionToBps(ef.num, ef.den)
+      readFutureFee() // next_epoch_fee
+      if (skipOptPk() && skipOptPk()) {
+        // preferred_deposit_validator, preferred_withdraw_validator
+        if (readFee() && readFee()) {
+          // stake_deposit_fee, stake_withdrawal_fee
+          readFutureFee() // next_stake_withdrawal_fee
+          if (o < d.length) {
+            o += 1 // stake_referral_fee
+            if (skipOptPk()) {
+              // sol_deposit_authority
+              const sdf = readFee()
+              if (sdf) solDepositFeeBps = feeFractionToBps(sdf.num, sdf.den)
+              if (o < d.length) {
+                solReferralFeePct = d[o]!
+                o += 1
+                if (skipOptPk()) {
+                  // sol_withdraw_authority
+                  const swf = readFee()
+                  if (swf) solWithdrawalFeeBps = feeFractionToBps(swf.num, swf.den)
+                  const nswf = readFutureFee()
+                  if (nswf) nextSolWithdrawalFeeBps = feeFractionToBps(nswf.num, nswf.den)
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
   return {
     manager: new PublicKey(d.slice(1, 33)),
     staker: new PublicKey(d.slice(33, 65)),
@@ -385,6 +469,11 @@ export function parseStakePool(d: Uint8Array): ParsedStakePool {
     poolTokenSupply,
     lastUpdateEpoch,
     navSol: poolTokenSupply > 0n ? Number(totalLamports) / Number(poolTokenSupply) : 1.0,
+    epochFeeBps,
+    solDepositFeeBps,
+    solWithdrawalFeeBps,
+    nextSolWithdrawalFeeBps,
+    solReferralFeePct,
   }
 }
 
@@ -452,13 +541,39 @@ export function sqrtPriceX64ToPrice(sqrtPrice: bigint, decA: number, decB: numbe
   return ratio * ratio * 10 ** (decA - decB)
 }
 
-export function parseMintT22(d: Uint8Array, curEpoch: number) {
+export interface EpochProgressMeta {
+  epoch: number
+  slotIndex?: number
+  slotsInEpoch?: number
+}
+
+export function computeEpochEtaHours(
+  targetEpoch: number,
+  curEpoch: number,
+  slotIndex?: number,
+  slotsInEpoch?: number,
+): number | null {
+  if (!Number.isFinite(targetEpoch) || !Number.isFinite(curEpoch) || targetEpoch <= curEpoch) return null
+  const perEpoch = slotsInEpoch && slotsInEpoch > 0 ? slotsInEpoch : 432_000
+  const idx = slotIndex !== undefined && slotIndex >= 0 ? Math.min(slotIndex, perEpoch) : 0
+  const slotsLeft = (targetEpoch - curEpoch - 1) * perEpoch + Math.max(0, perEpoch - idx)
+  return Math.round(((slotsLeft * 0.4) / 3600) * 10) / 10
+}
+
+export function parseMintT22(d: Uint8Array, curEpoch: number, epochMeta?: EpochProgressMeta) {
+  const mintAuthOpt = readU32LE(d, 0)
+  const mintAuthority = mintAuthOpt === 1 ? new PublicKey(d.slice(4, 36)).toBase58() : null
   const supply = readU64LE(d, 36)
   const freezeAuthOpt = readU32LE(d, 46)
   const freezeAuthority = freezeAuthOpt === 1 ? new PublicKey(d.slice(50, 82)).toBase58() : null
   let transferFeeBps = 200
+  let nextEpochFeeBps: number | null = null
+  let nextFeeEpoch: number | null = null
+  let scheduledFeeEtaHours: number | null = null
   let withheldInMint = 0n
-  let transferFeeConfigAuthority: string = ADDR.OPERATOR
+  let transferFeeConfigAuthority: string | null = null
+  let withdrawWithheldAuthority: string | null = null
+  const ZERO = '11111111111111111111111111111111'
   if (d.length > 165 && d[165] === 1) {
     let off = 166
     while (off + 4 <= d.length) {
@@ -467,16 +582,42 @@ export function parseMintT22(d: Uint8Array, curEpoch: number) {
       if (type === 0) break
       if (type === 1 && off + 4 + 108 <= d.length) {
         const base = off + 4
-        transferFeeConfigAuthority = new PublicKey(d.slice(base, base + 32)).toBase58()
+        const cfgAuth = new PublicKey(d.slice(base, base + 32)).toBase58()
+        const wdAuth = new PublicKey(d.slice(base + 32, base + 64)).toBase58()
+        transferFeeConfigAuthority = cfgAuth === ZERO ? null : cfgAuth
+        withdrawWithheldAuthority = wdAuth === ZERO ? null : wdAuth
         withheldInMint = readU64LE(d, base + 64)
+        const olderBps = readU16LE(d, base + 88)
         const newerEpoch = readU64LE(d, base + 90)
-        transferFeeBps = BigInt(curEpoch) >= newerEpoch ? readU16LE(d, base + 106) : readU16LE(d, base + 88)
+        const newerBps = readU16LE(d, base + 106)
+        transferFeeBps = BigInt(curEpoch) >= newerEpoch ? newerBps : olderBps
+        if (newerEpoch > BigInt(curEpoch) && newerBps !== transferFeeBps) {
+          nextEpochFeeBps = newerBps
+          nextFeeEpoch = Number(newerEpoch)
+          scheduledFeeEtaHours = computeEpochEtaHours(
+            nextFeeEpoch,
+            curEpoch,
+            epochMeta?.slotIndex,
+            epochMeta?.slotsInEpoch,
+          )
+        }
         break
       }
       off += 4 + len
     }
   }
-  return { supply, freezeAuthority, transferFeeBps, withheldInMint, transferFeeConfigAuthority }
+  return {
+    supply,
+    mintAuthority,
+    freezeAuthority,
+    transferFeeBps,
+    nextEpochFeeBps,
+    nextFeeEpoch,
+    scheduledFeeEtaHours,
+    withheldInMint,
+    transferFeeConfigAuthority: transferFeeConfigAuthority ?? '',
+    withdrawWithheldAuthority: withdrawWithheldAuthority ?? '',
+  }
 }
 
 // ---------------------------------------------------------------------------

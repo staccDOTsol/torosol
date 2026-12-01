@@ -1,12 +1,13 @@
 // GET / POST /api/prepare-route
 // Live On-Chain `toroWtvp7DNVwSBp3RiYf3g8yydrmRUgmmvfHkwBbqG` Permissionless Router & PR #694 Wrap Compiler
-// Builds real, wallet-ready (Phantom/Solflare/Backpack v0 + 0x81 v1 metadata) atomic 1-tx routes for ANY user wallet!
-// Supports:
-//   - Direct & Recursive Shield Wraps (`USDC -> toroUSDC`, `toroUSDC -> toro2USDC`, `USDC -> toro2USDC`, depth N)
-//   - Direct & Recursive Shield Unwraps (`toro2USDC -> toroUSDC -> USDC`, depth N)
-//   - Direct SOL <-> StakePool LSTs (`toroSOL`, `toroLST-ARpP`, `JitoSOL`, `bSOL`, `JupSOL`, `hSOL`)
-//   - Atomic LST_A <-> LST_B via `toroWtvp::swap_lst_to_lst` (disc 36)
-//   - Cross-Asset SOL/toroSOL <-> Wrapped USD/USDC (`SOL -> toro2USDC` via best of direct Whirlpool vs Orca 4bp + `toroWtvp::wrap_tokens`!)
+// 100% Dynamic On-Chain Discovery — ZERO static tables of toroWtvp launches, WrapVaults, ManagedPairs, or Whirlpools!
+// Builds real, wallet-ready (Phantom/Solflare/Backpack v0 <= 1,232 B + 0x81 v1 metadata) atomic 1-tx routes for ANY wallet!
+// Dynamically discovers:
+//   - ALL `toroWtvp` `LaunchedLst`, `WrapVault` (arbitrary recursive depth), and `ManagedPair` PDAs live on-chain
+//   - Instant zero-latency PDA/memcmp fallback for brand-new launches created 1 second ago
+//   - ALL `2JFwRaPC...` (`12Nqk2jy` + `toroSOL`) Whirlpools + deterministic Orca Main Whirlpool PDAs
+//   - ALL SPL StakePool (`SPoo1Ku8...`), Sanctum Single (`SP12tWFx...`), and Sanctum Multi (`SPMBzsVU...`) LSTs
+//   - Live Token-2022 `TokenMetadata` symbols (`inSymbol`, `outSymbol`) for every launched/wrapped token
 // ZERO KV writes, ZERO external jup.ag redirects, single-signer ephemeral WSOL (never touches DrfWXM7a)!
 
 import {
@@ -18,9 +19,12 @@ import {
   ixCreateAtaIdempotent,
   jsonResponse,
   parseStakePool,
+  parseValidatorList,
   readU16LE,
+  readU32LE,
   readU64LE,
   rpcCall,
+  writeU32LE,
   writeU64LE,
   type WorkerEnv,
 } from './_shared'
@@ -29,6 +33,7 @@ import {
   ComputeBudgetProgram,
   parseAddressLookupTableEdge,
   PublicKey,
+  sha256Sync,
   StakeProgram,
   SystemProgram,
   SYSVAR_CLOCK_PUBKEY,
@@ -70,74 +75,142 @@ export interface PrepareRouteRequest {
   txVersion?: 'v0' | 'v1'
 }
 
+// Program IDs, WhirlpoolsConfig IDs, Genesis Flagship toroSOL, and Public Solana ALTs ONLY.
+// ZERO static tables of toroWtvp launches, WrapVaults, ManagedPairs, Whirlpools, or external StakePools!
 const TORO_PROGRAM_PK = new PublicKey(ADDR.TORO_PROTOCOL_PROGRAM)
 const TORO_MINT_PK = new PublicKey(ADDR.TORO_MINT)
 const TORO_STAKE_POOL_PK = new PublicKey(ADDR.STAKE_POOL)
 const TORO_STAKE_POOL_PROGRAM_PK = new PublicKey(ADDR.STAKE_POOL_PROGRAM)
 const USDC_MINT_PK = new PublicKey(ADDR.USDC_MINT)
+
+const TORO_ORCA_CONFIG_STR = '2JFwRaPCGHEaMKBqHWzAx4bZS8ZRQ9GohUzG3fKYB52Z'
+const ORCA_MAIN_CONFIG_PK = new PublicKey('2LecshUwdy9xi7meFgHtFJQNSKk4KdTrcpvaB56dP2NQ')
 const SANCTUM_CORE_ALT_PK = new PublicKey('4sKLJ1Qoudh8PJyqBeuKocYdsZvxTcRShUt9aKqwhgvC')
 const ORCA_SOL_USDC_ALT_PK = new PublicKey('8gBdeyaVvGcAEJ9cF3cKDBaJyo5Cc5oNaEKDdvmQrP32')
+
+const PROTOCOL_CONFIG_PK = PublicKey.findProgramAddressSync(
+  [new TextEncoder().encode('protocol-config')],
+  TORO_PROGRAM_PK,
+)[0]
+const ROUTER_CONFIG_PK = PublicKey.findProgramAddressSync(
+  [new TextEncoder().encode('router-config')],
+  TORO_PROGRAM_PK,
+)[0]
+const ROUTER_FEE_VAULT_PK = PublicKey.findProgramAddressSync(
+  [new TextEncoder().encode('router-fee-vault')],
+  TORO_PROGRAM_PK,
+)[0]
+const TOROSOL_SINK_PK = PublicKey.findProgramAddressSync(
+  [new TextEncoder().encode('torosol-sink')],
+  TORO_PROGRAM_PK,
+)[0]
+const TOROSOL_SINK_ATA_PK = deriveAta(TOROSOL_SINK_PK, TORO_MINT_PK, TOKEN_2022_PROGRAM_PK)
+const ZERO_PK_STR = '11111111111111111111111111111111'
+
+const STAKE_POOL_PROGRAMS = [
+  'SP12tWFxD9oJsVWNavTTBZvMbA6gkAmxtVgxdqvyvhY', // Sanctum Single (toroSOL + LaunchedLst + hSOL)
+  'SPoo1Ku8WFXoNDMHPsrGSTSG1Y47rzgn41SLUNakuHy', // SPL StakePool (JitoSOL, bSOL, etc.)
+  'SPMBzsVUuoHA4Jm6KunbsotaahvVikZs1JyTW6iJvbn', // Sanctum Multi (JupSOL, etc.)
+] as const
+
+const BASE_SYMBOLS: Record<string, string> = {
+  [ADDR.WSOL_MINT]: 'SOL',
+  [ADDR.USDC_MINT]: 'USDC',
+  [ADDR.USDT_MINT]: 'USDT',
+  [ADDR.TORO_MINT]: 'toroSOL',
+  [ADDR.JITO_SOL_MINT]: 'JitoSOL',
+  [ADDR.MSOL_MINT]: 'mSOL',
+  [ADDR.INF_MINT]: 'INF',
+  bSo13r4TkiE4KumL71LsHTPpL2euBYLFx6h9HP3piy1: 'bSOL',
+  jupSoLaHXQiZZTSfEWMTRRgpnyFm8f6sZdosWBjx93v: 'JupSOL',
+  he1iusmfkpAdwvxLNGV8Y1iSbj4rUy6yMhEA3fotn9A: 'hSOL',
+}
 
 const IX_ORCA_SWAP_V2 = Uint8Array.from([43, 4, 237, 11, 26, 201, 30, 98])
 const MIN_SQRT_PRICE_X64 = 4295048016n + 1n
 const MAX_SQRT_PRICE_X64 = 79226673515401279992447579055n - 1n
 const TOKEN_ACCOUNT_RENT_165 = 2_039_280n
 
-// Canonical live mainnet WrapVault PDAs, StakePools & Orca Whirlpools
-const KNOWN_WRAP_VAULT_PDAS = [
-  '54gbPDBLWzNP3bjFVfc43cMp4QNUeFVucUkwADDPZsDL', // toroUSDC (d=1, vaultId=1000)
-  '7pK3m1kMLgzGgyNvXAqKvdyWmk497ELJv8QujJptCPqt', // toro2USDC (d=2, vaultId=1000)
-]
+const DISC_LAUNCHED_LST = sha256Sync(new TextEncoder().encode('account:LaunchedLst')).slice(0, 8)
+const DISC_WRAP_VAULT = sha256Sync(new TextEncoder().encode('account:WrapVault')).slice(0, 8)
+const DISC_MANAGED_PAIR = sha256Sync(new TextEncoder().encode('account:ManagedPair')).slice(0, 8)
 
-const SPL_STAKE_POOL_PROGRAM_STR = 'SPoo1Ku8WFXoNDMHPsrGSTSG1Y47rzgn41SLUNakuHy'
-const SANCTUM_SINGLE_PROGRAM_STR = 'SP12tWFxD9oJsVWNavTTBZvMbA6gkAmxtVgxdqvyvhY'
-
-const KNOWN_STAKE_POOLS: Record<string, { stakePool: string; stakePoolProgram: string; symbol: string }> = {
-  [ADDR.TORO_MINT]: {
-    stakePool: ADDR.STAKE_POOL,
-    stakePoolProgram: ADDR.STAKE_POOL_PROGRAM,
-    symbol: 'toroSOL',
-  },
-  ARpP8tFULRYiqoMmdAi4yMycVEuqgBnMkUbj8qBmE1av: {
-    stakePool: '75h5aG9VPdsVrE9jjUF79zVJJgvQMdLmyHP76RUFGyrh',
-    stakePoolProgram: SANCTUM_SINGLE_PROGRAM_STR,
-    symbol: 'toroLST-ARpP',
-  },
-  [ADDR.JITO_SOL_MINT]: {
-    stakePool: 'Jito4APyf642JPZPx3hGc6WWJ8zPKtRbRs4P815Awbb',
-    stakePoolProgram: SPL_STAKE_POOL_PROGRAM_STR,
-    symbol: 'JitoSOL',
-  },
-  bSo13r4TkiE4KumL71LsHTPpL2euBYLFx6h9HP3piy1: {
-    stakePool: 'stk9ApL5HeVAwPLr3TLhDXdZS8ptVu7zp6ov8HFDuMi',
-    stakePoolProgram: SPL_STAKE_POOL_PROGRAM_STR,
-    symbol: 'bSOL',
-  },
-  jupSoLaHXQiZZTSfEWMTRRgpnyFm8f6sZdosWBjx93v: {
-    stakePool: '8VpRhuxa7sUUepdY3kQiTmX9rS5vx4WgaXiAnXq4KCtr',
-    stakePoolProgram: SANCTUM_SINGLE_PROGRAM_STR,
-    symbol: 'JupSOL',
-  },
-  he1iusmfkpAdwvxLNGV8Y1iSbj4rUy6yMhEA3fotn9A: {
-    stakePool: '3wK2g8ZdzAH8FJ7PKr2RcvGh7V9VYson5hrVsJM5Lmws',
-    stakePoolProgram: SANCTUM_SINGLE_PROGRAM_STR,
-    symbol: 'hSOL',
-  },
+function hasAccountDisc(buf: Uint8Array, expected: Uint8Array): boolean {
+  if (buf.length < 8) return false
+  for (let i = 0; i < 8; i++) {
+    if (buf[i] !== expected[i]) return false
+  }
+  return true
 }
 
-const CANONICAL_WHIRLPOOLS = {
-  SOL_USDC: 'Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE', // 4bp $50M+ SOL/USDC
-  USDC_TOROSOL: '559rsvoXtSiwdXZJX6rYhvanz7frfrCb7V1HHSfEXAd3', // 30bp USDC/toroSOL
-  SOL_TOROSOL: '3m5V1UfeYiFUiMRQxvdZQv6kktUcSCHzbMa4HsVSt2Up', // 30bp SOL/toroSOL
-  TOROUSDC_TOROSOL: 'AowCFrJnuwXFCqXrukTpnrAwUsN8TjKcLLWdDg5ENrW6', // K5 toroUSDC/toroSOL
-  TORO2USDC_TOROSOL: 'BDVSAJqju1thg2KtCn3ei3QLpjqFoyKeTTo24XzzKwh8', // K6 toro2USDC/toroSOL
-  USDC_TOROUSDC: '8JJNF2KSyfRepF7M6w6p9yzQvrzsS3kncxrZKXc9an5q', // K1 USDC/toroUSDC
-  TORO2USDC_TOROUSDC: '5GCyAoqB6o47dSae2iYkpn9cPemh9fa6ndeL8ozNrRb9', // K2 toro2USDC/toroUSDC
-  SOL_TOROLST: 'GaTKDnGFURvL2ck4WYEtk5AqYxXHAgjmbDqJ67bxjgtT', // K3 SOL/toroLST
-  TOROLST_TOROSOL: 'qLxb9oJRdBDor24jca3pFLempEsDujDWKTctgRXyQpN', // K4 toroLST/toroSOL
-} as const
+function deriveLaunchedLstPda(mintPk: PublicKey): PublicKey {
+  return PublicKey.findProgramAddressSync(
+    [new TextEncoder().encode('launched-lst'), mintPk.toBytes()],
+    TORO_PROGRAM_PK,
+  )[0]
+}
 
-interface DecodedWrapVault {
+function deriveManagedPairPda(assetMintPk: PublicKey): PublicKey {
+  return PublicKey.findProgramAddressSync(
+    [new TextEncoder().encode('managed-pair'), assetMintPk.toBytes()],
+    TORO_PROGRAM_PK,
+  )[0]
+}
+
+function compareBytesLex(a: Uint8Array, b: Uint8Array): number {
+  const len = Math.min(a.length, b.length)
+  for (let i = 0; i < len; i++) {
+    if (a[i]! !== b[i]!) return a[i]! < b[i]! ? -1 : 1
+  }
+  return a.length - b.length
+}
+
+function writeU16LE(v: number): Uint8Array {
+  return Uint8Array.of(v & 0xff, (v >> 8) & 0xff)
+}
+
+function deriveOrcaWhirlpoolPda(
+  configPk: PublicKey,
+  mint1: PublicKey,
+  mint2: PublicKey,
+  tickSpacing: number,
+): PublicKey {
+  const b1 = mint1.toBytes()
+  const b2 = mint2.toBytes()
+  const [mintA, mintB] = compareBytesLex(b1, b2) <= 0 ? [b1, b2] : [b2, b1]
+  return PublicKey.findProgramAddressSync(
+    [new TextEncoder().encode('whirlpool'), configPk.toBytes(), mintA, mintB, writeU16LE(tickSpacing)],
+    ORCA_PROGRAM_PK,
+  )[0]
+}
+
+function parseT22SymbolInline(d: Uint8Array | undefined | null): string | null {
+  if (!d || d.length <= 166 || d[165] !== 1) return null
+  let off = 166
+  const dec = new TextDecoder()
+  while (off + 4 <= d.length) {
+    const extType = readU16LE(d, off)
+    const extLen = readU16LE(d, off + 2)
+    if (extType === 0) break
+    if (extType === 19 && off + 4 + extLen <= d.length) {
+      let cur = off + 4 + 64 // skip update_authority(32) + mint(32)
+      const end = off + 4 + extLen
+      if (cur + 4 > end) return null
+      const nameLen = readU32LE(d, cur)
+      cur += 4 + nameLen
+      if (cur + 4 > end) return null
+      const symLen = readU32LE(d, cur)
+      cur += 4
+      if (cur + symLen > end) return null
+      const sym = dec.decode(d.subarray(cur, cur + symLen)).replace(/[\u0000-\u001f<>]/g, '').trim()
+      return sym || null
+    }
+    off += 4 + extLen
+  }
+  return null
+}
+
+interface RawWrapVaultRecord {
   pda: PublicKey
   unwrappedMint: PublicKey
   wrappedMint: PublicKey
@@ -149,6 +222,9 @@ interface DecodedWrapVault {
   protocolFeeBps: number
   decimals: number
   wrapDepth: number
+}
+
+interface DecodedWrapVault extends RawWrapVaultRecord {
   escrowAtoms: bigint
   wrappedSupply: bigint
   unwrappedTokenProgram: PublicKey
@@ -161,13 +237,35 @@ interface DecodedStakePoolEntry {
   symbol: string
   stakePool: PublicKey
   stakePoolProgram: PublicKey
+  validatorList: PublicKey
   withdrawAuthority: PublicKey
   reserveStake: PublicKey
   managerFeeAccount: PublicKey
   tokenProgram: PublicKey
   totalLamports: bigint
   poolTokenSupply: bigint
+  lastUpdateEpoch: number
   navSol: number
+}
+
+interface RawLaunchedLstRecord {
+  pda: PublicKey
+  mintStr: string
+  stakePoolStr: string
+  creatorStr: string
+  transferFeeBps: number
+}
+
+interface RawManagedPairRecord {
+  pda: PublicKey
+  assetMint: PublicKey
+  assetMintStr: string
+  whirlpool: PublicKey
+  whirlpoolStr: string
+  pairAssetAta: PublicKey
+  pairTorosolAta: PublicKey
+  torosolIsA: boolean
+  flags: number
 }
 
 interface DecodedPoolWithVaults {
@@ -181,6 +279,221 @@ interface DecodedPoolWithVaults {
   decimalsB: number
   t22FeeBpsA: number
   t22FeeBpsB: number
+}
+
+interface DynamicRouterSnapshot {
+  fetchedAt: number
+  launchedLsts: RawLaunchedLstRecord[]
+  rawWraps: RawWrapVaultRecord[]
+  managedPairs: RawManagedPairRecord[]
+  managedPairWhirlpools: string[]
+  liveConfigPools: Array<{ addressStr: string; address: PublicKey; pool: EdgeWhirlpool }>
+}
+
+const ROUTER_DISCOVERY_TTL_MS = 12_000
+let routerDiscoveryCache: DynamicRouterSnapshot | null = null
+
+export function resetRouterDiscoveryCacheForTest(): void {
+  routerDiscoveryCache = null
+}
+
+function parseRawWrapVault(pubkeyStr: string, d: Uint8Array): RawWrapVaultRecord | null {
+  if (d.length < 1744 || !hasAccountDisc(d, DISC_WRAP_VAULT)) return null
+  return {
+    pda: new PublicKey(pubkeyStr),
+    unwrappedMint: new PublicKey(d.subarray(8, 40)),
+    wrappedMint: new PublicKey(d.subarray(72, 104)),
+    escrow: new PublicKey(d.subarray(104, 136)),
+    protocolFeeTreasury: new PublicKey(d.subarray(168, 200)),
+    vaultId: readU64LE(d, 296),
+    unwrapFeeBps: readU16LE(d, 1716),
+    wrapReferralBps: readU16LE(d, 1718),
+    protocolFeeBps: readU16LE(d, 1720),
+    decimals: d[1730] ?? 6,
+    wrapDepth: d[1736] || 1,
+  }
+}
+
+async function getMultipleAccountsChunked(
+  env: WorkerEnv,
+  keys: string[],
+): Promise<Array<{ data?: [string, string]; owner?: string; lamports?: number } | null>> {
+  if (keys.length === 0) return []
+  const chunks: string[][] = []
+  for (let i = 0; i < keys.length; i += 100) {
+    chunks.push(keys.slice(i, i + 100))
+  }
+  const results = await Promise.all(
+    chunks.map((chunk) =>
+      rpcCall<{ value: Array<{ data?: [string, string]; owner?: string; lamports?: number } | null> }>(
+        env,
+        'getMultipleAccounts',
+        [chunk, { encoding: 'base64', commitment: 'confirmed' }],
+      ).catch(() => ({ value: chunk.map(() => null) })),
+    ),
+  )
+  const flat: Array<{ data?: [string, string]; owner?: string; lamports?: number } | null> = []
+  for (let c = 0; c < chunks.length; c++) {
+    const vals = results[c]?.value ?? []
+    for (let i = 0; i < chunks[c]!.length; i++) {
+      flat.push(vals[i] ?? null)
+    }
+  }
+  return flat
+}
+
+/**
+ * Dynamically discovers ALL live `toroWtvp` LaunchedLsts, WrapVaults, ManagedPairs,
+ * and ALL `2JFwRaPC...` (`12Nqk2jy` + `toroSOL`) Orca Whirlpools on-chain in parallel!
+ * Cached 12s per isolate; automatically refreshed on-demand when an unseen mint arrives.
+ */
+async function discoverLiveProtocolAndPools(
+  env: WorkerEnv,
+  forceRefresh = false,
+): Promise<DynamicRouterSnapshot> {
+  const now = Date.now()
+  if (!forceRefresh && routerDiscoveryCache && now - routerDiscoveryCache.fetchedAt < ROUTER_DISCOVERY_TTL_MS) {
+    return routerDiscoveryCache
+  }
+
+  const [toroAccounts, configWhirlpools] = await Promise.all([
+    rpcCall<Array<{ pubkey: string; account: { data?: [string, string]; owner?: string } }>>(
+      env,
+      'getProgramAccounts',
+      [ADDR.TORO_PROTOCOL_PROGRAM, { encoding: 'base64', commitment: 'confirmed' }],
+    ).catch(() => []),
+    rpcCall<Array<{ pubkey: string; account: { data?: [string, string]; owner?: string } }>>(
+      env,
+      'getProgramAccounts',
+      [
+        ADDR.ORCA_PROGRAM,
+        {
+          encoding: 'base64',
+          commitment: 'confirmed',
+          filters: [{ dataSize: 653 }, { memcmp: { offset: 8, bytes: TORO_ORCA_CONFIG_STR } }],
+        },
+      ],
+    ).catch(() => []),
+  ])
+
+  const launchedLsts: RawLaunchedLstRecord[] = []
+  const rawWraps: RawWrapVaultRecord[] = []
+  const managedPairs: RawManagedPairRecord[] = []
+  const managedPairWhirlpools: string[] = []
+  const seenMpWp = new Set<string>()
+
+  for (const item of toroAccounts ?? []) {
+    const b64 = item?.account?.data?.[0]
+    if (!b64) continue
+    const d = base64ToBytes(b64)
+    if (d.length >= 432 && hasAccountDisc(d, DISC_LAUNCHED_LST)) {
+      const mintStr = new PublicKey(d.subarray(8, 40)).toBase58()
+      const stakePoolStr = new PublicKey(d.subarray(40, 72)).toBase58()
+      const creatorStr = new PublicKey(d.subarray(296, 328)).toBase58()
+      const transferFeeBps = readU16LE(d, 412)
+      if (stakePoolStr !== ZERO_PK_STR) {
+        launchedLsts.push({
+          pda: new PublicKey(item.pubkey),
+          mintStr,
+          stakePoolStr,
+          creatorStr,
+          transferFeeBps,
+        })
+      }
+    } else if (d.length >= 1744 && hasAccountDisc(d, DISC_WRAP_VAULT)) {
+      const parsed = parseRawWrapVault(item.pubkey, d)
+      if (parsed) rawWraps.push(parsed)
+    } else if (d.length >= 1984 && hasAccountDisc(d, DISC_MANAGED_PAIR)) {
+      const assetMint = new PublicKey(d.subarray(1464, 1496))
+      const whirlpool = new PublicKey(d.subarray(1592, 1624))
+      const wpStr = whirlpool.toBase58()
+      if (wpStr !== ZERO_PK_STR) {
+        managedPairs.push({
+          pda: new PublicKey(item.pubkey),
+          assetMint,
+          assetMintStr: assetMint.toBase58(),
+          whirlpool,
+          whirlpoolStr: wpStr,
+          pairAssetAta: new PublicKey(d.subarray(1816, 1848)),
+          pairTorosolAta: new PublicKey(d.subarray(1848, 1880)),
+          torosolIsA: d[1977] === 1,
+          flags: readU32LE(d, 1444),
+        })
+        if (!seenMpWp.has(wpStr)) {
+          seenMpWp.add(wpStr)
+          managedPairWhirlpools.push(wpStr)
+        }
+      }
+    }
+  }
+
+  const liveConfigPools: Array<{ addressStr: string; address: PublicKey; pool: EdgeWhirlpool }> = []
+  for (const item of configWhirlpools ?? []) {
+    const b64 = item?.account?.data?.[0]
+    if (!b64) continue
+    const d = base64ToBytes(b64)
+    if (d.length < 245) continue
+    const pool = parseWhirlpoolEdge(d)
+    if (pool.liquidity > 0n) {
+      liveConfigPools.push({ addressStr: item.pubkey, address: new PublicKey(item.pubkey), pool })
+    }
+  }
+
+  const snap: DynamicRouterSnapshot = {
+    fetchedAt: now,
+    launchedLsts,
+    rawWraps,
+    managedPairs,
+    managedPairWhirlpools,
+    liveConfigPools,
+  }
+  if (launchedLsts.length > 0 || rawWraps.length > 0 || liveConfigPools.length > 0) {
+    routerDiscoveryCache = snap
+  }
+  return snap
+}
+
+/**
+ * Dynamically discovers ANY external StakePool (SPL StakePool, Sanctum Single, Sanctum Multi)
+ * for a given LST mint via `memcmp` on `pool_mint` at exact byte offset 162 — ZERO static table!
+ */
+async function discoverExternalStakePoolForMint(
+  env: WorkerEnv,
+  mintStr: string,
+): Promise<{ stakePoolStr: string; ownerProgramStr: string; bytes: Uint8Array } | null> {
+  const queries = await Promise.all(
+    STAKE_POOL_PROGRAMS.map((prog) =>
+      rpcCall<Array<{ pubkey: string; account: { data?: [string, string]; owner?: string } }>>(
+        env,
+        'getProgramAccounts',
+        [
+          prog,
+          {
+            encoding: 'base64',
+            commitment: 'confirmed',
+            filters: [{ memcmp: { offset: 162, bytes: mintStr } }],
+          },
+        ],
+      )
+        .then((arr) => ({ prog, arr: arr ?? [] }))
+        .catch(() => ({ prog, arr: [] })),
+    ),
+  )
+  for (const q of queries) {
+    for (const item of q.arr) {
+      const b64 = item?.account?.data?.[0]
+      if (!b64) continue
+      const bytes = base64ToBytes(b64)
+      if (bytes.length >= 282) {
+        return {
+          stakePoolStr: item.pubkey,
+          ownerProgramStr: item.account.owner || q.prog,
+          bytes,
+        }
+      }
+    }
+  }
+  return null
 }
 
 function writeU128LE(v: bigint): Uint8Array {
@@ -278,6 +591,281 @@ function ixDepositSolAnyPool(args: {
   })
 }
 
+function ixWithdrawSolAnyPool(args: {
+  sp: DecodedStakePoolEntry
+  user: PublicKey
+  sourceAta: PublicKey
+  poolTokens: bigint
+}): TransactionInstruction {
+  return new TransactionInstruction({
+    programId: args.sp.stakePoolProgram,
+    keys: [
+      { pubkey: args.sp.stakePool, isSigner: false, isWritable: true },
+      { pubkey: args.sp.withdrawAuthority, isSigner: false, isWritable: false },
+      { pubkey: args.user, isSigner: true, isWritable: false },
+      { pubkey: args.sourceAta, isSigner: false, isWritable: true },
+      { pubkey: args.sp.reserveStake, isSigner: false, isWritable: true },
+      { pubkey: args.user, isSigner: false, isWritable: true },
+      { pubkey: args.sp.managerFeeAccount, isSigner: false, isWritable: true },
+      { pubkey: args.sp.mint, isSigner: false, isWritable: true },
+      { pubkey: SYSVAR_CLOCK_PUBKEY, isSigner: false, isWritable: false },
+      { pubkey: SYSVAR_STAKE_HISTORY_PUBKEY, isSigner: false, isWritable: false },
+      { pubkey: StakeProgram.programId, isSigner: false, isWritable: false },
+      { pubkey: args.sp.tokenProgram, isSigner: false, isWritable: false },
+    ],
+    data: concatBytes(Uint8Array.of(16), writeU64LE(args.poolTokens)),
+  })
+}
+
+/**
+ * Dynamic StakePool Epoch Rollover Auto-Sync (#929 #1):
+ * Works across ALL 3 SPL-family StakePool programs (SP12tWFx, SPoo1Ku8, SPMBzsVU)
+ * so DepositSol / disc 9 / 34 / 35 / 36 / 41 NEVER hit Custom: 1 at epoch boundaries!
+ */
+function buildStakePoolEpochSyncIxs(
+  sp: DecodedStakePoolEntry,
+  validatorListBytes: Uint8Array | null,
+): TransactionInstruction[] {
+  if (!validatorListBytes) return []
+  const validators = parseValidatorList(validatorListBytes)
+  // Guard large multi-hundred validator pools (e.g. JitoSOL/bSOL) from overflowing tx size;
+  // launched LSTs & toroSOL have 0..4 validators and sync atomically inside the user's tx.
+  if (validators.length > 6) return []
+
+  const extraKeys = validators.flatMap((v) => {
+    const vsaSeeds: Uint8Array[] = [v.voteAccount.toBytes(), sp.stakePool.toBytes()]
+    if (v.validatorSeedSuffix > 0) vsaSeeds.push(writeU32LE(v.validatorSeedSuffix))
+    const [vsa] = PublicKey.findProgramAddressSync(vsaSeeds, sp.stakePoolProgram)
+    const [tsa] = PublicKey.findProgramAddressSync(
+      [new TextEncoder().encode('transient'), v.voteAccount.toBytes(), sp.stakePool.toBytes(), writeU64LE(v.transientSeedSuffix)],
+      sp.stakePoolProgram,
+    )
+    return [
+      { pubkey: vsa, isSigner: false, isWritable: true },
+      { pubkey: tsa, isSigner: false, isWritable: true },
+    ]
+  })
+
+  const updateValData = new Uint8Array(6)
+  updateValData[0] = 6
+  updateValData.set(writeU32LE(0), 1)
+  updateValData[5] = 0 // noMerge = false
+
+  return [
+    new TransactionInstruction({
+      programId: sp.stakePoolProgram,
+      keys: [
+        { pubkey: sp.stakePool, isSigner: false, isWritable: false },
+        { pubkey: sp.withdrawAuthority, isSigner: false, isWritable: false },
+        { pubkey: sp.validatorList, isSigner: false, isWritable: true },
+        { pubkey: sp.reserveStake, isSigner: false, isWritable: true },
+        { pubkey: SYSVAR_CLOCK_PUBKEY, isSigner: false, isWritable: false },
+        { pubkey: SYSVAR_STAKE_HISTORY_PUBKEY, isSigner: false, isWritable: false },
+        { pubkey: StakeProgram.programId, isSigner: false, isWritable: false },
+        ...extraKeys,
+      ],
+      data: updateValData,
+    }),
+    new TransactionInstruction({
+      programId: sp.stakePoolProgram,
+      keys: [
+        { pubkey: sp.stakePool, isSigner: false, isWritable: true },
+        { pubkey: sp.withdrawAuthority, isSigner: false, isWritable: false },
+        { pubkey: sp.validatorList, isSigner: false, isWritable: true },
+        { pubkey: sp.reserveStake, isSigner: false, isWritable: false },
+        { pubkey: sp.managerFeeAccount, isSigner: false, isWritable: true },
+        { pubkey: sp.mint, isSigner: false, isWritable: true },
+        { pubkey: sp.tokenProgram, isSigner: false, isWritable: false },
+      ],
+      data: Uint8Array.of(7),
+    }),
+    new TransactionInstruction({
+      programId: sp.stakePoolProgram,
+      keys: [
+        { pubkey: sp.stakePool, isSigner: false, isWritable: false },
+        { pubkey: sp.validatorList, isSigner: false, isWritable: true },
+      ],
+      data: Uint8Array.of(8),
+    }),
+  ]
+}
+
+function ixInitActorRefCounter(payer: PublicKey, scope: PublicKey): TransactionInstruction {
+  return new TransactionInstruction({
+    programId: TORO_PROGRAM_PK,
+    keys: [
+      { pubkey: payer, isSigner: true, isWritable: true },
+      { pubkey: payer, isSigner: false, isWritable: false },
+      { pubkey: deriveActorRefPda(scope, payer), isSigner: false, isWritable: true },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+    ],
+    data: concatBytes(Uint8Array.of(8), scope.toBytes()),
+  })
+}
+
+/**
+ * Exact 14-account `RouterSinkTail` (`router.rs:1001-1014`, v2.0 + v2.1 P2-9 compliant).
+ * Routes router fee skim + PR #1508 SlotReferenceFee directly into the burnt-toroSOL sink!
+ */
+function buildRouterSinkTailKeys(
+  actor: PublicKey,
+  toroSp: DecodedStakePoolEntry,
+): Array<{ pubkey: PublicKey; isSigner: boolean; isWritable: boolean }> {
+  return [
+    { pubkey: ROUTER_CONFIG_PK, isSigner: false, isWritable: true },
+    { pubkey: ROUTER_FEE_VAULT_PK, isSigner: false, isWritable: true },
+    { pubkey: PROTOCOL_CONFIG_PK, isSigner: false, isWritable: true },
+    { pubkey: deriveActorRefPda(ROUTER_CONFIG_PK, actor), isSigner: false, isWritable: true },
+    { pubkey: TOROSOL_SINK_PK, isSigner: false, isWritable: true },
+    { pubkey: TOROSOL_SINK_ATA_PK, isSigner: false, isWritable: true },
+    { pubkey: TORO_STAKE_POOL_PROGRAM_PK, isSigner: false, isWritable: false },
+    { pubkey: TORO_STAKE_POOL_PK, isSigner: false, isWritable: true },
+    { pubkey: toroSp.withdrawAuthority, isSigner: false, isWritable: false },
+    { pubkey: toroSp.reserveStake, isSigner: false, isWritable: true },
+    { pubkey: toroSp.managerFeeAccount, isSigner: false, isWritable: true },
+    { pubkey: TORO_MINT_PK, isSigner: false, isWritable: true },
+    { pubkey: TOKEN_2022_PROGRAM_PK, isSigner: false, isWritable: false },
+    { pubkey: SYSVAR_CLOCK_PUBKEY, isSigner: false, isWritable: false },
+  ]
+}
+
+function ixDepositSolWithReferralEdge(args: {
+  depositor: PublicKey
+  launchedLstPda: PublicKey
+  lstSp: DecodedStakePoolEntry
+  toroSp: DecodedStakePoolEntry
+  depositorLstAta: PublicKey
+  referrerLstAta: PublicKey
+  lamports: bigint
+  minLstOut: bigint
+}): TransactionInstruction {
+  return new TransactionInstruction({
+    programId: TORO_PROGRAM_PK,
+    keys: [
+      { pubkey: args.depositor, isSigner: true, isWritable: true },
+      { pubkey: PROTOCOL_CONFIG_PK, isSigner: false, isWritable: true },
+      { pubkey: args.launchedLstPda, isSigner: false, isWritable: true },
+      { pubkey: deriveActorRefPda(args.lstSp.mint, args.depositor), isSigner: false, isWritable: true },
+      { pubkey: args.lstSp.stakePoolProgram, isSigner: false, isWritable: false },
+      { pubkey: args.lstSp.stakePool, isSigner: false, isWritable: true },
+      { pubkey: args.lstSp.withdrawAuthority, isSigner: false, isWritable: false },
+      { pubkey: args.lstSp.reserveStake, isSigner: false, isWritable: true },
+      { pubkey: args.lstSp.managerFeeAccount, isSigner: false, isWritable: true },
+      { pubkey: args.referrerLstAta, isSigner: false, isWritable: true },
+      { pubkey: args.depositorLstAta, isSigner: false, isWritable: true },
+      { pubkey: args.lstSp.mint, isSigner: false, isWritable: true },
+      { pubkey: TOROSOL_SINK_PK, isSigner: false, isWritable: true },
+      { pubkey: TOROSOL_SINK_ATA_PK, isSigner: false, isWritable: true },
+      { pubkey: TORO_STAKE_POOL_PROGRAM_PK, isSigner: false, isWritable: false },
+      { pubkey: TORO_STAKE_POOL_PK, isSigner: false, isWritable: true },
+      { pubkey: args.toroSp.withdrawAuthority, isSigner: false, isWritable: false },
+      { pubkey: args.toroSp.reserveStake, isSigner: false, isWritable: true },
+      { pubkey: args.toroSp.managerFeeAccount, isSigner: false, isWritable: true },
+      { pubkey: TORO_MINT_PK, isSigner: false, isWritable: true },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+      { pubkey: TOKEN_2022_PROGRAM_PK, isSigner: false, isWritable: false },
+      { pubkey: deriveEventAuthPda(), isSigner: false, isWritable: false },
+      { pubkey: TORO_PROGRAM_PK, isSigner: false, isWritable: false },
+    ],
+    data: concatBytes(Uint8Array.of(9), writeU64LE(args.lamports), writeU64LE(args.minLstOut)),
+  })
+}
+
+function ixLstMintFromWsolEdge(args: {
+  payer: PublicKey
+  wsolSource: PublicKey
+  lstDestination: PublicKey
+  sp: DecodedStakePoolEntry
+  toroSp?: DecodedStakePoolEntry | null
+  includeSinkTail: boolean
+  includeEventCpi?: boolean
+  amountIn: bigint
+  minOut: bigint
+}): TransactionInstruction {
+  const sinkTail = args.includeSinkTail && args.toroSp ? buildRouterSinkTailKeys(args.payer, args.toroSp) : []
+  const eventTail =
+    args.includeEventCpi === false
+      ? []
+      : [
+          { pubkey: deriveEventAuthPda(), isSigner: false, isWritable: false },
+          { pubkey: TORO_PROGRAM_PK, isSigner: false, isWritable: false },
+        ]
+  return new TransactionInstruction({
+    programId: TORO_PROGRAM_PK,
+    keys: [
+      { pubkey: args.payer, isSigner: true, isWritable: true },
+      { pubkey: args.payer, isSigner: true, isWritable: false },
+      { pubkey: args.wsolSource, isSigner: false, isWritable: true },
+      { pubkey: args.lstDestination, isSigner: false, isWritable: true },
+      { pubkey: WSOL_MINT_PK, isSigner: false, isWritable: false },
+      { pubkey: args.sp.mint, isSigner: false, isWritable: true },
+      { pubkey: deriveRouterReferralPda(args.sp.mint), isSigner: false, isWritable: true },
+      { pubkey: TOKEN_PROGRAM_PK, isSigner: false, isWritable: false },
+      { pubkey: args.sp.tokenProgram, isSigner: false, isWritable: false },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+      { pubkey: args.sp.stakePoolProgram, isSigner: false, isWritable: false },
+      { pubkey: args.sp.stakePool, isSigner: false, isWritable: true },
+      { pubkey: args.sp.withdrawAuthority, isSigner: false, isWritable: false },
+      { pubkey: args.sp.reserveStake, isSigner: false, isWritable: true },
+      { pubkey: args.sp.managerFeeAccount, isSigner: false, isWritable: true },
+      { pubkey: deriveRouterSolBridgePda(args.payer), isSigner: false, isWritable: true },
+      { pubkey: deriveRouterWsolBridgePda(args.payer), isSigner: false, isWritable: true },
+      ...sinkTail,
+      ...eventTail,
+    ],
+    data: concatBytes(Uint8Array.of(34), writeU64LE(args.amountIn), writeU64LE(args.minOut)),
+  })
+}
+
+function ixSwapManagedPairEdge(args: {
+  trader: PublicKey
+  mp: RawManagedPairRecord
+  poolInfo: DecodedPoolWithVaults
+  traderAtaA: PublicKey
+  traderAtaB: PublicKey
+  amountIn: bigint
+  minOut: bigint
+  aToB: boolean
+}): TransactionInstruction {
+  const [ta0, ta1, ta2] = getTickArraysForSwap(args.poolInfo.address, args.poolInfo.pool, args.aToB)
+  const sqrtLimit = args.aToB ? MIN_SQRT_PRICE_X64 : MAX_SQRT_PRICE_X64
+  return new TransactionInstruction({
+    programId: TORO_PROGRAM_PK,
+    keys: [
+      { pubkey: args.trader, isSigner: true, isWritable: true },
+      { pubkey: args.mp.pda, isSigner: false, isWritable: true },
+      { pubkey: deriveActorRefPda(args.mp.pda, args.trader), isSigner: false, isWritable: true },
+      { pubkey: args.mp.assetMint, isSigner: false, isWritable: false },
+      { pubkey: TORO_MINT_PK, isSigner: false, isWritable: false },
+      { pubkey: args.poolInfo.address, isSigner: false, isWritable: true },
+      { pubkey: args.traderAtaA, isSigner: false, isWritable: true },
+      { pubkey: args.traderAtaB, isSigner: false, isWritable: true },
+      { pubkey: args.mp.pairAssetAta, isSigner: false, isWritable: true },
+      { pubkey: args.mp.pairTorosolAta, isSigner: false, isWritable: true },
+      { pubkey: args.poolInfo.pool.tokenVaultA, isSigner: false, isWritable: true },
+      { pubkey: args.poolInfo.pool.tokenVaultB, isSigner: false, isWritable: true },
+      { pubkey: ta0, isSigner: false, isWritable: true },
+      { pubkey: ta1, isSigner: false, isWritable: true },
+      { pubkey: ta2, isSigner: false, isWritable: true },
+      { pubkey: deriveWhirlpoolOraclePda(args.poolInfo.address), isSigner: false, isWritable: true },
+      { pubkey: args.poolInfo.tokenProgramA, isSigner: false, isWritable: false },
+      { pubkey: args.poolInfo.tokenProgramB, isSigner: false, isWritable: false },
+      { pubkey: MEMO_PROGRAM_PK, isSigner: false, isWritable: false },
+      { pubkey: ORCA_PROGRAM_PK, isSigner: false, isWritable: false },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+      { pubkey: deriveEventAuthPda(), isSigner: false, isWritable: false },
+      { pubkey: TORO_PROGRAM_PK, isSigner: false, isWritable: false },
+    ],
+    data: concatBytes(
+      Uint8Array.of(27),
+      writeU64LE(args.amountIn),
+      writeU64LE(args.minOut),
+      writeU128LE(sqrtLimit),
+      Uint8Array.of(args.aToB ? 1 : 0, 0, 0),
+    ),
+  })
+}
+
 function ixInitWrapActorRef(payer: PublicKey, wrapVault: PublicKey): TransactionInstruction {
   return new TransactionInstruction({
     programId: TORO_PROGRAM_PK,
@@ -370,9 +958,27 @@ function ixLstRedeemToWsolEdge(args: {
   lstSource: PublicKey
   wsolDestination: PublicKey
   sp: DecodedStakePoolEntry
+  toroSp?: DecodedStakePoolEntry | null
+  includeSinkTail?: boolean
+  includeEventCpi?: boolean
   amountIn: bigint
   minOut: bigint
 }): TransactionInstruction {
+  const sinkTail =
+    args.includeSinkTail && args.toroSp
+      ? [
+          { pubkey: deriveRouterSolBridgePda(args.payer), isSigner: false, isWritable: true },
+          { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+          ...buildRouterSinkTailKeys(args.payer, args.toroSp),
+        ]
+      : []
+  const eventTail =
+    args.includeEventCpi === false
+      ? []
+      : [
+          { pubkey: deriveEventAuthPda(), isSigner: false, isWritable: false },
+          { pubkey: TORO_PROGRAM_PK, isSigner: false, isWritable: false },
+        ]
   return new TransactionInstruction({
     programId: TORO_PROGRAM_PK,
     keys: [
@@ -391,8 +997,8 @@ function ixLstRedeemToWsolEdge(args: {
       { pubkey: SYSVAR_CLOCK_PUBKEY, isSigner: false, isWritable: false },
       { pubkey: SYSVAR_STAKE_HISTORY_PUBKEY, isSigner: false, isWritable: false },
       { pubkey: StakeProgram.programId, isSigner: false, isWritable: false },
-      { pubkey: deriveEventAuthPda(), isSigner: false, isWritable: false },
-      { pubkey: TORO_PROGRAM_PK, isSigner: false, isWritable: false },
+      ...sinkTail,
+      ...eventTail,
     ],
     data: concatBytes(Uint8Array.of(35), writeU64LE(args.amountIn), writeU64LE(args.minOut)),
   })
@@ -404,9 +1010,12 @@ function ixSwapLstToLstEdge(args: {
   lstBDestination: PublicKey
   poolA: DecodedStakePoolEntry
   poolB: DecodedStakePoolEntry
+  toroSp?: DecodedStakePoolEntry | null
+  includeSinkTail?: boolean
   amountIn: bigint
   minOut: bigint
 }): TransactionInstruction {
+  const sinkTail = args.includeSinkTail && args.toroSp ? buildRouterSinkTailKeys(args.payer, args.toroSp) : []
   return new TransactionInstruction({
     programId: TORO_PROGRAM_PK,
     keys: [
@@ -433,6 +1042,7 @@ function ixSwapLstToLstEdge(args: {
       { pubkey: args.poolB.reserveStake, isSigner: false, isWritable: true },
       { pubkey: args.poolB.managerFeeAccount, isSigner: false, isWritable: true },
       { pubkey: deriveRouterReferralPda(args.poolB.mint), isSigner: false, isWritable: true },
+      ...sinkTail,
       { pubkey: deriveEventAuthPda(), isSigner: false, isWritable: false },
       { pubkey: TORO_PROGRAM_PK, isSigner: false, isWritable: false },
     ],
@@ -501,6 +1111,8 @@ function ixRouteViaToroSolPoolEdge(args: {
   assetTokenProgram: PublicKey
   toroSp: DecodedStakePoolEntry
   poolInfo: DecodedPoolWithVaults
+  managedPair?: RawManagedPairRecord | null
+  includeSinkTail?: boolean
   amountIn: bigint
   minOut: bigint
   direction: 0 | 1
@@ -509,6 +1121,20 @@ function ixRouteViaToroSolPoolEdge(args: {
   const aToB = args.direction === 0 ? toroIsA : !toroIsA
   const [ta0, ta1, ta2] = getTickArraysForSwap(args.poolInfo.address, args.poolInfo.pool, aToB)
   const sqrtLimit = aToB ? MIN_SQRT_PRICE_X64 : MAX_SQRT_PRICE_X64
+  const sinkTail = args.includeSinkTail ? buildRouterSinkTailKeys(args.payer, args.toroSp) : []
+  const mpPda = deriveManagedPairPda(args.assetMint)
+  const mpMatchesPool = Boolean(args.managedPair && args.managedPair.whirlpool.equals(args.poolInfo.address))
+  const mpTail = mpMatchesPool && args.managedPair
+    ? [
+        { pubkey: args.managedPair.pda, isSigner: false, isWritable: true },
+        { pubkey: deriveActorRefPda(args.managedPair.pda, args.payer), isSigner: false, isWritable: true },
+        {
+          pubkey: args.direction === 0 ? args.managedPair.pairTorosolAta : args.managedPair.pairAssetAta,
+          isSigner: false,
+          isWritable: true,
+        },
+      ]
+    : [{ pubkey: mpPda, isSigner: false, isWritable: false }]
 
   return new TransactionInstruction({
     programId: TORO_PROGRAM_PK,
@@ -545,6 +1171,8 @@ function ixRouteViaToroSolPoolEdge(args: {
       { pubkey: ta1, isSigner: false, isWritable: true },
       { pubkey: ta2, isSigner: false, isWritable: true },
       { pubkey: deriveWhirlpoolOraclePda(args.poolInfo.address), isSigner: false, isWritable: true },
+      ...sinkTail,
+      ...mpTail,
       { pubkey: deriveEventAuthPda(), isSigner: false, isWritable: false },
       { pubkey: TORO_PROGRAM_PK, isSigner: false, isWritable: false },
     ],
@@ -584,14 +1212,12 @@ function estimateWhirlpoolSwapOut(
   const L = pool.liquidity
   const sp = pool.sqrtPrice
   if (aToB) {
-    // deltaX = afterPoolFee -> sqrtNext = (L * sp) / (L + afterPoolFee * sp / Q64)
     const denom = L + (afterPoolFee * sp) / Q64
     if (denom <= 0n) return { grossOut: 0n, netOut: 0n, feasible: false }
     const sqrtNext = (L * sp) / denom
     if (sqrtNext >= sp) return { grossOut: 0n, netOut: 0n, feasible: false }
     grossOut = (L * (sp - sqrtNext)) / Q64
   } else {
-    // deltaY = afterPoolFee -> sqrtNext = sp + (afterPoolFee * Q64) / L
     const sqrtNext = sp + (afterPoolFee * Q64) / L
     if (sqrtNext <= sp) return { grossOut: 0n, netOut: 0n, feasible: false }
     const num = L * (sqrtNext - sp) * Q64
@@ -599,7 +1225,6 @@ function estimateWhirlpoolSwapOut(
     grossOut = den > 0n ? num / den : 0n
   }
 
-  // Must leave safety headroom in pool vault so we never pick a dry pool over a deep route
   const maxUsableVault = (vaultOut * 82n) / 100n
   const feasible = grossOut > 0n && grossOut <= maxUsableVault
   const cappedGross = grossOut > maxUsableVault ? maxUsableVault : grossOut
@@ -642,6 +1267,8 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
     throw new Error('Connect a Solana wallet to build a swap transaction')
   }
   const payerPk = new PublicKey(payerStr || ADDR.OPERATOR)
+  const inMintPk = new PublicKey(inMintStr)
+  const outMintPk = new PublicKey(outMintStr)
   const refPk = body.ref && body.ref.trim().length >= 32 ? new PublicKey(body.ref.trim()) : null
   const slippageBps = Math.max(20, Math.min(2500, Math.floor(Number(body.slippageBps ?? 150) || 150)))
 
@@ -664,6 +1291,8 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
       quote: {
         inMint: inMintStr,
         outMint: outMintStr,
+        inSymbol: 'toroSOL',
+        outSymbol: 'SOL',
         amountIn: roundNum(amountIn, 8),
         inUsdValue: roundNum(amountIn * redeem.navSol * redeem.solUsd, 4),
         grossOut: roundNum(redeem.estSolOut, 8),
@@ -687,22 +1316,9 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
     }
   }
 
-  // 1. Batch-read WrapVaults, StakePools, Whirlpools, ALT, Epoch & Blockhash in parallel!
-  const stakePoolEntries = Object.entries(KNOWN_STAKE_POOLS)
-  const poolAddrs = Object.values(CANONICAL_WHIRLPOOLS)
-  const batch1Keys: string[] = [
-    ...KNOWN_WRAP_VAULT_PDAS,
-    ...stakePoolEntries.map(([, v]) => v.stakePool),
-    ...poolAddrs,
-    SANCTUM_CORE_ALT_PK.toBase58(),
-    ORCA_SOL_USDC_ALT_PK.toBase58(),
-  ]
-
-  const [batch1Res, epochInfo, bhRes] = await Promise.all([
-    rpcCall<{ value: Array<{ data?: [string, string]; owner?: string } | null> }>(env, 'getMultipleAccounts', [
-      batch1Keys,
-      { encoding: 'base64', commitment: 'confirmed' },
-    ]),
+  // 1. Dynamically discover ALL live `toroWtvp` LaunchedLsts, WrapVaults, ManagedPairs, and `2JFwRaPC` Whirlpools!
+  const [snap, epochInfo, bhRes] = await Promise.all([
+    discoverLiveProtocolAndPools(env),
     rpcCall<{ epoch: number }>(env, 'getEpochInfo', [{ commitment: 'confirmed' }]).catch(() => ({ epoch: 1101 })),
     quoteOnly
       ? Promise.resolve({ value: { blockhash: '11111111111111111111111111111111' } })
@@ -711,93 +1327,166 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
 
   const curEpoch = Number(epochInfo?.epoch ?? 1101)
   const recentBlockhash = bhRes?.value?.blockhash || '11111111111111111111111111111111'
-  const b1 = batch1Res?.value ?? []
 
-  // Parse WrapVaults (raw header)
-  const rawWraps: Array<{
-    pda: PublicKey
-    unwrappedMint: PublicKey
-    wrappedMint: PublicKey
-    escrow: PublicKey
-    protocolFeeTreasury: PublicKey
-    vaultId: bigint
-    unwrapFeeBps: number
-    wrapReferralBps: number
-    protocolFeeBps: number
-    decimals: number
-    wrapDepth: number
-  }> = []
-  let cursor = 0
-  for (const wvAddr of KNOWN_WRAP_VAULT_PDAS) {
-    const acc = b1[cursor++]
-    if (!acc?.data?.[0]) continue
-    const d = base64ToBytes(acc.data[0])
-    if (d.length < 1744) continue
-    rawWraps.push({
-      pda: new PublicKey(wvAddr),
-      unwrappedMint: new PublicKey(d.subarray(8, 40)),
-      wrappedMint: new PublicKey(d.subarray(72, 104)),
-      escrow: new PublicKey(d.subarray(104, 136)),
-      protocolFeeTreasury: new PublicKey(d.subarray(168, 200)),
-      vaultId: readU64LE(d, 296),
-      unwrapFeeBps: readU16LE(d, 1716),
-      wrapReferralBps: readU16LE(d, 1718),
-      protocolFeeBps: readU16LE(d, 1720),
-      decimals: d[1730] ?? 6,
-      wrapDepth: d[1736] || 1,
-    })
+  const rawWraps: RawWrapVaultRecord[] = [...snap.rawWraps]
+  const rawWrapPdaSet = new Set(rawWraps.map((w) => w.pda.toBase58()))
+  const knownWrappedMintSet = new Set(rawWraps.map((w) => w.wrappedMint.toBase58()))
+
+  // Map every discovered StakePool (always includes flagship toroSOL + every live LaunchedLst on-chain)
+  const stakePoolTargetByMint = new Map<string, string>([[ADDR.TORO_MINT, ADDR.STAKE_POOL]])
+  const launchedLstByMint = new Map<string, RawLaunchedLstRecord>()
+  for (const lst of snap.launchedLsts) {
+    stakePoolTargetByMint.set(lst.mintStr, lst.stakePoolStr)
+    launchedLstByMint.set(lst.mintStr, lst)
+  }
+  const managedPairByWhirlpool = new Map<string, RawManagedPairRecord>()
+  const managedPairByAssetMint = new Map<string, RawManagedPairRecord>()
+  for (const mp of snap.managedPairs) {
+    managedPairByWhirlpool.set(mp.whirlpoolStr, mp)
+    managedPairByAssetMint.set(mp.assetMintStr, mp)
   }
 
-  // Parse StakePools
-  const stakePoolByMint = new Map<string, DecodedStakePoolEntry>()
-  for (const [mintStr, meta] of stakePoolEntries) {
-    const acc = b1[cursor++]
-    if (!acc?.data?.[0]) continue
-    const d = base64ToBytes(acc.data[0])
-    if (d.length < 282) continue
-    const sp = parseStakePool(d)
-    const spPk = new PublicKey(meta.stakePool)
-    const spProgPk = new PublicKey(meta.stakePoolProgram)
-    const [withdrawAuthority] = PublicKey.findProgramAddressSync(
-      [spPk.toBytes(), new TextEncoder().encode('withdraw')],
-      spProgPk,
-    )
-    stakePoolByMint.set(mintStr, {
-      mint: new PublicKey(mintStr),
-      symbol: meta.symbol,
-      stakePool: spPk,
-      stakePoolProgram: spProgPk,
-      withdrawAuthority,
-      reserveStake: sp.reserveStake,
-      managerFeeAccount: sp.managerFeeAccount,
-      tokenProgram:
-        mintStr === ADDR.TORO_MINT || mintStr === 'ARpP8tFULRYiqoMmdAi4yMycVEuqgBnMkUbj8qBmE1av'
-          ? TOKEN_2022_PROGRAM_PK
-          : TOKEN_PROGRAM_PK,
-      totalLamports: sp.totalLamports,
-      poolTokenSupply: sp.poolTokenSupply,
-      navSol: sp.navSol,
-    })
+  // Deterministic Orca Main Whirlpool PDAs (SOL/USDC 4bp + direct [in, out] candidates) — ZERO hardcoded pool addresses!
+  const derivedOrcaPoolPdas = new Set<string>([
+    deriveOrcaWhirlpoolPda(ORCA_MAIN_CONFIG_PK, WSOL_MINT_PK, USDC_MINT_PK, 4).toBase58(),
+    ...snap.managedPairWhirlpools,
+  ])
+  for (const ts of [4, 8, 64]) {
+    derivedOrcaPoolPdas.add(deriveOrcaWhirlpoolPda(ORCA_MAIN_CONFIG_PK, inMintPk, outMintPk, ts).toBase58())
   }
-
-  // Parse Whirlpools
   const rawPools = new Map<string, { address: PublicKey; pool: EdgeWhirlpool }>()
-  for (const pAddr of poolAddrs) {
-    const acc = b1[cursor++]
+  for (const p of snap.liveConfigPools) {
+    rawPools.set(p.addressStr, { address: p.address, pool: p.pool })
+    derivedOrcaPoolPdas.delete(p.addressStr)
+  }
+
+  // Check if either requested mint is NOT yet known (e.g. brand-new launch created 1s ago OR external Solana LST!)
+  const unseenMints: string[] = []
+  const seenUnseen = new Set<string>()
+  for (const mStr of [inMintStr, outMintStr]) {
+    if (
+      mStr !== ADDR.WSOL_MINT &&
+      mStr !== ADDR.USDC_MINT &&
+      mStr !== ADDR.USDT_MINT &&
+      !stakePoolTargetByMint.has(mStr) &&
+      !knownWrappedMintSet.has(mStr) &&
+      !seenUnseen.has(mStr)
+    ) {
+      seenUnseen.add(mStr)
+      unseenMints.push(mStr)
+    }
+  }
+
+  // Batch 1: ALTs + deterministic Orca Main Whirlpool PDAs + ManagedPair Whirlpools + instant LaunchedLst PDAs for unseen mints!
+  const extraPoolList = Array.from(derivedOrcaPoolPdas)
+  const unseenLstPdas = unseenMints.map((m) => ({ mintStr: m, pdaStr: deriveLaunchedLstPda(new PublicKey(m)).toBase58() }))
+  const b1Keys: string[] = [
+    SANCTUM_CORE_ALT_PK.toBase58(),
+    ORCA_SOL_USDC_ALT_PK.toBase58(),
+    ...extraPoolList,
+    ...unseenLstPdas.map((x) => x.pdaStr),
+  ]
+
+  const b1Vals = await getMultipleAccountsChunked(env, b1Keys)
+  let c1 = 0
+  const activeAlts: EdgeAddressLookupTable[] = []
+  const alt1 = b1Vals[c1++]
+  const alt2 = b1Vals[c1++]
+  if (alt1?.data?.[0]) activeAlts.push(parseAddressLookupTableEdge(SANCTUM_CORE_ALT_PK, base64ToBytes(alt1.data[0])))
+  if (alt2?.data?.[0]) activeAlts.push(parseAddressLookupTableEdge(ORCA_SOL_USDC_ALT_PK, base64ToBytes(alt2.data[0])))
+
+  for (const pAddr of extraPoolList) {
+    const acc = b1Vals[c1++]
     if (!acc?.data?.[0]) continue
     const d = base64ToBytes(acc.data[0])
     if (d.length < 245) continue
-    rawPools.set(pAddr, { address: new PublicKey(pAddr), pool: parseWhirlpoolEdge(d) })
+    const pool = parseWhirlpoolEdge(d)
+    if (pool.liquidity > 0n) {
+      rawPools.set(pAddr, { address: new PublicKey(pAddr), pool })
+    }
   }
 
-  // Parse Sanctum Core + Orca SOL/USDC ALTs (compresses even 0-ATA 3-hop v0 txs <= 1,180 B!)
-  const altAcc1 = b1[cursor++]
-  const altAcc2 = b1[cursor++]
-  const activeAlts: EdgeAddressLookupTable[] = []
-  if (altAcc1?.data?.[0]) activeAlts.push(parseAddressLookupTableEdge(SANCTUM_CORE_ALT_PK, base64ToBytes(altAcc1.data[0])))
-  if (altAcc2?.data?.[0]) activeAlts.push(parseAddressLookupTableEdge(ORCA_SOL_USDC_ALT_PK, base64ToBytes(altAcc2.data[0])))
+  const stillUnresolvedMints: string[] = []
+  for (const cand of unseenLstPdas) {
+    const acc = b1Vals[c1++]
+    const rawB64 = acc?.data?.[0]
+    const buf = rawB64 ? base64ToBytes(rawB64) : null
+    if (buf && buf.length >= 432 && hasAccountDisc(buf, DISC_LAUNCHED_LST)) {
+      const spStr = new PublicKey(buf.subarray(40, 72)).toBase58()
+      if (spStr !== ZERO_PK_STR) {
+        stakePoolTargetByMint.set(cand.mintStr, spStr)
+        launchedLstByMint.set(cand.mintStr, {
+          pda: new PublicKey(cand.pdaStr),
+          mintStr: cand.mintStr,
+          stakePoolStr: spStr,
+          creatorStr: new PublicKey(buf.subarray(296, 328)).toBase58(),
+          transferFeeBps: readU16LE(buf, 412),
+        })
+        continue
+      }
+    }
+    stillUnresolvedMints.push(cand.mintStr)
+  }
 
-  // 2. Batch-read all referenced mints, escrows, pool vaults, user ATAs, ActorRefs, and RouterReferrals!
+  // Zero-latency targeted discovery for unseen WrapVaults (arbitrary recursive depth!) AND external StakePools!
+  const discoveredExternalStakePools = new Map<
+    string,
+    { stakePoolStr: string; ownerProgramStr: string; bytes: Uint8Array }
+  >()
+  if (stillUnresolvedMints.length > 0) {
+    const wrapQueue = [...stillUnresolvedMints]
+    const checkedMints = new Set<string>()
+    let walkSteps = 0
+    while (wrapQueue.length > 0 && walkSteps < 6) {
+      const targetMint = wrapQueue.shift()!
+      if (
+        checkedMints.has(targetMint) ||
+        targetMint === ADDR.WSOL_MINT ||
+        targetMint === ADDR.USDC_MINT ||
+        targetMint === ADDR.USDT_MINT ||
+        knownWrappedMintSet.has(targetMint) ||
+        stakePoolTargetByMint.has(targetMint)
+      ) {
+        continue
+      }
+      checkedMints.add(targetMint)
+      walkSteps++
+
+      const [foundWraps, extSp] = await Promise.all([
+        rpcCall<Array<{ pubkey: string; account: { data?: [string, string] } }>>(env, 'getProgramAccounts', [
+          ADDR.TORO_PROTOCOL_PROGRAM,
+          {
+            encoding: 'base64',
+            commitment: 'confirmed',
+            filters: [{ memcmp: { offset: 72, bytes: targetMint } }],
+          },
+        ]).catch(() => []),
+        discoverExternalStakePoolForMint(env, targetMint),
+      ])
+
+      let matchedWrap = false
+      for (const item of foundWraps ?? []) {
+        const b64 = item?.account?.data?.[0]
+        if (!b64 || rawWrapPdaSet.has(item.pubkey)) continue
+        const parsed = parseRawWrapVault(item.pubkey, base64ToBytes(b64))
+        if (!parsed) continue
+        matchedWrap = true
+        rawWrapPdaSet.add(item.pubkey)
+        knownWrappedMintSet.add(parsed.wrappedMint.toBase58())
+        rawWraps.push(parsed)
+        const uwStr = parsed.unwrappedMint.toBase58()
+        if (!knownWrappedMintSet.has(uwStr) && !stakePoolTargetByMint.has(uwStr)) {
+          wrapQueue.push(uwStr)
+        }
+      }
+      if (!matchedWrap && extSp) {
+        discoveredExternalStakePools.set(targetMint, extSp)
+        stakePoolTargetByMint.set(targetMint, extSp.stakePoolStr)
+      }
+    }
+  }
+
+  // 2. Batch-read ALL referenced StakePools, Mints (incl. T22 TokenMetadata!), Escrows, Pool Vaults, ActorRefs, RouterReferrals!
   const b2Keys: string[] = []
   const b2Index = new Map<string, number>()
   const addB2 = (pk: PublicKey | string) => {
@@ -813,6 +1502,23 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
   addB2(ADDR.WSOL_MINT)
   addB2(ADDR.USDC_MINT)
   addB2(ADDR.TORO_MINT)
+  addB2(ROUTER_CONFIG_PK)
+  addB2(deriveActorRefPda(ROUTER_CONFIG_PK, payerPk))
+  for (const [mStr, spStr] of stakePoolTargetByMint) {
+    addB2(mStr)
+    if (!discoveredExternalStakePools.has(mStr)) addB2(spStr)
+    addB2(deriveRouterReferralPda(new PublicKey(mStr)))
+    const lstRec = launchedLstByMint.get(mStr)
+    if (lstRec) {
+      addB2(deriveActorRefPda(new PublicKey(mStr), payerPk))
+      if (lstRec.creatorStr !== ZERO_PK_STR) {
+        addB2(deriveAta(new PublicKey(lstRec.creatorStr), new PublicKey(mStr), TOKEN_2022_PROGRAM_PK))
+      }
+      if (refPk) {
+        addB2(deriveAta(refPk, new PublicKey(mStr), TOKEN_2022_PROGRAM_PK))
+      }
+    }
+  }
   for (const w of rawWraps) {
     addB2(w.unwrappedMint)
     addB2(w.wrappedMint)
@@ -825,17 +1531,8 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
     addB2(p.pool.tokenVaultA)
     addB2(p.pool.tokenVaultB)
   }
-  for (const [mStr] of stakePoolByMint) {
-    addB2(mStr)
-    addB2(deriveRouterReferralPda(new PublicKey(mStr)))
-  }
 
-  const b2Res = await rpcCall<{ value: Array<{ data?: [string, string]; owner?: string } | null> }>(
-    env,
-    'getMultipleAccounts',
-    [b2Keys.slice(0, 100), { encoding: 'base64', commitment: 'confirmed' }],
-  )
-  const b2Val = b2Res?.value ?? []
+  const b2Val = await getMultipleAccountsChunked(env, b2Keys)
   const getB2 = (pk: PublicKey | string) => {
     const idx = b2Index.get(typeof pk === 'string' ? pk : pk.toBase58())
     if (idx === undefined) return null
@@ -844,7 +1541,7 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
     return { owner: entry.owner || '', bytes: base64ToBytes(entry.data[0]) }
   }
 
-  const mintCache = new Map<string, ReturnType<typeof parseMintEdge> & { supply: bigint }>()
+  const mintCache = new Map<string, ReturnType<typeof parseMintEdge> & { supply: bigint; t22Symbol: string | null }>()
   const getMintMeta = (mintStr: string) => {
     const hit = mintCache.get(mintStr)
     if (hit) return hit
@@ -856,23 +1553,27 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
         decimals: mintStr === ADDR.USDC_MINT || mintStr === ADDR.USDT_MINT ? 6 : 9,
         transferFeeBps: 0,
         supply: 0n,
+        t22Symbol: null,
       }
       mintCache.set(mintStr, def)
       return def
     }
     const parsed = parseMintEdge(raw.owner, raw.bytes, curEpoch)
     const supply = readU64LE(raw.bytes, 36)
-    const full = { ...parsed, supply }
+    const t22Symbol = parsed.isToken2022 ? parseT22SymbolInline(raw.bytes) : null
+    const full = { ...parsed, supply, t22Symbol }
     mintCache.set(mintStr, full)
     return full
   }
 
-  // Hydrate StakePool mint tokenPrograms dynamically from on-chain mint owner (never guess!)
-  for (const [mStr, sp] of stakePoolByMint) {
-    sp.tokenProgram = getMintMeta(mStr).tokenProgram
+  const launchedLstMintSet = new Set<string>(snap.launchedLsts.map((l) => l.mintStr))
+  for (const cand of unseenLstPdas) {
+    if (stakePoolTargetByMint.has(cand.mintStr) && !discoveredExternalStakePools.has(cand.mintStr)) {
+      launchedLstMintSet.add(cand.mintStr)
+    }
   }
 
-  // Hydrate WrapVaults
+  // Hydrate ALL WrapVaults dynamically
   const wrapByWrappedMint = new Map<string, DecodedWrapVault>()
   for (const w of rawWraps) {
     const uwMeta = getMintMeta(w.unwrappedMint.toBase58())
@@ -889,7 +1590,93 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
     })
   }
 
-  // Hydrate Whirlpools with vault balances & mint info
+  // Live on-chain symbol resolver:
+  // 1) T22 TokenMetadata.symbol, 2) canonical base token, 3) recursive WrapVault derivation (toroUSDC / toro2USDC / toroN<Root>),
+  // 4) LaunchedLst prefix fallback (toroLST-XXXX), 5) short mint address — ZERO static tables!
+  const getSymbol = (mStr: string, depth = 0): string => {
+    const liveSym = getMintMeta(mStr).t22Symbol
+    if (liveSym) return liveSym
+    if (BASE_SYMBOLS[mStr]) return BASE_SYMBOLS[mStr]!
+    if (depth < 6) {
+      const wv = wrapByWrappedMint.get(mStr)
+      if (wv) {
+        let cur: DecodedWrapVault | undefined = wv
+        let steps = 0
+        let rootMint = wv.unwrappedMint.toBase58()
+        const seen = new Set<string>([mStr])
+        while (cur && steps < 6) {
+          steps++
+          rootMint = cur.unwrappedMint.toBase58()
+          if (seen.has(rootMint)) break
+          seen.add(rootMint)
+          cur = wrapByWrappedMint.get(rootMint)
+        }
+        const effectiveDepth = Math.max(steps, wv.wrapDepth || 1)
+        const rootSym = getSymbol(rootMint, depth + 1)
+        return effectiveDepth <= 1 ? `toro${rootSym}` : `toro${effectiveDepth}${rootSym}`
+      }
+    }
+    if (launchedLstMintSet.has(mStr)) return `toroLST-${mStr.slice(0, 4)}`
+    return `${mStr.slice(0, 4)}...${mStr.slice(-4)}`
+  }
+
+  // Hydrate ALL StakePools dynamically (flagship toroSOL + ALL LaunchedLsts + ANY external StakePool LST!)
+  const stakePoolByMint = new Map<string, DecodedStakePoolEntry>()
+  const staleValidatorListKeys: string[] = []
+  const staleVListSeen = new Set<string>()
+  for (const [mStr, spStr] of stakePoolTargetByMint) {
+    const extHit = discoveredExternalStakePools.get(mStr)
+    const raw = extHit ? { owner: extHit.ownerProgramStr, bytes: extHit.bytes } : getB2(spStr)
+    if (!raw || raw.bytes.length < 282) continue
+    const sp = parseStakePool(raw.bytes)
+    const spPk = new PublicKey(spStr)
+    const spProgPk = new PublicKey(raw.owner || ADDR.STAKE_POOL_PROGRAM)
+    const [withdrawAuthority] = PublicKey.findProgramAddressSync(
+      [spPk.toBytes(), new TextEncoder().encode('withdraw')],
+      spProgPk,
+    )
+    const mMeta = getMintMeta(mStr)
+    const entry: DecodedStakePoolEntry = {
+      mint: new PublicKey(mStr),
+      symbol: getSymbol(mStr),
+      stakePool: spPk,
+      stakePoolProgram: spProgPk,
+      validatorList: sp.validatorList,
+      withdrawAuthority,
+      reserveStake: sp.reserveStake,
+      managerFeeAccount: sp.managerFeeAccount,
+      tokenProgram: mMeta.tokenProgram,
+      totalLamports: sp.totalLamports,
+      poolTokenSupply: sp.poolTokenSupply,
+      lastUpdateEpoch: sp.lastUpdateEpoch,
+      navSol: sp.navSol,
+    }
+    stakePoolByMint.set(mStr, entry)
+    if (sp.lastUpdateEpoch < curEpoch) {
+      const vlStr = sp.validatorList.toBase58()
+      if (!staleVListSeen.has(vlStr)) {
+        staleVListSeen.add(vlStr)
+        staleValidatorListKeys.push(vlStr)
+      }
+    }
+  }
+
+  // Only fetch validatorList accounts when an epoch rollover leaves a StakePool stale (0 extra RPCs otherwise!)
+  const validatorListBytesByKey = new Map<string, Uint8Array>()
+  if (staleValidatorListKeys.length > 0 && !quoteOnly) {
+    const vlVals = await getMultipleAccountsChunked(env, staleValidatorListKeys)
+    staleValidatorListKeys.forEach((k, idx) => {
+      const b64 = vlVals[idx]?.data?.[0]
+      if (b64) validatorListBytesByKey.set(k, base64ToBytes(b64))
+    })
+  }
+
+  const routerConfigRaw = getB2(ROUTER_CONFIG_PK)
+  const routerConfigActive = Boolean(
+    routerConfigRaw && routerConfigRaw.owner === ADDR.TORO_PROTOCOL_PROGRAM && routerConfigRaw.bytes.length >= 1336,
+  )
+
+  // Hydrate ALL Whirlpools dynamically with live vault balances & mint metadata
   const pools = new Map<string, DecodedPoolWithVaults>()
   for (const [pAddr, { address, pool }] of rawPools) {
     const mA = getMintMeta(pool.tokenMintA.toBase58())
@@ -910,7 +1697,23 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
     })
   }
 
-  const solUsdcPool = pools.get(CANONICAL_WHIRLPOOLS.SOL_USDC)
+  // Helper: find deepest live Whirlpool directly connecting mintX and mintY (ZERO hardcoded pool addresses!)
+  const findPools = (mintX: string, mintY: string): Array<{ info: DecodedPoolWithVaults; aToB: boolean }> => {
+    const hits: Array<{ info: DecodedPoolWithVaults; aToB: boolean }> = []
+    for (const [, info] of pools) {
+      const a = info.pool.tokenMintA.toBase58()
+      const b = info.pool.tokenMintB.toBase58()
+      if (a === mintX && b === mintY) hits.push({ info, aToB: true })
+      else if (a === mintY && b === mintX) hits.push({ info, aToB: false })
+    }
+    hits.sort((x, y) => (y.info.pool.liquidity > x.info.pool.liquidity ? 1 : y.info.pool.liquidity < x.info.pool.liquidity ? -1 : 0))
+    return hits
+  }
+
+  const findBestPool = (mintX: string, mintY: string): { info: DecodedPoolWithVaults; aToB: boolean } | null =>
+    findPools(mintX, mintY)[0] ?? null
+
+  const solUsdcPool = findBestPool(ADDR.WSOL_MINT, ADDR.USDC_MINT)?.info
   const solUsd = solUsdcPool
     ? sqrtPriceX64ToPrice(solUsdcPool.pool.sqrtPrice, solUsdcPool.decimalsA, solUsdcPool.decimalsB)
     : 73.3
@@ -919,10 +1722,14 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
 
   const inMeta = getMintMeta(inMintStr)
   const outMeta = getMintMeta(outMintStr)
+  const toroFeeBps = getMintMeta(ADDR.TORO_MINT).transferFeeBps
+  const toroFeeRate = toroFeeBps / 10_000
+  const toroFeePctLabel = `${(toroFeeBps / 100).toFixed(toroFeeBps % 100 === 0 ? 0 : 2)}%`
   const inAtoms = BigInt(Math.max(1, Math.round(amountIn * 10 ** inMeta.decimals)))
 
-  // Helper: USD price of any supported mint (for accurate quote display)
-  const getUsdPrice = (mStr: string): number => {
+  // Helper: USD price of any supported mint (recursive WrapVault floor + live StakePool NAV + direct pool spot)
+  const getUsdPrice = (mStr: string, depth = 0): number => {
+    if (depth > 8) return solUsd
     if (mStr === ADDR.WSOL_MINT) return solUsd
     if (mStr === ADDR.USDC_MINT || mStr === ADDR.USDT_MINT) return 1.0
     const sp = stakePoolByMint.get(mStr)
@@ -930,24 +1737,22 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
     const wv = wrapByWrappedMint.get(mStr)
     if (wv) {
       const ratio = wv.wrappedSupply > 0n && wv.escrowAtoms > 0n ? Number(wv.escrowAtoms) / Number(wv.wrappedSupply) : 1.0
-      return ratio * getUsdPrice(wv.unwrappedMint.toBase58())
+      return ratio * getUsdPrice(wv.unwrappedMint.toBase58(), depth + 1)
+    }
+    const solP = findBestPool(mStr, ADDR.WSOL_MINT)
+    if (solP) {
+      const pA = sqrtPriceX64ToPrice(solP.info.pool.sqrtPrice, solP.info.decimalsA, solP.info.decimalsB)
+      return (solP.aToB ? pA : pA > 0 ? 1 / pA : 1) * solUsd
+    }
+    const usdcP = findBestPool(mStr, ADDR.USDC_MINT)
+    if (usdcP) {
+      const pA = sqrtPriceX64ToPrice(usdcP.info.pool.sqrtPrice, usdcP.info.decimalsA, usdcP.info.decimalsB)
+      return usdcP.aToB ? pA : pA > 0 ? 1 / pA : 1
     }
     return solUsd
   }
 
-  const getSymbol = (mStr: string): string => {
-    if (mStr === ADDR.WSOL_MINT) return 'SOL'
-    if (mStr === ADDR.USDC_MINT) return 'USDC'
-    if (mStr === ADDR.USDT_MINT) return 'USDT'
-    if (mStr === ADDR.TORO_MINT) return 'toroSOL'
-    const sp = stakePoolByMint.get(mStr)
-    if (sp) return sp.symbol
-    if (mStr === 'FYyD1er1MQAquZBfncbVbUcoQyrcucyMLrpMTQnUwwG4') return 'toroUSDC'
-    if (mStr === '3Sa4PBbWekqtzRZ4ks8zXAyjtgR2fANCFY8nFwWkzKde') return 'toro2USDC'
-    return `${mStr.slice(0, 4)}...${mStr.slice(-4)}`
-  }
-
-  // Helper: find recursive WrapVault chain from `startMint` -> `endMint` (wrapping UP)
+  // Helper: find recursive WrapVault chain from `fromMint` -> `toMint` (wrapping UP)
   const findWrapChain = (fromMint: string, toMint: string): DecodedWrapVault[] | null => {
     const chain: DecodedWrapVault[] = []
     let cur = toMint
@@ -962,7 +1767,7 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
     return cur === fromMint && chain.length > 0 ? chain : null
   }
 
-  // Helper: find recursive WrapVault chain from `startMint` -> `endMint` (unwrapping DOWN)
+  // Helper: find recursive WrapVault chain from `fromMint` -> `toMint` (unwrapping DOWN)
   const findUnwrapChain = (fromMint: string, toMint: string): DecodedWrapVault[] | null => {
     const chain: DecodedWrapVault[] = []
     let cur = fromMint
@@ -977,33 +1782,33 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
     return cur === toMint && chain.length > 0 ? chain : null
   }
 
-  // Helper: find Whirlpool directly connecting mintX and mintY
-  const findPool = (mintX: string, mintY: string): { info: DecodedPoolWithVaults; aToB: boolean } | null => {
-    for (const [, info] of pools) {
-      const a = info.pool.tokenMintA.toBase58()
-      const b = info.pool.tokenMintB.toBase58()
-      if (a === mintX && b === mintY) return { info, aToB: true }
-      if (a === mintY && b === mintX) return { info, aToB: false }
+  // Helper: walk wrapped token all the way down to its root unwrapped mint
+  const getWrapChainToRoot = (wrappedMintStr: string): { rootMint: string; chain: DecodedWrapVault[] } | null => {
+    const chain: DecodedWrapVault[] = []
+    let cur = wrappedMintStr
+    const seen = new Set<string>()
+    while (!seen.has(cur) && chain.length < 6) {
+      seen.add(cur)
+      const wv = wrapByWrappedMint.get(cur)
+      if (!wv) break
+      chain.unshift(wv)
+      cur = wv.unwrappedMint.toBase58()
     }
-    return null
+    return chain.length > 0 ? { rootMint: cur, chain } : null
   }
 
-  // Helper: check if user ATAs exist so we only prepend CreateATAIdempotent when needed (saves bytes!)
+  // Pre-check user ATAs so we only prepend CreateATAIdempotent when needed (saves precious bytes!)
   const userAtaCheckKeys = new Set<string>()
-  const ataToMintMap = new Map<string, { mint: PublicKey; tp: PublicKey }>()
   const registerUserAta = (mint: PublicKey, tp: PublicKey): PublicKey => {
     const ata = deriveAta(payerPk, mint, tp)
-    const k = ata.toBase58()
-    userAtaCheckKeys.add(k)
-    ataToMintMap.set(k, { mint, tp })
+    userAtaCheckKeys.add(ata.toBase58())
     return ata
   }
 
-  // Pre-register candidate ATAs for 1 single existence check
   registerUserAta(USDC_MINT_PK, TOKEN_PROGRAM_PK)
   registerUserAta(TORO_MINT_PK, TOKEN_2022_PROGRAM_PK)
-  registerUserAta(new PublicKey(inMintStr), inMeta.tokenProgram)
-  registerUserAta(new PublicKey(outMintStr), outMeta.tokenProgram)
+  registerUserAta(inMintPk, inMeta.tokenProgram)
+  registerUserAta(outMintPk, outMeta.tokenProgram)
   for (const [, wv] of wrapByWrappedMint) {
     registerUserAta(wv.wrappedMint, TOKEN_2022_PROGRAM_PK)
     registerUserAta(wv.unwrappedMint, wv.unwrappedTokenProgram)
@@ -1012,20 +1817,23 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
   const existingAtas = new Set<string>()
   if (!quoteOnly && userAtaCheckKeys.size > 0) {
     const keysArr = Array.from(userAtaCheckKeys)
-    const ataRes = await rpcCall<{ value: Array<{ lamports?: number } | null> }>(env, 'getMultipleAccounts', [
-      keysArr,
-      { encoding: 'base64', commitment: 'confirmed' },
-    ]).catch(() => ({ value: [] }))
+    const ataVals = await getMultipleAccountsChunked(env, keysArr)
     keysArr.forEach((k, idx) => {
-      if (ataRes?.value?.[idx]) existingAtas.add(k)
+      if (ataVals[idx]) existingAtas.add(k)
     })
   }
 
-  const ensureAta = (ixs: TransactionInstruction[], mint: PublicKey, tp: PublicKey): PublicKey => {
+  const ensureAta = (
+    ixs: TransactionInstruction[],
+    mint: PublicKey,
+    tp: PublicKey,
+    createdThisTx?: Set<string>,
+  ): PublicKey => {
     const ata = deriveAta(payerPk, mint, tp)
-    if (!existingAtas.has(ata.toBase58())) {
+    const ataStr = ata.toBase58()
+    if (!existingAtas.has(ataStr) && !createdThisTx?.has(ataStr)) {
       ixs.push(ixCreateAtaIdempotent(payerPk, ata, payerPk, mint, tp))
-      existingAtas.add(ata.toBase58())
+      createdThisTx?.add(ataStr)
     }
     return ata
   }
@@ -1044,11 +1852,31 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
     }
   }
 
-  const ephemSeed = `tw${(Date.now() % 9_999_999).toString(36)}`
-  const makeEphemWsol = (
+  const ensureActorRefInit = (ixs: TransactionInstruction[], scope: PublicKey, initSet: Set<string>) => {
+    const arPk = deriveActorRefPda(scope, payerPk)
+    const arStr = arPk.toBase58()
+    if (!initSet.has(arStr) && !getB2(arPk)) {
+      ixs.push(ixInitActorRefCounter(payerPk, scope))
+      initSet.add(arStr)
+    }
+  }
+
+  const ensureEpochSynced = (
     ixs: TransactionInstruction[],
-    fundLamports: bigint,
-  ): PublicKey => {
+    sp: DecodedStakePoolEntry | undefined | null,
+    syncedSet: Set<string>,
+  ) => {
+    if (!sp || sp.lastUpdateEpoch >= curEpoch) return
+    const key = sp.stakePool.toBase58()
+    if (syncedSet.has(key)) return
+    syncedSet.add(key)
+    const vlBytes = validatorListBytesByKey.get(sp.validatorList.toBase58()) ?? null
+    const syncIxs = buildStakePoolEpochSyncIxs(sp, vlBytes)
+    if (syncIxs.length > 0) ixs.push(...syncIxs)
+  }
+
+  const ephemSeed = `w${(Date.now() % 1295).toString(36)}`
+  const makeEphemWsol = (ixs: TransactionInstruction[], fundLamports: bigint): PublicKey => {
     const ephemPk = PublicKey.createWithSeedSync(payerPk, ephemSeed, TOKEN_PROGRAM_PK)
     ixs.push(
       SystemProgram.createAccountWithSeed({
@@ -1075,12 +1903,12 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
     estToroSolBurned: number
     routeHops: Array<{ label: string; detail: string }>
     useAlt: boolean
-    buildIxs: () => TransactionInstruction[]
+    buildIxs: (compact?: boolean) => TransactionInstruction[]
   }
 
   const candidates: CandidateRoute[] = []
 
-  // --- CANDIDATE 1: Direct or Recursive PR #694 Wrap Chain (e.g. USDC -> toroUSDC -> toro2USDC) ---
+  // --- CANDIDATE 1: Direct or Recursive PR #694 Wrap Chain (any depth N) ---
   const wrapChain = findWrapChain(inMintStr, outMintStr)
   if (wrapChain) {
     let curAtoms = inAtoms
@@ -1141,7 +1969,7 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
     }
   }
 
-  // --- CANDIDATE 2: Direct or Recursive PR #694 Unwrap Chain (e.g. toro2USDC -> toroUSDC -> USDC) ---
+  // --- CANDIDATE 2: Direct or Recursive PR #694 Unwrap Chain (any depth N) ---
   const unwrapChain = findUnwrapChain(inMintStr, outMintStr)
   if (unwrapChain) {
     let curAtoms = inAtoms
@@ -1159,9 +1987,7 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
       candidates.push({
         routeKind: unwrapChain.length > 1 ? 'RECURSIVE_UNWRAP_CHAIN' : 'DIRECT_UNWRAP',
         routeLabel:
-          unwrapChain.length > 1
-            ? `toroWtvp ${unwrapChain.length}-Layer Floor Exit`
-            : 'toroWtvp Floor Exit',
+          unwrapChain.length > 1 ? `toroWtvp ${unwrapChain.length}-Layer Floor Exit` : 'toroWtvp Floor Exit',
         routeProgram: ADDR.TORO_PROTOCOL_PROGRAM,
         outAtoms: curAtoms,
         t22FeeBps: totalT22,
@@ -1205,39 +2031,173 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
     }
   }
 
-  // --- CANDIDATE 3: Direct SOL -> Any StakePool LST (toroSOL, toroLST-ARpP, JitoSOL, bSOL, JupSOL, hSOL) ---
+  // --- CANDIDATE 3: Direct SOL -> Any StakePool LST ---
+  //   - Flagship `toroSOL`: 0% NAV direct Sanctum StakePool DepositSol (with Epoch Auto-Sync!)
+  //   - Launched `toroWtvp` LST (`stacc`, `toroLST-ARpP`, ANY net-new launch): `toroWtvp::deposit_sol_with_referral` (disc 9 + auto disc 8)!
+  //   - External StakePool LST (`JitoSOL`, `bSOL`, `JupSOL`, `hSOL`, etc.): `toroWtvp::lst_mint_from_wsol` (disc 34 + RouterSinkTail + auto disc 8/33)!
   const outSp = stakePoolByMint.get(outMintStr)
   if (inMintStr === ADDR.WSOL_MINT && outSp && outSp.totalLamports > 0n) {
     const outAtoms = (inAtoms * outSp.poolTokenSupply) / outSp.totalLamports
+    const minLstOut = (outAtoms * BigInt(10_000 - slippageBps)) / 10_000n || 1n
+    const launchedOut = launchedLstByMint.get(outMintStr)
     if (outAtoms > 0n) {
-      candidates.push({
-        routeKind: 'DIRECT_STAKEPOOL_MINT',
-        routeLabel: `0% NAV StakePool Deposit (${outSp.symbol})`,
-        routeProgram: outSp.stakePoolProgram.toBase58(),
-        outAtoms,
-        t22FeeBps: 0,
-        routerFeeBps: 0,
-        estToroSolBurned: 0,
-        routeHops: [
-          { label: 'SOL', detail: 'Native SOL' },
-          { label: '0% NAV', detail: 'StakePool DepositSol' },
-          { label: outSp.symbol, detail: `${outSp.navSol.toFixed(4)} SOL floor` },
-        ],
-        useAlt: false,
-        buildIxs: () => {
-          const ixs: TransactionInstruction[] = [
-            ComputeBudgetProgram.setComputeUnitLimit({ units: 160_000 }),
-            ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 10_000 }),
-          ]
-          const dstAta = ensureAta(ixs, outSp.mint, outSp.tokenProgram)
-          ixs.push(ixDepositSolAnyPool({ sp: outSp, funder: payerPk, destinationAta: dstAta, lamports: inAtoms }))
-          return ixs
-        },
-      })
+      if (outMintStr !== ADDR.TORO_MINT && launchedOut && toroSp) {
+        candidates.push({
+          routeKind: 'LAUNCHED_LST_MINT_REFERRAL',
+          routeLabel: `toroWtvp Launchpad Mint (${outSp.symbol}, disc 9)`,
+          routeProgram: ADDR.TORO_PROTOCOL_PROGRAM,
+          outAtoms,
+          t22FeeBps: 0,
+          routerFeeBps: 0,
+          estToroSolBurned: 0,
+          routeHops: [
+            { label: 'SOL', detail: 'Native SOL' },
+            { label: 'toroWtvp', detail: 'disc 9 + Referral' },
+            { label: outSp.symbol, detail: `${outSp.navSol.toFixed(4)} SOL floor` },
+          ],
+          useAlt: true,
+          buildIxs: () => {
+            const synced = new Set<string>()
+            const arInit = new Set<string>()
+            const ixs: TransactionInstruction[] = [
+              ComputeBudgetProgram.setComputeUnitLimit({ units: 320_000 }),
+              ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 10_000 }),
+            ]
+            ensureEpochSynced(ixs, outSp, synced)
+            ensureEpochSynced(ixs, toroSp, synced)
+            const dstAta = ensureAta(ixs, outSp.mint, outSp.tokenProgram)
+            ensureActorRefInit(ixs, outSp.mint, arInit)
+            let referrerAta = dstAta
+            if (refPk) {
+              const candRef = deriveAta(refPk, outSp.mint, outSp.tokenProgram)
+              if (getB2(candRef)) referrerAta = candRef
+            } else if (launchedOut.creatorStr !== ZERO_PK_STR) {
+              const creatorRef = deriveAta(new PublicKey(launchedOut.creatorStr), outSp.mint, outSp.tokenProgram)
+              if (getB2(creatorRef)) referrerAta = creatorRef
+            }
+            ixs.push(
+              ixDepositSolWithReferralEdge({
+                depositor: payerPk,
+                launchedLstPda: launchedOut.pda,
+                lstSp: outSp,
+                toroSp,
+                depositorLstAta: dstAta,
+                referrerLstAta: referrerAta,
+                lamports: inAtoms,
+                minLstOut,
+              }),
+            )
+            return ixs
+          },
+        })
+      } else if (outMintStr !== ADDR.TORO_MINT && toroSp) {
+        candidates.push({
+          routeKind: 'PR4_LST_MINT_FROM_WSOL',
+          routeLabel: `toroWtvp PR #4 LST Mint (${outSp.symbol}, disc 34)`,
+          routeProgram: ADDR.TORO_PROTOCOL_PROGRAM,
+          outAtoms,
+          t22FeeBps: 0,
+          routerFeeBps: 0,
+          estToroSolBurned: 0,
+          routeHops: [
+            { label: 'SOL', detail: 'Native SOL' },
+            { label: 'toroWtvp', detail: 'disc 34 + burnt-toroSOL sink' },
+            { label: outSp.symbol, detail: `${outSp.navSol.toFixed(4)} SOL floor` },
+          ],
+          useAlt: true,
+          buildIxs: (compact?: boolean) => {
+            const synced = new Set<string>()
+            const arInit = new Set<string>()
+            const created = new Set<string>()
+            const ixs: TransactionInstruction[] = compact
+              ? []
+              : [
+                  ComputeBudgetProgram.setComputeUnitLimit({ units: 360_000 }),
+                  ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 10_000 }),
+                ]
+            ensureEpochSynced(ixs, outSp, synced)
+            ensureEpochSynced(ixs, toroSp, synced)
+            const dstAta = ensureAta(ixs, outSp.mint, outSp.tokenProgram, created)
+            ensureRouterReferral(ixs, outSp)
+            if (routerConfigActive) ensureActorRefInit(ixs, ROUTER_CONFIG_PK, arInit)
+            const ephemWsol = makeEphemWsol(ixs, inAtoms)
+            ixs.push(
+              ixLstMintFromWsolEdge({
+                payer: payerPk,
+                wsolSource: ephemWsol,
+                lstDestination: dstAta,
+                sp: outSp,
+                toroSp,
+                includeSinkTail: routerConfigActive,
+                includeEventCpi: !compact,
+                amountIn: inAtoms,
+                minOut: minLstOut,
+              }),
+              ixCloseAccountEdge(ephemWsol, payerPk, payerPk),
+            )
+            return ixs
+          },
+        })
+        // Fallback candidate ONLY selected if first-time wallet disc 34 init exceeds 1,232 B v0
+        candidates.push({
+          routeKind: 'DIRECT_STAKEPOOL_MINT',
+          routeLabel: `0% NAV StakePool Deposit (${outSp.symbol})`,
+          routeProgram: outSp.stakePoolProgram.toBase58(),
+          outAtoms: outAtoms > 1n ? outAtoms - 1n : outAtoms,
+          t22FeeBps: 0,
+          routerFeeBps: 0,
+          estToroSolBurned: 0,
+          routeHops: [
+            { label: 'SOL', detail: 'Native SOL' },
+            { label: '0% NAV', detail: 'StakePool DepositSol' },
+            { label: outSp.symbol, detail: `${outSp.navSol.toFixed(4)} SOL floor` },
+          ],
+          useAlt: false,
+          buildIxs: () => {
+            const synced = new Set<string>()
+            const created = new Set<string>()
+            const ixs: TransactionInstruction[] = [
+              ComputeBudgetProgram.setComputeUnitLimit({ units: 220_000 }),
+              ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 10_000 }),
+            ]
+            ensureEpochSynced(ixs, outSp, synced)
+            const dstAta = ensureAta(ixs, outSp.mint, outSp.tokenProgram, created)
+            ixs.push(ixDepositSolAnyPool({ sp: outSp, funder: payerPk, destinationAta: dstAta, lamports: inAtoms }))
+            return ixs
+          },
+        })
+      } else {
+        candidates.push({
+          routeKind: 'DIRECT_STAKEPOOL_MINT',
+          routeLabel: `0% NAV StakePool Deposit (${outSp.symbol})`,
+          routeProgram: outSp.stakePoolProgram.toBase58(),
+          outAtoms,
+          t22FeeBps: 0,
+          routerFeeBps: 0,
+          estToroSolBurned: 0,
+          routeHops: [
+            { label: 'SOL', detail: 'Native SOL' },
+            { label: '0% NAV', detail: 'StakePool DepositSol' },
+            { label: outSp.symbol, detail: `${outSp.navSol.toFixed(4)} SOL floor` },
+          ],
+          useAlt: false,
+          buildIxs: () => {
+            const synced = new Set<string>()
+            const ixs: TransactionInstruction[] = [
+              ComputeBudgetProgram.setComputeUnitLimit({ units: 220_000 }),
+              ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 10_000 }),
+            ]
+            ensureEpochSynced(ixs, outSp, synced)
+            const dstAta = ensureAta(ixs, outSp.mint, outSp.tokenProgram)
+            ixs.push(ixDepositSolAnyPool({ sp: outSp, funder: payerPk, destinationAta: dstAta, lamports: inAtoms }))
+            return ixs
+          },
+        })
+      }
     }
   }
 
-  // --- CANDIDATE 4: Direct StakePool LST -> SOL via `toroWtvp::lst_redeem_to_wsol` (disc 35) ---
+  // --- CANDIDATE 4: Direct StakePool LST -> SOL via `toroWtvp::lst_redeem_to_wsol` (disc 35 + RouterSinkTail) ---
   const inSp = stakePoolByMint.get(inMintStr)
   if (inSp && outMintStr === ADDR.WSOL_MINT && inSp.poolTokenSupply > 0n) {
     const outAtoms = (inAtoms * inSp.totalLamports) / inSp.poolTokenSupply
@@ -1253,15 +2213,24 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
         estToroSolBurned: 0,
         routeHops: [
           { label: inSp.symbol, detail: 'StakePool LST' },
-          { label: 'toroWtvp', detail: 'disc 35 Redeem' },
+          { label: 'toroWtvp', detail: 'disc 35 Redeem + sink' },
           { label: 'SOL', detail: 'Native SOL' },
         ],
-        useAlt: false,
-        buildIxs: () => {
-          const ixs: TransactionInstruction[] = [
-            ComputeBudgetProgram.setComputeUnitLimit({ units: 260_000 }),
-            ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 10_000 }),
-          ]
+        useAlt: true,
+        buildIxs: (compact?: boolean) => {
+          const synced = new Set<string>()
+          const arInit = new Set<string>()
+          const ixs: TransactionInstruction[] = compact
+            ? []
+            : [
+                ComputeBudgetProgram.setComputeUnitLimit({ units: 360_000 }),
+                ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 10_000 }),
+              ]
+          ensureEpochSynced(ixs, inSp, synced)
+          if (routerConfigActive && toroSp) {
+            ensureEpochSynced(ixs, toroSp, synced)
+            ensureActorRefInit(ixs, ROUTER_CONFIG_PK, arInit)
+          }
           const srcAta = deriveAta(payerPk, inSp.mint, inSp.tokenProgram)
           const ephemWsol = makeEphemWsol(ixs, 0n)
           ixs.push(
@@ -1270,6 +2239,9 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
               lstSource: srcAta,
               wsolDestination: ephemWsol,
               sp: inSp,
+              toroSp,
+              includeSinkTail: Boolean(routerConfigActive && toroSp),
+              includeEventCpi: !compact,
               amountIn: inAtoms,
               minOut,
             }),
@@ -1281,7 +2253,7 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
     }
   }
 
-  // --- CANDIDATE 5: Atomic LST_A <-> LST_B via `toroWtvp::swap_lst_to_lst` (disc 36) ---
+  // --- CANDIDATE 5: Atomic LST_A <-> LST_B via `toroWtvp::swap_lst_to_lst` (disc 36 + auto disc 33 + RouterSinkTail) ---
   if (inSp && outSp && inSp.poolTokenSupply > 0n && outSp.totalLamports > 0n) {
     const midLamports = (inAtoms * inSp.totalLamports) / inSp.poolTokenSupply
     const outAtoms = (midLamports * outSp.poolTokenSupply) / outSp.totalLamports
@@ -1297,15 +2269,23 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
         estToroSolBurned: 0,
         routeHops: [
           { label: inSp.symbol, detail: 'Withdraw SOL' },
-          { label: 'toroWtvp', detail: 'disc 36 SOL Bridge' },
+          { label: 'toroWtvp', detail: 'disc 36 SOL Bridge + sink' },
           { label: outSp.symbol, detail: '0% NAV Deposit' },
         ],
         useAlt: true,
         buildIxs: () => {
+          const synced = new Set<string>()
+          const arInit = new Set<string>()
           const ixs: TransactionInstruction[] = [
-            ComputeBudgetProgram.setComputeUnitLimit({ units: 360_000 }),
+            ComputeBudgetProgram.setComputeUnitLimit({ units: 420_000 }),
             ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 10_000 }),
           ]
+          ensureEpochSynced(ixs, inSp, synced)
+          ensureEpochSynced(ixs, outSp, synced)
+          if (routerConfigActive && toroSp) {
+            ensureEpochSynced(ixs, toroSp, synced)
+            ensureActorRefInit(ixs, ROUTER_CONFIG_PK, arInit)
+          }
           const srcAta = deriveAta(payerPk, inSp.mint, inSp.tokenProgram)
           const dstAta = ensureAta(ixs, outSp.mint, outSp.tokenProgram)
           ensureRouterReferral(ixs, outSp)
@@ -1316,6 +2296,8 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
               lstBDestination: dstAta,
               poolA: inSp,
               poolB: outSp,
+              toroSp,
+              includeSinkTail: Boolean(routerConfigActive && toroSp),
               amountIn: inAtoms,
               minOut,
             }),
@@ -1326,16 +2308,22 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
     }
   }
 
-  // --- CANDIDATE 6: Direct Orca Whirlpool Swap (`SOL <-> USDC`, `USDC <-> toroSOL`, `toroSOL <-> toroUSDC/toro2USDC`) ---
-  const directWp = findPool(inMintStr, outMintStr)
-  if (directWp) {
+  // --- CANDIDATE 6: Direct Dynamic Whirlpool Swap ---
+  // Automatically routes through `toroWtvp::swap_managed_pair` (disc 27) for ALL ManagedPair pools
+  // (enforcing PR #1508 SlotReferenceFee + on-chain telemetry!), else Orca Whirlpool SwapV2.
+  for (const directWp of findPools(inMintStr, outMintStr)) {
     const est = estimateWhirlpoolSwapOut(directWp.info, inAtoms, directWp.aToB)
     if (est.feasible && est.netOut > 0n) {
-      const minOut = (est.grossOut * BigInt(10_000 - slippageBps)) / 10_000n || 1n
+      const mpMatch = managedPairByWhirlpool.get(directWp.info.address.toBase58())
+      // Orca SwapV2 checks post-T22 output received; add extra 1% headroom for ManagedPair PR #1508 SlotRef!
+      const effectiveSlippage = mpMatch ? Math.min(2500, slippageBps + 100) : slippageBps
+      const minOut = (est.netOut * BigInt(10_000 - effectiveSlippage)) / 10_000n || 1n
       candidates.push({
-        routeKind: 'DIRECT_WHIRLPOOL_SWAP',
-        routeLabel: `Orca Whirlpool Direct (${(directWp.info.pool.feeRate / 100).toFixed(0)}bp)`,
-        routeProgram: ADDR.ORCA_PROGRAM,
+        routeKind: mpMatch ? 'MANAGED_PAIR_SWAP' : 'DIRECT_WHIRLPOOL_SWAP',
+        routeLabel: mpMatch
+          ? `toroWtvp ManagedPair Swap (disc 27, ${(directWp.info.pool.feeRate / 100).toFixed(0)}bp)`
+          : `Orca Whirlpool Direct (${(directWp.info.pool.feeRate / 100).toFixed(0)}bp)`,
+        routeProgram: mpMatch ? ADDR.TORO_PROTOCOL_PROGRAM : ADDR.ORCA_PROGRAM,
         outAtoms: est.netOut,
         t22FeeBps: directWp.aToB
           ? directWp.info.t22FeeBpsA + directWp.info.t22FeeBpsB
@@ -1343,17 +2331,22 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
         routerFeeBps: Math.round(directWp.info.pool.feeRate / 100),
         estToroSolBurned:
           inMintStr === ADDR.TORO_MINT || outMintStr === ADDR.TORO_MINT
-            ? roundNum((amountIn * getUsdPrice(inMintStr) * 0.02) / (solUsd * navSol), 6)
+            ? roundNum((amountIn * getUsdPrice(inMintStr) * toroFeeRate) / (solUsd * navSol), 6)
             : 0,
         routeHops: [
           { label: getSymbol(inMintStr), detail: 'Input' },
-          { label: 'Orca CLMM', detail: `${(directWp.info.pool.feeRate / 100).toFixed(0)}bp` },
+          {
+            label: mpMatch ? 'toroWtvp Pair' : 'Orca CLMM',
+            detail: mpMatch
+              ? `disc 27 (${(directWp.info.pool.feeRate / 100).toFixed(0)}bp)`
+              : `${(directWp.info.pool.feeRate / 100).toFixed(0)}bp`,
+          },
           { label: getSymbol(outMintStr), detail: 'Output' },
         ],
         useAlt: true,
         buildIxs: () => {
           const ixs: TransactionInstruction[] = [
-            ComputeBudgetProgram.setComputeUnitLimit({ units: 280_000 }),
+            ComputeBudgetProgram.setComputeUnitLimit({ units: mpMatch ? 340_000 : 280_000 }),
             ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 10_000 }),
           ]
           const mintAStr = directWp.info.pool.tokenMintA.toBase58()
@@ -1363,17 +2356,32 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
           const ephemWsol = aIsSol || bIsSol ? makeEphemWsol(ixs, inMintStr === ADDR.WSOL_MINT ? inAtoms : 0n) : null
           const accA = aIsSol ? ephemWsol! : ensureAta(ixs, directWp.info.pool.tokenMintA, directWp.info.tokenProgramA)
           const accB = bIsSol ? ephemWsol! : ensureAta(ixs, directWp.info.pool.tokenMintB, directWp.info.tokenProgramB)
-          ixs.push(
-            ixOrcaSwapV2Edge({
-              authority: payerPk,
-              poolInfo: directWp.info,
-              ownerAccountA: accA,
-              ownerAccountB: accB,
-              amountIn: inAtoms,
-              minOut,
-              aToB: directWp.aToB,
-            }),
-          )
+          if (mpMatch) {
+            ixs.push(
+              ixSwapManagedPairEdge({
+                trader: payerPk,
+                mp: mpMatch,
+                poolInfo: directWp.info,
+                traderAtaA: accA,
+                traderAtaB: accB,
+                amountIn: inAtoms,
+                minOut,
+                aToB: directWp.aToB,
+              }),
+            )
+          } else {
+            ixs.push(
+              ixOrcaSwapV2Edge({
+                authority: payerPk,
+                poolInfo: directWp.info,
+                ownerAccountA: accA,
+                ownerAccountB: accB,
+                amountIn: inAtoms,
+                minOut,
+                aToB: directWp.aToB,
+              }),
+            )
+          }
           if (ephemWsol) ixs.push(ixCloseAccountEdge(ephemWsol, payerPk, payerPk))
           return ixs
         },
@@ -1381,11 +2389,11 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
     }
   }
 
-  // --- CANDIDATE 7: Direct `toroWtvp::route_via_torosol_pool` (disc 41: SOL <-> toroSOL <-> Asset via Asset/toroSOL Whirlpool) ---
+  // --- CANDIDATE 7: Direct `toroWtvp::route_via_torosol_pool` (disc 41 + RouterSinkTail + ManagedPair SlotRef!) ---
   if (toroSp && (inMintStr === ADDR.WSOL_MINT || outMintStr === ADDR.WSOL_MINT)) {
     const assetMintStr = inMintStr === ADDR.WSOL_MINT ? outMintStr : inMintStr
     const direction: 0 | 1 = inMintStr === ADDR.WSOL_MINT ? 0 : 1
-    const toroPool = findPool(ADDR.TORO_MINT, assetMintStr)
+    const toroPool = findBestPool(ADDR.TORO_MINT, assetMintStr)
     if (toroPool && toroSp.totalLamports > 0n && toroSp.poolTokenSupply > 0n) {
       let outAtoms = 0n
       let feasible = false
@@ -1404,6 +2412,7 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
       if (feasible && outAtoms > 0n) {
         const minOut = (outAtoms * BigInt(10_000 - slippageBps)) / 10_000n || 1n
         const assetMeta = getMintMeta(assetMintStr)
+        const mpForAsset = managedPairByAssetMint.get(assetMintStr) ?? null
         candidates.push({
           routeKind: 'ROUTE_VIA_TOROSOL_POOL',
           routeLabel: `toroWtvp Router via toroSOL (disc 41)`,
@@ -1411,7 +2420,7 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
           outAtoms,
           t22FeeBps: toroPool.info.t22FeeBpsA + toroPool.info.t22FeeBpsB,
           routerFeeBps: Math.round(toroPool.info.pool.feeRate / 100),
-          estToroSolBurned: roundNum((amountIn * getUsdPrice(inMintStr) * 0.02) / (solUsd * navSol), 6),
+          estToroSolBurned: roundNum((amountIn * getUsdPrice(inMintStr) * toroFeeRate) / (solUsd * navSol), 6),
           routeHops:
             direction === 0
               ? [
@@ -1426,10 +2435,14 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
                 ],
           useAlt: true,
           buildIxs: () => {
+            const synced = new Set<string>()
+            const arInit = new Set<string>()
             const ixs: TransactionInstruction[] = [
-              ComputeBudgetProgram.setComputeUnitLimit({ units: 420_000 }),
+              ComputeBudgetProgram.setComputeUnitLimit({ units: 460_000 }),
               ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 10_000 }),
             ]
+            ensureEpochSynced(ixs, toroSp, synced)
+            if (routerConfigActive) ensureActorRefInit(ixs, ROUTER_CONFIG_PK, arInit)
             const ephemWsol = makeEphemWsol(ixs, direction === 0 ? inAtoms : 0n)
             const assetAta = ensureAta(ixs, new PublicKey(assetMintStr), assetMeta.tokenProgram)
             ensureRouterReferral(ixs, toroSp)
@@ -1442,6 +2455,8 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
                 assetTokenProgram: assetMeta.tokenProgram,
                 toroSp,
                 poolInfo: toroPool.info,
+                managedPair: mpForAsset,
+                includeSinkTail: routerConfigActive,
                 amountIn: inAtoms,
                 minOut,
                 direction,
@@ -1455,13 +2470,12 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
     }
   }
 
-  // --- CANDIDATE 8: Atomic Deep Bridge `SOL -> USDC (Orca 4bp) -> toroWtvp::wrap_tokens` (x1 `toroUSDC` or x2 `toro2USDC`)! ---
+  // --- CANDIDATE 8: Atomic Deep Bridge `SOL -> USDC (Orca 4bp) -> toroWtvp::wrap_tokens^N` ---
   const usdcToOutWrap = findWrapChain(ADDR.USDC_MINT, outMintStr)
   if (inMintStr === ADDR.WSOL_MINT && usdcToOutWrap && solUsdcPool) {
     const aToB = solUsdcPool.pool.tokenMintA.equals(WSOL_MINT_PK)
     const swapEst = estimateWhirlpoolSwapOut(solUsdcPool, inAtoms, aToB)
     if (swapEst.feasible && swapEst.netOut > 0n) {
-      // Conservative 0.4% buffer on intermediate USDC so slight spot ticks during signing never revert wrap_tokens
       const wrapInputUsdc = (swapEst.netOut * 9_960n) / 10_000n
       let curAtoms = wrapInputUsdc
       let totalT22 = 0
@@ -1541,7 +2555,7 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
     }
   }
 
-  // --- CANDIDATE 9: Atomic Floor Exit `toro2USDC / toroUSDC -> USDC (toroWtvp disc 12) -> SOL (Orca 4bp)` ---
+  // --- CANDIDATE 9: Atomic Floor Exit `Wrapped USD -> USDC (toroWtvp disc 12^N) -> SOL (Orca 4bp)` ---
   const inToUsdcUnwrap = findUnwrapChain(inMintStr, ADDR.USDC_MINT)
   if (inToUsdcUnwrap && outMintStr === ADDR.WSOL_MINT && solUsdcPool) {
     let curAtoms = inAtoms
@@ -1624,7 +2638,7 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
     }
   }
 
-  // --- CANDIDATE 10: Atomic `USDC -> SOL (Orca 4bp) -> Any StakePool LST (0% NAV DepositSol)` (e.g. USDC -> toroSOL / toroLST-ARpP!) ---
+  // --- CANDIDATE 10: Atomic `USDC -> SOL (Orca 4bp) -> Any StakePool LST (0% NAV DepositSol)` ---
   if (inMintStr === ADDR.USDC_MINT && outSp && solUsdcPool && outSp.totalLamports > 0n) {
     const aToB = solUsdcPool.pool.tokenMintA.equals(USDC_MINT_PK)
     const solEst = estimateWhirlpoolSwapOut(solUsdcPool, inAtoms, aToB)
@@ -1647,10 +2661,12 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
           ],
           useAlt: true,
           buildIxs: () => {
+            const synced = new Set<string>()
             const ixs: TransactionInstruction[] = [
               ComputeBudgetProgram.setComputeUnitLimit({ units: 360_000 }),
               ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 10_000 }),
             ]
+            ensureEpochSynced(ixs, outSp, synced)
             const ephemWsol = makeEphemWsol(ixs, 0n)
             const usdcAta = deriveAta(payerPk, USDC_MINT_PK, TOKEN_PROGRAM_PK)
             const dstAta = ensureAta(ixs, outSp.mint, outSp.tokenProgram)
@@ -1677,8 +2693,8 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
     }
   }
 
-  // --- CANDIDATE 11: Atomic `toroSOL -> USDC (559rsvoX) -> toroWtvp::wrap_tokens` (toroSOL -> toroUSDC / toro2USDC) ---
-  const usdcToroPool = pools.get(CANONICAL_WHIRLPOOLS.USDC_TOROSOL)
+  // --- CANDIDATE 11: Atomic `toroSOL -> USDC (dynamic USDC/toroSOL pool) -> toroWtvp::wrap_tokens^N` ---
+  const usdcToroPool = findBestPool(ADDR.USDC_MINT, ADDR.TORO_MINT)?.info
   if (inMintStr === ADDR.TORO_MINT && usdcToOutWrap && usdcToroPool) {
     const aToB = usdcToroPool.pool.tokenMintA.equals(TORO_MINT_PK)
     const swapEst = estimateWhirlpoolSwapOut(usdcToroPool, inAtoms, aToB)
@@ -1701,11 +2717,11 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
           routeProgram: ADDR.TORO_PROTOCOL_PROGRAM,
           outAtoms: curAtoms,
           t22FeeBps: totalT22,
-          routerFeeBps: 30,
-          estToroSolBurned: roundNum(amountIn * 0.02, 6),
+          routerFeeBps: Math.round(usdcToroPool.pool.feeRate / 100),
+          estToroSolBurned: roundNum(amountIn * toroFeeRate, 6),
           routeHops: [
-            { label: 'toroSOL', detail: '2% Auto-Burn' },
-            { label: 'USDC', detail: 'Orca 559rsvoX' },
+            { label: 'toroSOL', detail: `${toroFeePctLabel} Auto-Burn` },
+            { label: 'USDC', detail: 'Orca CLMM' },
             ...usdcToOutWrap.map((w) => ({
               label: getSymbol(w.wrappedMint.toBase58()),
               detail: 'toroWtvp Wrap (disc 11)',
@@ -1758,7 +2774,7 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
     }
   }
 
-  // --- CANDIDATE 12: Atomic `toroUSDC/toro2USDC -> USDC (toroWtvp disc 12) -> SOL (Orca 4bp) -> toroSOL/toroLST (0% NAV)` ---
+  // --- CANDIDATE 12: Atomic `Wrapped USD -> USDC (disc 12^N) -> SOL (Orca 4bp) -> Any StakePool LST (0% NAV)` ---
   if (inToUsdcUnwrap && outSp && solUsdcPool && outSp.totalLamports > 0n) {
     let curAtoms = inAtoms
     let totalT22 = 0
@@ -1780,7 +2796,7 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
       if (lstOut > 0n) {
         candidates.push({
           routeKind: 'WRAPPED_USD_TO_LST',
-          routeLabel: `toroWtvp Unwrap + Orca 4bp + 0% NAV Mint`,
+          routeLabel: `toroWtvp Unwrap + Orca 4bp + 0% NAV Mint (${outSp.symbol})`,
           routeProgram: ADDR.TORO_PROTOCOL_PROGRAM,
           outAtoms: lstOut,
           t22FeeBps: totalT22,
@@ -1797,10 +2813,12 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
           ],
           useAlt: true,
           buildIxs: () => {
+            const synced = new Set<string>()
             const ixs: TransactionInstruction[] = [
               ComputeBudgetProgram.setComputeUnitLimit({ units: 450_000 }),
               ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 10_000 }),
             ]
+            ensureEpochSynced(ixs, outSp, synced)
             for (let i = 0; i < inToUsdcUnwrap.length; i++) {
               const wv = inToUsdcUnwrap[i]!
               const srcAta = ensureAta(ixs, wv.wrappedMint, TOKEN_2022_PROGRAM_PK)
@@ -1844,15 +2862,186 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
     }
   }
 
+  // --- CANDIDATE 13: Atomic `Any StakePool LST -> SOL (StakePool WithdrawSol) -> USDC (Orca 4bp)` ---
+  if (inSp && outMintStr === ADDR.USDC_MINT && solUsdcPool && inSp.poolTokenSupply > 0n) {
+    const solLamports = (inAtoms * inSp.totalLamports) / inSp.poolTokenSupply
+    const safeSolLamports = (solLamports * 9_920n) / 10_000n
+    const aToB = solUsdcPool.pool.tokenMintA.equals(WSOL_MINT_PK)
+    const usdcEst = estimateWhirlpoolSwapOut(solUsdcPool, safeSolLamports, aToB)
+    if (usdcEst.feasible && usdcEst.netOut > 0n) {
+      const minUsdcOut = (usdcEst.netOut * BigInt(10_000 - slippageBps)) / 10_000n || 1n
+      candidates.push({
+        routeKind: 'STAKEPOOL_LST_TO_USDC',
+        routeLabel: `StakePool NAV Redeem + Orca 4bp (${inSp.symbol} -> USDC)`,
+        routeProgram: inSp.stakePoolProgram.toBase58(),
+        outAtoms: usdcEst.netOut,
+        t22FeeBps: 0,
+        routerFeeBps: 4,
+        estToroSolBurned: 0,
+        routeHops: [
+          { label: inSp.symbol, detail: 'StakePool LST' },
+          { label: 'SOL', detail: 'StakePool WithdrawSol' },
+          { label: 'USDC', detail: 'Orca 4bp ($50M+)' },
+        ],
+        useAlt: true,
+        buildIxs: () => {
+          const synced = new Set<string>()
+          const ixs: TransactionInstruction[] = [
+            ComputeBudgetProgram.setComputeUnitLimit({ units: 420_000 }),
+            ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 10_000 }),
+          ]
+          ensureEpochSynced(ixs, inSp, synced)
+          const srcAta = deriveAta(payerPk, inSp.mint, inSp.tokenProgram)
+          const usdcAta = ensureAta(ixs, USDC_MINT_PK, TOKEN_PROGRAM_PK)
+          ixs.push(
+            ixWithdrawSolAnyPool({
+              sp: inSp,
+              user: payerPk,
+              sourceAta: srcAta,
+              poolTokens: inAtoms,
+            }),
+          )
+          const ephemWsol = makeEphemWsol(ixs, safeSolLamports)
+          ixs.push(
+            ixOrcaSwapV2Edge({
+              authority: payerPk,
+              poolInfo: solUsdcPool,
+              ownerAccountA: aToB ? ephemWsol : usdcAta,
+              ownerAccountB: aToB ? usdcAta : ephemWsol,
+              amountIn: safeSolLamports,
+              minOut: minUsdcOut,
+              aToB,
+              compactTickArrays: true,
+            }),
+            ixCloseAccountEdge(ephemWsol, payerPk, payerPk),
+          )
+          return ixs
+        },
+      })
+    }
+  }
+
+  // --- CANDIDATE 14: Atomic `SOL -> Any StakePool LST (0% NAV DepositSol) -> toroWtvp::wrap_tokens^N` ---
+  const outWrapRoot = getWrapChainToRoot(outMintStr)
+  const rootLstSp = outWrapRoot ? stakePoolByMint.get(outWrapRoot.rootMint) : undefined
+  if (inMintStr === ADDR.WSOL_MINT && outWrapRoot && rootLstSp && rootLstSp.totalLamports > 0n) {
+    const lstAtoms = (inAtoms * rootLstSp.poolTokenSupply) / rootLstSp.totalLamports
+    let curAtoms = lstAtoms
+    let totalT22 = 0
+    const layerInputs: bigint[] = []
+    const layerOutputs: bigint[] = []
+    for (const wv of outWrapRoot.chain) {
+      layerInputs.push(curAtoms)
+      totalT22 += wv.unwrappedT22FeeBps
+      curAtoms = estimateWrapOut(wv, curAtoms)
+      layerOutputs.push(curAtoms)
+    }
+    if (curAtoms > 0n) {
+      candidates.push({
+        routeKind: 'SOL_TO_WRAPPED_LST',
+        routeLabel: `0% NAV StakePool Mint + ${outWrapRoot.chain.length}x Shield Wrap`,
+        routeProgram: ADDR.TORO_PROTOCOL_PROGRAM,
+        outAtoms: curAtoms,
+        t22FeeBps: totalT22,
+        routerFeeBps: 0,
+        estToroSolBurned: 0,
+        routeHops: [
+          { label: 'SOL', detail: 'Native SOL' },
+          { label: rootLstSp.symbol, detail: '0% NAV DepositSol' },
+          ...outWrapRoot.chain.map((w) => ({
+            label: getSymbol(w.wrappedMint.toBase58()),
+            detail: 'toroWtvp Wrap (disc 11)',
+          })),
+        ],
+        useAlt: true,
+        buildIxs: () => {
+          const synced = new Set<string>()
+          const ixs: TransactionInstruction[] = [
+            ComputeBudgetProgram.setComputeUnitLimit({ units: 420_000 }),
+            ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 10_000 }),
+          ]
+          ensureEpochSynced(ixs, rootLstSp, synced)
+          const rootAta = ensureAta(ixs, rootLstSp.mint, rootLstSp.tokenProgram)
+          ixs.push(ixDepositSolAnyPool({ sp: rootLstSp, funder: payerPk, destinationAta: rootAta, lamports: inAtoms }))
+          for (let i = 0; i < outWrapRoot.chain.length; i++) {
+            const wv = outWrapRoot.chain[i]!
+            const srcAta = ensureAta(ixs, wv.unwrappedMint, wv.unwrappedTokenProgram)
+            const dstAta = ensureAta(ixs, wv.wrappedMint, TOKEN_2022_PROGRAM_PK)
+            ensureWrapActorRef(ixs, wv)
+            const amt = layerInputs[i]!
+            const expOut = layerOutputs[i]!
+            const minOut = (expOut * BigInt(10_000 - slippageBps)) / 10_000n || 1n
+            ixs.push(
+              ixWrapTokensEdge({
+                user: payerPk,
+                vault: wv,
+                userUnwrappedAta: srcAta,
+                userWrappedAta: dstAta,
+                referrerWrappedAta: refPk ? deriveAta(refPk, wv.wrappedMint, TOKEN_2022_PROGRAM_PK) : dstAta,
+                amount: amt,
+                minWrappedOut: minOut,
+              }),
+            )
+          }
+          return ixs
+        },
+      })
+    }
+  }
+
   if (candidates.length === 0) {
     throw new Error(
       `No direct on-chain toroWtvp liquidity path found for ${getSymbol(inMintStr)} -> ${getSymbol(outMintStr)}. Try routing via SOL, USDC, or toroSOL.`,
     )
   }
 
-  // Pick the highest live on-chain output!
+  // Pick the highest live on-chain net output that compiles into a wallet-ready v0 tx (<= 1,232 B)!
   candidates.sort((a, b) => (b.outAtoms > a.outAtoms ? 1 : b.outAtoms < a.outAtoms ? -1 : 0))
-  const best = candidates[0]!
+
+  const compileCandidate = (cand: CandidateRoute) => {
+    const alts = cand.useAlt ? activeAlts : []
+    let ixs = cand.buildIxs(false)
+    let msgV0 = new TransactionMessage({
+      payerKey: payerPk,
+      recentBlockhash,
+      instructions: ixs,
+    }).compileToV0Message(alts)
+    let v0Bytes = new VersionedTransaction(msgV0).serialize()
+
+    if (v0Bytes.length > 1_232) {
+      const compactIxs = cand.buildIxs(true)
+      const compactCoreIxs = compactIxs.filter((ix) => !ix.programId.equals(ComputeBudgetProgram.programId))
+      const compactMsg = new TransactionMessage({
+        payerKey: payerPk,
+        recentBlockhash,
+        instructions: compactCoreIxs,
+      }).compileToV0Message(alts)
+      const compactBytes = new VersionedTransaction(compactMsg).serialize()
+      if (compactBytes.length < v0Bytes.length) {
+        ixs = compactCoreIxs
+        msgV0 = compactMsg
+        v0Bytes = compactBytes
+      }
+    }
+    const coreIxs = ixs.filter((ix) => !ix.programId.equals(ComputeBudgetProgram.programId))
+    return { cand, ixs, coreIxs, msgV0, v0Bytes }
+  }
+
+  let best = candidates[0]!
+  let compiledBest: ReturnType<typeof compileCandidate> | null = null
+  if (!quoteOnly) {
+    compiledBest = compileCandidate(best)
+    if (body.txVersion !== 'v1' && compiledBest.v0Bytes.length > 1_232 && candidates.length > 1) {
+      for (let idx = 1; idx < candidates.length; idx++) {
+        const altComp = compileCandidate(candidates[idx]!)
+        if (altComp.v0Bytes.length <= 1_232) {
+          best = candidates[idx]!
+          compiledBest = altComp
+          break
+        }
+      }
+    }
+  }
 
   const netOutUi = Number(best.outAtoms) / 10 ** outMeta.decimals
   const minOutUi = netOutUi * (1 - slippageBps / 10_000)
@@ -1863,6 +3052,8 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
   const quotePayload = {
     inMint: inMintStr,
     outMint: outMintStr,
+    inSymbol: getSymbol(inMintStr),
+    outSymbol: getSymbol(outMintStr),
     amountIn: roundNum(amountIn, 8),
     inUsdValue: roundNum(inUsdValue, 4),
     grossOut: roundNum(netOutUi, 8),
@@ -1881,7 +3072,7 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
     candidateCount: candidates.length,
   }
 
-  if (quoteOnly) {
+  if (quoteOnly || !compiledBest) {
     return {
       ok: true,
       quoteOnly: true,
@@ -1891,30 +3082,7 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
     }
   }
 
-  const ixs = best.buildIxs()
-  const coreIxs = ixs.filter((ix) => !ix.programId.equals(ComputeBudgetProgram.programId))
-  const alts = best.useAlt ? activeAlts : []
-  let msgV0 = new TransactionMessage({
-    payerKey: payerPk,
-    recentBlockhash,
-    instructions: ixs,
-  }).compileToV0Message(alts)
-  let v0Bytes = new VersionedTransaction(msgV0).serialize()
-
-  // Keep multi-hop 3-layer Shield Wrap txs <= 1,232 B standard v0 for Phantom/Solflare/Backpack!
-  // (82k CU fits well inside Solana's default 200k CU budget without ComputeBudget ixs!)
-  if (v0Bytes.length > 1_232) {
-    const compactMsg = new TransactionMessage({
-      payerKey: payerPk,
-      recentBlockhash,
-      instructions: coreIxs,
-    }).compileToV0Message(alts)
-    const compactBytes = new VersionedTransaction(compactMsg).serialize()
-    if (compactBytes.length < v0Bytes.length) {
-      msgV0 = compactMsg
-      v0Bytes = compactBytes
-    }
-  }
+  const { coreIxs, v0Bytes } = compiledBest
   const unsignedTxV0Base64 = bytesToBase64(v0Bytes)
 
   // Also compile 0x81 v1 wire payload (without ComputeBudget ixs since v1 carries them in config header)

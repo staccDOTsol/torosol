@@ -78,6 +78,7 @@ import {
   parsePosition,
   parseWhirlpool,
 } from './whirlpool'
+import { computeGraphBridgeTriggerBps, computeKeeperBandBounds } from './lib/epoch_fee_math'
 
 // ------------------------------------------------------------------- constants & guardrails
 export const PROTOCOL_DIALS_VERSION = '1.0.0'
@@ -108,7 +109,12 @@ export interface AggroPresetProfile {
   lpShockBps: number
   lpFlashBps: number
   bridgeDetonCooldownMs: number
+  /** Nominal 200bp reference trigger (use computeBridgeTriggerBpsForPreset with live T22 fees!). */
   bridgeTriggerDiscountBp: number
+  /** Margin above (toroT22Bps + quoteT22Bps) for Graph Bridge flash detonation. */
+  bridgeTriggerMarginBp: number
+  /** Margin above (2 * toroT22Bps + quoteT22Bps) for Graph Bridge cross-pool double-burn detonation. */
+  bridgeCrossMarginBp: number
 }
 
 export const AGGRO_PRESET_PROFILES: Record<AggroPreset, AggroPresetProfile> = {
@@ -125,6 +131,8 @@ export const AGGRO_PRESET_PROFILES: Record<AggroPreset, AggroPresetProfile> = {
     lpFlashBps: 2,
     bridgeDetonCooldownMs: 600_000,
     bridgeTriggerDiscountBp: 225,
+    bridgeTriggerMarginBp: 25,
+    bridgeCrossMarginBp: 45,
   },
   balanced: {
     preset: 'balanced',
@@ -139,6 +147,8 @@ export const AGGRO_PRESET_PROFILES: Record<AggroPreset, AggroPresetProfile> = {
     lpFlashBps: 2,
     bridgeDetonCooldownMs: 450_000,
     bridgeTriggerDiscountBp: 215,
+    bridgeTriggerMarginBp: 15,
+    bridgeCrossMarginBp: 45,
   },
   'most-aggro': {
     preset: 'most-aggro',
@@ -152,8 +162,29 @@ export const AGGRO_PRESET_PROFILES: Record<AggroPreset, AggroPresetProfile> = {
     lpShockBps: 250, // 30..250bp shock capture!
     lpFlashBps: 2, // aggressive 2bp flash detonation!
     bridgeDetonCooldownMs: 240_000, // 4m fast re-detonation cooldown
-    bridgeTriggerDiscountBp: 205, // faster stale-divergence flash triggers
+    bridgeTriggerDiscountBp: 208, // nominal @200bp (live = toroT22Bps + quoteT22Bps + 8)
+    bridgeTriggerMarginBp: 8,
+    bridgeCrossMarginBp: 30,
   },
+}
+
+export function computeBridgeTriggerBpsForPreset(args: {
+  toroT22Bps: number
+  quoteT22Bps?: number
+  preset?: AggroPreset
+}): {
+  trigBp: number
+  crossTrigBp: number
+  clearTrigBp: number
+  clearCrossBp: number
+} {
+  const profile = AGGRO_PRESET_PROFILES[args.preset ?? ACTIVE_AGGRO_PRESET]
+  return computeGraphBridgeTriggerBps({
+    toroT22Bps: args.toroT22Bps,
+    quoteT22Bps: args.quoteT22Bps ?? 0,
+    triggerMarginBp: profile.bridgeTriggerMarginBp,
+    crossMarginBp: profile.bridgeCrossMarginBp,
+  })
 }
 
 export function resolveAggroPreset(raw?: string): AggroPreset {
@@ -1684,40 +1715,47 @@ export function computeFlagshipBandDial(args: {
   organicTurboActive: boolean
   lastOrganicEventMs: number | null
   spotPremiumBps: number | null
+  t22Bps?: number
   nowMs?: number
 }): FlagshipBandDialResult {
   const now = args.nowMs ?? Date.now()
+  const t22Bps = args.t22Bps ?? 200
   const minutesSinceLastOrganic =
     args.lastOrganicEventMs !== null ? round((now - args.lastOrganicEventMs) / 60_000, 1) : null
   const recentOrganic = minutesSinceLastOrganic !== null && minutesSinceLastOrganic <= 15.0
-  const widePremium = args.spotPremiumBps !== null && args.spotPremiumBps >= 260.0
+  const widePremThreshBp = t22Bps + 60
+  const widePremium = args.spotPremiumBps !== null && args.spotPremiumBps >= widePremThreshBp
 
   if (args.organicTurboActive || recentOrganic || widePremium) {
     const triggers: string[] = []
     if (args.organicTurboActive) triggers.push('organicTurboActive=true')
     if (recentOrganic) triggers.push(`lastOrganic=${minutesSinceLastOrganic}m ago`)
-    if (widePremium) triggers.push(`spotPrem=${args.spotPremiumBps}bp>=260bp`)
+    if (widePremium) triggers.push(`spotPrem=${args.spotPremiumBps}bp>=${widePremThreshBp}bp`)
+    const wide = computeKeeperBandBounds({ organicTurboActive: true, t22Bps })
+    const bandWidthBps = Math.round((wide.bandHighMult / wide.bandLowMult - 1) * 10_000)
     return {
       mode: 'organic-burst-wide',
-      bandLowMult: 1.0225,
-      bandHighMult: 1.0335,
-      bandWidthBps: 110,
+      bandLowMult: wide.bandLowMult,
+      bandHighMult: wide.bandHighMult,
+      bandWidthBps,
       organicTurboActive: args.organicTurboActive,
       minutesSinceLastOrganic,
       spotPremiumBps: args.spotPremiumBps,
-      reason: `Organic burst active (${triggers.join(', ')}) -> wide [1.0225x, 1.0335x] absorption band`,
+      reason: `Organic burst active (${triggers.join(', ')}) -> wide [${wide.bandLowMult}x, ${wide.bandHighMult}x] absorption band (t22=${t22Bps}bp)`,
     }
   }
 
+  const tight = computeKeeperBandBounds({ organicTurboActive: false, t22Bps })
+  const bandWidthBps = Math.round((tight.bandHighMult / tight.bandLowMult - 1) * 10_000)
   return {
     mode: 'calm-max-L',
-    bandLowMult: 1.0233,
-    bandHighMult: 1.0285,
-    bandWidthBps: 52,
+    bandLowMult: tight.bandLowMult,
+    bandHighMult: tight.bandHighMult,
+    bandWidthBps,
     organicTurboActive: args.organicTurboActive,
     minutesSinceLastOrganic,
     spotPremiumBps: args.spotPremiumBps,
-    reason: 'Calm regime -> tight [1.0233x, 1.0285x] max-L depth concentration',
+    reason: `Calm regime -> tight [${tight.bandLowMult}x, ${tight.bandHighMult}x] max-L depth concentration (t22=${t22Bps}bp)`,
   }
 }
 
@@ -2060,6 +2098,7 @@ export async function runUniversalProtocolDials(
     organicTurboActive: telemetry.organicTurboActive,
     lastOrganicEventMs: telemetry.lastOrganicEventMs,
     spotPremiumBps: telemetry.spotPremiumBps,
+    t22Bps: t22Eval.result.currentActiveBps,
     nowMs,
   })
 

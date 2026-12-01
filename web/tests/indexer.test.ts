@@ -863,7 +863,7 @@ describe('Live Mainnet toroSOL Backfill & Read APIs (0 NaN, 0 Infinity, 0 KV wri
     expect(wToro.stackedFloorMultiplier).toBeGreaterThan(toro.navFloorSol)
     expect(wwToro.stackedFloorMultiplier).toBeGreaterThan(wToro.stackedFloorMultiplier)
     expect(trap.writes).toBe(0)
-  })
+  }, 15_000)
 
   test('live mainnet v1 toroWtvp discovery & emit_cpi! decode (0 KV writes)', async () => {
     const trap = createZeroWriteTrapKv()

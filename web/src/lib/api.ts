@@ -102,6 +102,66 @@ export function normalizeLaunchedAsset(raw: any): LaunchedAssetItem | null {
     raw.floorGainPct ?? raw.floor_gain_pct ?? raw.floorClimbPct ?? raw.floor_climb_pct,
     navFloorSol > 0 ? Number(((navFloorSol - 1) * 100).toFixed(2)) : 0,
   )
+  const optNum = (v: unknown): number | undefined => {
+    if (v === undefined || v === null || v === '') return undefined
+    const n = Number(v)
+    return Number.isFinite(n) ? n : undefined
+  }
+  const optNullableNum = (v: unknown): number | null | undefined => {
+    if (v === undefined) return undefined
+    if (v === null) return null
+    const n = Number(v)
+    return Number.isFinite(n) ? n : null
+  }
+  const rawAuth = raw.authorities && typeof raw.authorities === 'object' ? raw.authorities : null
+  const authorities: LaunchedAssetItem['authorities'] = rawAuth
+    ? {
+        mintAuthority: typeof rawAuth.mintAuthority === 'string' ? rawAuth.mintAuthority : null,
+        freezeAuthority: typeof rawAuth.freezeAuthority === 'string' ? rawAuth.freezeAuthority : null,
+        transferFeeConfigAuthority:
+          typeof rawAuth.transferFeeConfigAuthority === 'string' ? rawAuth.transferFeeConfigAuthority : null,
+        withdrawWithheldAuthority:
+          typeof rawAuth.withdrawWithheldAuthority === 'string' ? rawAuth.withdrawWithheldAuthority : null,
+        feeAuthorityOwner: typeof rawAuth.feeAuthorityOwner === 'string' ? rawAuth.feeAuthorityOwner : null,
+        feeAuthorityKind:
+          rawAuth.feeAuthorityKind === 'EOA Wallet' ||
+          rawAuth.feeAuthorityKind === 'Program PDA' ||
+          rawAuth.feeAuthorityKind === 'Program Account' ||
+          rawAuth.feeAuthorityKind === 'Revoked'
+            ? rawAuth.feeAuthorityKind
+            : 'Revoked',
+      }
+    : undefined
+  const rawProg = raw.programAuthority && typeof raw.programAuthority === 'object' ? raw.programAuthority : null
+  const programAuthority: LaunchedAssetItem['programAuthority'] = rawProg
+    ? {
+        programId: String(rawProg.programId || CHAIN.TORO_PROTOCOL_PROGRAM),
+        programData: String(rawProg.programData || ''),
+        upgradeAuthority: typeof rawProg.upgradeAuthority === 'string' ? rawProg.upgradeAuthority : null,
+        lastDeploySlot: Math.floor(num(rawProg.lastDeploySlot, 0)),
+        auditStatus: String(rawProg.auditStatus || 'Unaudited / Live Mainnet Beta'),
+      }
+    : undefined
+  const rawRails = raw.feeRails && typeof raw.feeRails === 'object' ? raw.feeRails : null
+  const feeRails: LaunchedAssetItem['feeRails'] = rawRails
+    ? {
+        transferFeeBps: num(rawRails.transferFeeBps, 0),
+        nextEpochTransferFeeBps: optNullableNum(rawRails.nextEpochTransferFeeBps) ?? null,
+        nextTransferFeeEpoch: optNullableNum(rawRails.nextTransferFeeEpoch) ?? null,
+        scheduledFeeEtaHours: optNullableNum(rawRails.scheduledFeeEtaHours) ?? null,
+        solDepositFeeBps: num(rawRails.solDepositFeeBps, 0),
+        solWithdrawalFeeBps: num(rawRails.solWithdrawalFeeBps, 0),
+        nextSolWithdrawalFeeBps: optNullableNum(rawRails.nextSolWithdrawalFeeBps) ?? null,
+        wrapFeeBps: num(rawRails.wrapFeeBps, 0),
+        unwrapFeeBps: num(rawRails.unwrapFeeBps, 0),
+        slotRefEnabled: Boolean(rawRails.slotRefEnabled),
+        slotRefFloorBps: num(rawRails.slotRefFloorBps, 0),
+        slotRefCapBps: num(rawRails.slotRefCapBps, 0),
+        slotRefSlowFloorBps: num(rawRails.slotRefSlowFloorBps, 0),
+        slotRefSlowCapBps: num(rawRails.slotRefSlowCapBps, 0),
+      }
+    : undefined
+
   return {
     mint,
     symbol: String(raw.symbol || 'ASSET'),
@@ -127,6 +187,25 @@ export function normalizeLaunchedAsset(raw: any): LaunchedAssetItem | null {
     sparkline: Array.isArray(raw.sparkline) ? raw.sparkline.map((x: unknown) => num(x, 0)).filter((x: number) => x > 0) : undefined,
     floorGainPct,
     wrapDepth: num(raw.wrapDepth ?? raw.wrap_depth, raw.kind === 'WRAPPED_SPL_T22' ? 1 : 0),
+    stackedFloorMultiplier: optNum(raw.stackedFloorMultiplier ?? raw.stacked_floor_multiplier),
+    protocolSinkBps: optNum(raw.protocolSinkBps ?? raw.protocol_sink_bps),
+    crankTipBps: optNum(raw.crankTipBps ?? raw.crank_tip_bps),
+    creatorHarvestBps: optNum(raw.creatorHarvestBps ?? raw.creator_harvest_bps),
+    burnShareBps: optNum(raw.burnShareBps ?? raw.burn_share_bps),
+    addLiqShareBps: optNum(raw.addLiqShareBps ?? raw.add_liq_share_bps),
+    managedPairPda: typeof raw.managedPairPda === 'string' ? raw.managedPairPda : undefined,
+    hasManagedPair: typeof raw.hasManagedPair === 'boolean' ? raw.hasManagedPair : undefined,
+    onChainCreator: typeof raw.onChainCreator === 'string' ? raw.onChainCreator : undefined,
+    creatorRenounced: typeof raw.creatorRenounced === 'boolean' ? raw.creatorRenounced : undefined,
+    vaultId: typeof raw.vaultId === 'string' ? raw.vaultId : undefined,
+    nextEpochFeeBps: optNullableNum(raw.nextEpochFeeBps ?? raw.next_epoch_fee_bps),
+    nextFeeEpoch: optNullableNum(raw.nextFeeEpoch ?? raw.next_fee_epoch),
+    scheduledFeeEtaHours: optNullableNum(raw.scheduledFeeEtaHours ?? raw.scheduled_fee_eta_hours),
+    pendingWithheldAtoms: typeof raw.pendingWithheldAtoms === 'string' ? raw.pendingWithheldAtoms : undefined,
+    pendingLiftPct: optNum(raw.pendingLiftPct ?? raw.pending_lift_pct),
+    authorities,
+    programAuthority,
+    feeRails,
   }
 }
 

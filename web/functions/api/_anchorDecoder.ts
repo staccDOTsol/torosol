@@ -423,7 +423,7 @@ const EVENT_DECODERS: Record<string, EventFieldDecoder> = {
       toroBurned: 0,
       navAfter: 0,
       feeBps: burnBps,
-      label: '0-CUSTODY TOROSOL POOL LIVE',
+      label: 'PDA-OWNED TOROSOL POOL LIVE',
       detail: `Paired ${assetMint.slice(0, 8)}/toroSOL on Whirlpool ${whirlpool.slice(0, 8)} [${tickLower},${tickUpper}]`,
       fields: {
         managedPair,
@@ -589,7 +589,7 @@ const EVENT_DECODERS: Record<string, EventFieldDecoder> = {
       navAfter: 0,
       feeBps: 0,
       label: 'PAIR CREATOR RENOUNCED',
-      detail: `0-custody pair ${managedPair.slice(0, 8)} permanently immutable`,
+      detail: `ManagedPair ${managedPair.slice(0, 8)} creator renounced`,
       fields: { managedPair },
     }
   },
@@ -610,7 +610,7 @@ const EVENT_DECODERS: Record<string, EventFieldDecoder> = {
       toroBurned: 0,
       navAfter: 0,
       feeBps: 0,
-      label: direction === 0 ? '0-CUSTODY INVENTORY REBALANCE' : 'INVENTORY REBALANCE REV',
+      label: direction === 0 ? 'PDA INVENTORY REBALANCE' : 'INVENTORY REBALANCE REV',
       detail: `Converted ${u64ToSol(assetConverted).toFixed(4)} -> ${u64ToSol(torosolReceived).toFixed(4)} toroSOL (bounty ${u64ToSol(keeperBountyPaid).toFixed(6)})`,
       fields: {
         managedPair,
@@ -1578,7 +1578,7 @@ function parseLiveToroSolMainnetFact(
   } else {
     kind = 'SWAP'
     label = 'TOROSOL TRANSFER'
-    detail = `${Math.abs(toroDelta).toFixed(4)} toroSOL transfer (2% T22 burn fee accrued)`
+    detail = `${Math.abs(toroDelta).toFixed(4)} toroSOL transfer (T22 burn fee accrued)`
   }
 
   // Implied spot SOL/toroSOL for swaps where both legs are cleanly observed

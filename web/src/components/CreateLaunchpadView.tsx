@@ -38,17 +38,24 @@ import type {
   FeeLeverModeKey,
   MetadataUploadResult,
 } from '../lib/types'
+import { TokenAvatar } from './TokenAvatar'
 import './CreateLaunchpadView.css'
 
 const MAX_UPLOAD_BYTES = 1_572_864
 const ALLOWED_IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
 
-const UNDERLYING_PRESETS = [
-  { symbol: 'toroSOL', label: 'Wrap toroSOL (Over-Shield x2)', mint: CHAIN.TORO_MINT, depth: 2 },
-  { symbol: 'wSOL', label: 'Wrap SOL', mint: CHAIN.WSOL_MINT, depth: 1 },
-  { symbol: 'USDC', label: 'Wrap USDC', mint: CHAIN.USDC_MINT, depth: 1 },
-  { symbol: 'JitoSOL', label: 'Wrap JitoSOL', mint: CHAIN.JITOSOL_MINT, depth: 1 },
-  { symbol: 'mSOL', label: 'Wrap mSOL', mint: CHAIN.MSOL_MINT, depth: 1 },
+interface DynamicWrapCandidate {
+  symbol: string
+  label: string
+  mint: string
+  nextDepth: number
+  imageUrl?: string
+}
+
+// Canonical base Solana tokens only; all toroWtvp launches & wraps are derived dynamically from live `assets`!
+const BASE_WRAP_TOKENS: readonly DynamicWrapCandidate[] = [
+  { symbol: 'wSOL', label: 'Wrap SOL', mint: CHAIN.WSOL_MINT, nextDepth: 1 },
+  { symbol: 'USDC', label: 'Wrap USDC', mint: CHAIN.USDC_MINT, nextDepth: 1 },
 ]
 
 function presetToUploadSlug(preset: AggroPresetKey): 'chill' | 'balanced' | 'most-aggro' {
@@ -80,6 +87,7 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
     initialMode,
     initialAggro,
     initialUnderlying,
+    assets = [],
     walletAddress,
     walletConnected,
     onOpenConnectWallet,
@@ -92,6 +100,10 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
 
   const [mode, setMode] = useState<'lst' | 'wrap'>(initialMode)
   const [aggro, setAggro] = useState<AggroPresetKey>(() => aggroSlugToPreset(initialAggro))
+  const [feeRegime, setFeeRegime] = useState<'composable' | 'balanced' | 'burn-engine'>(() => {
+    const p = aggroSlugToPreset(initialAggro)
+    return p === 'Chill' ? 'composable' : p === 'Balanced' ? 'balanced' : 'burn-engine'
+  })
   const [underlyingMint, setUnderlyingMint] = useState<string>(initialUnderlying || CHAIN.USDC_MINT)
   const [feeMode, setFeeMode] = useState<FeeLeverModeKey>('AutoTwap')
   const [slotRefEnabled, setSlotRefEnabled] = useState(true)
@@ -102,12 +114,51 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
   const [seedSol, setSeedSol] = useState('0.50')
   const [referralBps, setReferralBps] = useState(50)
   const [creatorHarvestBps, setCreatorHarvestBps] = useState(0)
+  const [solDepositFeeBps, setSolDepositFeeBps] = useState(() => {
+    const p = aggroSlugToPreset(initialAggro)
+    return p === 'Chill' ? 15 : p === 'Balanced' ? 35 : 75
+  })
+  const [solWithdrawalFeeBps, setSolWithdrawalFeeBps] = useState(() => {
+    const p = aggroSlugToPreset(initialAggro)
+    return p === 'Chill' ? 25 : p === 'Balanced' ? 50 : 100
+  })
+  const [enableTransferHook, setEnableTransferHook] = useState(false)
   const [whirlpoolConfigMode, setWhirlpoolConfigMode] = useState<'empire-proto25' | 'custom'>('empire-proto25')
   const [customConfigAddr, setCustomConfigAddr] = useState<string>(CHAIN.ORCA_CONFIG)
 
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
   const [localPreviewUrl, setLocalPreviewUrl] = useState<string | null>(null)
+  const [previewFailed, setPreviewFailed] = useState(false)
   const [dragActive, setDragActive] = useState(false)
+
+  // Dynamically derive Shield Wrap chips from ALL live on-chain discovered toroWtvp launches & wraps
+  const dynamicWrapCandidates = useMemo<DynamicWrapCandidate[]>(() => {
+    const out: DynamicWrapCandidate[] = []
+    const seen = new Set<string>()
+    for (const a of assets) {
+      if (!a?.mint || seen.has(a.mint)) continue
+      seen.add(a.mint)
+      const currentDepth = a.kind === 'WRAPPED_SPL_T22' ? Math.max(1, a.wrapDepth ?? 1) : 1
+      const nextDepth = a.mint === CHAIN.TORO_MINT || a.kind === 'LAUNCHED_LST' || a.kind === 'WRAPPED_SPL_T22'
+        ? currentDepth + 1
+        : 1
+      const badge = nextDepth >= 3 ? `Prestige x${nextDepth}` : nextDepth === 2 ? 'Over-Shield x2' : 'Shield x1'
+      out.push({
+        symbol: a.symbol,
+        label: `Wrap ${a.symbol} (${badge})`,
+        mint: a.mint,
+        nextDepth,
+        imageUrl: a.imageUrl,
+      })
+    }
+    for (const base of BASE_WRAP_TOKENS) {
+      if (!seen.has(base.mint)) {
+        seen.add(base.mint)
+        out.push(base)
+      }
+    }
+    return out
+  }, [assets])
   const [uploading, setUploading] = useState(false)
   const [uploadErr, setUploadErr] = useState<string | null>(null)
   const [uploadResult, setUploadResult] = useState<MetadataUploadResult | null>(null)
@@ -118,6 +169,7 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
   const [launchErr, setLaunchErr] = useState<string | null>(null)
   const [launchOutcome, setLaunchOutcome] = useState<{
     mint: string
+    whirlpool?: string
     txBytes: number
     note: string
     signatures: string[]
@@ -139,7 +191,7 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
 
   const presetSpec = AGGRO_PRESETS[aggro] ?? AGGRO_PRESETS.MostAggro
   const waterfall = useMemo(
-    () => calcCrankWaterfall({ protocolSinkBps: 1000, crankTipBps: 50, creatorHarvestBps }),
+    () => calcCrankWaterfall({ protocolSinkBps: 1000, crankTipBps: 150, creatorHarvestBps }),
     [creatorHarvestBps],
   )
   const botPreview = useMemo(
@@ -210,6 +262,7 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
         return
       }
       setSelectedFile(file)
+      setPreviewFailed(false)
       setLocalPreviewUrl((prev) => {
         if (prev) URL.revokeObjectURL(prev)
         return URL.createObjectURL(file)
@@ -312,6 +365,7 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
           name: name.trim(),
           symbol: symbol.trim(),
           aggroPreset: presetToUploadSlug(aggro),
+          feeRegime,
           feeMode,
           seedSol: Number(seedSol) || 0.1,
           underlyingMint: mode === 'wrap' ? underlyingMint.trim() : CHAIN.WSOL_MINT,
@@ -319,8 +373,12 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
           metadataUrl: metaUrl || undefined,
           referralBps,
           creatorHarvestBps,
+          solDepositFeeBps: mode === 'lst' ? solDepositFeeBps : undefined,
+          solWithdrawalFeeBps: mode === 'lst' ? solWithdrawalFeeBps : undefined,
           slotReferenceFee: slotRefEnabled,
           slotRefEnabled,
+          enableTransferHook,
+          bootstrapPool: true,
           whirlpoolsConfig:
             whirlpoolConfigMode === 'custom' && isLikelyPubkey(customConfigAddr)
               ? customConfigAddr.trim()
@@ -330,6 +388,8 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
       const json = (await res.json().catch(() => ({}))) as {
         error?: string
         mint?: string
+        whirlpool?: string
+        pool?: string
         previewMint?: string
         txBytes?: number
         unsignedTxBase64?: string
@@ -368,11 +428,12 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
       const launchedMint = String(json.mint || json.previewMint || previewMint)
       setLaunchOutcome({
         mint: launchedMint,
+        whirlpool: json.whirlpool || json.pool || undefined,
         txBytes: Number(json.txBytes || v1Packet?.totalBytes || 831),
         signatures,
         note:
           signatures.length > 0
-            ? `Launched ${symbol.trim()} live on Solana mainnet (${signatures.length} tx confirmed)!`
+            ? `Launched ${symbol.trim()} + Mandatory toroSOL Pool live on mainnet (${signatures.length} tx confirmed)!`
             : `Launch tx ready (${json.txBytes || v1Packet?.totalBytes || 831} B)`,
       })
     } catch (e: any) {
@@ -395,8 +456,8 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
             <div className="d4-sub">Exit last, get the best price · 1 Tx</div>
           </div>
           <div className="d4-pill-pair">
-            <span className="micro-tag green">1-TX</span>
-            <span className="micro-tag gold">0-CUSTODY</span>
+            <span className="micro-tag green">ATOMIC</span>
+            <span className="micro-tag gold">PDA-OWNED · BETA</span>
           </div>
         </div>
 
@@ -447,19 +508,32 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
             </div>
 
             <div className="d4-chip-row">
-              {UNDERLYING_PRESETS.map((p) => (
+              {dynamicWrapCandidates.map((p) => (
                 <button
                   key={p.mint}
                   type="button"
-                  className={`v2-filter-pill ${underlyingMint === p.mint ? 'active' : ''}`}
+                  className={`v2-filter-pill d4-wrap-chip ${underlyingMint === p.mint ? 'active' : ''}`}
                   onClick={() => {
                     setUnderlyingMint(p.mint)
-                    setName(p.depth >= 2 ? 'Over-Shield toroSOL' : `Shield ${p.symbol}`)
-                    setSymbol(p.depth >= 2 ? 'wToroSOL' : `w${p.symbol}`)
+                    const cleanSym = p.symbol.replace(/^w/i, '')
+                    setName(
+                      p.nextDepth >= 3
+                        ? `Prestige x${p.nextDepth} ${p.symbol}`
+                        : p.nextDepth === 2
+                          ? `Over-Shield ${p.symbol}`
+                          : `Shield ${p.symbol}`,
+                    )
+                    setSymbol(`w${cleanSym}`.slice(0, 10))
                     onSyncQuery({ underlying: p.mint })
                   }}
                 >
-                  {p.label}
+                  <TokenAvatar
+                    src={p.imageUrl}
+                    mint={p.mint}
+                    symbol={p.symbol}
+                    className="d4-chip-avatar"
+                  />
+                  <span>{p.label}</span>
                 </button>
               ))}
             </div>
@@ -503,8 +577,19 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
               style={{ display: 'none' }}
               onChange={(e) => void handleFile(e.target.files?.[0] ?? null)}
             />
-            {localPreviewUrl || uploadResult?.imageUrl ? (
-              <img src={uploadResult?.imageUrl || localPreviewUrl || ''} alt="Token icon" className="d4-icon-img" />
+            {!previewFailed && (uploadResult?.imageUrl || localPreviewUrl) ? (
+              <img
+                src={uploadResult?.imageUrl || localPreviewUrl || ''}
+                alt="Token icon"
+                className="d4-icon-img"
+                onError={() => {
+                  if (uploadResult?.imageUrl && localPreviewUrl) {
+                    setUploadResult((prev) => (prev ? { ...prev, imageUrl: localPreviewUrl } : prev))
+                  } else {
+                    setPreviewFailed(true)
+                  }
+                }}
+              />
             ) : (
               <div className="d4-icon-empty">
                 {uploading ? <Upload size={20} /> : <ImagePlus size={20} />}
@@ -555,6 +640,68 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
             <Check size={13} className="pos" /> Hosted on torosol.fun · {shortAddr(uploadResult.hash, 5)}
           </div>
         )}
+
+        {/* S8 + #1001 Fee Regime Presets: T22 Transfer + StakePool SolDeposit / SolWithdrawal */}
+        <div style={{ display: 'grid', gap: 6 }}>
+          <div className="d4-adv-label" style={{ marginTop: 0 }}>FEE REGIME (T22 + MINT/EXIT BOUNDS)</div>
+          <div className="d4-adv-3col" data-testid="fee-regime-presets">
+            {(
+              [
+                {
+                  key: 'composable' as const,
+                  aggroKey: 'Chill' as AggroPresetKey,
+                  title: 'Composable',
+                  range: '10-50bp T22',
+                  sub: '15bp Mint · 25bp Exit',
+                  depBps: 15,
+                  wdBps: 25,
+                  accent: '#00e5ff',
+                },
+                {
+                  key: 'balanced' as const,
+                  aggroKey: 'Balanced' as AggroPresetKey,
+                  title: 'Balanced',
+                  range: '100-150bp T22',
+                  sub: '35bp Mint · 50bp Exit',
+                  depBps: 35,
+                  wdBps: 50,
+                  accent: '#00ff94',
+                },
+                {
+                  key: 'burn-engine' as const,
+                  aggroKey: 'MostAggro' as AggroPresetKey,
+                  title: 'Burn-Engine',
+                  range: '200-300bp T22',
+                  sub: '75bp Mint · 100bp Exit',
+                  depBps: 75,
+                  wdBps: 100,
+                  accent: '#ffb800',
+                },
+              ]
+            ).map((r) => {
+              const active = feeRegime === r.key
+              return (
+                <button
+                  key={r.key}
+                  type="button"
+                  className={`d4-mini-choice ${active ? 'active' : ''}`}
+                  style={{ borderColor: active ? r.accent : undefined }}
+                  onClick={() => {
+                    setFeeRegime(r.key)
+                    setAggro(r.aggroKey)
+                    setSolDepositFeeBps(r.depBps)
+                    setSolWithdrawalFeeBps(r.wdBps)
+                    onSyncQuery({ aggro: aggroPresetToSlug(r.aggroKey) })
+                  }}
+                >
+                  <strong style={{ color: r.accent }}>{r.title}</strong>
+                  <small>{r.range}</small>
+                  <small style={{ opacity: 0.78, fontSize: 10 }}>{r.sub}</small>
+                </button>
+              )
+            })}
+          </div>
+        </div>
 
         {/* Live Animated 60% Burn / 40% LP Visual Infographic */}
         <div className="d4-split-visual">
@@ -607,6 +754,12 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
             <div style={{ fontWeight: 700, marginBottom: 6 }}>{launchOutcome.note}</div>
             <div style={{ fontSize: 12, opacity: 0.85, marginBottom: 8, wordBreak: 'break-all' }}>
               Mint: <code>{launchOutcome.mint}</code>
+              {launchOutcome.whirlpool && (
+                <>
+                  <br />
+                  toroSOL Pool: <code>{launchOutcome.whirlpool}</code>
+                </>
+              )}
               {launchOutcome.signatures.length > 0 && (
                 <>
                   {' '}
@@ -661,6 +814,7 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
                     style={{ borderColor: active ? p.accent : undefined }}
                     onClick={() => {
                       setAggro(k)
+                      setFeeRegime(k === 'Chill' ? 'composable' : k === 'Balanced' ? 'balanced' : 'burn-engine')
                       onSyncQuery({ aggro: aggroPresetToSlug(k) })
                     }}
                   >
@@ -709,6 +863,34 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
               />
             )}
 
+            {/* StakePool Mint / Exit Fee Rails (auto-burned to NAV via LaunchedLst PDA ATA) */}
+            {mode === 'lst' && (
+              <>
+                <div className="d4-adv-row">
+                  <span>Mint / SolDeposit Fee: {(solDepositFeeBps / 100).toFixed(2)}% ({solDepositFeeBps}bp)</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={250}
+                    step={5}
+                    value={solDepositFeeBps}
+                    onChange={(e) => setSolDepositFeeBps(Number(e.target.value))}
+                  />
+                </div>
+                <div className="d4-adv-row">
+                  <span>Exit / SolWithdraw Fee: {(solWithdrawalFeeBps / 100).toFixed(2)}% ({solWithdrawalFeeBps}bp)</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={250}
+                    step={5}
+                    value={solWithdrawalFeeBps}
+                    onChange={(e) => setSolWithdrawalFeeBps(Number(e.target.value))}
+                  />
+                </div>
+              </>
+            )}
+
             {/* Creator Referral & Harvest */}
             <div className="d4-adv-row">
               <span>Creator Referral: {(referralBps / 100).toFixed(2)}%</span>
@@ -722,15 +904,29 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
               />
             </div>
             <div className="d4-adv-row">
-              <span>Creator Harvest Share: {(creatorHarvestBps / 100).toFixed(1)}%</span>
+              <span>Creator Harvest Share: {(creatorHarvestBps / 100).toFixed(1)}% (max 10%)</span>
               <input
                 type="range"
                 min={0}
-                max={2000}
+                max={1000}
                 step={50}
                 value={creatorHarvestBps}
                 onChange={(e) => setCreatorHarvestBps(Number(e.target.value))}
               />
+            </div>
+
+            <div className="d4-adv-row">
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={enableTransferHook}
+                  onChange={(e) => setEnableTransferHook(e.target.checked)}
+                />
+                <span>Transfer Hook Extension</span>
+              </label>
+              <strong className={enableTransferHook ? 'muted' : 'pos'}>
+                {enableTransferHook ? 'Custom Hook ON' : 'OFF (DEX-Safe)'}
+              </strong>
             </div>
 
             {/* 12Nqk2jy Config Selector */}

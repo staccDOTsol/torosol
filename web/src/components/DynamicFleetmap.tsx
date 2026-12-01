@@ -14,7 +14,6 @@ import {
 import { CHAIN, formatUsd, shortAddr } from '../lib/constants'
 import { calcCrankWaterfall } from '../lib/protocolMath'
 import { buildAbsoluteShareUrl } from '../lib/router'
-import { estimateV1AtomicPacket } from '../lib/txv1'
 import type {
   ArenaState,
   FleetTelemetryPayload,
@@ -60,6 +59,11 @@ export interface DynamicFleetmapProps {
   onOpenToken: (mint: string, action?: 'trade' | 'mint' | 'wrap' | 'crank') => void
   onOpenCreate: () => void
   renderPolWalletSlot: () => React.ReactNode
+  walletAddress?: string | null
+  walletConnected?: boolean
+  onOpenConnectWallet?: () => void
+  onSignAndBroadcast?: (unsignedTxBase64: string) => Promise<string>
+  onRefreshAfterTx?: () => void
 }
 
 function classifyRegime(feeBps: number, group: FleetNodeGroup): FleetNode['regime'] {
@@ -96,12 +100,18 @@ export function DynamicFleetmap({
   onOpenToken,
   onOpenCreate,
   renderPolWalletSlot,
+  walletAddress,
+  walletConnected,
+  onOpenConnectWallet,
+  onSignAndBroadcast,
+  onRefreshAfterTx,
 }: DynamicFleetmapProps) {
   const [hoveredPool, setHoveredPool] = useState<string | null>(null)
   const [heatFilter, setHeatFilter] = useState<HeatmapFilter>('all')
   const [heatSearch, setHeatSearch] = useState('')
   const [copiedId, setCopiedId] = useState<string | null>(null)
-  const [crankFlash, setCrankFlash] = useState<string | null>(null)
+  const [cranking, setCranking] = useState(false)
+  const [crankResult, setCrankResult] = useState<{ ok: boolean; msg: string; sig?: string } | null>(null)
 
   const navGainPct = state?.prices.navGainPct ?? fleet?.summary.navGainPct ?? 113
   const tvlSol = state?.backing.tvlSol ?? fleet?.summary.holosolStakedSol ?? 20.1
@@ -247,8 +257,67 @@ export function DynamicFleetmap({
     })
   }, [nodes, heatFilter, heatSearch])
 
-  const waterfall = useMemo(() => calcCrankWaterfall({ protocolSinkBps: 1000, crankTipBps: 50, creatorHarvestBps: 0 }), [])
-  const v1BountyEst = useMemo(() => estimateV1AtomicPacket({ instructions: 5, uniqueAccounts: 18, avgDataBytes: 32 }), [])
+  const activeAsset = useMemo(() => {
+    const m = activeNode?.mint
+    if (m) {
+      const hit = assets.find((a) => a.mint === m)
+      if (hit) return hit
+    }
+    return assets.find((a) => a.hasManagedPair) ?? assets[0] ?? null
+  }, [activeNode?.mint, assets])
+
+  const waterfall = useMemo(
+    () =>
+      calcCrankWaterfall({
+        protocolSinkBps: activeAsset?.protocolSinkBps ?? 1000,
+        crankTipBps: activeAsset?.crankTipBps ?? 150,
+        creatorHarvestBps: activeAsset?.creatorHarvestBps ?? 0,
+        burnShareBps: activeAsset?.burnShareBps ?? 6000,
+      }),
+    [activeAsset],
+  )
+  const burnPctLabel = Math.round(((activeAsset?.burnShareBps ?? 6000) / 100))
+  const lpPctLabel = Math.max(0, 100 - burnPctLabel)
+
+  const handleClaimBounty = async () => {
+    setCrankResult(null)
+    if (!walletConnected || !walletAddress) {
+      onOpenConnectWallet?.()
+      return
+    }
+    if (!onSignAndBroadcast) {
+      setCrankResult({ ok: false, msg: 'Wallet signing unavailable' })
+      return
+    }
+    setCranking(true)
+    try {
+      const targetMint = activeAsset?.mint || activeNode?.mint || CHAIN.TORO_MINT
+      const res = await fetch('/api/prepare-crank', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ payer: walletAddress, mint: targetMint, action: 'auto' }),
+      })
+      const json = (await res.json().catch(() => ({}))) as {
+        error?: string
+        label?: string
+        unsignedTxBase64?: string
+        simulation?: { ok: boolean; err: unknown }
+      }
+      if (!res.ok || !json.unsignedTxBase64) {
+        throw new Error(json?.error || `Crank prepare failed (HTTP ${res.status})`)
+      }
+      if (json.simulation && !json.simulation.ok) {
+        throw new Error('No pending fees accrued on-chain yet for this pool.')
+      }
+      const sig = await onSignAndBroadcast(json.unsignedTxBase64)
+      setCrankResult({ ok: true, msg: `${json.label || 'Crank confirmed'}!`, sig })
+      onRefreshAfterTx?.()
+    } catch (e: any) {
+      setCrankResult({ ok: false, msg: e?.message || 'Crank failed' })
+    } finally {
+      setCranking(false)
+    }
+  }
 
   const copyText = (key: string, val: string) => {
     navigator.clipboard?.writeText(val).catch(() => {})
@@ -265,9 +334,9 @@ export function DynamicFleetmap({
         <div className="d4-fleet-head-left">
           <h1 className="d4-title">Battle Map</h1>
           <div className="d4-stat-pills">
-            <span className="d4-stat-chip pos">{liveToroCount} Live Rigs</span>
-            <span className="d4-stat-chip cyan">{activeEmpirePools}+ Empire Pools</span>
-            <span className="d4-stat-chip gold">$263K+ Graph</span>
+            <span className="d4-stat-chip pos">{liveToroCount} Operator Rigs</span>
+            <span className="d4-stat-chip cyan">{activeEmpirePools}+ Fleet Pools</span>
+            <span className="d4-stat-chip gold">Redeemable Backing: {tvlSol.toFixed(2)} SOL</span>
           </div>
         </div>
 
@@ -474,21 +543,41 @@ export function DynamicFleetmap({
                 <div className="d4-seg lp" style={{ width: `${waterfall.addPolLiqPct}%` }} />
               </div>
               <div className="d4-bar-labels">
-                <span>10% Sink</span>
-                <span className="gold">60% Burn</span>
-                <span className="pos">40% LP</span>
+                <span>{waterfall.protocolSinkPct.toFixed(0)}% Sink</span>
+                <span className="gold">{burnPctLabel}% Burn</span>
+                <span className="pos">{lpPctLabel}% LP</span>
               </div>
               <button
                 type="button"
                 className="cta-primary d4-cta-glow"
-                onClick={() =>
-                  setCrankFlash(`1x TxV1 (${v1BountyEst.estBytes}B) crank_60_40 ready · +0.50% fee surplus bounty!`)
-                }
+                disabled={cranking}
+                onClick={() => void handleClaimBounty()}
               >
                 <Zap size={15} />
-                Claim Bounty (1 Tx)
+                {cranking
+                  ? 'Simulating & Signing...'
+                  : walletConnected
+                    ? `Claim ${activeAsset?.symbol || 'Pool'} Bounty (1 Tx)`
+                    : 'Connect Wallet to Crank'}
               </button>
-              {crankFlash && <div className="sim-box ok d4-confirm-glow">{crankFlash}</div>}
+              {crankResult && (
+                <div className={`sim-box ${crankResult.ok ? 'ok d4-confirm-glow' : 'bad'}`}>
+                  {crankResult.msg}
+                  {crankResult.sig && (
+                    <>
+                      {' '}
+                      <a
+                        href={`https://solscan.io/tx/${crankResult.sig}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        style={{ color: 'var(--emerald)', textDecoration: 'underline' }}
+                      >
+                        Solscan
+                      </a>
+                    </>
+                  )}
+                </div>
+              )}
               <button type="button" className="cta-sec" onClick={onOpenCreate}>
                 <Sparkles size={13} /> Plug New Token Into Hub
               </button>

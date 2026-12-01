@@ -19,8 +19,8 @@ export const onRequestPost: PagesFunction<WorkerEnv> = async ({ request, env }) 
   if (!env.FLEET_INGEST_TOKEN) {
     return jsonResponse({ error: 'Fleet ingest disabled: FLEET_INGEST_TOKEN not configured' }, 503)
   }
-  if (!env.TOROSOL_KV) {
-    return jsonResponse({ error: 'Fleet ingest unavailable: TOROSOL_KV not bound' }, 503)
+  if (!env.TORO_INDEXER_DO && !env.TOROSOL_KV) {
+    return jsonResponse({ error: 'Fleet ingest unavailable: neither TORO_INDEXER_DO nor TOROSOL_KV bound' }, 503)
   }
 
   const auth = request.headers.get('Authorization') || ''
@@ -105,19 +105,47 @@ export const onRequestPost: PagesFunction<WorkerEnv> = async ({ request, env }) 
     )
   }
 
-  try {
-    await env.TOROSOL_KV.put('fleet_telemetry_v2', rawJson)
-  } catch (err: any) {
-    const detail = String(err?.message || err || 'unknown error').slice(0, 240)
-    const isLimit = /limit|quota|429|exceeded|rate/i.test(detail)
+  let doOk = false
+  if (env.TORO_INDEXER_DO) {
+    try {
+      const stub = env.TORO_INDEXER_DO.get(env.TORO_INDEXER_DO.idFromName('toro-mainnet-v2'))
+      const doRes = await stub.fetch('https://toro-indexer.internal/internal/fleet', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Updated-At': updatedAt,
+        },
+        body: rawJson,
+      })
+      doOk = doRes.ok
+    } catch {}
+  }
+
+  let kvOk = false
+  let kvErrDetail = ''
+  if (env.TOROSOL_KV) {
+    try {
+      await env.TOROSOL_KV.put('fleet_telemetry_v2', rawJson)
+      kvOk = true
+    } catch (err: any) {
+      kvErrDetail = String(err?.message || err || 'unknown error').slice(0, 240)
+    }
+  }
+
+  if (!doOk && !kvOk) {
+    const isLimit = /limit|quota|429|exceeded|rate/i.test(kvErrDetail)
     return jsonResponse(
-      { ok: false, error: 'kv_write_failed', detail },
+      { ok: false, error: 'fleet_persist_failed', detail: kvErrDetail || 'DO & KV unavailable' },
       isLimit ? 429 : 503,
     )
   }
+
   await invalidateFleetCaches()
 
-  return jsonResponse({ ok: true, updatedAt, fills }, 200)
+  return jsonResponse(
+    { ok: true, storage: doOk && kvOk ? 'do+kv' : doOk ? 'do' : 'kv', updatedAt, fills },
+    200,
+  )
 }
 
 export const onRequestOptions: PagesFunction = async () => jsonResponse({}, 204)

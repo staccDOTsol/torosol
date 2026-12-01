@@ -5,7 +5,11 @@ import {
   type StoredCandle,
   type StoredProtocolEvent,
 } from '../functions/api/_indexerStore'
-import { fetchLiveToroSpotAndNav } from '../functions/api/_candlesEngine'
+import {
+  fetchLiveToroSpotAndNav,
+  rollupTickAcrossAllTimeframes,
+} from '../functions/api/_candlesEngine'
+import { discoverLiveToroProtocolAssets } from '../functions/api/_protocolDiscovery'
 import {
   renderArenaOgPng,
   renderExploreOgPng,
@@ -28,7 +32,9 @@ import * as metaRoute from '../functions/api/meta/[hash]'
 import * as metadataUpload from '../functions/api/metadata/upload'
 import * as portfolio from '../functions/api/portfolio'
 import * as prepareBurn from '../functions/api/prepare-burn'
+import * as prepareCrank from '../functions/api/prepare-crank'
 import * as prepareCreate from '../functions/api/prepare-create'
+import * as prepareCreatorAction from '../functions/api/prepare-creator-action'
 import * as prepareLp from '../functions/api/prepare-lp'
 import * as prepareMint from '../functions/api/prepare-mint'
 import * as prepareRoute from '../functions/api/prepare-route'
@@ -64,6 +70,11 @@ const API_ROUTES: Record<string, RouteEntry> = {
     OPTIONS: prepareBurn.onRequestOptions,
   },
   '/api/prepare-create': { POST: prepareCreate.onRequestPost, OPTIONS: prepareCreate.onRequestOptions },
+  '/api/prepare-crank': { POST: prepareCrank.onRequestPost, OPTIONS: prepareCrank.onRequestOptions },
+  '/api/prepare-creator-action': {
+    POST: prepareCreatorAction.onRequestPost,
+    OPTIONS: prepareCreatorAction.onRequestOptions,
+  },
   '/api/prepare-route': {
     GET: prepareRoute.onRequestGet,
     POST: prepareRoute.onRequestPost,
@@ -107,11 +118,177 @@ export class ToroIndexerDO {
             PRIMARY KEY (sig, ix_index)
           );
           CREATE INDEX IF NOT EXISTS idx_do_events_time ON do_recent_events (block_time DESC);
+
+          CREATE TABLE IF NOT EXISTS do_hosted_media (
+            hash TEXT PRIMARY KEY,
+            content_type TEXT NOT NULL,
+            bytes INTEGER NOT NULL,
+            data BLOB NOT NULL,
+            created_at TEXT NOT NULL
+          );
+
+          CREATE TABLE IF NOT EXISTS do_hosted_metadata (
+            hash TEXT PRIMARY KEY,
+            image_hash TEXT NOT NULL,
+            mint TEXT NOT NULL,
+            name TEXT NOT NULL,
+            symbol TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            aggro_preset TEXT NOT NULL,
+            raw_json TEXT NOT NULL,
+            created_at TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS idx_do_meta_mint ON do_hosted_metadata (mint);
+
+          CREATE TABLE IF NOT EXISTS do_discovered_pdas (
+            pubkey TEXT PRIMARY KEY,
+            kind TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+
+          CREATE TABLE IF NOT EXISTS do_fleet_snapshot (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            updated_at TEXT NOT NULL,
+            payload TEXT NOT NULL
+          );
+
+          CREATE TABLE IF NOT EXISTS do_alarm_meta (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            last_alarm_at TEXT NOT NULL,
+            last_activity_at TEXT NOT NULL,
+            last_nav_sol REAL NOT NULL,
+            alarm_runs INTEGER NOT NULL
+          );
         `)
       } catch {
         // Non-SQLite DO fallback gracefully tolerated
       }
     })
+  }
+
+  private async touchActivityAndEnsureAlarm(nowMs = Date.now()): Promise<void> {
+    const nowIso = new Date(nowMs).toISOString()
+    try {
+      const existing = this.state.storage.sql
+        .exec<{ last_alarm_at: string; last_nav_sol: number; alarm_runs: number }>(
+          'SELECT last_alarm_at, last_nav_sol, alarm_runs FROM do_alarm_meta WHERE id = 1 LIMIT 1',
+        )
+        .toArray()[0]
+      this.state.storage.sql.exec(
+        `INSERT OR REPLACE INTO do_alarm_meta (id, last_alarm_at, last_activity_at, last_nav_sol, alarm_runs)
+         VALUES (1, ?1, ?2, ?3, ?4)`,
+        existing?.last_alarm_at || '',
+        nowIso,
+        Number(existing?.last_nav_sol ?? 0),
+        Number(existing?.alarm_runs ?? 0),
+      )
+    } catch {}
+
+    try {
+      const storageAny = this.state.storage as DurableObjectStorage & {
+        getAlarm?: () => Promise<number | null>
+        setAlarm?: (scheduledTime: number | Date) => Promise<void>
+      }
+      if (typeof storageAny.setAlarm === 'function') {
+        const cur = typeof storageAny.getAlarm === 'function' ? await storageAny.getAlarm() : null
+        if (!cur || cur < nowMs) {
+          await storageAny.setAlarm(nowMs + 60_000)
+        }
+      }
+    } catch {}
+  }
+
+  private async runAlarmRefresh(): Promise<{
+    ok: boolean
+    navSol: number
+    spotSol: number
+    discoveredAssets: number
+    clientsNotified: number
+    alarmRuns: number
+  }> {
+    const nowMs = Date.now()
+    const nowSec = Math.floor(nowMs / 1000)
+    const nowIso = new Date(nowMs).toISOString()
+    let navSol = 0
+    let spotSol = 0
+    let discoveredAssets = 0
+    let clientsNotified = 0
+
+    try {
+      const store = getIndexerStore(this.env)
+      const snap = await fetchLiveToroSpotAndNav(this.env)
+      navSol = snap.navSol
+      spotSol = snap.spotSol
+      const rolled = rollupTickAcrossAllTimeframes({
+        mint: ADDR.TORO_MINT,
+        blockTime: nowSec,
+        spotSol: spotSol > 0 ? spotSol : navSol,
+        navFloorSol: navSol,
+        volSol: 0,
+        volUsd: 0,
+      })
+      if (rolled.length > 0) {
+        await store.upsertCandles(rolled)
+      }
+      const disc = await discoverLiveToroProtocolAssets(this.env, store, snap.solUsd).catch(() => null)
+      discoveredAssets = disc?.discoveredCount ?? 0
+
+      const sockets = this.state.getWebSockets()
+      const c1m = rolled.find((c) => c.tf === '1m')
+      for (const sock of sockets) {
+        try {
+          if (c1m) sock.send(JSON.stringify({ event: 'candle', data: c1m }))
+          sock.send(
+            JSON.stringify({
+              event: 'heartbeat',
+              data: { ts: nowMs, navSol, spotSol, discoveredAssets },
+            }),
+          )
+          clientsNotified += 1
+        } catch {}
+      }
+    } catch {}
+
+    let alarmRuns = 1
+    let lastActivityMs = nowMs
+    try {
+      const prev = this.state.storage.sql
+        .exec<{ last_activity_at: string; alarm_runs: number }>(
+          'SELECT last_activity_at, alarm_runs FROM do_alarm_meta WHERE id = 1 LIMIT 1',
+        )
+        .toArray()[0]
+      alarmRuns = Number(prev?.alarm_runs ?? 0) + 1
+      if (prev?.last_activity_at) {
+        const parsed = Date.parse(prev.last_activity_at)
+        if (Number.isFinite(parsed)) lastActivityMs = parsed
+      }
+      this.state.storage.sql.exec(
+        `INSERT OR REPLACE INTO do_alarm_meta (id, last_alarm_at, last_activity_at, last_nav_sol, alarm_runs)
+         VALUES (1, ?1, ?2, ?3, ?4)`,
+        nowIso,
+        new Date(lastActivityMs).toISOString(),
+        navSol,
+        alarmRuns,
+      )
+    } catch {}
+
+    // Re-arm 60s alarm while sockets are connected or recent activity occurred within 10 minutes
+    try {
+      const hasSockets = this.state.getWebSockets().length > 0
+      const recentlyActive = nowMs - lastActivityMs < 10 * 60_000
+      const storageAny = this.state.storage as DurableObjectStorage & {
+        setAlarm?: (scheduledTime: number | Date) => Promise<void>
+      }
+      if ((hasSockets || recentlyActive) && typeof storageAny.setAlarm === 'function') {
+        await storageAny.setAlarm(nowMs + 60_000)
+      }
+    } catch {}
+
+    return { ok: true, navSol, spotSol, discoveredAssets, clientsNotified, alarmRuns }
+  }
+
+  async alarm(): Promise<void> {
+    await this.runAlarmRefresh()
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -122,6 +299,7 @@ export class ToroIndexerDO {
       const pair = new WebSocketPair()
       const [client, server] = Object.values(pair) as [WebSocket, WebSocket]
       this.state.acceptWebSocket(server)
+      void this.touchActivityAndEnsureAlarm()
       try {
         const recent = this.state.storage.sql
           .exec<{ payload: string }>(
@@ -139,8 +317,264 @@ export class ToroIndexerDO {
       return new Response(null, { status: 101, webSocket: client } as ResponseInit)
     }
 
+    // Durable media binary storage (5M free SQLite writes/day; immune to D1 100k cap!)
+    if (url.pathname.startsWith('/internal/media/')) {
+      const hash = url.pathname.slice('/internal/media/'.length).toLowerCase()
+      if (!/^[a-f0-9]{64}$/.test(hash)) {
+        return jsonResponse({ error: 'Invalid media hash' }, 400)
+      }
+      if (request.method === 'PUT') {
+        const contentType = request.headers.get('X-Content-Type') || 'application/octet-stream'
+        const createdAt = request.headers.get('X-Created-At') || new Date().toISOString()
+        const rawBuf = new Uint8Array(await request.arrayBuffer())
+        if (rawBuf.byteLength === 0 || rawBuf.byteLength > 1_572_864) {
+          return jsonResponse({ error: 'Invalid media byte length' }, 400)
+        }
+        try {
+          this.state.storage.sql.exec(
+            `INSERT OR IGNORE INTO do_hosted_media (hash, content_type, bytes, data, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)`,
+            hash,
+            contentType,
+            rawBuf.byteLength,
+            rawBuf,
+            createdAt,
+          )
+          return jsonResponse({ ok: true, hash, bytes: rawBuf.byteLength, storage: 'do' }, 200)
+        } catch (err) {
+          return jsonResponse({ error: err instanceof Error ? err.message : 'DO media write failed' }, 500)
+        }
+      }
+      if (request.method === 'GET') {
+        try {
+          const rows = this.state.storage.sql
+            .exec<{ hash: string; content_type: string; bytes: number; data: ArrayBuffer; created_at: string }>(
+              'SELECT hash, content_type, bytes, data, created_at FROM do_hosted_media WHERE hash = ?1 LIMIT 1',
+              hash,
+            )
+            .toArray()
+          const row = rows[0]
+          if (!row || !row.data) return jsonResponse({ error: 'Not found' }, 404)
+          const rawData = row.data as ArrayBuffer | Uint8Array
+          const raw = rawData instanceof Uint8Array ? rawData : new Uint8Array(rawData)
+          return new Response(new Uint8Array(raw), {
+            status: 200,
+            headers: {
+              'Content-Type': row.content_type,
+              'X-Created-At': row.created_at,
+              'X-Storage': 'do',
+            },
+          })
+        } catch {
+          return jsonResponse({ error: 'DO media read failed' }, 500)
+        }
+      }
+      return jsonResponse({ error: 'Method not allowed' }, 405)
+    }
+
+    // Durable metadata JSON storage by content hash
+    if (url.pathname.startsWith('/internal/meta/')) {
+      const hash = url.pathname.slice('/internal/meta/'.length).toLowerCase()
+      if (!/^[a-f0-9]{64}$/.test(hash)) {
+        return jsonResponse({ error: 'Invalid metadata hash' }, 400)
+      }
+      if (request.method === 'PUT') {
+        const body = (await request.json().catch(() => null)) as {
+          imageHash?: string
+          mint?: string
+          name?: string
+          symbol?: string
+          kind?: string
+          aggroPreset?: string
+          rawJson?: string
+          createdAt?: string
+        } | null
+        if (!body || typeof body.rawJson !== 'string') {
+          return jsonResponse({ error: 'Missing rawJson' }, 400)
+        }
+        try {
+          this.state.storage.sql.exec(
+            `INSERT OR REPLACE INTO do_hosted_metadata
+             (hash, image_hash, mint, name, symbol, kind, aggro_preset, raw_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)`,
+            hash,
+            String(body.imageHash || ''),
+            String(body.mint || ''),
+            String(body.name || ''),
+            String(body.symbol || ''),
+            String(body.kind || 'lst'),
+            String(body.aggroPreset || 'most-aggro'),
+            body.rawJson,
+            String(body.createdAt || new Date().toISOString()),
+          )
+          return jsonResponse({ ok: true, hash, storage: 'do' }, 200)
+        } catch (err) {
+          return jsonResponse({ error: err instanceof Error ? err.message : 'DO meta write failed' }, 500)
+        }
+      }
+      if (request.method === 'GET') {
+        try {
+          const rows = this.state.storage.sql
+            .exec<Record<string, SqlStorageValue>>(
+              'SELECT hash, image_hash, mint, name, symbol, kind, aggro_preset, raw_json, created_at FROM do_hosted_metadata WHERE hash = ?1 LIMIT 1',
+              hash,
+            )
+            .toArray()
+          const row = rows[0]
+          if (!row) return jsonResponse({ error: 'Not found' }, 404)
+          return jsonResponse(row, 200)
+        } catch {
+          return jsonResponse({ error: 'DO meta read failed' }, 500)
+        }
+      }
+      return jsonResponse({ error: 'Method not allowed' }, 405)
+    }
+
+    // Durable metadata lookup by Solana mint pubkey
+    if (url.pathname.startsWith('/internal/meta-by-mint/') && request.method === 'GET') {
+      const mint = decodeURIComponent(url.pathname.slice('/internal/meta-by-mint/'.length)).trim()
+      if (!mint) return jsonResponse({ error: 'Missing mint' }, 400)
+      try {
+        const rows = this.state.storage.sql
+          .exec<Record<string, SqlStorageValue>>(
+            'SELECT hash, image_hash, mint, name, symbol, kind, aggro_preset, raw_json, created_at FROM do_hosted_metadata WHERE mint = ?1 ORDER BY created_at DESC LIMIT 1',
+            mint,
+          )
+          .toArray()
+        const row = rows[0]
+        if (!row) return jsonResponse({ error: 'Not found' }, 404)
+        return jsonResponse(row, 200)
+      } catch {
+        return jsonResponse({ error: 'DO meta-by-mint read failed' }, 500)
+      }
+    }
+
+    // Dynamic on-chain toroWtvp PDA cache (replaces static PDA tables for RPC-429 fallback)
+    if (url.pathname === '/internal/pdas') {
+      if (request.method === 'POST') {
+        const body = (await request.json().catch(() => null)) as {
+          pdas?: Array<{ pubkey?: string; kind?: string }>
+        } | null
+        const items = Array.isArray(body?.pdas) ? body!.pdas : []
+        const nowIso = new Date().toISOString()
+        let saved = 0
+        try {
+          for (const item of items) {
+            const pk = typeof item?.pubkey === 'string' ? item.pubkey.trim() : ''
+            const kind = typeof item?.kind === 'string' ? item.kind.trim() : 'unknown'
+            if (pk.length >= 32 && pk.length <= 48) {
+              this.state.storage.sql.exec(
+                `INSERT OR REPLACE INTO do_discovered_pdas (pubkey, kind, updated_at)
+                 VALUES (?1, ?2, ?3)`,
+                pk,
+                kind,
+                nowIso,
+              )
+              saved += 1
+            }
+          }
+          return jsonResponse({ ok: true, saved }, 200)
+        } catch (err) {
+          return jsonResponse({ error: err instanceof Error ? err.message : 'DO pdas write failed' }, 500)
+        }
+      }
+      if (request.method === 'GET') {
+        try {
+          const rows = this.state.storage.sql
+            .exec<{ pubkey: string; kind: string }>(
+              'SELECT pubkey, kind FROM do_discovered_pdas ORDER BY updated_at DESC LIMIT 256',
+            )
+            .toArray()
+          return jsonResponse({ pdas: rows.map((r) => r.pubkey), items: rows }, 200)
+        } catch {
+          return jsonResponse({ pdas: [], items: [] }, 200)
+        }
+      }
+      return jsonResponse({ error: 'Method not allowed' }, 405)
+    }
+
+    // Durable fleet telemetry snapshot in DO SQLite (5M free writes/day; immune to KV daily cap!)
+    if (url.pathname === '/internal/fleet') {
+      if (request.method === 'PUT') {
+        const rawText = await request.text().catch(() => '')
+        if (!rawText || rawText.length > 262_144) {
+          return jsonResponse({ error: 'Invalid fleet payload size' }, 400)
+        }
+        const updatedAt = request.headers.get('X-Updated-At') || new Date().toISOString()
+        try {
+          this.state.storage.sql.exec(
+            `INSERT OR REPLACE INTO do_fleet_snapshot (id, updated_at, payload)
+             VALUES (1, ?1, ?2)`,
+            updatedAt,
+            rawText,
+          )
+          await this.touchActivityAndEnsureAlarm()
+          return jsonResponse({ ok: true, updatedAt, bytes: rawText.length, storage: 'do' }, 200)
+        } catch (err) {
+          return jsonResponse({ error: err instanceof Error ? err.message : 'DO fleet write failed' }, 500)
+        }
+      }
+      if (request.method === 'GET') {
+        try {
+          const row = this.state.storage.sql
+            .exec<{ updated_at: string; payload: string }>(
+              'SELECT updated_at, payload FROM do_fleet_snapshot WHERE id = 1 LIMIT 1',
+            )
+            .toArray()[0]
+          if (!row?.payload) return jsonResponse({ error: 'Not found' }, 404)
+          return new Response(row.payload, {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/json; charset=utf-8',
+              'X-Updated-At': row.updated_at,
+              'X-Storage': 'do',
+            },
+          })
+        } catch {
+          return jsonResponse({ error: 'DO fleet read failed' }, 500)
+        }
+      }
+      return jsonResponse({ error: 'Method not allowed' }, 405)
+    }
+
+    if (url.pathname === '/internal/tick' && request.method === 'POST') {
+      const res = await this.runAlarmRefresh()
+      return jsonResponse(res, 200)
+    }
+
+    if (url.pathname === '/internal/status' && request.method === 'GET') {
+      let meta: { last_alarm_at: string; last_activity_at: string; last_nav_sol: number; alarm_runs: number } | undefined
+      let hasFleetSnapshot = false
+      try {
+        meta = this.state.storage.sql
+          .exec<{ last_alarm_at: string; last_activity_at: string; last_nav_sol: number; alarm_runs: number }>(
+            'SELECT last_alarm_at, last_activity_at, last_nav_sol, alarm_runs FROM do_alarm_meta WHERE id = 1 LIMIT 1',
+          )
+          .toArray()[0]
+        const fRow = this.state.storage.sql
+          .exec<{ updated_at: string }>('SELECT updated_at FROM do_fleet_snapshot WHERE id = 1 LIMIT 1')
+          .toArray()[0]
+        hasFleetSnapshot = Boolean(fRow?.updated_at)
+      } catch {}
+      return jsonResponse(
+        {
+          ok: true,
+          role: 'ToroIndexerDO',
+          hasDb: Boolean(this.env.TORO_DB),
+          activeSockets: this.state.getWebSockets().length,
+          hasFleetSnapshot,
+          alarmRuns: Number(meta?.alarm_runs ?? 0),
+          lastAlarmAt: meta?.last_alarm_at || null,
+          lastActivityAt: meta?.last_activity_at || null,
+          lastNavSol: Number(meta?.last_nav_sol ?? 0),
+        },
+        200,
+      )
+    }
+
     // Internal delta ingestion from POST /api/webhook/helius
     if (url.pathname === '/internal/ingest' && request.method === 'POST') {
+      await this.touchActivityAndEnsureAlarm()
       const body = (await request.json().catch(() => null)) as {
         events?: StoredProtocolEvent[]
         candles?: StoredCandle[]
@@ -208,6 +642,13 @@ export class ToroIndexerDO {
 function matchDynamicApiRoute(pathname: string): { route: RouteEntry; params: Record<string, string> } | null {
   if (pathname.startsWith('/api/img/')) {
     const hash = pathname.slice('/api/img/'.length)
+    return {
+      route: { GET: imgRoute.onRequestGet, OPTIONS: imgRoute.onRequestOptions },
+      params: { hash },
+    }
+  }
+  if (pathname.startsWith('/api/media/')) {
+    const hash = pathname.slice('/api/media/'.length)
     return {
       route: { GET: imgRoute.onRequestGet, OPTIONS: imgRoute.onRequestOptions },
       params: { hash },
@@ -401,13 +842,17 @@ async function handleOgPngRoute(
       sparkline: buildMonotonicSparkline(toro?.sparkline, navSol),
     })
   } else if (normalized === '/api/og/explore.png') {
-    const assetsRes = await withTimeout(assets.handleGetAssets(env), 3_000, null)
+    const [assetsRes, liveSnap] = await Promise.all([
+      withTimeout(assets.handleGetAssets(env), 3_000, null),
+      withTimeout(fetchLiveToroSpotAndNav(env), 2_000, null),
+    ])
     const rawList = assetsRes?.assets ?? []
     const sorted = [...rawList].sort((a, b) => {
       const ga = describeAssetForOg(a).gainPct
       const gb = describeAssetForOg(b).gainPct
       return gb - ga
     })
+    const liveNavFallback = liveSnap?.navSol && liveSnap.navSol > 1 ? liveSnap.navSol : 2.17
     const mapped: ExploreOgAsset[] =
       sorted.length > 0
         ? sorted.slice(0, 4).map((a) => {
@@ -423,10 +868,15 @@ async function handleOgPngRoute(
             }
           })
         : [
-            { symbol: 'toroSOL', badge: 'FLAGSHIP LST', badgeTone: 'emerald', floorText: '2.1703 SOL', gainPct: 117.03, feeBps: 200, sparkline: buildMonotonicSparkline(undefined, 2.1703) },
-            { symbol: 'toro2USDC', badge: 'SHIELD x2', badgeTone: 'gold', floorText: '1.0583 USDC', gainPct: 5.83, feeBps: 300, sparkline: buildMonotonicSparkline(undefined, 1.0583) },
-            { symbol: 'toroUSDC', badge: 'SHIELD x1', badgeTone: 'cyan', floorText: '1.0397 USDC', gainPct: 3.97, feeBps: 300, sparkline: buildMonotonicSparkline(undefined, 1.0397) },
-            { symbol: 'toroLST-ARpP', badge: 'SOL LST', badgeTone: 'emerald', floorText: '1.0152 SOL', gainPct: 1.52, feeBps: 200, sparkline: buildMonotonicSparkline(undefined, 1.0152) },
+            {
+              symbol: 'toroSOL',
+              badge: 'FLAGSHIP LST',
+              badgeTone: 'emerald',
+              floorText: `${liveNavFallback.toFixed(4)} SOL`,
+              gainPct: (liveNavFallback - 1) * 100,
+              feeBps: 200,
+              sparkline: buildMonotonicSparkline(undefined, liveNavFallback),
+            },
           ]
     png = await renderExploreOgPng({
       assets: mapped,
@@ -600,7 +1050,7 @@ async function resolveLiveOgTagsForRoute(
       const desc = describeAssetForOg(found)
       return {
         title: `${found.symbol} (+${desc.gainPct.toFixed(2)}% Floor, ${desc.floorText}) | torosol.fun`,
-        description: `Live ${found.symbol} (${found.name}) on torosol.fun: ${desc.badge}, ${desc.floorText} (${desc.stackedText}), ${found.currentFeeBps}bp auto-burn transfer fee, and 0-custody 60/40 POL.`,
+        description: `Live ${found.symbol} (${found.name}) on torosol.fun: ${desc.badge}, ${desc.floorText} (${desc.stackedText}), ${found.currentFeeBps}bp live transfer fee, and PDA-owned 60/40 POL.`,
         image: `${origin}/api/og/token/${encodedMint}.png?v=${v}`,
         url: `${origin}/token/${encodedMint}`,
       }
@@ -608,7 +1058,7 @@ async function resolveLiveOgTagsForRoute(
     const shortMint = rawMint.length >= 12 ? `${rawMint.slice(0, 4)}...${rawMint.slice(-4)}` : rawMint
     return {
       title: `Token ${shortMint} | Up-Only Terminal on torosol.fun`,
-      description: `Trade, wrap, or crank ${shortMint} on torosol.fun with MostAggro AutoTwap fee levers, 0-custody 60/40 POL, and burnt-toroSOL sink.`,
+      description: `Trade, wrap, or crank ${shortMint} on torosol.fun with AutoTwap fee levers, PDA-owned 60/40 POL, and burnt-toroSOL sink.`,
       image: `${origin}/api/og/token/${encodedMint}.png?v=${v}`,
       url: `${origin}/token/${encodedMint}`,
     }
@@ -659,7 +1109,7 @@ async function resolveLiveOgTagsForRoute(
   if (pathname === '/create') {
     return {
       title: 'Launch Up-Only StakePool LST or PR #694 Wrapper | torosol.fun',
-      description: '1-click atomic TransactionV1 launchpad for Token-2022 transfer-fee StakePool LSTs and Any-SPL appreciating wrappers with 0% wrap mint and 0-custody 60/40 POL.',
+      description: '1-click atomic TransactionV1 launchpad for Token-2022 transfer-fee StakePool LSTs and Any-SPL appreciating wrappers with 0% wrap mint and PDA-owned 60/40 POL.',
       image: `${origin}/api/og/create.png?v=${v}`,
       url: `${origin}/create`,
     }
@@ -708,6 +1158,17 @@ export default {
       url.pathname.length > 1 && url.pathname.endsWith('/')
         ? url.pathname.slice(0, -1)
         : url.pathname
+
+    // Clean SVG favicon on /favicon.ico so browsers never receive SPA HTML
+    if ((request.method === 'GET' || request.method === 'HEAD') && pathname === '/favicon.ico') {
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#09090d"/><path d="M12 18c4 10 10 14 20 14s16-4 20-14c2 12-4 22-12 26l-8 10-8-10c-8-4-14-14-12-26z" fill="#ff1e42"/><circle cx="25" cy="35" r="3" fill="#ffb800"/><circle cx="39" cy="35" r="3" fill="#ffb800"/></svg>`
+      const headers = new Headers({
+        'Content-Type': 'image/svg+xml; charset=utf-8',
+        'Cache-Control': 'public, max-age=86400',
+        'X-Content-Type-Options': 'nosniff',
+      })
+      return new Response(request.method === 'HEAD' ? null : svg, { status: 200, headers })
+    }
 
     // Dynamic 1200x630 PNG OG images (`/api/og/*.png` + live `/og-torosol.png` fallback)
     if (

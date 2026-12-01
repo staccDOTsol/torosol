@@ -35,9 +35,11 @@ import {
 } from 'lucide-react'
 import { CHAIN, formatUsd, timeAgo } from '../lib/constants'
 import { AGGRO_PRESETS, calcCrankWaterfall } from '../lib/protocolMath'
+import { buildRouterTokenCatalog, resolveFallbackTokenOption } from '../lib/protocolTx'
 import { buildAbsoluteShareUrl, buildTokenPath } from '../lib/router'
-import { estimateV1AtomicPacket } from '../lib/txv1'
 import { Odometer } from './Odometer'
+import { TokenAvatar } from './TokenAvatar'
+import { TokenSelector } from './TokenSelector'
 import type {
   ArenaState,
   CandleBar,
@@ -77,7 +79,10 @@ export interface TerminalChartViewProps {
   onOpenRouter: (inMint: string, outMint: string) => void
   onOpenCreateWrap: (underlyingMint: string) => void
   onRefresh: () => void
+  onOpenConnectWallet?: () => void
+  onSignAndBroadcast?: (unsignedTxBase64: string) => Promise<string>
   renderMintRedeemSlot: () => React.ReactNode
+  renderTokenSwapSlot?: () => React.ReactNode
 }
 
 interface CrosshairReadout {
@@ -115,7 +120,11 @@ export function TerminalChartView({
   onSelectAsset,
   onOpenRouter,
   onOpenCreateWrap,
+  onRefresh,
+  onOpenConnectWallet,
+  onSignAndBroadcast,
   renderMintRedeemSlot,
+  renderTokenSwapSlot,
 }: TerminalChartViewProps) {
   const chartWrapRef = useRef<HTMLDivElement | null>(null)
   const chartRef = useRef<IChartApi | null>(null)
@@ -136,6 +145,21 @@ export function TerminalChartView({
   const [eventFilter, setEventFilter] = useState<(typeof EVENT_FILTERS)[number]>('ALL')
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [moreOpen, setMoreOpen] = useState(action === 'crank' || action === 'wrap')
+  const [securityOpen, setSecurityOpen] = useState(false)
+  const [cranking, setCranking] = useState(false)
+  const [crankMsg, setCrankMsg] = useState<{ ok: boolean; text: string; sig?: string } | null>(null)
+  const [creatorOpen, setCreatorOpen] = useState(false)
+  const [creatorFeeDraft, setCreatorFeeDraft] = useState<number>(asset.currentFeeBps || 200)
+  const [creatorBusy, setCreatorBusy] = useState(false)
+  const [creatorMsg, setCreatorMsg] = useState<{ ok: boolean; text: string; sig?: string } | null>(null)
+  const [confirmRenounce, setConfirmRenounce] = useState(false)
+
+  useEffect(() => {
+    setCreatorFeeDraft(asset.currentFeeBps || 200)
+    setConfirmRenounce(false)
+    setCreatorMsg(null)
+    setCrankMsg(null)
+  }, [mint, asset.currentFeeBps])
 
   useEffect(() => {
     if (action === 'crank' || action === 'wrap') setMoreOpen(true)
@@ -145,13 +169,128 @@ export function TerminalChartView({
   const solUsdRef = useRef(solUsd)
   solUsdRef.current = solUsd
   const isToroSol = mint === CHAIN.TORO_MINT
-  const latestSpot = candlesRes?.latestSpotSol || asset.spotPriceSol || state?.pools.solToro.spotSolPerToro || 0
-  const latestFloor = candlesRes?.latestNavFloorSol || asset.navFloorSol || state?.prices.navSol || 0
+  const latestSpot =
+    candlesRes?.latestSpotSol || asset.spotPriceSol || (isToroSol ? state?.pools.solToro.spotSolPerToro : 0) || 0
+  const latestFloor =
+    candlesRes?.latestNavFloorSol || asset.navFloorSol || (isToroSol ? state?.prices.navSol : 1) || 0
   const floorGainPct = latestFloor > 0 ? (latestFloor - 1) * 100 : asset.floorGainPct ?? 0
-  const vol24hUsd = asset.vol24hUsd || state?.prices.vol24hUsd || 0
+  const vol24hUsd = isToroSol ? (asset.vol24hUsd || state?.prices.vol24hUsd || 0) : (asset.vol24hUsd || 0)
+  const assetElimDisplay = isToroSol ? totalBurntToroSol : asset.totalBurned
   const presetSpec = AGGRO_PRESETS[asset.aggroPreset] ?? AGGRO_PRESETS.MostAggro
-  const waterfall = useMemo(() => calcCrankWaterfall({ protocolSinkBps: 1000, crankTipBps: 50, creatorHarvestBps: 0 }), [])
-  const v1CrankEst = useMemo(() => estimateV1AtomicPacket({ instructions: 5, uniqueAccounts: 18, avgDataBytes: 32 }), [])
+  const waterfall = useMemo(
+    () =>
+      calcCrankWaterfall({
+        protocolSinkBps: asset.protocolSinkBps ?? 1000,
+        crankTipBps: asset.crankTipBps ?? 150,
+        creatorHarvestBps: asset.creatorHarvestBps ?? 0,
+        burnShareBps: asset.burnShareBps ?? 6000,
+      }),
+    [asset.protocolSinkBps, asset.crankTipBps, asset.creatorHarvestBps, asset.burnShareBps],
+  )
+  const burnSharePctLabel = Math.round((asset.burnShareBps ?? 6000) / 100)
+  const lpSharePctLabel = Math.max(0, 100 - burnSharePctLabel)
+  const isActiveOnChainCreator = Boolean(
+    connectedWallet && asset.onChainCreator && !asset.creatorRenounced && connectedWallet === asset.onChainCreator,
+  )
+  const liveFeeBps = isToroSol
+    ? (state?.backing.transferFeeBps ?? asset.currentFeeBps ?? 200)
+    : (asset.currentFeeBps ?? 200)
+  const nextEpochFeeBps = isToroSol
+    ? (state?.backing.nextEpochFeeBps ?? asset.nextEpochFeeBps ?? null)
+    : (asset.nextEpochFeeBps ?? null)
+  const nextFeeEpoch = isToroSol
+    ? (state?.backing.nextFeeEpoch ?? asset.nextFeeEpoch ?? null)
+    : (asset.nextFeeEpoch ?? null)
+  const scheduledFeeEtaHours = isToroSol
+    ? (state?.backing.scheduledFeeEtaHours ?? asset.scheduledFeeEtaHours ?? null)
+    : (asset.scheduledFeeEtaHours ?? null)
+  const pendingLiftPct = asset.pendingLiftPct ?? 0
+  const shortPk = (pk: string | null | undefined) =>
+    pk ? `${pk.slice(0, 6)}...${pk.slice(-4)}` : 'Revoked (None)'
+
+  const handleRunCrank = async () => {
+    setCrankMsg(null)
+    if (!connectedWallet) {
+      onOpenConnectWallet?.()
+      return
+    }
+    if (!onSignAndBroadcast) {
+      setCrankMsg({ ok: false, text: 'Wallet signing unavailable' })
+      return
+    }
+    setCranking(true)
+    try {
+      const res = await fetch('/api/prepare-crank', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ payer: connectedWallet, mint, action: 'auto' }),
+      })
+      const json = (await res.json().catch(() => ({}))) as {
+        error?: string
+        label?: string
+        unsignedTxBase64?: string
+        simulation?: { ok: boolean; err: unknown }
+      }
+      if (!res.ok || !json.unsignedTxBase64) {
+        throw new Error(json?.error || `Crank prepare failed (HTTP ${res.status})`)
+      }
+      if (json.simulation && !json.simulation.ok) {
+        throw new Error('No pending fees ready to crank on-chain yet for this token.')
+      }
+      const sig = await onSignAndBroadcast(json.unsignedTxBase64)
+      setCrankMsg({ ok: true, text: `${json.label || '60/40 Crank confirmed'}!`, sig })
+      onRefresh()
+    } catch (e: any) {
+      setCrankMsg({ ok: false, text: e?.message || 'Crank failed' })
+    } finally {
+      setCranking(false)
+    }
+  }
+
+  const handleCreatorAction = async (kind: 'set_fee' | 'renounce') => {
+    setCreatorMsg(null)
+    if (!connectedWallet || !onSignAndBroadcast) return
+    if (kind === 'renounce' && !confirmRenounce) {
+      setConfirmRenounce(true)
+      return
+    }
+    setCreatorBusy(true)
+    try {
+      const res = await fetch('/api/prepare-creator-action', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          payer: connectedWallet,
+          mint,
+          scope: 'auto',
+          action: kind,
+          newFeeBps: kind === 'set_fee' ? creatorFeeDraft : undefined,
+          zeroCreatorHarvest: kind === 'renounce' ? true : undefined,
+        }),
+      })
+      const json = (await res.json().catch(() => ({}))) as {
+        error?: string
+        label?: string
+        unsignedTxBase64?: string
+        simulation?: { ok: boolean; err: unknown }
+      }
+      if (!res.ok || !json.unsignedTxBase64) {
+        throw new Error(json?.error || `Creator action failed (HTTP ${res.status})`)
+      }
+      if (json.simulation && !json.simulation.ok) {
+        const errStr = typeof json.simulation.err === 'string' ? json.simulation.err : JSON.stringify(json.simulation.err)
+        throw new Error(`Mainnet simulation rejected: ${errStr}`)
+      }
+      const sig = await onSignAndBroadcast(json.unsignedTxBase64)
+      setCreatorMsg({ ok: true, text: `${json.label || 'Creator action confirmed'}!`, sig })
+      setConfirmRenounce(false)
+      onRefresh()
+    } catch (e: any) {
+      setCreatorMsg({ ok: false, text: e?.message || 'Creator action failed' })
+    } finally {
+      setCreatorBusy(false)
+    }
+  }
 
   const copyText = (key: string, value: string) => {
     navigator.clipboard?.writeText(value).catch(() => {})
@@ -302,7 +441,47 @@ export function TerminalChartView({
     if (candlesRes && (candlesRes.mint !== mint || candlesRes.tf !== tf)) return
 
     const viewKey = `${mint}:${tf}:SOL`
-    const bars = candlesRes?.candles ?? []
+    const rawBars = candlesRes?.candles ?? []
+    const tfSecMap: Record<CandleTimeframe, number> = {
+      '1m': 60,
+      '5m': 300,
+      '15m': 900,
+      '1h': 3600,
+      '4h': 14400,
+      '1d': 86400,
+    }
+    let bars: CandleBar[] = rawBars
+    let effectiveSource = candlesRes?.source ?? ''
+    if (bars.length < 2) {
+      const floorVal =
+        bars[0]?.navFloor ||
+        candlesRes?.latestNavFloorSol ||
+        asset.navFloorSol ||
+        (isToroSol ? state?.prices.navSol ?? 0 : 1.0)
+      if (floorVal > 0) {
+        const spotVal = bars[0]?.close || candlesRes?.latestSpotSol || asset.spotPriceSol || floorVal
+        const step = tfSecMap[tf] || 900
+        const nowB = Math.floor(Date.now() / 1000 / step) * step
+        const startF = Math.min(floorVal, 1.0)
+        bars = [3, 2, 1, 0].map((idx, pos) => {
+          const f = startF + (floorVal - startF) * (pos / 3)
+          const cVal = idx === 0 ? spotVal : f
+          return {
+            time: nowB - idx * step,
+            open: f,
+            high: Math.max(f, cVal),
+            low: Math.min(f, cVal),
+            close: cVal,
+            navFloor: f,
+            volSol: idx === 0 ? (bars[0]?.volSol ?? 0) : 0,
+            volUsd: idx === 0 ? (bars[0]?.volUsd ?? 0) : 0,
+            burnsCount: 0,
+            swapsCount: 0,
+          }
+        })
+        effectiveSource = 'fresh-launch-floor-baseline'
+      }
+    }
     const prevMeta = prevSeriesMetaRef.current
     const isSameViewKey = prevMeta?.key === viewKey
 
@@ -347,8 +526,9 @@ export function TerminalChartView({
     }
     const firstTime = times[0]!
     const lastTime = times[times.length - 1]!
-    const nextSource = candlesRes?.source ?? ''
-    const isFallback = (src: string) => src === '' || src === 'onchain-nav-history'
+    const nextSource = effectiveSource
+    const isFallback = (src: string) =>
+      src === '' || src === 'onchain-nav-history' || src === 'fresh-launch-floor-baseline'
 
     // Fast-path incremental tip update: preserves exact zoom, pan, and Y-axis scale with zero relayout
     const canIncrementalUpdate =
@@ -501,7 +681,7 @@ export function TerminalChartView({
             Exit last, get the best price
           </span>
           <span className="muted mono" style={{ fontSize: 11 }}>
-            100% SOL-backed · Zero rugs
+            {asset.kind === 'WRAPPED_SPL_T22' ? '100% Escrow-backed · Programmatic Vault' : '100% SOL-backed · Programmatic Pool'}
           </span>
         </div>
         <div className="d4-flow-nodes">
@@ -509,8 +689,27 @@ export function TerminalChartView({
             <div className="d4-node-icon"><Zap size={18} /></div>
             <div className="d4-node-copy">
               <span className="d4-node-step">1. DROP IN</span>
-              <strong>{totalToroRigs} Live Rigs</strong>
-              <small>{vol24hUsd > 0 ? `${formatUsd(vol24hUsd, 0)} 24h` : '24/7 Arbs'}</small>
+              {isToroSol ? (
+                <>
+                  <strong>{totalToroRigs} Operator Rigs</strong>
+                  <small title="Declared Keeper-Induced Arb Flow + Organic DEX Tape">
+                    {vol24hUsd > 0 ? `${formatUsd(vol24hUsd, 0)} 24h (Arb + Organic)` : 'Declared Arb + Organic'}
+                  </small>
+                </>
+              ) : (
+                <>
+                  <strong>
+                    {asset.tvlSol > 0 ? `${asset.tvlSol.toFixed(2)} SOL TVL` : 'Live On-Chain Pools'}
+                  </strong>
+                  <small>
+                    {vol24hUsd > 0
+                      ? `${formatUsd(vol24hUsd, 0)} 24h DEX Tape`
+                      : asset.hasManagedPair
+                        ? 'PDA POL + Orca Pools'
+                        : 'Live On-Chain Pools'}
+                  </small>
+                </>
+              )}
             </div>
           </div>
 
@@ -524,9 +723,13 @@ export function TerminalChartView({
             <div className="d4-node-copy">
               <span className="d4-node-step">2. TRADES ELIM SUPPLY</span>
               <strong className="d4-odo-inline">
-                <Odometer value={totalBurntToroSol.toFixed(3)} flashTrigger={odoTrigger} /> ELIM
+                <Odometer
+                  value={assetElimDisplay.toFixed(isToroSol || assetElimDisplay >= 1 ? 3 : 4)}
+                  flashTrigger={odoTrigger}
+                />{' '}
+                {isToroSol ? 'ELIM' : `${asset.symbol} ELIM`}
               </strong>
-              <small>{(asset.currentFeeBps / 100).toFixed(0)}% Auto-Burn</small>
+              <small>{(liveFeeBps / 100).toFixed(liveFeeBps % 100 === 0 ? 0 : 2)}% Live T22 Fee</small>
             </div>
           </div>
 
@@ -538,13 +741,18 @@ export function TerminalChartView({
           <div className="d4-flow-node floor">
             <div className="d4-node-icon"><TrendingUp size={18} /></div>
             <div className="d4-node-copy">
-              <span className="d4-node-step">3. FLOOR ONLY RISES</span>
+              <span className="d4-node-step">3. HISTORICAL FLOOR</span>
               <strong className="pos d4-odo-inline">
                 +<Odometer value={floorGainPct.toFixed(2)} flashTrigger={odoTrigger} />%
               </strong>
-              <small>{latestFloor > 0 ? `${latestFloor.toFixed(4)} SOL` : '100% SOL'}</small>
+              <small>
+                {latestFloor > 0 ? `Entry Floor: ${latestFloor.toFixed(4)} SOL` : '100% SOL'}
+              </small>
             </div>
           </div>
+        </div>
+        <div className="muted" style={{ fontSize: 11, marginTop: 6, lineHeight: 1.4 }}>
+          Historical floor since inception (+{floorGainPct.toFixed(2)}%). New mints enter at today&apos;s floor ({latestFloor > 0 ? `${latestFloor.toFixed(4)} SOL` : '1.0000 SOL'}); future floor growth depends strictly on future fee burns + base staking yield.
         </div>
 
         {/* LIVE "WINNING" RACE BAR */}
@@ -584,9 +792,16 @@ export function TerminalChartView({
           {/* Compact Asset & Price Header */}
           <div className="d4-chart-top">
             <div className="d4-asset-pill">
-              <div className="d4-avatar-xs">
-                {asset.imageUrl ? <img src={asset.imageUrl} alt={asset.symbol} /> : asset.symbol.slice(0, 2)}
-              </div>
+              <TokenAvatar
+                src={asset.imageUrl}
+                mint={asset.mint}
+                symbol={asset.symbol}
+                name={asset.name}
+                accentColor={presetSpec.accent}
+                className="d4-avatar-xs"
+                enlargeable
+                loading="eager"
+              />
               <strong className="d4-sym">{asset.symbol}</strong>
               <span className="micro-tag green">+{floorGainPct.toFixed(1)}% FLOOR</span>
               {(asset.wrapDepth ?? 0) >= 1 && (
@@ -599,22 +814,44 @@ export function TerminalChartView({
                 ONLY UP
               </span>
               {assets.length > 1 && (
-                <select
-                  aria-label="Switch token"
-                  className="v2-asset-select"
-                  value={mint}
-                  onChange={(e) => onSelectAsset(e.target.value)}
-                >
-                  {assets.map((a) => (
-                    <option key={a.mint} value={a.mint}>
-                      {a.symbol}
-                    </option>
-                  ))}
-                </select>
+                <TokenSelector
+                  variant="compact"
+                  title="Switch Token Chart"
+                  ariaLabel="Switch token"
+                  testId="chart-token-switcher"
+                  allowCustomMint={false}
+                  options={buildRouterTokenCatalog({
+                    assets,
+                    navSol: state?.prices.navSol ?? 2.19,
+                    solUsd: state?.prices.solUsd ?? 73,
+                    t22Bps: state?.backing.transferFeeBps ?? liveFeeBps,
+                  }).filter((opt) => assets.some((a) => a.mint === opt.mint))}
+                  selectedMint={mint}
+                  selectedOption={resolveFallbackTokenOption(
+                    mint,
+                    buildRouterTokenCatalog({
+                      assets,
+                      navSol: state?.prices.navSol ?? 2.19,
+                      solUsd: state?.prices.solUsd ?? 73,
+                      t22Bps: state?.backing.transferFeeBps ?? liveFeeBps,
+                    }),
+                  )}
+                  onSelect={(nextMint) => onSelectAsset(nextMint)}
+                />
               )}
             </div>
 
             <div className="d4-chart-actions">
+              <button
+                type="button"
+                className="copy-mini"
+                onClick={() => onOpenRouter(CHAIN.WSOL_MINT, mint)}
+                title={`Quick swap ${asset.symbol} without leaving this page`}
+                data-testid="chart-quick-swap-btn"
+              >
+                <ArrowRightLeft size={12} style={{ color: 'var(--gold)' }} />
+                SWAP
+              </button>
               <button type="button" className="copy-mini" onClick={() => onOpenCreateWrap(mint)} title="Stack PR #694 Shield Wrap">
                 <Shield size={12} style={{ color: 'var(--cyan)' }} />
                 +1 SHIELD
@@ -634,11 +871,41 @@ export function TerminalChartView({
           <div className="v2-chart-toolbar">
             <div className="d4-live-nums">
               <span>
-                SPOT <b>{displaySpot > 0 ? `${displaySpot.toFixed(4)} SOL` : '...'}</b>
+                DEX SPOT <b>{displaySpot > 0 ? `${displaySpot.toFixed(4)} SOL` : '...'}</b>
               </span>
               <span className="gold">
-                FLOOR <b>{displayFloor > 0 ? `${displayFloor.toFixed(4)} SOL` : '...'}</b>
+                ON-CHAIN FLOOR <b>{displayFloor > 0 ? `${displayFloor.toFixed(4)} SOL` : '...'}</b>
+                {pendingLiftPct >= 0.01 && (
+                  <small style={{ marginLeft: 6, color: 'var(--emerald)', fontWeight: 700 }}>
+                    (+{pendingLiftPct.toFixed(2)}% pending)
+                  </small>
+                )}
               </span>
+              <span>
+                FEE <b>{(liveFeeBps / 100).toFixed(liveFeeBps % 100 === 0 ? 0 : 2)}%</b>
+                {nextEpochFeeBps != null && nextEpochFeeBps !== liveFeeBps && (
+                  <small style={{ marginLeft: 5, color: 'var(--gold)', fontWeight: 700 }}>
+                    (Next Ep {nextFeeEpoch}
+                    {scheduledFeeEtaHours != null ? ` ~${scheduledFeeEtaHours.toFixed(1)}h` : ''}: {(nextEpochFeeBps / 100).toFixed(nextEpochFeeBps % 100 === 0 ? 0 : 1)}%)
+                  </small>
+                )}
+              </span>
+              {asset.feeRails && (
+                <span
+                  title="Live on-chain Mint/Deposit fee, Burn/Exit fee, and PR #1508 anti-bot slot ratchet"
+                  style={{ fontSize: 11, color: 'var(--muted)' }}
+                >
+                  MINT{' '}
+                  <b style={{ color: 'var(--text)' }}>
+                    {asset.kind === 'WRAPPED_SPL_T22' ? asset.feeRails.wrapFeeBps : asset.feeRails.solDepositFeeBps}bp
+                  </b>{' '}
+                  · EXIT{' '}
+                  <b style={{ color: 'var(--text)' }}>
+                    {asset.kind === 'WRAPPED_SPL_T22' ? asset.feeRails.unwrapFeeBps : asset.feeRails.solWithdrawalFeeBps}bp
+                  </b>
+                  {asset.feeRails.slotRefEnabled ? ` · #1508 ${asset.feeRails.slotRefFloorBps}bp+` : ''}
+                </span>
+              )}
               <span className={`d4-live-dot ${streamStatus === 'SSE LIVE' ? 'on' : ''}`}>
                 <i /> LIVE
               </span>
@@ -674,6 +941,8 @@ export function TerminalChartView({
         <aside className="card v2-action-dock">
           {isToroSol ? (
             renderMintRedeemSlot()
+          ) : renderTokenSwapSlot ? (
+            renderTokenSwapSlot()
           ) : (
             <div className="v2-dock-panel">
               <div className="d4-dock-title">Trade {asset.symbol}</div>
@@ -711,16 +980,52 @@ export function TerminalChartView({
             </button>
             {moreOpen && (
             <div className="d4-drawer-body">
-              <div className="v2-waterfall-bar" title="10% Sink / 54% Burn / 36% LP">
+              <div
+                className="v2-waterfall-bar"
+                title={`${waterfall.protocolSinkPct.toFixed(1)}% Sink / ${waterfall.crankTipPct.toFixed(1)}% Tip / ${waterfall.burnToNavPct.toFixed(1)}% Burn / ${waterfall.addPolLiqPct.toFixed(1)}% LP`}
+              >
                 <div style={{ width: `${waterfall.protocolSinkPct}%`, background: '#ff1e42' }} />
                 <div style={{ width: `${waterfall.burnToNavPct}%`, background: '#ffb800' }} />
                 <div style={{ width: `${waterfall.addPolLiqPct}%`, background: '#00ff94' }} />
               </div>
               <div className="d4-bar-labels">
-                <span>10% Sink</span>
-                <span className="gold">60% Burn</span>
-                <span className="pos">40% LP</span>
+                <span>{waterfall.protocolSinkPct.toFixed(1)}% Sink</span>
+                <span>{waterfall.crankTipPct.toFixed(1)}% Tip</span>
+                <span className="gold">{burnSharePctLabel}% Burn</span>
+                <span className="pos">{lpSharePctLabel}% LP</span>
               </div>
+              <button
+                type="button"
+                className="cta-primary d4-cta-glow"
+                disabled={cranking}
+                onClick={() => void handleRunCrank()}
+                data-testid="run-60-40-crank-btn"
+              >
+                <Flame size={14} />
+                {cranking
+                  ? 'Simulating & Signing Crank...'
+                  : connectedWallet
+                    ? `Run ${burnSharePctLabel}/${lpSharePctLabel} Crank (1 Tx)`
+                    : 'Connect Wallet to Crank'}
+              </button>
+              {crankMsg && (
+                <div className={`sim-box ${crankMsg.ok ? 'ok' : 'bad'}`}>
+                  {crankMsg.text}
+                  {crankMsg.sig && (
+                    <>
+                      {' '}
+                      <a
+                        href={`https://solscan.io/tx/${crankMsg.sig}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        style={{ color: 'var(--emerald)', textDecoration: 'underline' }}
+                      >
+                        Solscan
+                      </a>
+                    </>
+                  )}
+                </div>
+              )}
               <div className="v2-dock-btn-row">
                 <button type="button" className="cta-sec" onClick={() => onOpenRouter(CHAIN.WSOL_MINT, mint)}>
                   <ArrowRightLeft size={13} /> Router
@@ -730,7 +1035,13 @@ export function TerminalChartView({
                 </button>
               </div>
               <div className="d4-tiny-meta">
-                <span>1-TX (0x81) ~{v1CrankEst.estBytes}B</span>
+                <span>
+                  {asset.creatorRenounced
+                    ? 'Creator Renounced (PDA-Owned)'
+                    : asset.hasManagedPair
+                      ? 'PDA-Managed Pair Live (Mainnet Beta)'
+                      : 'On-Chain Verified'}
+                </span>
                 <a href={`https://solscan.io/token/${mint}`} target="_blank" rel="noreferrer">
                   Solscan <ExternalLink size={10} />
                 </a>
@@ -738,6 +1049,214 @@ export function TerminalChartView({
             </div>
             )}
           </div>
+
+          {/* Collapsible Live On-Chain Authorities & Security Disclosure Card (100% live RPC data!) */}
+          <div className="d4-drawer" data-testid="authorities-security-card">
+            <button
+              type="button"
+              className="d4-drawer-sum"
+              aria-expanded={securityOpen}
+              onClick={() => setSecurityOpen((v) => !v)}
+            >
+              <span>On-Chain Authorities &amp; Security</span>
+              <ChevronDown size={14} />
+            </button>
+            {securityOpen && (
+              <div className="d4-drawer-body" style={{ fontSize: 11, gap: 6 }}>
+                <div className="d4-tiny-meta">
+                  <span className="muted">Mint Auth</span>
+                  <code title={asset.authorities?.mintAuthority || 'Revoked'}>
+                    {shortPk(asset.authorities?.mintAuthority)}
+                  </code>
+                </div>
+                <div className="d4-tiny-meta">
+                  <span className="muted">Freeze Auth</span>
+                  <code className={!asset.authorities?.freezeAuthority ? 'pos' : ''}>
+                    {shortPk(asset.authorities?.freezeAuthority)}
+                  </code>
+                </div>
+                <div className="d4-tiny-meta">
+                  <span className="muted">Fee Config Auth</span>
+                  <span style={{ textAlign: 'right' }}>
+                    {asset.authorities?.transferFeeConfigAuthority ? (
+                      <>
+                        <strong
+                          style={{
+                            color: asset.authorities.feeAuthorityKind === 'EOA Wallet' ? 'var(--gold)' : 'var(--emerald)',
+                          }}
+                        >
+                          {asset.authorities.feeAuthorityKind}
+                        </strong>{' '}
+                        <code title={asset.authorities.transferFeeConfigAuthority}>
+                          {shortPk(asset.authorities.transferFeeConfigAuthority)}
+                        </code>
+                      </>
+                    ) : (
+                      <code>Revoked (None)</code>
+                    )}
+                  </span>
+                </div>
+                <div className="d4-tiny-meta">
+                  <span className="muted">Withdraw Withheld</span>
+                  <code title={asset.authorities?.withdrawWithheldAuthority || ''}>
+                    {shortPk(asset.authorities?.withdrawWithheldAuthority)}
+                  </code>
+                </div>
+                {asset.feeRails && (
+                  <div
+                    data-testid="live-fee-rails"
+                    style={{
+                      borderTop: '1px solid rgba(255,255,255,0.08)',
+                      paddingTop: 6,
+                      display: 'grid',
+                      gap: 4,
+                    }}
+                  >
+                    <div className="d4-tiny-meta">
+                      <span className="muted">Transfer Fee (T22)</span>
+                      <strong>
+                        {(asset.feeRails.transferFeeBps / 100).toFixed(2)}% ({asset.feeRails.transferFeeBps}bp)
+                      </strong>
+                    </div>
+                    <div className="d4-tiny-meta">
+                      <span className="muted">
+                        {asset.kind === 'WRAPPED_SPL_T22' ? 'Wrap / Mint Fee' : 'SolDeposit / Mint Fee'}
+                      </span>
+                      <strong>
+                        {asset.kind === 'WRAPPED_SPL_T22'
+                          ? `${(asset.feeRails.wrapFeeBps / 100).toFixed(2)}% (${asset.feeRails.wrapFeeBps}bp)`
+                          : `${(asset.feeRails.solDepositFeeBps / 100).toFixed(2)}% (${asset.feeRails.solDepositFeeBps}bp)`}
+                      </strong>
+                    </div>
+                    <div className="d4-tiny-meta">
+                      <span className="muted">
+                        {asset.kind === 'WRAPPED_SPL_T22' ? 'Unwrap / Burn Fee' : 'SolWithdraw / Exit Fee'}
+                      </span>
+                      <strong>
+                        {asset.kind === 'WRAPPED_SPL_T22'
+                          ? `${(asset.feeRails.unwrapFeeBps / 100).toFixed(2)}% (${asset.feeRails.unwrapFeeBps}bp)`
+                          : `${(asset.feeRails.solWithdrawalFeeBps / 100).toFixed(2)}% (${asset.feeRails.solWithdrawalFeeBps}bp)`}
+                        {asset.feeRails.nextSolWithdrawalFeeBps != null &&
+                          asset.feeRails.nextSolWithdrawalFeeBps !== asset.feeRails.solWithdrawalFeeBps && (
+                            <small className="gold" style={{ marginLeft: 4 }}>
+                              (next {asset.feeRails.nextSolWithdrawalFeeBps}bp)
+                            </small>
+                          )}
+                      </strong>
+                    </div>
+                    <div className="d4-tiny-meta">
+                      <span className="muted">PR #1508 Slot Ratchet</span>
+                      <strong className={asset.feeRails.slotRefEnabled ? 'pos' : 'muted'}>
+                        {asset.feeRails.slotRefEnabled
+                          ? `ON · Humans 0bp · Bots ${asset.feeRails.slotRefFloorBps}..${asset.feeRails.slotRefCapBps}bp`
+                          : 'OFF'}
+                      </strong>
+                    </div>
+                  </div>
+                )}
+                {asset.programAuthority && (
+                  <>
+                    <div className="d4-tiny-meta" style={{ borderTop: '1px solid rgba(255,255,255,0.08)', paddingTop: 6 }}>
+                      <span className="muted">Program Upgrade Auth</span>
+                      <span style={{ textAlign: 'right' }}>
+                        <code title={asset.programAuthority.upgradeAuthority || 'Immutable'}>
+                          {shortPk(asset.programAuthority.upgradeAuthority)}
+                        </code>
+                        {asset.programAuthority.upgradeAuthority && (
+                          <small className="gold" style={{ display: 'block', fontSize: 10 }}>
+                            Upgradeable during v2.x rollout (slot {asset.programAuthority.lastDeploySlot})
+                          </small>
+                        )}
+                      </span>
+                    </div>
+                    <div className="d4-tiny-meta">
+                      <span className="muted">Audit Status</span>
+                      <span className="gold">{asset.programAuthority.auditStatus}</span>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Collapsible Creator Controls (rendered ONLY for active unrenounced on-chain creator!) */}
+          {isActiveOnChainCreator && (
+            <div className="d4-drawer" data-testid="creator-controls-drawer">
+              <button
+                type="button"
+                className="d4-drawer-sum"
+                aria-expanded={creatorOpen}
+                onClick={() => setCreatorOpen((v) => !v)}
+              >
+                <span>Creator Controls (Bounded Levers)</span>
+                <ChevronDown size={14} />
+              </button>
+              {creatorOpen && (
+                <div className="d4-drawer-body">
+                  <div className="d4-adv-row">
+                    <span>Transfer Fee: {(creatorFeeDraft / 100).toFixed(2)}% ({creatorFeeDraft}bp)</span>
+                    <input
+                      type="range"
+                      min={50}
+                      max={500}
+                      step={25}
+                      value={creatorFeeDraft}
+                      onChange={(e) => setCreatorFeeDraft(Number(e.target.value))}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    className="cta-sec"
+                    disabled={creatorBusy}
+                    onClick={() => void handleCreatorAction('set_fee')}
+                  >
+                    {creatorBusy ? 'Signing...' : `Update Bounded Fee -> ${(creatorFeeDraft / 100).toFixed(2)}% (1 Tx)`}
+                  </button>
+                  <button
+                    type="button"
+                    className="cta-sec"
+                    disabled={creatorBusy}
+                    style={{
+                      borderColor: confirmRenounce ? '#ff1e42' : 'rgba(255,30,66,0.45)',
+                      color: '#ff6b81',
+                    }}
+                    onClick={() => void handleCreatorAction('renounce')}
+                  >
+                    {confirmRenounce
+                      ? 'Confirm Permanent Renounce (Irreversible!)'
+                      : 'Renounce Creator Authority Forever'}
+                  </button>
+                  {confirmRenounce && (
+                    <button
+                      type="button"
+                      className="copy-mini"
+                      onClick={() => setConfirmRenounce(false)}
+                    >
+                      Cancel
+                    </button>
+                  )}
+                  {creatorMsg && (
+                    <div className={`sim-box ${creatorMsg.ok ? 'ok' : 'bad'}`}>
+                      {creatorMsg.text}
+                      {creatorMsg.sig && (
+                        <>
+                          {' '}
+                          <a
+                            href={`https://solscan.io/tx/${creatorMsg.sig}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            style={{ color: 'var(--emerald)', textDecoration: 'underline' }}
+                          >
+                            Solscan
+                          </a>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </aside>
       </section>
 

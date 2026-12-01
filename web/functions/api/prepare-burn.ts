@@ -2,18 +2,20 @@ import {
   buildUnsignedV1Transaction,
   ComputeBudgetProgram,
   PublicKey,
+  SystemProgram,
   Transaction,
+  TransactionInstruction,
   V1_MAX_TX_BYTES,
 } from './_sol'
 import {
   ADDR,
   base64ToBytes,
   bytesToBase64,
+  concatBytes,
   deriveAta,
   deriveTransientStakeAccount,
   deriveValidatorStakeAccount,
   fetchSolUsd,
-  ixBurnChecked2022,
   ixUpdateStakePoolBalance,
   jsonResponse,
   parseMintT22,
@@ -21,6 +23,7 @@ import {
   parseValidatorList,
   readU64LE,
   rpcCall,
+  writeU64LE,
   type WorkerEnv,
 } from './_shared'
 import {
@@ -34,11 +37,73 @@ import {
 
 export { handlePrepareRedeem, type InstantExitRoute, type PrepareRedeemRequest, type PrepareRedeemResponse }
 
+const TORO_PROTOCOL_PK = new PublicKey(ADDR.TORO_PROTOCOL_PROGRAM)
+const utf8 = (s: string) => new TextEncoder().encode(s)
+
+function ixBurnToroSolSink(args: {
+  authority: PublicKey
+  sourceTorosolAta: PublicKey
+  amount: bigint
+}): TransactionInstruction {
+  const [configPda] = PublicKey.findProgramAddressSync([utf8('protocol-config')], TORO_PROTOCOL_PK)
+  const [eventAuth] = PublicKey.findProgramAddressSync([utf8('__event_authority')], TORO_PROTOCOL_PK)
+  return new TransactionInstruction({
+    programId: TORO_PROTOCOL_PK,
+    keys: [
+      { pubkey: args.authority, isSigner: true, isWritable: false },
+      { pubkey: configPda, isSigner: false, isWritable: true },
+      { pubkey: args.sourceTorosolAta, isSigner: false, isWritable: true },
+      { pubkey: new PublicKey(ADDR.TORO_MINT), isSigner: false, isWritable: true },
+      { pubkey: new PublicKey(ADDR.TOKEN_2022_PROGRAM), isSigner: false, isWritable: false },
+      { pubkey: eventAuth, isSigner: false, isWritable: false },
+      { pubkey: TORO_PROTOCOL_PK, isSigner: false, isWritable: false },
+    ],
+    data: concatBytes(Uint8Array.of(4), writeU64LE(args.amount)),
+  })
+}
+
+function ixBurnSolToToroSolSink(args: {
+  funder: PublicKey
+  reserveStake: PublicKey
+  managerFeeAccount: PublicKey
+  lamports: bigint
+  minTorosolBurned: bigint
+}): TransactionInstruction {
+  const [configPda] = PublicKey.findProgramAddressSync([utf8('protocol-config')], TORO_PROTOCOL_PK)
+  const [sinkPda] = PublicKey.findProgramAddressSync([utf8('torosol-sink')], TORO_PROTOCOL_PK)
+  const [eventAuth] = PublicKey.findProgramAddressSync([utf8('__event_authority')], TORO_PROTOCOL_PK)
+  const token22Pk = new PublicKey(ADDR.TOKEN_2022_PROGRAM)
+  const toroMintPk = new PublicKey(ADDR.TORO_MINT)
+  const sinkTorosolAta = deriveAta(sinkPda, toroMintPk, token22Pk)
+  return new TransactionInstruction({
+    programId: TORO_PROTOCOL_PK,
+    keys: [
+      { pubkey: args.funder, isSigner: true, isWritable: true },
+      { pubkey: configPda, isSigner: false, isWritable: true },
+      { pubkey: sinkPda, isSigner: false, isWritable: true },
+      { pubkey: sinkTorosolAta, isSigner: false, isWritable: true },
+      { pubkey: new PublicKey(ADDR.STAKE_POOL_PROGRAM), isSigner: false, isWritable: false },
+      { pubkey: new PublicKey(ADDR.STAKE_POOL), isSigner: false, isWritable: true },
+      { pubkey: new PublicKey(ADDR.WITHDRAW_AUTH), isSigner: false, isWritable: false },
+      { pubkey: args.reserveStake, isSigner: false, isWritable: true },
+      { pubkey: args.managerFeeAccount, isSigner: false, isWritable: true },
+      { pubkey: sinkTorosolAta, isSigner: false, isWritable: true },
+      { pubkey: toroMintPk, isSigner: false, isWritable: true },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+      { pubkey: token22Pk, isSigner: false, isWritable: false },
+      { pubkey: eventAuth, isSigner: false, isWritable: false },
+      { pubkey: TORO_PROTOCOL_PK, isSigner: false, isWritable: false },
+    ],
+    data: concatBytes(Uint8Array.of(3), writeU64LE(args.lamports), writeU64LE(args.minTorosolBurned)),
+  })
+}
+
 export interface PrepareBurnRequest {
-  mode?: 'burn' | 'redeem'
-  action?: 'burn' | 'redeem'
+  mode?: 'burn' | 'burn_sol' | 'redeem'
+  action?: 'burn' | 'burn_sol' | 'redeem'
   payer?: string
   toroAmount?: number
+  solAmount?: number
   includeCrank?: boolean
   preferredRoute?: 'auto' | InstantExitRoute
   quoteOnly?: boolean
@@ -60,7 +125,80 @@ export async function handlePrepareBurn(
     })
   }
 
-  // Default: 100% backward-compatible Burn-to-NAV (ixBurnChecked2022 + optional crank)
+  // Direct SOL -> burnt-toroSOL protocol sink via toroWtvp::burn_to_torosol_sink (disc 3)
+  if (body.mode === 'burn_sol' || body.action === 'burn_sol') {
+    const payerStr = String(body.payer || '').trim()
+    const solAmt = Number(body.solAmount ?? body.toroAmount)
+    if (!payerStr) throw new Error('Missing payer wallet address')
+    if (!Number.isFinite(solAmt) || solAmt < 0.0001 || solAmt > 500) {
+      throw new Error('solAmount must be between 0.0001 and 500 SOL')
+    }
+    const payer = new PublicKey(payerStr)
+    const lamports = BigInt(Math.round(solAmt * 1e9))
+    const [spAcc, bhRes, solUsd] = await Promise.all([
+      rpcCall<{ value: { data: [string, string] } | null }>(env, 'getAccountInfo', [
+        ADDR.STAKE_POOL,
+        { encoding: 'base64', commitment: 'confirmed' },
+      ]),
+      rpcCall<{ value: { blockhash: string } }>(env, 'getLatestBlockhash', [{ commitment: 'confirmed' }]),
+      fetchSolUsd(),
+    ])
+    if (!spAcc?.value?.data?.[0]) throw new Error('StakePool account not found')
+    const sp = parseStakePool(base64ToBytes(spAcc.value.data[0]))
+    const estToroBurned = sp.navSol > 0 ? solAmt / sp.navSol : solAmt
+    const tx = new Transaction({ feePayer: payer, recentBlockhash: bhRes.value.blockhash })
+    tx.add(
+      ComputeBudgetProgram.setComputeUnitLimit({ units: 200_000 }),
+      ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 4_000 }),
+      ixBurnSolToToroSolSink({
+        funder: payer,
+        reserveStake: sp.reserveStake,
+        managerFeeAccount: sp.managerFeeAccount,
+        lamports,
+        minTorosolBurned: 1n,
+      }),
+    )
+    const legacyBytes = tx.serialize({ requireAllSignatures: false, verifySignatures: false })
+    const unsignedTxLegacyBase64 = bytesToBase64(legacyBytes)
+    const v1CoreIxs = tx.instructions.filter((ix) => !ix.programId.equals(ComputeBudgetProgram.programId))
+    const compiledV1 = buildUnsignedV1Transaction({
+      feePayer: payer,
+      recentBlockhash: bhRes.value.blockhash,
+      instructions: v1CoreIxs,
+      config: { computeUnitLimit: 200_000, priorityFeeLamports: 1_000 },
+    })
+    const unsignedTxV1Base64 = bytesToBase64(compiledV1.serializedTx)
+    const preferV1 = body.txVersion === 'v1'
+    const sim = await rpcCall<{ value: { err: unknown; unitsConsumed?: number; logs?: string[] } }>(
+      env,
+      'simulateTransaction',
+      [unsignedTxLegacyBase64, { encoding: 'base64', sigVerify: false, replaceRecentBlockhash: true, commitment: 'confirmed' }],
+    )
+    return {
+      unsignedTxBase64: preferV1 ? unsignedTxV1Base64 : unsignedTxLegacyBase64,
+      unsignedTxV1Base64,
+      unsignedTxLegacyBase64,
+      txVersion: preferV1 ? 'v1' : 'legacy',
+      txCount: 1,
+      txBytes: preferV1 ? compiledV1.txBytesLength : legacyBytes.length,
+      maxTxBytes: preferV1 ? V1_MAX_TX_BYTES : 1232,
+      programId: ADDR.TORO_PROTOCOL_PROGRAM,
+      disc: 3,
+      impact: {
+        solAmount: solAmt,
+        estToroBurned,
+        valueDonatedUsd: solAmt * solUsd,
+      },
+      simulation: {
+        ok: sim?.value?.err === null,
+        err: sim?.value?.err ?? null,
+        unitsConsumed: Number(sim?.value?.unitsConsumed ?? 0),
+        logs: sim?.value?.logs ?? [],
+      },
+    }
+  }
+
+  // Default: Protocol-accounted Burn-to-NAV via toroWtvp::burn_torosol_sink (disc 4, emits ToroSolBurnedToSink!)
   const payerStr = String(body.payer || '').trim()
   const toroAmount = Number(body.toroAmount)
   const includeCrank = body.includeCrank !== false
@@ -132,12 +270,10 @@ export async function handlePrepareBurn(
   tx.add(
     ComputeBudgetProgram.setComputeUnitLimit({ units: 200_000 }),
     ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 4_000 }),
-    ixBurnChecked2022({
-      account: userAta,
-      mint: mintPk,
+    ixBurnToroSolSink({
       authority: payer,
+      sourceTorosolAta: userAta,
       amount: burnAtoms,
-      decimals: 9,
     }),
   )
 

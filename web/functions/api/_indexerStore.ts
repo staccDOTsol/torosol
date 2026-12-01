@@ -61,6 +61,23 @@ export type AggroPresetName = 'Chill' | 'Balanced' | 'MostAggro'
 export type FeeLeverModeName = 'CreatorSet' | 'AutoTwap' | 'Hybrid'
 export type AssetKindName = 'TOROSOL' | 'LAUNCHED_LST' | 'WRAPPED_SPL_T22'
 
+export interface AssetFeeRails {
+  transferFeeBps: number
+  nextEpochTransferFeeBps: number | null
+  nextTransferFeeEpoch: number | null
+  scheduledFeeEtaHours: number | null
+  solDepositFeeBps: number
+  solWithdrawalFeeBps: number
+  nextSolWithdrawalFeeBps: number | null
+  wrapFeeBps: number
+  unwrapFeeBps: number
+  slotRefEnabled: boolean
+  slotRefFloorBps: number
+  slotRefCapBps: number
+  slotRefSlowFloorBps: number
+  slotRefSlowCapBps: number
+}
+
 export interface StoredLaunchedAsset {
   mint: string
   symbol: string
@@ -83,6 +100,34 @@ export interface StoredLaunchedAsset {
   metadataUrl: string
   liveOnChain: boolean
   updatedAt: string
+  // Live on-chain protocol waterfall & creator/pair state (P3-1 / P3-3 / P1-5)
+  protocolSinkBps?: number
+  crankTipBps?: number
+  creatorHarvestBps?: number
+  burnShareBps?: number
+  addLiqShareBps?: number
+  managedPairPda?: string
+  hasManagedPair?: boolean
+  onChainCreator?: string
+  creatorRenounced?: boolean
+  vaultId?: string
+  // Epoch-aware upcoming T22 fee change (#968 Edge #4 / #978 S4) & unharvested withheld lift (#968 Edge #2)
+  nextEpochFeeBps?: number | null
+  nextFeeEpoch?: number | null
+  scheduledFeeEtaHours?: number | null
+  pendingWithheldAtoms?: string
+  pendingLiftPct?: number
+  // Per-mint live on-chain authorities (#978 S7)
+  authorities?: {
+    mintAuthority: string | null
+    freezeAuthority: string | null
+    transferFeeConfigAuthority: string | null
+    withdrawWithheldAuthority: string | null
+    feeAuthorityOwner: string | null
+    feeAuthorityKind: 'EOA Wallet' | 'Program PDA' | 'Program Account' | 'Revoked'
+  }
+  // Live on-chain 3-rail fees + PR #1508 SlotReferenceFee ratchet (#1001)
+  feeRails?: AssetFeeRails
 }
 
 export interface StreamDeltaMessage {
@@ -108,8 +153,8 @@ export const INITIAL_TOROSOL_ASSET: StoredLaunchedAsset = {
   totalToroSolBurned: 1.62,
   creator: ADDR.OPERATOR,
   createdSlot: 0,
-  imageUrl: 'https://torosol.fun/og-torosol.png',
-  metadataUrl: '',
+  imageUrl: 'https://i.imgur.com/vAs7XNs.jpeg',
+  metadataUrl: 'https://raw.githubusercontent.com/staccDOTsol/torosol/main/toro.json',
   liveOnChain: true,
   updatedAt: '2026-11-30T22:45:00.000Z',
 }
@@ -430,6 +475,17 @@ function createMemoryStore(): IndexerStore {
   }
 }
 
+let d1QuotaBlockedUntil = 0
+function isD1StoreUsable(): boolean {
+  return Date.now() >= d1QuotaBlockedUntil
+}
+function recordD1StoreError(err: unknown): void {
+  const msg = String((err as { message?: string })?.message ?? err ?? '')
+  if (msg.includes('7500') || msg.toLowerCase().includes('limit') || msg.toLowerCase().includes('exceeded')) {
+    d1QuotaBlockedUntil = Date.now() + 60_000
+  }
+}
+
 function createD1Store(db: D1Database): IndexerStore {
   const memMirror = createMemoryStore()
 
@@ -446,6 +502,7 @@ function createD1Store(db: D1Database): IndexerStore {
 
       // Keep in-isolate mirror warm too
       await memMirror.upsertCandles(cleanList, mode)
+      if (!isD1StoreUsable()) return cleanList.length
 
       const sql =
         mode === 'replace'
@@ -496,14 +553,16 @@ function createD1Store(db: D1Database): IndexerStore {
             ),
           )
         }
-      } catch {
-        // Fallback silently to memMirror if D1 migration hasn't been applied yet
+      } catch (err) {
+        recordD1StoreError(err)
+        // Fallback silently to memMirror if D1 migration hasn't been applied or D1 hit 7500 quota
       }
       return cleanList.length
     },
 
     async getCandles(mint: string, tf: CandleTf, limit: number): Promise<StoredCandle[]> {
       const cap = Math.max(1, Math.min(1000, Math.floor(limit)))
+      if (isD1StoreUsable()) {
       try {
         const res = await db
           .prepare(
@@ -535,8 +594,10 @@ function createD1Store(db: D1Database): IndexerStore {
           .filter((c): c is StoredCandle => c !== null)
           .reverse()
         if (rows.length > 0) return rows
-      } catch {
+      } catch (err) {
+        recordD1StoreError(err)
         // Fall through to memory mirror
+      }
       }
       return memMirror.getCandles(mint, tf, cap)
     },
@@ -545,6 +606,7 @@ function createD1Store(db: D1Database): IndexerStore {
       const valid = events.filter((e) => Boolean(e.sig))
       if (valid.length === 0) return 0
       await memMirror.upsertEvents(valid)
+      if (!isD1StoreUsable()) return valid.length
 
       try {
         const stmt = db.prepare(
@@ -587,7 +649,8 @@ function createD1Store(db: D1Database): IndexerStore {
             ),
           )
         }
-      } catch {
+      } catch (err) {
+        recordD1StoreError(err)
         // Memory mirror retained
       }
       return valid.length
@@ -596,6 +659,7 @@ function createD1Store(db: D1Database): IndexerStore {
     async getEvents(opts: { mint?: string; kind?: string; limit: number }): Promise<StoredProtocolEvent[]> {
       const cap = Math.max(1, Math.min(500, Math.floor(opts.limit)))
       const kindFilter = opts.kind && opts.kind !== 'ALL' ? opts.kind.toUpperCase() : null
+      if (isD1StoreUsable()) {
       try {
         const where: string[] = []
         const binds: unknown[] = []
@@ -604,7 +668,7 @@ function createD1Store(db: D1Database): IndexerStore {
           binds.push(opts.mint)
         }
         if (kindFilter) {
-          where.push(`UPPER(kind) = ?${binds.length + 1}`)
+          where.push(`kind = ?${binds.length + 1}`)
           binds.push(kindFilter)
         }
         binds.push(cap)
@@ -640,13 +704,16 @@ function createD1Store(db: D1Database): IndexerStore {
           rawJson: String(r.raw_json ?? '{}'),
         }))
         if (rows.length > 0) return rows
-      } catch {
+      } catch (err) {
+        recordD1StoreError(err)
         // Fall through
+      }
       }
       return memMirror.getEvents(opts)
     },
 
     async getBurnSummary(mint?: string): Promise<{ totalBurntToroSol: number; totalBurnsCount: number }> {
+      if (isD1StoreUsable()) {
       try {
         const sql = mint
           ? `SELECT COALESCE(SUM(toro_burned), 0) AS total_burned, COUNT(*) AS cnt
@@ -664,13 +731,16 @@ function createD1Store(db: D1Database): IndexerStore {
           totalBurntToroSol: roundNum(Math.max(baseline, sum), 6),
           totalBurnsCount: cnt,
         }
-      } catch {
-        return memMirror.getBurnSummary(mint)
+      } catch (err) {
+        recordD1StoreError(err)
       }
+      }
+      return memMirror.getBurnSummary(mint)
     },
 
     async upsertAsset(patch: Partial<StoredLaunchedAsset> & { mint: string }): Promise<StoredLaunchedAsset> {
       const merged = await memMirror.upsertAsset(patch)
+      if (!isD1StoreUsable()) return merged
       try {
         await db
           .prepare(
@@ -723,13 +793,15 @@ function createD1Store(db: D1Database): IndexerStore {
             merged.updatedAt,
           )
           .run()
-      } catch {
+      } catch (err) {
+        recordD1StoreError(err)
         // Memory mirror retained
       }
       return merged
     },
 
     async getAssets(): Promise<StoredLaunchedAsset[]> {
+      if (isD1StoreUsable()) {
       try {
         const res = await db
           .prepare(
@@ -765,13 +837,16 @@ function createD1Store(db: D1Database): IndexerStore {
           updatedAt: String(r.updated_at ?? ''),
         }))
         if (rows.length > 0) return rows
-      } catch {
+      } catch (err) {
+        recordD1StoreError(err)
         // Fall through
+      }
       }
       return memMirror.getAssets()
     },
 
     async getAsset(mint: string): Promise<StoredLaunchedAsset | null> {
+      if (isD1StoreUsable()) {
       try {
         const r = await db
           .prepare(
@@ -807,22 +882,29 @@ function createD1Store(db: D1Database): IndexerStore {
             updatedAt: String(r.updated_at ?? ''),
           }
         }
-      } catch {
+      } catch (err) {
+        recordD1StoreError(err)
         // Fall through
+      }
       }
       return memMirror.getAsset(mint)
     },
 
     async getMeta(key: string): Promise<string | null> {
+      if (isD1StoreUsable()) {
       try {
         const r = await db.prepare('SELECT value FROM indexer_meta WHERE key = ?1').bind(key).first<{ value?: string }>()
         if (r && typeof r.value === 'string') return r.value
-      } catch {}
+      } catch (err) {
+        recordD1StoreError(err)
+      }
+      }
       return memMirror.getMeta(key)
     },
 
     async setMeta(key: string, value: string): Promise<void> {
       await memMirror.setMeta(key, value)
+      if (!isD1StoreUsable()) return
       try {
         await db
           .prepare(
@@ -831,7 +913,9 @@ function createD1Store(db: D1Database): IndexerStore {
           )
           .bind(key, value, new Date().toISOString())
           .run()
-      } catch {}
+      } catch (err) {
+        recordD1StoreError(err)
+      }
     },
   }
 }

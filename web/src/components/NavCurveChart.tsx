@@ -351,7 +351,7 @@ export function NavCurveChart({
         </svg>
       </div>
       <div className="nav-curve-foot">
-        <span>Unmodified Sanctum SP12tWFx backing + permanent 2% T22 burn tax - floor can only climb.</span>
+        <span>Unmodified Sanctum SP12tWFx backing + permanent T22 burn tax - floor can only climb.</span>
         <span style={{ color: 'var(--cyan)' }}>Hover or tap curve to inspect any sample</span>
       </div>
     </div>

@@ -2,7 +2,7 @@
 // Live Launchpad + toroSOL ecosystem screener:
 // - Live canonical toroSOL hydrated from mainnet StakePool + Orca spot + 51-rig 24h volume + real sparkline
 // - All toro-protocol launched StakePool T22 LST & PR #694 wrapped SPL-T22 assets (D1 + live RPC discovery)
-// - All 51+ live toroSOL Orca Whirlpool rigs (8 core + 43 drop-in/graph bridges) + $263K+ 12N/331 empire summary
+// - All 51+ live toroSOL Orca Whirlpool rigs (8 core + 43 drop-in/graph bridges) + separate Redeemable Protocol Backing vs Operator Fleet summary
 // 5s Cloudflare caches.default edge cache, ZERO KV writes!
 
 import {
@@ -11,9 +11,13 @@ import {
   fetchDeterministicVol24h,
   jsonResponse,
   parseMintT22,
+  parseStakePool,
+  readU32LE,
+  readU64LE,
   rpcCall,
   type WorkerEnv,
 } from './_shared'
+import { PublicKey } from './_sol'
 import { DROPIN_FACTORY_RIGS_SEED } from './_empireEnginesSeed'
 import {
   getIndexerStore,
@@ -24,11 +28,14 @@ import {
   safeNonNeg,
   safePositive,
   type AggroPresetName,
+  type AssetFeeRails,
   type AssetKindName,
   type FeeLeverModeName,
 } from './_indexerStore'
 import { fetchAndBackfillCandles, fetchLiveToroSpotAndNav } from './_candlesEngine'
+import { resolveImageUrlFromMetadataUri, sanitizeTokenAvatarUrl } from './_mediaStore'
 import { discoverLiveToroProtocolAssets } from './_protocolDiscovery'
+import { loadLiveFleetSnapshot } from './fleet'
 
 export interface AssetScreenerItem {
   mint: string
@@ -57,6 +64,37 @@ export interface AssetScreenerItem {
   sparkline: number[]
   wrapDepth: number
   stackedFloorMultiplier: number
+  protocolSinkBps?: number
+  crankTipBps?: number
+  creatorHarvestBps?: number
+  burnShareBps?: number
+  addLiqShareBps?: number
+  managedPairPda?: string
+  hasManagedPair?: boolean
+  onChainCreator?: string
+  creatorRenounced?: boolean
+  vaultId?: string
+  nextEpochFeeBps?: number | null
+  nextFeeEpoch?: number | null
+  scheduledFeeEtaHours?: number | null
+  pendingWithheldAtoms?: string
+  pendingLiftPct?: number
+  authorities?: {
+    mintAuthority: string | null
+    freezeAuthority: string | null
+    transferFeeConfigAuthority: string | null
+    withdrawWithheldAuthority: string | null
+    feeAuthorityOwner: string | null
+    feeAuthorityKind: 'EOA Wallet' | 'Program PDA' | 'Program Account' | 'Revoked'
+  }
+  programAuthority?: {
+    programId: string
+    programData: string
+    upgradeAuthority: string | null
+    lastDeploySlot: number
+    auditStatus: string
+  }
+  feeRails?: AssetFeeRails
 }
 
 export interface AssetsRigItem {
@@ -78,7 +116,8 @@ export interface AssetsApiResponse {
     activeProto25Pools: number
     toroRigs: number
     lockedCrossAmmLps: number
-    estimatedEmpireLiquidityUsd: number
+    redeemableProtocolBackingSol: number
+    operatorFleetPoolCount: number
   }
   assets: AssetScreenerItem[]
   rigs: AssetsRigItem[]
@@ -125,7 +164,7 @@ export async function handleGetAssets(
   if (isolateAssetsCache && now - isolateAssetsCache.at < ASSETS_EDGE_TTL_MS) {
     basePayload = isolateAssetsCache.data
   } else {
-    const edgeUrl = 'https://torosol.fun/__internal_cache/assets_v23_protocol'
+    const edgeUrl = 'https://torosol.fun/__internal_cache/assets_v26_live_fleet_rails'
     const edgeHit = await matchEdgeCache<AssetsApiResponse>(edgeUrl)
     if (edgeHit && edgeHit.updatedAt && now - Date.parse(edgeHit.updatedAt) < ASSETS_EDGE_TTL_MS) {
       isolateAssetsCache = { data: edgeHit, at: now }
@@ -135,32 +174,64 @@ export async function handleGetAssets(
 
       // Hydrate live canonical toroSOL first so fetchAndBackfillCandles reuses the warm 5s liveSpotNavCache
       // (eliminating redundant concurrent RPC bursts) and protocolDiscovery receives live solUsd.
-      const [liveSnap, volInfo, burnSummary] = await Promise.all([
+      const [liveSnap, volInfo, burnSummary, liveFleetSnap] = await Promise.all([
         fetchLiveToroSpotAndNav(env),
         fetchDeterministicVol24h(env),
         store.getBurnSummary(ADDR.TORO_MINT),
+        loadLiveFleetSnapshot(env).catch(() => null),
       ])
 
+      const TORO_PROGRAM_DATA_ADDR = '4jGmdfREbvB4s4sfF8HD2JMnbbJBQ6TeE73j8YvZoYcw'
       const [mintEpochRes, sparkCandles, protocolDiscovery] = await Promise.all([
         Promise.all([
-          rpcCall<{ value: Array<{ data?: [string, string] } | null> }>(env, 'getMultipleAccounts', [
-            [ADDR.TORO_MINT],
+          rpcCall<{ value: Array<{ data?: [string, string]; owner?: string } | null> }>(env, 'getMultipleAccounts', [
+            [ADDR.TORO_MINT, TORO_PROGRAM_DATA_ADDR, ADDR.STAKE_POOL],
             { encoding: 'base64', commitment: 'confirmed' },
           ]).catch(() => ({ value: [] })),
-          rpcCall<{ epoch: number }>(env, 'getEpochInfo', [{ commitment: 'confirmed' }]).catch(() => ({ epoch: 1100 })),
+          rpcCall<{ epoch: number; slotIndex?: number; slotsInEpoch?: number }>(env, 'getEpochInfo', [
+            { commitment: 'confirmed' },
+          ]).catch(() => ({ epoch: 1102, slotIndex: 0, slotsInEpoch: 432_000 })),
         ]),
         fetchAndBackfillCandles(env, store, ADDR.TORO_MINT, '1h', 24, ADDR.ORCA_SOL_POOL).catch(() => null),
         discoverLiveToroProtocolAssets(env, store, liveSnap.solUsd).catch(() => ({
           discoveredCount: 0,
           protocolTotalTorosolBurned: 0,
+          protocolSlotRef: undefined,
           assets: [],
         })),
       ])
 
       const mintRaw = mintEpochRes[0]?.value?.[0]?.data?.[0]
-      const curEpoch = Number(mintEpochRes[1]?.epoch ?? 1100)
-      const parsedMint = mintRaw ? parseMintT22(base64ToBytes(mintRaw), curEpoch) : null
+      const progDataRaw = mintEpochRes[0]?.value?.[1]?.data?.[0]
+      const toroSpRaw = mintEpochRes[0]?.value?.[2]?.data?.[0]
+      const curEpoch = Number(mintEpochRes[1]?.epoch ?? 1102)
+      const epochMeta = {
+        epoch: curEpoch,
+        slotIndex: mintEpochRes[1]?.slotIndex,
+        slotsInEpoch: mintEpochRes[1]?.slotsInEpoch,
+      }
+      const parsedMint = mintRaw ? parseMintT22(base64ToBytes(mintRaw), curEpoch, epochMeta) : null
+      const parsedToroSp = toroSpRaw ? parseStakePool(base64ToBytes(toroSpRaw)) : null
       const liveFeeBps = parsedMint?.transferFeeBps ?? INITIAL_TOROSOL_ASSET.currentFeeBps
+
+      let liveUpgradeAuth: string | null = null
+      let lastDeploySlot = 0
+      if (progDataRaw) {
+        const pdBuf = base64ToBytes(progDataRaw)
+        if (pdBuf.length >= 45 && readU32LE(pdBuf, 0) === 3) {
+          lastDeploySlot = Number(readU64LE(pdBuf, 4))
+          if (pdBuf[12] === 1) {
+            liveUpgradeAuth = new PublicKey(pdBuf.subarray(13, 45)).toBase58()
+          }
+        }
+      }
+      const programAuthority = {
+        programId: ADDR.TORO_PROTOCOL_PROGRAM,
+        programData: TORO_PROGRAM_DATA_ADDR,
+        upgradeAuthority: liveUpgradeAuth,
+        lastDeploySlot,
+        auditStatus: 'Unaudited / Live Mainnet Beta',
+      }
 
       const toroBurntTotal = roundNum(
         Math.max(
@@ -193,6 +264,38 @@ export async function handleGetAssets(
         assetMap.set(ADDR.TORO_MINT, {
           ...prevToro,
           currentFeeBps: liveFeeBps,
+          nextEpochFeeBps: parsedMint?.nextEpochFeeBps ?? null,
+          nextFeeEpoch: parsedMint?.nextFeeEpoch ?? null,
+          scheduledFeeEtaHours: parsedMint?.scheduledFeeEtaHours ?? null,
+          pendingWithheldAtoms: parsedMint?.withheldInMint ? parsedMint.withheldInMint.toString() : '0',
+          pendingLiftPct:
+            parsedMint && parsedMint.supply > 0n && parsedMint.withheldInMint > 0n
+              ? roundNum((Number(parsedMint.withheldInMint) / Number(parsedMint.supply)) * 100, 3)
+              : 0,
+          authorities: {
+            mintAuthority: parsedMint?.mintAuthority ?? null,
+            freezeAuthority: parsedMint?.freezeAuthority ?? null,
+            transferFeeConfigAuthority: parsedMint?.transferFeeConfigAuthority || null,
+            withdrawWithheldAuthority: parsedMint?.withdrawWithheldAuthority || null,
+            feeAuthorityOwner: parsedMint?.transferFeeConfigAuthority ? '11111111111111111111111111111111' : null,
+            feeAuthorityKind: parsedMint?.transferFeeConfigAuthority ? 'EOA Wallet' : 'Revoked',
+          },
+          feeRails: {
+            transferFeeBps: liveFeeBps,
+            nextEpochTransferFeeBps: parsedMint?.nextEpochFeeBps ?? null,
+            nextTransferFeeEpoch: parsedMint?.nextFeeEpoch ?? null,
+            scheduledFeeEtaHours: parsedMint?.scheduledFeeEtaHours ?? null,
+            solDepositFeeBps: parsedToroSp?.solDepositFeeBps ?? 0,
+            solWithdrawalFeeBps: parsedToroSp?.solWithdrawalFeeBps ?? 0,
+            nextSolWithdrawalFeeBps: parsedToroSp?.nextSolWithdrawalFeeBps ?? null,
+            wrapFeeBps: 0,
+            unwrapFeeBps: 0,
+            slotRefEnabled: protocolDiscovery.protocolSlotRef?.enabled ?? true,
+            slotRefFloorBps: protocolDiscovery.protocolSlotRef?.floorBps ?? 15,
+            slotRefCapBps: protocolDiscovery.protocolSlotRef?.capBps ?? 2500,
+            slotRefSlowFloorBps: protocolDiscovery.protocolSlotRef?.slowFloorBps ?? 5,
+            slotRefSlowCapBps: protocolDiscovery.protocolSlotRef?.slowCapBps ?? 1000,
+          },
           navFloor: Math.max(prevToro.navFloor, effectiveToroNav),
           spotPrice: Math.max(effectiveToroSpot, effectiveToroNav),
           tvlSol: Math.max(prevToro.tvlSol, liveSnap.tvlSol),
@@ -204,7 +307,9 @@ export async function handleGetAssets(
       for (const live of protocolDiscovery.assets) {
         const prev = assetMap.get(live.mint)
         const liveNav = safePositive(live.navFloor, 1)
+        const liveImg = sanitizeTokenAvatarUrl(live.imageUrl, live.mint)
         if (prev) {
+          const prevImg = sanitizeTokenAvatarUrl(prev.imageUrl, live.mint)
           const nextNav = Math.max(prev.navFloor, liveNav)
           assetMap.set(live.mint, {
             ...prev,
@@ -213,14 +318,50 @@ export async function handleGetAssets(
             spotPrice: Math.max(safePositive(live.spotPrice, nextNav), nextNav),
             totalBurned: Math.max(prev.totalBurned, safeNonNeg(live.totalBurned, 0)),
             totalToroSolBurned: Math.max(prev.totalToroSolBurned, safeNonNeg(live.totalToroSolBurned, 0)),
+            imageUrl: liveImg || prevImg,
+            metadataUrl: live.metadataUrl || prev.metadataUrl || '',
           })
         } else {
+          // NEVER spread INITIAL_TOROSOL_ASSET onto net-new launches (prevents inheriting toroSOL's image/vol!)
           assetMap.set(live.mint, {
-            ...INITIAL_TOROSOL_ASSET,
-            ...live,
             mint: live.mint,
+            symbol: live.symbol || live.mint.slice(0, 8),
+            name: live.name || live.symbol || `Asset ${live.mint.slice(0, 6)}`,
+            kind: live.kind ?? 'LAUNCHED_LST',
+            underlyingMint: live.underlyingMint ?? ADDR.WSOL_MINT,
+            torosolPool: live.torosolPool ?? '',
+            aggroPreset: live.aggroPreset ?? 'MostAggro',
+            feeMode: live.feeMode ?? 'AutoTwap',
+            currentFeeBps: live.currentFeeBps ?? 200,
             navFloor: liveNav,
             spotPrice: Math.max(safePositive(live.spotPrice, liveNav), liveNav),
+            tvlSol: safeNonNeg(live.tvlSol, 0),
+            vol24hUsd: safeNonNeg(live.vol24hUsd, 0),
+            totalBurned: safeNonNeg(live.totalBurned, 0),
+            totalToroSolBurned: safeNonNeg(live.totalToroSolBurned, 0),
+            creator: live.creator ?? '',
+            createdSlot: live.createdSlot ?? 0,
+            imageUrl: liveImg,
+            metadataUrl: live.metadataUrl ?? '',
+            liveOnChain: live.liveOnChain ?? true,
+            updatedAt: live.updatedAt ?? new Date(now).toISOString(),
+            protocolSinkBps: live.protocolSinkBps,
+            crankTipBps: live.crankTipBps,
+            creatorHarvestBps: live.creatorHarvestBps,
+            burnShareBps: live.burnShareBps,
+            addLiqShareBps: live.addLiqShareBps,
+            managedPairPda: live.managedPairPda,
+            hasManagedPair: live.hasManagedPair,
+            onChainCreator: live.onChainCreator,
+            creatorRenounced: live.creatorRenounced,
+            vaultId: live.vaultId,
+            nextEpochFeeBps: live.nextEpochFeeBps ?? null,
+            nextFeeEpoch: live.nextFeeEpoch ?? null,
+            scheduledFeeEtaHours: live.scheduledFeeEtaHours ?? null,
+            pendingWithheldAtoms: live.pendingWithheldAtoms ?? '0',
+            pendingLiftPct: live.pendingLiftPct ?? 0,
+            authorities: live.authorities,
+            feeRails: live.feeRails,
           })
         }
       }
@@ -264,6 +405,10 @@ export async function handleGetAssets(
               sparkline = [...sparkline, navFloorSol]
             }
           }
+          let resolvedImg = sanitizeTokenAvatarUrl(a.imageUrl, a.mint)
+          if (!resolvedImg && a.metadataUrl) {
+            resolvedImg = await resolveImageUrlFromMetadataUri(env, a.metadataUrl, a.mint)
+          }
           return {
             mint: a.mint,
             symbol: a.symbol,
@@ -286,31 +431,87 @@ export async function handleGetAssets(
             creator: a.creator,
             createdSlot: a.createdSlot,
             liveOnChain: a.liveOnChain,
-            imageUrl: a.imageUrl || (a.mint === ADDR.TORO_MINT ? 'https://torosol.fun/og-torosol.png' : ''),
+            imageUrl: resolvedImg,
             metadataUrl: a.metadataUrl || '',
             sparkline,
             wrapDepth,
             stackedFloorMultiplier,
+            protocolSinkBps: a.protocolSinkBps ?? 1000,
+            crankTipBps: a.crankTipBps ?? (a.kind === 'WRAPPED_SPL_T22' ? 150 : 50),
+            creatorHarvestBps: a.creatorHarvestBps ?? 0,
+            burnShareBps: a.burnShareBps ?? 6000,
+            addLiqShareBps: a.addLiqShareBps ?? 4000,
+            managedPairPda: a.managedPairPda ?? '',
+            hasManagedPair: a.hasManagedPair ?? false,
+            onChainCreator: a.onChainCreator ?? '',
+            creatorRenounced: a.creatorRenounced ?? false,
+            vaultId: a.vaultId ?? '',
+            nextEpochFeeBps: a.nextEpochFeeBps ?? null,
+            nextFeeEpoch: a.nextFeeEpoch ?? null,
+            scheduledFeeEtaHours: a.scheduledFeeEtaHours ?? null,
+            pendingWithheldAtoms: a.pendingWithheldAtoms ?? '0',
+            pendingLiftPct: a.pendingLiftPct ?? 0,
+            authorities: a.authorities,
+            programAuthority,
+            feeRails: a.feeRails,
           }
         }),
       )
 
       const rigs = buildAllToroRigsList()
+      const seenRigPools = new Set(rigs.map((r) => r.pool))
+      // Merge live dynamically discovered kingmakerRigs from fleet-ingest telemetry (e.g. 69+ live rigs!)
+      if (Array.isArray(liveFleetSnap?.kingmakerRigs)) {
+        for (const kr of liveFleetSnap.kingmakerRigs) {
+          const poolAddr = typeof kr?.pool === 'string' ? kr.pool : typeof kr?.whirlpool === 'string' ? kr.whirlpool : ''
+          if (!poolAddr || seenRigPools.has(poolAddr)) continue
+          seenRigPools.add(poolAddr)
+          rigs.push({
+            id: typeof kr.id === 'string' && kr.id ? kr.id : `live-${poolAddr.slice(0, 8)}`,
+            pair: typeof kr.pair === 'string' && kr.pair ? kr.pair : 'toroSOL Rig',
+            pool: poolAddr,
+            feeBps: Number(kr.feeRateBp ?? (Number(kr.feeRate ?? 3000) / 100)) || 0,
+            kind: kr.isProtectedFlagship ? 'core_toro' : 'toro_bridge',
+            status: kr.active === false ? 'standby' : 'live',
+            activeOnChain: kr.active !== false,
+          })
+        }
+      }
+
+      const fleetHeadline = liveFleetSnap?.headline ?? {}
+      const liveToroRigCount = Math.max(
+        rigs.length,
+        Number(fleetHeadline?.toroSolActivePoolsCount || 0),
+        Array.isArray(liveFleetSnap?.kingmakerRigs) ? liveFleetSnap.kingmakerRigs.length : 0,
+      )
+      const liveProto25Pools =
+        Number(fleetHeadline?.proto25Count || fleetHeadline?.activePoolsCount || 0) || liveToroRigCount
+      const liveOrcaConfigs = Number(fleetHeadline?.totalConfigs12N || 0) || 384
+      const liveLockedLps =
+        Number(fleetHeadline?.raydiumLockedPositionsCount ?? 0) +
+          Number(fleetHeadline?.orcaCustomLockedPositionsCount ?? 0) || 13
+
       const totalBurntToroSol = roundNum(
         assets.reduce((acc, a) => acc + (a.mint === ADDR.TORO_MINT ? a.totalToroSolBurned : a.totalToroSolBurned), 0),
         6,
       )
 
+      const redeemableProtocolBackingSol = roundNum(
+        assets.reduce((acc, a) => acc + (a.tvlSol > 0 ? a.tvlSol : 0), 0),
+        4,
+      )
+
       basePayload = {
         updatedAt: new Date(now).toISOString(),
-        totalToroRigs: Math.max(51, rigs.length),
+        totalToroRigs: liveToroRigCount,
         totalBurntToroSol: Math.max(toroBurntTotal, totalBurntToroSol),
         empireSummary: {
-          orcaConfigs: 384,
-          activeProto25Pools: 178,
-          toroRigs: Math.max(51, rigs.length),
-          lockedCrossAmmLps: 13,
-          estimatedEmpireLiquidityUsd: 263_000,
+          orcaConfigs: liveOrcaConfigs,
+          activeProto25Pools: liveProto25Pools,
+          toroRigs: liveToroRigCount,
+          lockedCrossAmmLps: liveLockedLps,
+          redeemableProtocolBackingSol,
+          operatorFleetPoolCount: liveToroRigCount,
         },
         assets,
         rigs,

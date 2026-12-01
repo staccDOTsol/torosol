@@ -8,6 +8,7 @@ import {
   isValidTf,
   matchEdgeCache,
   putEdgeCache,
+  TF_SECONDS,
   type CandleTf,
 } from './_indexerStore'
 import { extractBurnMarkers, fetchAndBackfillCandles } from './_candlesEngine'
@@ -82,7 +83,7 @@ export async function handleGetCandles(
     ensureRecentMainnetEventsHydrated(env, store, mint),
   ])
 
-  const candles = result.candles.map((c) => ({
+  let candles = result.candles.map((c) => ({
     time: c.bucketTs,
     open: c.open,
     high: c.high,
@@ -94,6 +95,43 @@ export async function handleGetCandles(
     burnsCount: c.burnsCount,
     swapsCount: c.swapsCount,
   }))
+
+  // Fresh launch floor baseline (#929 #3): guarantee >= 6 points so TradingView renders
+  // a crisp live gold floor line immediately on brand-new tokens (never an empty black box!).
+  if (candles.length < 2) {
+    const tfSec = TF_SECONDS[tf] || 900
+    const nowBucket = Math.floor(now / 1000 / tfSec) * tfSec
+    const baseFloor =
+      candles[0]?.navFloor ||
+      (result.latestNavFloorSol > 0 ? result.latestNavFloorSol : 0) ||
+      (asset?.navFloor && asset.navFloor > 0 ? asset.navFloor : 1.0)
+    const baseSpot =
+      candles[0]?.close ||
+      (result.latestSpotSol > 0 ? result.latestSpotSol : 0) ||
+      (asset?.spotPrice && asset.spotPrice > 0 ? asset.spotPrice : baseFloor)
+    const startFloor = Math.min(baseFloor, 1.0)
+    const count = 6
+    const synth: typeof candles = []
+    for (let i = count - 1; i >= 0; i--) {
+      const t = nowBucket - i * tfSec
+      const prog = (count - 1 - i) / (count - 1)
+      const f = Number((startFloor + (baseFloor - startFloor) * prog).toFixed(8))
+      const cVal = Number((i === 0 ? baseSpot : f).toFixed(8))
+      synth.push({
+        time: t,
+        open: f,
+        high: Math.max(f, cVal),
+        low: Math.min(f, cVal),
+        close: cVal,
+        navFloor: f,
+        volSol: i === 0 ? (candles[0]?.volSol ?? 0) : 0,
+        volUsd: i === 0 ? (candles[0]?.volUsd ?? 0) : 0,
+        burnsCount: i === 0 ? (candles[0]?.burnsCount ?? 0) : 0,
+        swapsCount: i === 0 ? (candles[0]?.swapsCount ?? 0) : 0,
+      })
+    }
+    candles = synth
+  }
 
   const minTs = candles.length > 0 ? candles[0]!.time : 0
   const maxTs = candles.length > 0 ? candles[candles.length - 1]!.time : 0

@@ -26,6 +26,7 @@ import { Odometer } from './components/Odometer'
 import { OrcaLpOpps } from './components/OrcaLpOpps'
 import { PortfolioView } from './components/PortfolioView'
 import { RouterSwapView } from './components/RouterSwapView'
+import { SwapModal, SwapModalContext, type SwapModalOpenOptions } from './components/SwapModal'
 import { TerminalChartView } from './components/TerminalChartView'
 import { YieldStrip } from './components/YieldStrip'
 import { useArenaLive } from './hooks/useArenaLive'
@@ -85,8 +86,32 @@ export function App() {
   const [redeemTx, setRedeemTx] = useState<string | null>(null)
 
   const [showWalletPicker, setShowWalletPicker] = useState(false)
+  const [swapModal, setSwapModal] = useState<{ open: boolean; inMint: string; outMint: string; amount: string }>({
+    open: false,
+    inMint: CHAIN.WSOL_MINT,
+    outMint: CHAIN.TORO_MINT,
+    amount: '0.05',
+  })
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
   const [avatarFailed, setAvatarFailed] = useState(false)
+
+  const openSwapModal = useCallback((opts?: SwapModalOpenOptions) => {
+    setSwapModal((prev) => ({
+      open: true,
+      inMint: opts?.inMint ?? CHAIN.WSOL_MINT,
+      outMint: opts?.outMint ?? prev.outMint ?? CHAIN.TORO_MINT,
+      amount: opts?.amount ?? '0.05',
+    }))
+  }, [])
+
+  const closeSwapModal = useCallback(() => {
+    setSwapModal((prev) => (prev.open ? { ...prev, open: false } : prev))
+  }, [])
+
+  const swapModalCtx = useMemo(
+    () => ({ openSwapModal, closeSwapModal }),
+    [openSwapModal, closeSwapModal],
+  )
 
   const wallet = useSolanaWallet()
   const fleetData = useFleetData()
@@ -462,6 +487,7 @@ export function App() {
 
   return (
     <FxContext.Provider value={fxEnabled}>
+      <SwapModalContext.Provider value={swapModalCtx}>
       {fxEnabled && <DopamineCanvas ref={canvasRef} enabled={fxEnabled} />}
       {fxEnabled && flashClass && <div key={flashKey} className={`screen-flash ${flashClass}`} />}
 
@@ -555,10 +581,14 @@ export function App() {
           </div>
 
           <div className="hud-right">
-            {/* Fortnite Arena Live HUD Pill: ALIVE · ELIM · FLOOR */}
-            <div className="d4-arena-hud-pill" title="Live mainnet arena telemetry">
+            {/* Flagship Live HUD Pill: toroSOL · ALIVE · ELIM · FLOOR */}
+            <div className="d4-arena-hud-pill" title="Live mainnet toroSOL flagship telemetry">
               <span className="d4-hud-alive">
                 <span className={`pulse-dot ${live.wsStatus === 'LIVE' ? '' : 'amber'}`} />
+                <strong style={{ color: 'var(--gold)', marginRight: 2 }}>toroSOL</strong>
+              </span>
+              <span className="d4-hud-sep">·</span>
+              <span className="d4-hud-alive">
                 {state?.backing.holderCount ?? 76} ALIVE
               </span>
               <span className="d4-hud-sep">·</span>
@@ -716,15 +746,47 @@ export function App() {
                   navigate({ view: 'terminal', mint: nextMint, tf: route.tf, action: 'trade', ref: route.ref })
                 }
                 onOpenRouter={(inM, outM) =>
-                  navigate({ view: 'router', inMint: inM, outMint: outM, amount: '1.0', ref: route.ref })
+                  openSwapModal({ inMint: inM, outMint: outM, amount: '0.05' })
                 }
                 onOpenCreateWrap={(underlyingMint) =>
                   navigate({ view: 'create', mode: 'wrap', aggro: 'aggro', underlying: underlyingMint })
                 }
                 onRefresh={() => {
                   void live.refresh()
+                  void wallet.refreshBalances()
                   indexer.refreshAll()
                 }}
+                onOpenConnectWallet={() => setShowWalletPicker(true)}
+                onSignAndBroadcast={wallet.signAndBroadcast}
+                renderTokenSwapSlot={() => (
+                  <RouterSwapView
+                    variant="embedded"
+                    defaultInMint={CHAIN.WSOL_MINT}
+                    defaultOutMint={route.mint}
+                    defaultAmount="0.05"
+                    refWallet={route.ref}
+                    state={state}
+                    assets={indexer.assets}
+                    walletConnected={Boolean(wallet.connected)}
+                    walletAddress={wallet.connected?.address ?? null}
+                    walletSolBalance={wallet.solBalance}
+                    walletToroBalance={wallet.toroBalance}
+                    onOpenConnectWallet={() => setShowWalletPicker(true)}
+                    onSignAndBroadcast={wallet.signAndBroadcast}
+                    onSelectTokenChart={(mint) =>
+                      navigate({ view: 'terminal', mint, tf: route.tf, action: 'trade', ref: route.ref })
+                    }
+                    onOpenFullRouter={(inM, outM, amt) =>
+                      navigate({ view: 'router', inMint: inM, outMint: outM, amount: amt || '0.05', ref: route.ref })
+                    }
+                    onRefreshAfterTx={() => {
+                      void live.refresh()
+                      void wallet.refreshBalances()
+                      indexer.refreshAll()
+                    }}
+                    hideOpenChartButton
+                  />
+                )}
                 renderMintRedeemSlot={() => (
                   <div className="v2-dock-panel">
                     <div className="mint-redeem-switch" role="tablist" aria-label="Choose action">
@@ -773,8 +835,11 @@ export function App() {
                         </div>
 
                         <div className="d4-out-pill">
-                          <span>YOU GET</span>
+                          <span>EST. RECEIVED (0% FEE · AT FLOOR)</span>
                           <strong className="pos">{estToroOut.toFixed(4)} toroSOL</strong>
+                        </div>
+                        <div className="muted" style={{ fontSize: 11, lineHeight: 1.4, marginTop: -2 }}>
+                          New mints enter at today&apos;s floor ({navSol.toFixed(4)} SOL); future floor growth depends strictly on future fee burns + base staking yield.
                         </div>
 
                         {mintErr && <div className="sim-box bad">{mintErr}</div>}
@@ -1018,6 +1083,9 @@ export function App() {
                   underlying: opts?.underlying ?? '',
                 })
               }
+              onOpenSwap={(inM, outM, amt) =>
+                openSwapModal({ inMint: inM, outMint: outM, amount: amt || '0.05' })
+              }
             />
           ) : route.view === 'create' ? (
             /* =============================================================== */
@@ -1027,6 +1095,7 @@ export function App() {
               initialMode={route.mode}
               initialAggro={route.aggro}
               initialUnderlying={route.underlying}
+              assets={indexer.assets}
               walletAddress={wallet.connected?.address ?? null}
               walletConnected={Boolean(wallet.connected)}
               onOpenConnectWallet={() => setShowWalletPicker(true)}
@@ -1112,7 +1181,7 @@ export function App() {
                 navigate({ view: 'create', mode: 'wrap', aggro: 'aggro', underlying: mint })
               }
               onOpenRouter={(inM, outM) =>
-                navigate({ view: 'router', inMint: inM, outMint: outM, amount: '1.0', ref: null })
+                openSwapModal({ inMint: inM, outMint: outM, amount: '0.05' })
               }
             />
           ) : (
@@ -1138,6 +1207,10 @@ export function App() {
               onOpenCreate={() =>
                 navigate({ view: 'create', mode: 'lst', aggro: 'aggro', underlying: '' })
               }
+              walletAddress={wallet.connected?.address ?? null}
+              walletConnected={Boolean(wallet.connected)}
+              onOpenConnectWallet={() => setShowWalletPicker(true)}
+              onSignAndBroadcast={wallet.signAndBroadcast}
               lpSection={
                 <OrcaLpOpps
                   wallet={lpWalletProp}
@@ -1171,7 +1244,13 @@ export function App() {
           {/* Footer Bar */}
           <footer className="footer-bar">
             <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-              <span>toroSOL // Unmodified Sanctum SP12tWFx + Token-2022 2% Burn Floor + 384-Config Arb-Induction Fleet</span>
+              <span>
+                toroSOL // Unmodified Sanctum SP12tWFx + Token-2022{' '}
+                {((state?.backing.transferFeeBps ?? 200) / 100).toFixed(
+                  (state?.backing.transferFeeBps ?? 200) % 100 === 0 ? 0 : 2,
+                )}
+                % Burn Floor + 384-Config Arb-Induction Fleet
+              </span>
               <span style={{ color: 'var(--text)' }}>
                 if you like real novel tekk:{' '}
                 <a href={LINKS.GITHUB} target="_blank" rel="noreferrer" style={{ color: 'var(--emerald)', textDecoration: 'underline' }}>
@@ -1201,6 +1280,37 @@ export function App() {
           </footer>
         </main>
       </div>
+
+      <SwapModal
+        open={swapModal.open}
+        inMint={swapModal.inMint}
+        outMint={swapModal.outMint}
+        amount={swapModal.amount}
+        refWallet={route.view === 'terminal' || route.view === 'router' ? route.ref : null}
+        state={state}
+        assets={indexer.assets}
+        walletConnected={Boolean(wallet.connected)}
+        walletAddress={wallet.connected?.address ?? null}
+        walletSolBalance={wallet.solBalance}
+        walletToroBalance={wallet.toroBalance}
+        onClose={closeSwapModal}
+        onOpenConnectWallet={() => setShowWalletPicker(true)}
+        onSignAndBroadcast={wallet.signAndBroadcast}
+        onSelectTokenChart={(mint) => {
+          closeSwapModal()
+          navigate({ view: 'terminal', mint, tf: '15m', action: 'trade', ref: null })
+        }}
+        onOpenFullRouter={(inM, outM, amt) => {
+          closeSwapModal()
+          navigate({ view: 'router', inMint: inM, outMint: outM, amount: amt || '0.05', ref: null })
+        }}
+        onRefreshAfterTx={() => {
+          void live.refresh()
+          void wallet.refreshBalances()
+          indexer.refreshAll()
+        }}
+      />
+      </SwapModalContext.Provider>
     </FxContext.Provider>
   )
 }

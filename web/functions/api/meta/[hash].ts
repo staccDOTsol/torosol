@@ -12,18 +12,28 @@ function extractMetaHash(request: Request, params?: Record<string, string | stri
   return tail.replace(/\.json$/i, '').toLowerCase()
 }
 
-export const onRequestGet: PagesFunction<WorkerEnv> = async ({ request, env, params }) => {
+export const onRequestGet: PagesFunction<WorkerEnv> = async ({ request, env, params, waitUntil }) => {
   const hash = extractMetaHash(request, params as Record<string, string>)
   if (!HASH_HEX_RE.test(hash)) {
     return jsonResponse({ error: 'Invalid metadata hash' }, 400)
   }
 
-  const record = await loadHostedMetadata(env, hash)
+  // Serve directly from Cloudflare Edge Cache (0 DB / 0 DO reads after first hit!)
+  const cfCache = typeof caches !== 'undefined' ? (caches as unknown as { default?: Cache }).default : null
+  const cacheReq = new Request(`https://torosol.fun/__immutable_meta_v1/${hash}.json`)
+  if (cfCache) {
+    try {
+      const edgeHit = await cfCache.match(cacheReq)
+      if (edgeHit) return edgeHit
+    } catch {}
+  }
+
+  const record = await loadHostedMetadata(env, hash, waitUntil)
   if (!record) {
     return jsonResponse({ error: 'Metadata not found' }, 404)
   }
 
-  return new Response(record.rawJson, {
+  const resp = new Response(record.rawJson, {
     status: 200,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
@@ -33,6 +43,12 @@ export const onRequestGet: PagesFunction<WorkerEnv> = async ({ request, env, par
       ETag: `"${record.hash}"`,
     },
   })
+  if (cfCache) {
+    try {
+      await cfCache.put(cacheReq, resp.clone())
+    } catch {}
+  }
+  return resp
 }
 
 export const onRequestOptions: PagesFunction = async () => jsonResponse({}, 204)

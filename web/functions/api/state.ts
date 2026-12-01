@@ -206,7 +206,13 @@ export async function buildArenaState(env: WorkerEnv) {
   const tier4cPoolBytes = accs[12]?.data?.[0] ? base64ToBytes(accs[12].data[0]) : null
 
   const sp = spBytes ? parseStakePool(spBytes) : null
-  const mint = mintBytes ? parseMintT22(mintBytes, epochInfo.epoch) : null
+  const mint = mintBytes
+    ? parseMintT22(mintBytes, epochInfo.epoch, {
+        epoch: epochInfo.epoch,
+        slotIndex: epochInfo.slotIndex,
+        slotsInEpoch: epochInfo.slotsInEpoch,
+      })
+    : null
   const validators = vlBytes ? parseValidatorList(vlBytes) : []
   const solWp = solPoolBytes ? parseWhirlpoolBasic(solPoolBytes) : null
   const usdcWp = usdcPoolBytes ? parseWhirlpoolBasic(usdcPoolBytes) : null
@@ -770,6 +776,9 @@ export async function buildArenaState(env: WorkerEnv) {
       liquidReserveSol,
       operatorSol: operatorLamports / 1e9,
       transferFeeBps: mint?.transferFeeBps ?? 200,
+      nextEpochFeeBps: mint?.nextEpochFeeBps ?? null,
+      nextFeeEpoch: mint?.nextFeeEpoch ?? null,
+      scheduledFeeEtaHours: mint?.scheduledFeeEtaHours ?? null,
       freezeAuthority: mint?.freezeAuthority ?? null,
       transferFeeConfigAuthority: mint?.transferFeeConfigAuthority ?? ADDR.OPERATOR,
       managerFeeAccount: sp?.managerFeeAccount.toBase58() ?? ADDR.MANAGER_FEE_ATA,

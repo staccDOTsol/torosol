@@ -384,7 +384,26 @@ function encodeShortVec(len: number): Uint8Array {
 
 interface CompiledMessageParts {
   numRequiredSignatures: number
+  signerPubkeys: string[]
   serializedMessage: Uint8Array
+}
+
+export interface EphemeralEd25519Keypair {
+  publicKey: PublicKey
+  privateKey: CryptoKey
+}
+
+/**
+ * Generates an ephemeral Ed25519 keypair using native WebCrypto (`Ed25519`, supported in both
+ * Cloudflare Workers & Bun) for brand-new zero-lamport Orca vault/position mint initialization.
+ */
+export async function generateEphemeralKeypair(): Promise<EphemeralEd25519Keypair> {
+  const pair = (await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify'])) as CryptoKeyPair
+  const rawPub = new Uint8Array((await crypto.subtle.exportKey('raw', pair.publicKey)) as ArrayBuffer)
+  return {
+    publicKey: new PublicKey(rawPub),
+    privateKey: pair.privateKey,
+  }
 }
 
 export interface EdgeAddressLookupTable {
@@ -538,7 +557,11 @@ function compileSolanaMessage(
     }
   }
 
-  return { numRequiredSignatures, serializedMessage: concatU8(parts) }
+  return {
+    numRequiredSignatures,
+    signerPubkeys: entries.slice(0, numRequiredSignatures).map((e) => e.pubkey.toBase58()),
+    serializedMessage: concatU8(parts),
+  }
 }
 
 function serializeUnsigned(compiled: CompiledMessageParts): Uint8Array {
@@ -547,6 +570,31 @@ function serializeUnsigned(compiled: CompiledMessageParts): Uint8Array {
     new Uint8Array(compiled.numRequiredSignatures * 64),
     compiled.serializedMessage,
   ])
+}
+
+/**
+ * Serializes a Legacy transaction with all ephemeral extraSigners pre-signed via WebCrypto Ed25519
+ * while leaving slot 0 (user's wallet `feePayer`) unsigned for 1-click Phantom/Solflare signing!
+ */
+export async function serializePartiallySignedLegacy(
+  feePayer: PublicKey,
+  recentBlockhash: string,
+  instructions: TransactionInstruction[],
+  extraSigners: EphemeralEd25519Keypair[],
+): Promise<Uint8Array> {
+  const compiled = compileSolanaMessage(feePayer, recentBlockhash, instructions, 'legacy')
+  const sigs = new Uint8Array(compiled.numRequiredSignatures * 64)
+  if (extraSigners.length > 0) {
+    const msgCopy = new Uint8Array(compiled.serializedMessage.length)
+    msgCopy.set(compiled.serializedMessage)
+    for (const kp of extraSigners) {
+      const idx = compiled.signerPubkeys.indexOf(kp.publicKey.toBase58())
+      if (idx < 0) continue
+      const rawSig = new Uint8Array(await crypto.subtle.sign('Ed25519', kp.privateKey, msgCopy))
+      sigs.set(rawSig.subarray(0, 64), idx * 64)
+    }
+  }
+  return concatU8([encodeShortVec(compiled.numRequiredSignatures), sigs, compiled.serializedMessage])
 }
 
 export class Transaction {

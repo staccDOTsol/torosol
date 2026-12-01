@@ -56,6 +56,7 @@ import path from 'node:path'
 import {
   JUPITER_API_KEY,
   JUPITER_URL,
+  ORCA_WHIRLPOOL_PROGRAM,
   PROJECT_ROOT,
   RPC_URL,
   SOL_USDC_ORACLE_POOL,
@@ -77,6 +78,16 @@ import {
   type ProtocolDiscoverySnapshot,
   type UnderlyingSafetyReport,
 } from './lib/underlying_safety'
+import {
+  autoKingmakeNewLaunches,
+  bootstrapMissingManagedPairs,
+  DEFAULT_GLOBAL_CAP_USD,
+  DEFAULT_PER_LAUNCH_BUDGET_USD,
+  HARD_MIN_FLOOR_SOL,
+  KINGMAKER_CONFIG,
+  loadAutoKingmakerLedger,
+  type AutoKingmakerRunSummary,
+} from './lib/auto_kingmaker_seeder'
 import { log, simulateOrSendTx, sleep } from './tx'
 import {
   accruePendingProceedsSplit,
@@ -89,7 +100,14 @@ import {
   recordAtomicProceedsSplit,
   setProceedsSplitSolUsdPrice,
 } from './lib_proceeds_split'
-import { ACTIVE_AGGRO_PRESET, ACTIVE_AGGRO_PROFILE } from './lib_protocol_dials'
+import { ACTIVE_AGGRO_PRESET, ACTIVE_AGGRO_PROFILE, computeBridgeTriggerBpsForPreset } from './lib_protocol_dials'
+import {
+  computeFleetSurgeThresholdsBps,
+  computeSideRigClearingBps,
+  decodeTransferFeeBodyForEpoch,
+  isBanditTransferFeeEligible,
+  lookupCachedTransferFeeBps,
+} from './lib/epoch_fee_math'
 import {
   computeAmountsForLiquidity,
   deriveAta,
@@ -108,7 +126,9 @@ import {
 } from './whirlpool'
 
 // ------------------------------------------------------------------- runtime flags & guardrails
-const ENGINE_VERSION = '2.6.15'
+const ENGINE_VERSION = '2.6.17'
+const FLEET_AUTO_SEED_ENABLED = process.env.FLEET_AUTO_SEED_ENABLED !== '0'
+const FLEET_AUTO_SEED_COOLDOWN_MS = 10 * 60_000
 const FLEET_SPLIT_MIN_POST_FLUSH_SOL = 0.251 // strictly respects MIN_SOL_POST_BURN = 0.25 SOL!
 
 async function getMultipleAccountsChunked(
@@ -262,9 +282,6 @@ const KNOWN_SYMBOLS: Record<string, string> = {
   [USDC_MINT.toBase58()]: 'USDC',
   [USDT_MINT]: 'USDT',
   [TOROSOL_MINT]: 'toroSOL',
-  FYyD1er1MQAquZBfncbVbUcoQyrcucyMLrpMTQnUwwG4: 'toroUSDC',
-  '3Sa4PBbWekqtzRZ4ks8zXAyjtgR2fANCFY8nFwWkzKde': 'toro2USDC',
-  ARpP8tFULRYiqoMmdAi4yMycVEuqgBnMkUbj8qBmE1av: 'toroLST-ARpP',
   [JITOSOL_MINT]: 'JitoSOL',
   [MSOL_MINT]: 'mSOL',
   [INF_MINT]: 'INF',
@@ -1181,15 +1198,19 @@ function nextTighterAdaptMarginBp(curMarginBp: number): number {
 
 function computeSideRigClearing(args: {
   spec: SideRigDetonatorSpec
+  toroT22Bps: number
+  quoteT22Bps?: number
   flagshipFeeBp: number
   adaptMarginBp: number
 }): { otherLegFeeBp: number; crossClearingBp: number; navClearingBp: number } {
-  // Double-burn cross-pool path: 200bp (side rig burn) + [200bp (flagship burn) + flagshipFeeBp + quoteLegFeeBp] + adaptMarginBp
-  const otherLegFeeBp = round(200 + Math.max(0, args.flagshipFeeBp) + args.spec.quoteLegFeeBp, 1)
-  const crossClearingBp = round(200 + otherLegFeeBp + args.adaptMarginBp, 1)
-  // Single-burn Sanctum redeem path: -(200bp burn + quoteLegFeeBp + detonFeeBp + adaptMarginBp)
-  const navClearingBp = round(-(200 + args.spec.quoteLegFeeBp + args.spec.detonFeeRate / 100 + args.adaptMarginBp), 1)
-  return { otherLegFeeBp, crossClearingBp, navClearingBp }
+  return computeSideRigClearingBps({
+    toroT22Bps: args.toroT22Bps,
+    quoteT22Bps: args.quoteT22Bps ?? 0,
+    flagshipFeeBp: args.flagshipFeeBp,
+    quoteLegFeeBp: args.spec.quoteLegFeeBp,
+    detonFeeBp: args.spec.detonFeeRate / 100,
+    adaptMarginBp: args.adaptMarginBp,
+  })
 }
 
 function evaluateVolatilityLvrSurge(args: {
@@ -1321,13 +1342,18 @@ function resolveBanditSpecForItem(args: {
   item: LivePoolEval
   fExtBps: number
   ladderTargets: Map<string, number>
+  protocolMints?: ReadonlySet<string>
 }): BanditPoolSpec | null {
-  const { item, fExtBps, ladderTargets } = args
+  const { item, fExtBps, ladderTargets, protocolMints } = args
   const pool = item.meta.pool
   if (BANDIT_POOL_SPECS[pool]) return BANDIT_POOL_SPECS[pool]!
   if (item.wp.liquidity === 0n) return null
   if (item.hasTransferHook) return null
-  if (item.transferFeeBps >= 300) return null
+  const isProtocolMintPair =
+    item.meta.mintA === TOROSOL_MINT ||
+    item.meta.mintB === TOROSOL_MINT ||
+    Boolean(protocolMints?.has(item.meta.mintA) || protocolMints?.has(item.meta.mintB))
+  if (!isBanditTransferFeeEligible({ transferFeeBps: item.transferFeeBps, isProtocolMintPair })) return null
   if (CLOSED_LOCKER_POOLS.has(pool)) return null
   if (ladderTargets.has(pool)) return null
 
@@ -1774,6 +1800,8 @@ function computeRigRadar(args: {
   tickLower: number | null
   tickUpper: number | null
   detonationActive: boolean
+  toroT22Bps: number
+  quoteT22Bps?: number
   navClearingBp?: number
   crossClearingBp?: number
 }): RigRadar {
@@ -1790,24 +1818,30 @@ function computeRigRadar(args: {
   }
   const volPer100bpUsd = round(args.tvlUsd > 0 ? args.tvlUsd / bandWidthPct : 0, 2)
 
-  const navTrig = args.navClearingBp ?? -202
-  const crossTrig = args.crossClearingBp ?? 431
+  const surge = computeFleetSurgeThresholdsBps(args.toroT22Bps)
+  const bridgeTrigs = computeBridgeTriggerBpsForPreset({
+    toroT22Bps: args.toroT22Bps,
+    quoteT22Bps: args.quoteT22Bps ?? 0,
+    preset: ACTIVE_AGGRO_PRESET,
+  })
+  const navTrig = args.navClearingBp ?? -(args.toroT22Bps + (args.quoteT22Bps ?? 0) + 2)
+  const crossTrig = args.crossClearingBp ?? bridgeTrigs.crossTrigBp
   let detonatorTriggerBp = navTrig
   let detonatorDistBp = 0
   let detonatorArmed = false
 
   if (args.isProtectedFlagship) {
-    detonatorTriggerBp = 235
-    detonatorDistBp = round(Math.max(0, 235 - spotVsNavBp), 1)
+    detonatorTriggerBp = surge.flagshipRadarBp
+    detonatorDistBp = round(Math.max(0, surge.flagshipRadarBp - spotVsNavBp), 1)
     detonatorArmed = true
   } else if (args.tier === 2) {
-    detonatorTriggerBp = 300
-    detonatorDistBp = args.detonationActive ? 0 : round(Math.max(0, 300 - spotVsNavBp), 1)
+    detonatorTriggerBp = surge.tier2DetonateBp
+    detonatorDistBp = args.detonationActive ? 0 : round(Math.max(0, surge.tier2DetonateBp - spotVsNavBp), 1)
     detonatorArmed = true
   } else if (args.tier === 5) {
-    // Tier 5 Graph Bridges (BUCKINGHAM, LIQENG, TOKEN): bidirectional +/-225bp PumpSwap vs toroSOL NAV flash detonator!
-    detonatorTriggerBp = -225
-    const distAbsNav = Math.max(0, 225 - Math.abs(spotVsNavBp))
+    // Tier 5 Graph Bridges: bidirectional dynamic +/-(toroT22 + quoteT22 + margin) flash detonator!
+    detonatorTriggerBp = -bridgeTrigs.trigBp
+    const distAbsNav = Math.max(0, bridgeTrigs.trigBp - Math.abs(spotVsNavBp))
     const distCross = Math.max(0, crossTrig - flagshipSpreadBp)
     detonatorDistBp = args.detonationActive ? 0 : round(Math.min(distAbsNav, distCross), 1)
     detonatorArmed = true
@@ -1819,7 +1853,7 @@ function computeRigRadar(args: {
     detonatorArmed = true
   } else {
     // Tier 0 funnel: nearest distance to double-burn or upper mint-arb
-    const upperClear = args.tier === 0 ? 206 : 235
+    const upperClear = args.tier === 0 ? surge.tier0UpperClearBp : surge.flagshipRadarBp
     detonatorTriggerBp = navTrig
     const distNav = Math.max(0, spotVsNavBp - navTrig)
     const distCross = Math.max(0, crossTrig - flagshipSpreadBp)
@@ -1865,11 +1899,17 @@ function readU128LE(buf: Buffer, off: number): bigint {
 async function loadMintChainMeta(conn: Connection, mints: string[]): Promise<Map<string, MintChainMeta>> {
   const uniq = Array.from(new Set(mints))
   const out = new Map<string, MintChainMeta>()
-  const accs: (Awaited<ReturnType<Connection['getAccountInfo']>>)[] = []
-  for (let i = 0; i < uniq.length; i += 100) {
-    const chunk = uniq.slice(i, i + 100).map((m) => new PublicKey(m))
-    accs.push(...(await withRetry('mints', () => conn.getMultipleAccountsInfo(chunk, 'confirmed'))))
-  }
+  const [{ epoch: curEpoch }, accs] = await Promise.all([
+    withRetry('epoch-meta', () => conn.getEpochInfo('confirmed')),
+    (async () => {
+      const list: (Awaited<ReturnType<Connection['getAccountInfo']>>)[] = []
+      for (let i = 0; i < uniq.length; i += 100) {
+        const chunk = uniq.slice(i, i + 100).map((m) => new PublicKey(m))
+        list.push(...(await withRetry('mints', () => conn.getMultipleAccountsInfo(chunk, 'confirmed'))))
+      }
+      return list
+    })(),
+  ])
   for (let i = 0; i < uniq.length; i++) {
     const m = uniq[i]!
     const acc = accs[i]
@@ -1894,7 +1934,7 @@ async function loadMintChainMeta(conn: Connection, mints: string[]): Promise<Map
         if (t === 1 && body.length >= 108) {
           transferFeeConfigAuthority = new PublicKey(body.subarray(0, 32)).toBase58()
           transferFeeWithdrawAuthority = new PublicKey(body.subarray(32, 64)).toBase58()
-          transferFeeBps = body.readUInt16LE(106)
+          transferFeeBps = decodeTransferFeeBodyForEpoch(body, curEpoch).activeFeeBps
         } else if (t === 14 && body.length >= 64) {
           const hp = new PublicKey(body.subarray(32, 64)).toBase58()
           if (hp !== SystemProgram.programId.toBase58()) {
@@ -2901,11 +2941,29 @@ function loadKingmakerRigsCached(
   return { toroRigs, nonToroDropIns: ctx.cachedDropInNonToroRigs, graphBridgeReloaded }
 }
 
+function deriveDynamicProtoSymbol(
+  mintStr: string,
+  mintMeta: Map<string, MintChainMeta>,
+  rep?: UnderlyingSafetyReport,
+): string {
+  const metaSym = mintMeta.get(mintStr)?.symbol
+  if (metaSym && metaSym !== mintStr.slice(0, 6)) return metaSym
+  if (KNOWN_SYMBOLS[mintStr]) return KNOWN_SYMBOLS[mintStr]!
+  if (rep) {
+    if (rep.assetKind === 'LAUNCHED_LST') return `toroLST-${mintStr.slice(0, 4)}`
+    if (rep.rootSymbol) return `toro${rep.wrapChain.length > 1 ? rep.wrapChain.length : ''}${rep.rootSymbol}`
+  }
+  return mintStr.slice(0, 6)
+}
+
 /**
- * Wave 13 v2.6.15: Auto-discovers ALL live `toroWtvp...` WrapVault, LaunchedLst & ManagedPair
- * accounts every 60s, enforces the fail-closed Explicit-Whitelist safety gate (`#842`), caches
- * deterministic rising fair-value NAVs (`escrow/supply` & canonical StakePool NAV), and
- * auto-enrolls verified explicit-WL `12Nqk2jy` pools into the `MostAggro` flash-detonator!
+ * Wave 14 v2.6.16 (#902/#904): 100% Dynamic Zero-Static-Table Auto-Discovery + Auto-DN-Seeder.
+ * - Discovers ALL live `toroWtvp...` WrapVault, LaunchedLst & ManagedPair accounts AND ALL live
+ *   `2JFwRaPC...` Orca Whirlpools directly on-chain every 60s (ZERO static launch tables!).
+ * - Enforces fail-closed Explicit-Whitelist safety gate (`#842`), caches deterministic rising
+ *   fair-value NAVs, auto-enrolls verified explicit-WL `12Nqk2jy` pools into `MostAggro`, AND
+ *   automatically DN-seeds verified explicit-WL net-new launches ($18/launch, $100 global cap,
+ *   331n >= 0.25, 12N >= 0.25, $0 for non-WL memes!).
  */
 async function refreshProtocolLaunchesAndOracles(
   ctx: TickContext,
@@ -2920,18 +2978,30 @@ async function refreshProtocolLaunchesAndOracles(
     const snap = await discoverProtocolSnapshot(ctx.conn)
     ctx.cachedProtocolSnapshot = snap
 
-    // Refresh live toroSOL T22 fee bps once per discovery cycle
+    // Refresh live toroSOL T22 fee bps once per discovery cycle (retains last-known value on transient RPC 429)
     try {
       const fToro = await fetchMintTransferFeeBps(ctx.conn, new PublicKey(TOROSOL_MINT))
       ctx.protocolT22BpsByMint.set(TOROSOL_MINT, fToro.bps)
+      const toroMeta = ctx.mintMeta.get(TOROSOL_MINT)
+      if (toroMeta) toroMeta.transferFeeBps = fToro.bps
     } catch {}
 
     const discoveredMints = new Set<string>([
       ...snap.wrapVaultByWrappedMint.keys(),
       ...snap.launchedLstByMint.keys(),
     ])
+
+    // Dynamically load on-chain decimals & T22 TokenMetadata symbol for ALL discovered mints (#904 zero static table!)
+    const missingMetaMints = [...discoveredMints].filter((m) => !ctx.mintMeta.has(m))
+    if (missingMetaMints.length > 0) {
+      try {
+        const extra = await loadMintChainMeta(ctx.conn, missingMetaMints)
+        for (const [k, v] of extra.entries()) ctx.mintMeta.set(k, v)
+      } catch {}
+    }
+
     const ownedConfigs12N = new Set<string>([
-      '2JFwRaPCGHEaMKBqHWzAx4bZS8ZRQ9GohUzG3fKYB52Z',
+      KINGMAKER_CONFIG.toBase58(),
       'sLWvboLYSsJi2uEKfwT6GcCdb5aGJZEv4qKfZgE9eW9',
       ...ctx.scan.pools.filter((p) => p.feeAuth).map((p) => p.config),
     ])
@@ -2942,7 +3012,9 @@ async function refreshProtocolLaunchesAndOracles(
       ...ctx.cachedGraphBridgeRigSpecs.map((r) => r.whirlpool),
     ])
 
+    const verifiedMintsNeedingSeed: string[] = []
     const nextAutoEnrolled: KingmakerRigSpec[] = []
+
     for (const mintStr of discoveredMints) {
       const rep = await checkUnderlyingSafety(ctx.conn, mintStr, {
         protocolSnapshot: snap,
@@ -2950,9 +3022,17 @@ async function refreshProtocolLaunchesAndOracles(
       })
       ctx.protocolSafetyByMint.set(mintStr, rep)
 
+      // Update dynamic symbol in mintMeta if no T22 TokenMetadata was present
+      const existingMeta = ctx.mintMeta.get(mintStr)
+      if (existingMeta && existingMeta.symbol === mintStr.slice(0, 6)) {
+        existingMeta.symbol = deriveDynamicProtoSymbol(mintStr, ctx.mintMeta, rep)
+      }
+
       try {
         const tf = await fetchMintTransferFeeBps(ctx.conn, new PublicKey(mintStr))
         ctx.protocolT22BpsByMint.set(mintStr, tf.bps)
+        const mMeta = ctx.mintMeta.get(mintStr)
+        if (mMeta) mMeta.transferFeeBps = tf.bps
       } catch {}
 
       if (!rep.whitelisted || !rep.safe) {
@@ -2964,6 +3044,15 @@ async function refreshProtocolLaunchesAndOracles(
           )
         }
         continue
+      }
+
+      // Check whether this verified explicit-WL launch has any registered protocol kingmaker pool yet
+      const hasProtoPool = ctx.cachedProtocolKingmakerSpecs.some(
+        (r) => r.tokenMintA === mintStr || r.tokenMintB === mintStr,
+      )
+      const cooldownUntil = ctx.autoSeederCooldownByMint.get(mintStr) ?? 0
+      if (!hasProtoPool && rep.allowedForCapitalSeeding && rep.oracleTrusted && now >= cooldownUntil) {
+        verifiedMintsNeedingSeed.push(mintStr)
       }
 
       // Auto-enroll verified explicit-WL launch if it already has a 12Nqk2jy ManagedPair Whirlpool
@@ -2978,8 +3067,8 @@ async function refreshProtocolLaunchesAndOracles(
               const wp = parseWhirlpool(Buffer.from(wpAcc.data))
               const mA = wp.tokenMintA.toBase58()
               const mB = wp.tokenMintB.toBase58()
-              const symA = KNOWN_SYMBOLS[mA] || (mA === mintStr ? `toro${rep.rootSymbol ?? mintStr.slice(0, 4)}` : mA.slice(0, 6))
-              const symB = KNOWN_SYMBOLS[mB] || (mB === mintStr ? `toro${rep.rootSymbol ?? mintStr.slice(0, 4)}` : mB.slice(0, 6))
+              const symA = deriveDynamicProtoSymbol(mA, ctx.mintMeta, ctx.protocolSafetyByMint.get(mA))
+              const symB = deriveDynamicProtoSymbol(mB, ctx.mintMeta, ctx.protocolSafetyByMint.get(mB))
               const isSolLst = rep.assetKind === 'LAUNCHED_LST' && rep.rootUnderlying === WSOL_MINT.toBase58()
               const cat: 'USD_ANCHOR' | 'SOL_ANCHOR' | 'SOL_USD_BRIDGE' =
                 isSolLst && (mA === TOROSOL_MINT || mB === TOROSOL_MINT || mA === WSOL_MINT.toBase58() || mB === WSOL_MINT.toBase58())
@@ -3013,14 +3102,165 @@ async function refreshProtocolLaunchesAndOracles(
               })
               alreadyKnownPools.add(wpStr)
               log(
-                `[proto-auto-enroll] ENROLLED verified WL launch ${symA}/${symB} (${wpStr.slice(0, 8)}, root=${rep.rootSymbol}, floorMult=${rep.stackedFloorMultiplier.toFixed(6)})`,
+                `[proto-auto-enroll] ENROLLED verified WL ManagedPair ${symA}/${symB} (${wpStr.slice(0, 8)}, root=${rep.rootSymbol}, floorMult=${rep.stackedFloorMultiplier.toFixed(6)})`,
               )
             }
           } catch {}
         }
       }
     }
+
+    // Dynamic on-chain scan of ALL active Whirlpools under 12Nqk2jy KINGMAKER_CONFIG (#904 zero static pool table!)
+    try {
+      const cfgWhirlpools = await ctx.conn.getProgramAccounts(ORCA_WHIRLPOOL_PROGRAM, {
+        commitment: 'confirmed',
+        filters: [
+          { dataSize: 653 },
+          { memcmp: { offset: 8, bytes: KINGMAKER_CONFIG.toBase58() } },
+        ],
+      })
+      for (const acc of cfgWhirlpools) {
+        const wpStr = acc.pubkey.toBase58()
+        if (alreadyKnownPools.has(wpStr)) continue
+        const wp = parseWhirlpool(Buffer.from(acc.account.data))
+        if (wp.liquidity <= 0n) continue
+        const mA = wp.tokenMintA.toBase58()
+        const mB = wp.tokenMintB.toBase58()
+        const repA = ctx.protocolSafetyByMint.get(mA)
+        const repB = ctx.protocolSafetyByMint.get(mB)
+        // Must involve at least one discovered toroWtvp launch, AND both sides must be verified WL/protocol!
+        if (!repA && !repB) continue
+        const okA = repA ? repA.safe && repA.whitelisted && repA.oracleTrusted : isExplicitlyWhitelistedRoot(mA)
+        const okB = repB ? repB.safe && repB.whitelisted && repB.oracleTrusted : isExplicitlyWhitelistedRoot(mB)
+        if (!okA || !okB) continue
+
+        const symA = deriveDynamicProtoSymbol(mA, ctx.mintMeta, repA)
+        const symB = deriveDynamicProtoSymbol(mB, ctx.mintMeta, repB)
+        const isSolSide = (m: string, r?: UnderlyingSafetyReport) =>
+          m === WSOL_MINT.toBase58() ||
+          m === TOROSOL_MINT ||
+          r?.rootUnderlying === WSOL_MINT.toBase58() ||
+          r?.whitelistCategory === 'lst'
+        const isUsdSide = (m: string, r?: UnderlyingSafetyReport) =>
+          m === USDC_MINT.toBase58() ||
+          m === USDT_MINT ||
+          r?.whitelistCategory === 'stable' ||
+          r?.whitelistCategory === 'regulated_t22_stable'
+        const cat: 'USD_ANCHOR' | 'SOL_ANCHOR' | 'SOL_USD_BRIDGE' =
+          isSolSide(mA, repA) && isSolSide(mB, repB)
+            ? 'SOL_ANCHOR'
+            : isUsdSide(mA, repA) && isUsdSide(mB, repB)
+              ? 'USD_ANCHOR'
+              : 'SOL_USD_BRIDGE'
+
+        nextAutoEnrolled.push({
+          id: `dyn-2jf-${wpStr.slice(0, 8).toLowerCase()}`,
+          rigKey: `dyn:${wpStr.slice(0, 8).toLowerCase()}`,
+          tier: cat === 'SOL_USD_BRIDGE' ? 5 : 4,
+          tierLabel: `Dynamic On-Chain WL Protocol Pool (${cat})`,
+          pair: `${symA} / ${symB}`,
+          status: 'live',
+          config: KINGMAKER_CONFIG.toBase58(),
+          whirlpool: wpStr,
+          tickSpacing: wp.tickSpacing,
+          feeRate: cat === 'SOL_USD_BRIDGE' ? 25_000 : 10_000,
+          feeBps: cat === 'SOL_USD_BRIDGE' ? 250 : 100,
+          protocolFeeRate: wp.protocolFeeRate || 2500,
+          tokenMintA: mA,
+          tokenMintB: mB,
+          tokenSymbolA: symA,
+          tokenSymbolB: symB,
+          position: '',
+          tickLower: wp.tickCurrentIndex - 1200,
+          tickUpper: wp.tickCurrentIndex + 1200,
+          depositedSolEq: 0.1,
+          isGraphBridge: false,
+          isProtocolKingmaker: true,
+          protocolCategory: cat,
+          ownedBacking: `Dynamic On-Chain 2JFwRaPC WL Pool (${cat})`,
+        })
+        alreadyKnownPools.add(wpStr)
+        log(`[proto-dyn-enroll] AUTO-DISCOVERED active 2JFwRaPC WL pool ${symA}/${symB} (${wpStr.slice(0, 8)}, cat=${cat})`)
+      }
+    } catch (e) {
+      log(`[proto-dyn-scan] warn: ${sanitizeErr(e)}`)
+    }
+
     ctx.protocolAutoEnrolledSpecs = nextAutoEnrolled
+
+    // Wave 14 v2.6.16 (#902): Automatic DN Pool Seeding for verified Explicit-WL net-new launches!
+    if (
+      FLEET_AUTO_SEED_ENABLED &&
+      verifiedMintsNeedingSeed.length > 0 &&
+      !ctx.autoSeederRunning &&
+      solPriceUsd > 1
+    ) {
+      const ledger = loadAutoKingmakerLedger(undefined, DEFAULT_GLOBAL_CAP_USD)
+      if (ledger.totalDeployedUsd + DEFAULT_PER_LAUNCH_BUDGET_USD <= DEFAULT_GLOBAL_CAP_USD + 0.01) {
+        const targetMint = verifiedMintsNeedingSeed[0]!
+        ctx.autoSeederRunning = true
+        try {
+          const summary = await autoKingmakeNewLaunches({
+            conn: ctx.conn,
+            manager: ctx.manager,
+            orcaAuth: ctx.orcaAuth,
+            execute: !DRY_RUN,
+            solUsdPrice: solPriceUsd,
+            protocolSnapshot: snap,
+            onlyMint: targetMint,
+            perLaunchBudgetUsd: DEFAULT_PER_LAUNCH_BUDGET_USD,
+            globalCapUsd: DEFAULT_GLOBAL_CAP_USD,
+            floorSol: HARD_MIN_FLOOR_SOL,
+            safetyCache: ctx.protocolSafetyByMint,
+            maxLaunchesPerRun: 1,
+          })
+          ctx.lastAutoSeederSummary = summary
+          const res = summary.results[0]
+          if (res && (res.status === 'seeded' || res.status === 'dry_run_ok')) {
+            if (!DRY_RUN && summary.seededPoolsCount > 0) {
+              // Force instant hot-reload of newly seeded pools on the very next tick!
+              ctx.protocolRigsMtimeMs = 0
+              ctx.graphBridgeRigsMtimeMs = 0
+              log(
+                `[proto-auto-seed] LIVE SEEDED ${res.symbol} (${targetMint.slice(0, 8)}): ` +
+                  `${res.pools.length} pools ($${res.deployedUsd.toFixed(2)} DN) | ledger=$${summary.ledgerTotalDeployedUsd}/$${summary.globalCapUsd}`,
+              )
+              // #910: Immediately wire 0-custody ManagedPair (60% Burn / 40% Auto-LP) so program-keeper compounds 40% fees!
+              try {
+                const mpRes = await bootstrapMissingManagedPairs({
+                  conn: ctx.conn,
+                  manager: ctx.manager,
+                  orcaAuth: ctx.orcaAuth,
+                  execute: true,
+                  solUsdPrice: solPriceUsd,
+                  onlyMint: targetMint,
+                  floorSol: HARD_MIN_FLOOR_SOL,
+                  protocolSnapshot: snap,
+                })
+                if (mpRes.bootstrappedCount > 0) {
+                  log(`[proto-auto-seed] LIVE BOOTSTRAPPED 0-custody ManagedPair for ${res.symbol} (${targetMint.slice(0, 8)})!`)
+                }
+              } catch (mpErr) {
+                log(`[proto-auto-seed] ManagedPair bootstrap deferred for ${res.symbol}: ${sanitizeErr(mpErr)}`)
+              }
+            } else {
+              // In DRY_RUN, avoid re-running dry-run simulation on every single 60s poll
+              ctx.autoSeederCooldownByMint.set(targetMint, now + FLEET_AUTO_SEED_COOLDOWN_MS)
+            }
+          } else {
+            ctx.autoSeederCooldownByMint.set(targetMint, now + FLEET_AUTO_SEED_COOLDOWN_MS)
+            if (res) {
+              log(`[proto-auto-seed] ${res.symbol} (${targetMint.slice(0, 8)}): ${res.status} (${res.reason ?? 'n/a'})`)
+            }
+          }
+        } catch (e) {
+          ctx.autoSeederCooldownByMint.set(targetMint, now + FLEET_AUTO_SEED_COOLDOWN_MS)
+          log(`[proto-auto-seed] fail-closed err on ${targetMint.slice(0, 8)}: ${sanitizeErr(e)}`)
+        } finally {
+          ctx.autoSeederRunning = false
+        }
+      }
+    }
   } catch (e) {
     log(`[proto-discovery] err (fail-closed): ${sanitizeErr(e)}`)
   }
@@ -3058,6 +3298,9 @@ interface TickContext {
   protocolT22BpsByMint: Map<string, number>
   protocolAutoEnrolledSpecs: KingmakerRigSpec[]
   protocolRejectedLogged: Set<string>
+  autoSeederRunning: boolean
+  autoSeederCooldownByMint: Map<string, number>
+  lastAutoSeederSummary: AutoKingmakerRunSummary | null
   lastAllPoolAggroMs: number
   lastIngestMs: number
   lastIngestSigKey: string
@@ -3217,6 +3460,15 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
     } catch {}
   }
   const toroUsdPx = liveNavSol > 0 && solPriceUsd > 0 ? liveNavSol * solPriceUsd : 0
+  const cachedToroT22 = lookupCachedTransferFeeBps(TOROSOL_MINT, ctx.protocolT22BpsByMint, mintMeta)
+  const rawProtocolDialsEarly = readJsonSafe<any>(PROTOCOL_DIALS_STATE_FILE)
+  const liveToroT22Bps =
+    cachedToroT22 ??
+    (typeof rawProtocolDialsEarly?.t22?.currentActiveBps === 'number' &&
+    Number.isFinite(rawProtocolDialsEarly.t22.currentActiveBps)
+      ? rawProtocolDialsEarly.t22.currentActiveBps
+      : 200)
+  const fleetSurge = computeFleetSurgeThresholdsBps(liveToroT22Bps)
 
   // Decode ALL live toroSOL Kingmaker constellation pools (Tier 1 Flagship read-only + live side rigs!)
   const liveKingmakerRigs: LiveKingmakerRig[] = []
@@ -3289,6 +3541,7 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
         tickLower: flagshipTickLower,
         tickUpper: flagshipTickUpper,
         detonationActive: false,
+        toroT22Bps: liveToroT22Bps,
       }),
     })
   }
@@ -3318,10 +3571,11 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
     mintStr: string,
   ): { usd: number; tau: number; trusted: boolean; isProtoAsset: boolean } => {
     if (mintStr === TOROSOL_MINT) {
+      const toroTau = lookupCachedTransferFeeBps(TOROSOL_MINT, ctx.protocolT22BpsByMint, mintMeta)
       return {
         usd: liveNavSol * solPriceUsd,
-        tau: ctx.protocolT22BpsByMint.get(TOROSOL_MINT) ?? 200,
-        trusted: liveNavSol > 0 && solPriceUsd > 1,
+        tau: toroTau ?? liveToroT22Bps,
+        trusted: liveNavSol > 0 && solPriceUsd > 1 && toroTau !== null,
         isProtoAsset: true,
       }
     }
@@ -3341,16 +3595,18 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
             ? jupPrices[rep.rootUnderlying] || 1.0
             : rep.rootUsdPrice ?? (jupPrices[rep.rootUnderlying] || 0)
       const usd = rootPx > 0 ? rootPx * rep.stackedFloorMultiplier : 0
+      const protoTau = lookupCachedTransferFeeBps(mintStr, ctx.protocolT22BpsByMint, mintMeta)
       const trusted =
         rep.safe &&
         rep.whitelisted &&
         rep.oracleTrusted &&
         rep.allowedForFlashDetonation &&
         usd > 0 &&
+        protoTau !== null &&
         (rep.referenceRoundTripLossPct ?? 0) < 1.5
       return {
         usd,
-        tau: ctx.protocolT22BpsByMint.get(mintStr) ?? 200,
+        tau: protoTau ?? 0,
         trusted,
         isProtoAsset: true,
       }
@@ -3358,7 +3614,7 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
     const px = jupPrices[mintStr] || 0
     return {
       usd: px,
-      tau: mintMeta.get(mintStr)?.transferFeeBps ?? 0,
+      tau: lookupCachedTransferFeeBps(mintStr, ctx.protocolT22BpsByMint, mintMeta) ?? 0,
       trusted: (freshJupPrices[mintStr] ?? 0) > 0,
       isProtoAsset: false,
     }
@@ -3379,14 +3635,12 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
     const knownDec = (m: string): number => {
       const metaDec = mintMeta.get(m)?.decimals
       if (typeof metaDec === 'number') return metaDec
-      if (m === TOROSOL_MINT || m === WSOL_MINT.toBase58() || m === 'ARpP8tFULRYiqoMmdAi4yMycVEuqgBnMkUbj8qBmE1av') return 9
-      if (
-        m === USDC_MINT.toBase58() ||
-        m === USDT_MINT ||
-        m === 'FYyD1er1MQAquZBfncbVbUcoQyrcucyMLrpMTQnUwwG4' ||
-        m === '3Sa4PBbWekqtzRZ4ks8zXAyjtgR2fANCFY8nFwWkzKde'
-      ) {
-        return 6
+      if (m === TOROSOL_MINT || m === WSOL_MINT.toBase58()) return 9
+      if (m === USDC_MINT.toBase58() || m === USDT_MINT) return 6
+      const protoRep = ctx.protocolSafetyByMint.get(m)
+      if (protoRep) {
+        if (protoRep.assetKind === 'LAUNCHED_LST' || protoRep.rootUnderlying === WSOL_MINT.toBase58()) return 9
+        if (protoRep.whitelistCategory === 'stable' || protoRep.whitelistCategory === 'regulated_t22_stable') return 6
       }
       return spec.isGraphBridge ? 6 : 9
     }
@@ -3543,7 +3797,7 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
             kind: 'ARB_FILL',
             pool: spec.whirlpool,
             pair: `${spec.pair} [${spec.id}]`,
-            detail: `Kingmaker side-rig fill at ${(wp.feeRate / 100).toFixed(2)}bp (~$${estVolUsd.toFixed(2)} vol, 2% T22 burn!)`,
+            detail: `Kingmaker side-rig fill at ${(wp.feeRate / 100).toFixed(2)}bp (~$${estVolUsd.toFixed(2)} vol, ${(liveToroT22Bps / 100).toFixed(2)}% T22 burn!)`,
             feeAfterBp: round(wp.feeRate / 100, 2),
             gapBps: premBps !== null ? round(premBps, 1) : null,
             usdValue: round(estVolUsd, 2),
@@ -3562,14 +3816,26 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
     }
     st.pools[spec.whirlpool] = tr
 
+    const quoteT22Bps = lookupCachedTransferFeeBps(quoteMint, ctx.protocolT22BpsByMint, mintMeta) ?? 0
+    const rigBridgeTrigs = computeBridgeTriggerBpsForPreset({
+      toroT22Bps: liveToroT22Bps,
+      quoteT22Bps,
+      preset: ACTIVE_AGGRO_PRESET,
+    })
     const rigClearing = dSpec
-      ? computeSideRigClearing({ spec: dSpec, flagshipFeeBp, adaptMarginBp: tr.detonatorAdaptMarginBp ?? 15 })
+      ? computeSideRigClearing({
+          spec: dSpec,
+          toroT22Bps: liveToroT22Bps,
+          quoteT22Bps,
+          flagshipFeeBp,
+          adaptMarginBp: tr.detonatorAdaptMarginBp ?? 15,
+        })
       : null
     const detonationActive = Boolean(tr.detonateUntilMs && now < tr.detonateUntilMs)
     const hasBidForDetonation = quoteMint === WSOL_MINT.toBase58() && bidAmountAUi >= 0.005 // require real FOMO-accumulated SOL bid (>=0.005 SOL) before flipping 300bp -> 5bp!
     let rigStatus = wp.liquidity > 0n ? 'LIVE_ACTIVE' : 'DORMANT_L0'
     if (detonationActive) rigStatus = 'CASCADE_DETONATING'
-    else if (spec.tier === 2 && premBps !== null && premBps >= 300 && hasBidForDetonation) rigStatus = 'DETONATE_READY'
+    else if (spec.tier === 2 && premBps !== null && premBps >= fleetSurge.tier2DetonateBp && hasBidForDetonation) rigStatus = 'DETONATE_READY'
     else if (spec.tier === 2) rigStatus = 'FOMO_SHIELD_ARMED'
     else if (spec.tier === 0) rigStatus = 'FUNNEL_ACTIVE'
     else if (spec.tier === 3) rigStatus = 'USD_BRIDGE_ACTIVE'
@@ -3624,8 +3890,10 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
         tickLower,
         tickUpper,
         detonationActive,
-        navClearingBp: rigClearing?.navClearingBp ?? (spec.isGraphBridge ? -225 : undefined),
-        crossClearingBp: rigClearing?.crossClearingBp ?? (spec.isGraphBridge ? 445 : undefined),
+        toroT22Bps: liveToroT22Bps,
+        quoteT22Bps,
+        navClearingBp: rigClearing?.navClearingBp ?? (spec.isGraphBridge ? -rigBridgeTrigs.trigBp : undefined),
+        crossClearingBp: rigClearing?.crossClearingBp ?? (spec.isGraphBridge ? rigBridgeTrigs.crossTrigBp : undefined),
       }),
     }
     liveKingmakerRigs.push(liveRig)
@@ -3646,7 +3914,14 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
         // - Vol Cross-Pairs (K5/K6/K8..K12): calm 250bp -> flash 2bp when |div| >= (tauA + tauB + 12bp)
         // - Instant snap-back to calm fee on fill arrival, spread closing, or 60s window expiry!
         const isAnchor = spec.protocolCategory === 'USD_ANCHOR' || spec.protocolCategory === 'SOL_ANCHOR'
-        const calmFee = isAnchor ? 10_000 : 25_000
+        // Zero-LVR SOL/SOL anchors (SOL/stacc, stacc/toroSOL, SOL/toroLST, toroLST/toroSOL) cruise at
+        // 2..10bp (honoring spec.feeRate <= 10bp) so T22 burn-arbs fire continuously instead of stalling at 100bp!
+        const calmFee =
+          spec.protocolCategory === 'SOL_ANCHOR'
+            ? Math.max(200, Math.min(spec.feeRate || 1_000, 1_000))
+            : isAnchor
+              ? 10_000
+              : 25_000
         const volTargetBaseFee = volState.volRegime === 'SHOCK' ? FLASH_DEFENSE_FEE_RATE : calmFee
         const tauSum = (fairA?.tau ?? 0) + (fairB?.tau ?? 0)
         const flashTrigBp = tauSum + (isAnchor ? 8 : 12)
@@ -3763,7 +4038,7 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
           !tr.detonateUntilMs &&
           hasBidForDetonation &&
           premBps !== null &&
-          premBps >= 300 &&
+          premBps >= fleetSurge.tier2DetonateBp &&
           curFee >= 25_000 &&
           now - (tr.lastDetonateEndMs ?? 0) >= 600_000
         ) {
@@ -3772,7 +4047,7 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
             rig: liveRig,
             curFee,
             targetFee: 500, // 5.00bp -> unlocks instant single/double-burn cascade!
-            reason: `KINGMAKER CASCADE DETONATE: Tier 2 loaded (${bidAmountAUi.toFixed(4)} SOL bid) & fee-locked +${premBps.toFixed(0)}bp vs NAV → 5.00bp (2m burn window)`,
+            reason: `KINGMAKER CASCADE DETONATE: Tier 2 loaded (${bidAmountAUi.toFixed(4)} SOL bid) & fee-locked +${premBps.toFixed(0)}bp vs NAV (>=${fleetSurge.tier2DetonateBp}bp) → 5.00bp (2m burn window)`,
             kind: 'CASCADE_DETONATE',
             onCommit: (t) => {
               t.detonateUntilMs = now + 120_000
@@ -3792,20 +4067,20 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
         }
       } else if (spec.tier === 0 && spec.whirlpool !== TOROSOL_FLAGSHIP_POOL && spec.whirlpool !== TOROSOL_USDC_POOL) {
         // Tier 0 Ultra-Tight Funnel (ENoKoKnK, base 2.00bp = 200):
-        // Hold 2.00bp funnel; lift to 40% of surplus above 210bp burn threshold only on >= 260bp positive spikes!
-        if (premBps !== null && premBps >= 260) {
-          const target = clampFee((premBps - 210) * 40, 200, 1500)
+        // Hold 2.00bp funnel; lift to 40% of surplus above (toroT22 + 10)bp burn threshold only on >= (toroT22 + 60)bp positive spikes!
+        if (premBps !== null && premBps >= fleetSurge.tier0SurgeTriggerBp) {
+          const target = clampFee((premBps - fleetSurge.tier0SurgeBaseBp) * 40, 200, 1500)
           if (Math.abs(target - curFee) >= 100) {
             rigFeeUpdates.push({
               spec,
               rig: liveRig,
               curFee,
               targetFee: target,
-              reason: `Tier 0 funnel surge (+${premBps.toFixed(0)}bp vs NAV) → ${(target / 100).toFixed(2)}bp`,
+              reason: `Tier 0 funnel surge (+${premBps.toFixed(0)}bp vs NAV, t22=${liveToroT22Bps}bp) → ${(target / 100).toFixed(2)}bp`,
               kind: 'FEE_SURF',
             })
           }
-        } else if (curFee !== 200 && (premBps === null || premBps < 245)) {
+        } else if (curFee !== 200 && (premBps === null || premBps < fleetSurge.tier0SurgeRestoreBp)) {
           rigFeeUpdates.push({
             spec,
             rig: liveRig,
@@ -3951,23 +4226,23 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
           spec.whirlpool !== TOROSOL_USDC_POOL &&
           !tr.detonateUntilMs &&
           premBps !== null &&
-          premBps >= 280
+          premBps >= fleetSurge.coreSurgeTriggerBp
         ) {
-          const target = clampFee((premBps - 210) * 40, volTargetBaseFee, maxSurgeFee)
+          const target = clampFee((premBps - fleetSurge.tier0SurgeBaseBp) * 40, volTargetBaseFee, maxSurgeFee)
           if (Math.abs(target - curFee) >= 100) {
             rigFeeUpdates.push({
               spec,
               rig: liveRig,
               curFee,
               targetFee: target,
-              reason: `${dSpec.label} positive surge (+${premBps.toFixed(0)}bp vs NAV, vol=${volState.volRegime}) → ${(target / 100).toFixed(2)}bp`,
+              reason: `${dSpec.label} positive surge (+${premBps.toFixed(0)}bp vs NAV, t22=${liveToroT22Bps}bp, vol=${volState.volRegime}) → ${(target / 100).toFixed(2)}bp`,
               kind: 'FEE_SURF',
             })
           }
         } else if (
           !tr.detonateUntilMs &&
           curFee !== volTargetBaseFee &&
-          (spec.whirlpool === TOROSOL_USDC_POOL || premBps === null || premBps < 250)
+          (spec.whirlpool === TOROSOL_USDC_POOL || premBps === null || premBps < fleetSurge.coreSurgeRestoreBp)
         ) {
           rigFeeUpdates.push({
             spec,
@@ -3984,14 +4259,14 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
       } else if (spec.isGraphBridge && spec.whirlpool !== TOROSOL_FLAGSHIP_POOL) {
         // Wave 12 + AggroPreset ('most-aggro' default for toroSOL): Graph-Bridge Double-Burn Flash Detonator
         // - Stationary lpBaseBps (30bp on most-aggro); ELEVATED -> lpElevatedBps (75bp); SHOCK -> lpShockBps (250bp) LVR wall!
-        // - Flash discount -> lpFlashBps (2.00bp) for 3m whenever divergence opens >= bridgeTriggerDiscountBp (205bp)
-        //   or cross-pool double-burn >= 430bp (most-aggro) & flagshipLpSol >= 0.04, with bridgeDetonCooldownMs (4m)!
+        // - Flash discount -> lpFlashBps (2.00bp) for 3m whenever divergence opens >= dynamic (toroT22 + quoteT22 + margin)
+        //   or cross-pool double-burn >= dynamic (2*toroT22 + quoteT22 + crossMargin) & flagshipLpSol >= 0.04!
         const aggroBaseRate = ACTIVE_AGGRO_PROFILE.lpBaseBps * 100
         const aggroElevatedRate = ACTIVE_AGGRO_PROFILE.lpElevatedBps * 100
         const aggroShockRate = ACTIVE_AGGRO_PROFILE.lpShockBps * 100
         const aggroFlashRate = ACTIVE_AGGRO_PROFILE.lpFlashBps * 100
-        const aggroBridgeTrigBp = ACTIVE_AGGRO_PROFILE.bridgeTriggerDiscountBp
-        const aggroBridgeCrossTrigBp = ACTIVE_AGGRO_PRESET === 'most-aggro' ? 430 : 445
+        const aggroBridgeTrigBp = rigBridgeTrigs.trigBp
+        const aggroBridgeCrossTrigBp = rigBridgeTrigs.crossTrigBp
         const aggroDetonCooldownMs = ACTIVE_AGGRO_PROFILE.bridgeDetonCooldownMs
         const baseFee = Math.max(spec.feeRate || aggroBaseRate, aggroBaseRate)
         const volTargetBaseFee =
@@ -4013,8 +4288,8 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
         const isThinOracleBridge = THIN_ORACLE_NO_FLASH_MINTS.has(quoteMint)
         const bridgeTriggered = !isThinOracleBridge && hasReliableQuotePx && (hasDiscountArb || hasPremiumArb || hasCrossArb)
         const bridgeCleared =
-          (premBps === null || Math.abs(premBps) < Math.max(175, aggroBridgeTrigBp - 30)) &&
-          (crossPoolDiscountBps === null || crossPoolDiscountBps < aggroBridgeCrossTrigBp - 45)
+          (premBps === null || Math.abs(premBps) < rigBridgeTrigs.clearTrigBp) &&
+          (crossPoolDiscountBps === null || crossPoolDiscountBps < rigBridgeTrigs.clearCrossBp)
         const bridgeHasInv = askToroUi >= 0.002 || bidUsd >= 0.25
 
         if (tr.detonateUntilMs && (now >= tr.detonateUntilMs || fillJustArrived || !bridgeHasInv || bridgeCleared)) {
@@ -4681,7 +4956,8 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
       [GGSS_8UJT_POOL]: 100,
     }
     const fExtBps = fExtBpsMap[meta.pool] ?? 25
-    const banditSpec = resolveBanditSpecForItem({ item, fExtBps, ladderTargets })
+    const protocolMintsSet = new Set<string>([TOROSOL_MINT, ...ctx.protocolSafetyByMint.keys()])
+    const banditSpec = resolveBanditSpecForItem({ item, fExtBps, ladderTargets, protocolMints: protocolMintsSet })
 
     if (tr.lastOwedKey !== owedKey) {
       const [prevA, prevB] = parseOwedKey(tr.lastOwedKey)
@@ -4891,8 +5167,12 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
           : `Meteora-100bp bandit target ${(statFee / 100).toFixed(1)}bp (gap=${absGap.toFixed(1)}bp)`
       }
     }
-    // ─── Rule 5: High-T22-Fee Pools (NGU 6.9%, ROACHY 49.9%, SCAT 4.0%) ───
-    else if (transferFeeBps >= 300) {
+    // ─── Rule 5: High-T22-Fee Pools (NGU 6.9%, ROACHY 49.9%, SCAT 4.0%) — never clamp protocol/toroSOL pools! ───
+    else if (
+      transferFeeBps >= 400 &&
+      !protocolMintsSet.has(meta.mintA) &&
+      !protocolMintsSet.has(meta.mintB)
+    ) {
       if (curFee > 500 || curFee < 200) {
         desiredFee = 300
         reason = `High-T22-fee mint (${transferFeeBps}bp tax): hold lean 3.0bp Orca fee so AMM never blocks arbs`
@@ -6489,6 +6769,7 @@ function buildTelemetryPayload(args: {
       item,
       fExtBps: fExtTelemetryMap[item.meta.pool] ?? 25,
       ladderTargets: ladderTargetsTelemetry,
+      protocolMints: new Set<string>([TOROSOL_MINT, ...ctx.protocolSafetyByMint.keys()]),
     })
     if (spec) extraBanditSpecs.push(spec)
   }
@@ -6550,12 +6831,18 @@ function buildTelemetryPayload(args: {
 
   // Wave 10 Sibling State Merges (compact, zero-NaN summaries keeping payload << 150 KB)
   const rawProtocolDials = readJsonSafe<any>(PROTOCOL_DIALS_STATE_FILE)
+  const telemetryToroT22Bps =
+    lookupCachedTransferFeeBps(TOROSOL_MINT, ctx.protocolT22BpsByMint, ctx.mintMeta) ??
+    (typeof rawProtocolDials?.t22?.currentActiveBps === 'number' &&
+    Number.isFinite(rawProtocolDials.t22.currentActiveBps)
+      ? rawProtocolDials.t22.currentActiveBps
+      : 200)
   const protocolDialsSummary = rawProtocolDials
     ? {
         updatedAt: String(rawProtocolDials.updatedAt ?? nowIso),
         epoch: Number(rawProtocolDials.epoch ?? 0),
-        t22ActiveBps: Number(rawProtocolDials.t22?.currentActiveBps ?? 200),
-        t22TargetBps: Number(rawProtocolDials.t22?.targetBps ?? 200),
+        t22ActiveBps: Number(rawProtocolDials.t22?.currentActiveBps ?? telemetryToroT22Bps),
+        t22TargetBps: Number(rawProtocolDials.t22?.targetBps ?? rawProtocolDials.t22?.currentActiveBps ?? telemetryToroT22Bps),
         t22Action: String(rawProtocolDials.t22?.action ?? 'hold'),
         lstReserveRatioPct: round(Number(rawProtocolDials.lst?.reserveRatio ?? 0) * 100, 2),
         lstSolDepBps: Number(rawProtocolDials.lst?.solDepositCurrentBps ?? 0),
@@ -6610,11 +6897,24 @@ function buildTelemetryPayload(args: {
     : null
 
   const flagshipFeeBpTelemetry = flagshipRig?.feeRateBp ?? 30
+  const rigSpecByPool = new Map<string, KingmakerRigSpec>(
+    [
+      ...ctx.cachedKingmakerRigSpecs,
+      ...ctx.cachedProtocolKingmakerSpecs,
+      ...ctx.cachedGraphBridgeRigSpecs,
+      ...ctx.protocolAutoEnrolledSpecs,
+    ].map((r) => [r.whirlpool, r]),
+  )
   const coreDetonatorRigs = Object.values(SIDE_RIG_DETONATOR_SPECS).map((dSpec) => {
     const tr = st.pools[dSpec.pool]
     const rig = liveKingmakerRigs.find((r) => r.pool === dSpec.pool)
     const adaptMarginBp = tr?.detonatorAdaptMarginBp ?? 15
-    const clearing = computeSideRigClearing({ spec: dSpec, flagshipFeeBp: flagshipFeeBpTelemetry, adaptMarginBp })
+    const clearing = computeSideRigClearing({
+      spec: dSpec,
+      toroT22Bps: telemetryToroT22Bps,
+      flagshipFeeBp: flagshipFeeBpTelemetry,
+      adaptMarginBp,
+    })
     const attempts = tr?.detonatorAttempts ?? tr?.detonations ?? 0
     const hits = Math.min(attempts, tr?.detonatorHits ?? 0)
     const hitRatePct = attempts > 0 ? round((hits / attempts) * 100, 1) : 0
@@ -6639,6 +6939,14 @@ function buildTelemetryPayload(args: {
     .filter((r) => Boolean(r.isGraphBridge))
     .map((rig) => {
       const tr = st.pools[rig.pool]
+      const rSpec = rigSpecByPool.get(rig.pool)
+      const qMint = rSpec ? (rSpec.tokenMintA === TOROSOL_MINT ? rSpec.tokenMintB : rSpec.tokenMintA) : null
+      const qTau = qMint ? lookupCachedTransferFeeBps(qMint, ctx.protocolT22BpsByMint, ctx.mintMeta) ?? 0 : 0
+      const bTrigs = computeBridgeTriggerBpsForPreset({
+        toroT22Bps: telemetryToroT22Bps,
+        quoteT22Bps: qTau,
+        preset: ACTIVE_AGGRO_PRESET,
+      })
       const attempts = tr?.detonatorAttempts ?? tr?.detonations ?? 0
       const hits = Math.min(attempts, tr?.detonatorHits ?? 0)
       const hitRatePct = attempts > 0 ? round((hits / attempts) * 100, 1) : 0
@@ -6651,8 +6959,8 @@ function buildTelemetryPayload(args: {
         softBaseFeeBp: rig.baseFeeRateBp,
         minBucketFeeBp: 2,
         adaptMarginBp: 0,
-        crossClearingBp: 445,
-        navClearingBp: -225,
+        crossClearingBp: bTrigs.crossTrigBp,
+        navClearingBp: -bTrigs.trigBp,
         attempts,
         hits,
         hitRatePct,
@@ -6830,35 +7138,53 @@ function buildTelemetryPayload(args: {
       kingmakerRigsLoaded: fs.existsSync(KINGMAKER_RIGS_FILE) && liveKingmakerRigs.length > 1,
       protocolKingmakerRigsLoaded: fs.existsSync(PROTOCOL_KINGMAKER_RIGS_FILE),
     },
-    protocolAutoDiscovery: {
-      policy: 'EXPLICIT_WHITELIST_ONLY',
-      programId: 'toroWtvp7DNVwSBp3RiYf3g8yydrmRUgmmvfHkwBbqG',
-      lastScanMs: ctx.lastProtocolDiscoveryMs,
-      enrolledCliqueCount: ctx.cachedProtocolKingmakerSpecs.length,
-      autoEnrolledCount: ctx.protocolAutoEnrolledSpecs.length,
-      whitelistedAssets: Array.from(ctx.protocolSafetyByMint.values())
-        .filter((r) => r.whitelisted && r.safe)
-        .map((r) => ({
-          mint: r.inputMint,
-          symbol: KNOWN_SYMBOLS[r.inputMint] || r.inputMint.slice(0, 6),
-          rootSymbol: r.rootSymbol,
-          assetKind: r.assetKind,
-          wrapDepth: r.wrapChain.length,
-          floorMult: round(r.stackedFloorMultiplier, 6),
-          fairValueUsd: r.fairValueUsd ? round(r.fairValueUsd, 6) : null,
-          t22Bps: ctx.protocolT22BpsByMint.get(r.inputMint) ?? null,
-          oracleTrusted: r.oracleTrusted,
-          allowedForFlashDetonation: r.allowedForFlashDetonation,
-        })),
-      rejectedAssets: Array.from(ctx.protocolSafetyByMint.values())
-        .filter((r) => !r.whitelisted || !r.safe)
-        .map((r) => ({
-          mint: r.inputMint,
-          rootUnderlying: r.rootUnderlying,
-          reasons: r.reasons,
-          capitalDeployedUsd: 0,
-        })),
-    },
+    protocolAutoDiscovery: (() => {
+      const autoLedger = loadAutoKingmakerLedger(undefined, DEFAULT_GLOBAL_CAP_USD)
+      return {
+        policy: 'EXPLICIT_WHITELIST_ONLY',
+        programId: 'toroWtvp7DNVwSBp3RiYf3g8yydrmRUgmmvfHkwBbqG',
+        lastScanMs: ctx.lastProtocolDiscoveryMs,
+        enrolledCliqueCount: ctx.cachedProtocolKingmakerSpecs.length,
+        autoEnrolledCount: ctx.protocolAutoEnrolledSpecs.length,
+        autoSeeder: {
+          enabled: FLEET_AUTO_SEED_ENABLED,
+          perLaunchBudgetUsd: DEFAULT_PER_LAUNCH_BUDGET_USD,
+          globalCapUsd: autoLedger.globalCapUsd,
+          totalDeployedUsd: autoLedger.totalDeployedUsd,
+          seededLaunchesCount: Object.keys(autoLedger.launches).length,
+          lastRunSummary: ctx.lastAutoSeederSummary
+            ? {
+                mode: ctx.lastAutoSeederSummary.mode,
+                checkedMints: ctx.lastAutoSeederSummary.checkedMints,
+                seededPoolsCount: ctx.lastAutoSeederSummary.seededPoolsCount,
+                totalDeployedUsdThisRun: ctx.lastAutoSeederSummary.totalDeployedUsdThisRun,
+              }
+            : null,
+        },
+        whitelistedAssets: Array.from(ctx.protocolSafetyByMint.values())
+          .filter((r) => r.whitelisted && r.safe)
+          .map((r) => ({
+            mint: r.inputMint,
+            symbol: deriveDynamicProtoSymbol(r.inputMint, ctx.mintMeta, r),
+            rootSymbol: r.rootSymbol,
+            assetKind: r.assetKind,
+            wrapDepth: r.wrapChain.length,
+            floorMult: round(r.stackedFloorMultiplier, 6),
+            fairValueUsd: r.fairValueUsd ? round(r.fairValueUsd, 6) : null,
+            t22Bps: ctx.protocolT22BpsByMint.get(r.inputMint) ?? null,
+            oracleTrusted: r.oracleTrusted,
+            allowedForFlashDetonation: r.allowedForFlashDetonation,
+          })),
+        rejectedAssets: Array.from(ctx.protocolSafetyByMint.values())
+          .filter((r) => !r.whitelisted || !r.safe)
+          .map((r) => ({
+            mint: r.inputMint,
+            rootUnderlying: r.rootUnderlying,
+            reasons: r.reasons,
+            capitalDeployedUsd: 0,
+          })),
+      }
+    })(),
     navHistory: ctx.navHistory,
     recentFills: (st.recentFills ?? []).slice(0, 20),
     recentActions: (st.recentActions ?? []).slice(0, 40),
@@ -6914,9 +7240,6 @@ async function main() {
     ...watched.flatMap((p) => [p.mintA, p.mintB]),
     ...bootGraphBridgeMints,
     ...bootProtoMints,
-    'FYyD1er1MQAquZBfncbVbUcoQyrcucyMLrpMTQnUwwG4',
-    '3Sa4PBbWekqtzRZ4ks8zXAyjtgR2fANCFY8nFwWkzKde',
-    'ARpP8tFULRYiqoMmdAi4yMycVEuqgBnMkUbj8qBmE1av',
     WSOL_MINT.toBase58(),
     USDC_MINT.toBase58(),
     USDT_MINT,
@@ -6994,9 +7317,16 @@ async function main() {
     lastProtocolDiscoveryMs: 0,
     cachedProtocolSnapshot: null,
     protocolSafetyByMint: new Map(),
-    protocolT22BpsByMint: new Map(),
+    protocolT22BpsByMint: new Map(
+      Array.from(mintMeta.entries())
+        .filter(([, m]) => typeof m.transferFeeBps === 'number' && Number.isFinite(m.transferFeeBps))
+        .map(([k, m]) => [k, m.transferFeeBps as number]),
+    ),
     protocolAutoEnrolledSpecs: [],
     protocolRejectedLogged: new Set(),
+    autoSeederRunning: false,
+    autoSeederCooldownByMint: new Map(),
+    lastAutoSeederSummary: null,
     lastAllPoolAggroMs: 0,
     lastIngestMs: 0,
     lastIngestSigKey: '',

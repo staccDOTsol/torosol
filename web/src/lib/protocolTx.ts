@@ -30,55 +30,20 @@ export const MIN_SQRT_PRICE_X64 = 4295048016n + 1n
 export const MAX_SQRT_PRICE_X64 = 79226673515401279992447579055n - 1n
 export const IX_ORCA_SWAP_V2 = Uint8Array.from([43, 4, 237, 11, 26, 201, 30, 98])
 
-// Canonical live mainnet `toroWtvp` WrapVaults & StakePool LSTs
-export const KNOWN_WRAP_VAULTS = {
-  TORO_USDC: {
-    symbol: 'toroUSDC',
-    wrapVault: '54gbPDBLWzNP3bjFVfc43cMp4QNUeFVucUkwADDPZsDL',
-    unwrappedMint: CHAIN.USDC_MINT,
-    unwrappedTokenProgram: CHAIN.TOKEN_PROGRAM,
-    wrappedMint: 'FYyD1er1MQAquZBfncbVbUcoQyrcucyMLrpMTQnUwwG4',
-    escrow: '68GF6dQP2hnf2KLPvAZTjKmebbvGSiJBrwhSjjcZLpRH',
-    treasury: 'F4acaReF2MxSRVtkimBy3BbuyeECRjhLUzXLHAjEF6od',
-    vaultId: 1n,
-    decimals: 6,
-    wrapDepth: 1,
-    whirlpoolWithToroSol: 'AowCFrJnuwXFCqXrukTpnrAwUsN8TjKcLLWdDg5ENrW6',
-    managedPair: 'DnNSoB1KQrrue2rZdjDgc8eYxBU7KnE1o4AQDZPZ3LNr',
-  },
-  TORO_2USDC: {
-    symbol: 'toro2USDC',
-    wrapVault: '7pK3m1kMLgzGgyNvXAqKvdyWmk497ELJv8QujJptCPqt',
-    unwrappedMint: 'FYyD1er1MQAquZBfncbVbUcoQyrcucyMLrpMTQnUwwG4',
-    unwrappedTokenProgram: CHAIN.TOKEN_2022_PROGRAM,
-    wrappedMint: '3Sa4PBbWekqtzRZ4ks8zXAyjtgR2fANCFY8nFwWkzKde',
-    escrow: '9xr4TdDa4imHxZEgvere2ptc4Cwyr8XKL18VwySmR7WL',
-    vaultId: 2n,
-    decimals: 6,
-    wrapDepth: 2,
-    whirlpoolWithToroSol: 'BDVSAJqju1thg2KtCn3ei3QLpjqFoyKeTTo24XzzKwh8',
-  },
-} as const
-
-export const KNOWN_LAUNCHED_LSTS = {
-  TORO_LST_ARPP: {
-    symbol: 'toroLST-ARpP',
-    mint: 'ARpP8tFULRYiqoMmdAi4yMycVEuqgBnMkUbj8qBmE1av',
-    launchedLstPda: 'CVMAcNmYUkDAJG6Zo2n2imxiXkurhWhUvVbWmZcjkzYS',
-    stakePool: '75h5aG9VPdsVrE9jjUF79zVJJgvQMdLmyHP76RUFGyrh',
-    stakePoolProgram: CHAIN.STAKE_POOL_PROGRAM,
-    tokenProgram: CHAIN.TOKEN_2022_PROGRAM,
-    decimals: 9,
-  },
-} as const
-
 // =============================================================================
-// USD-Normalized Token Catalog & Route Quote Engine (Fixes Bug #2!)
+// USD-Normalized Dynamic Token Catalog & Route Quote Engine
+// ZERO static tables of toroWtvp launches or WrapVaults — populated 100% from live on-chain discovery!
 // =============================================================================
 
 export interface RouterTokenOption {
   mint: string
   symbol: string
+  name?: string
+  imageUrl?: string
+  accentColor?: string
+  isProtocolLaunch?: boolean
+  floorGainPct?: number
+  tvlUsd?: number
   kind: 'NATIVE' | 'TOROSOL' | 'LST' | 'STABLE' | 'WRAPPED' | 'CUSTOM'
   decimals: number
   t22FeeBps: number
@@ -215,10 +180,17 @@ export function buildRouterTokenCatalog(args: {
   const assetByMint = new Map<string, LaunchedAssetItem>()
   for (const a of assets) assetByMint.set(a.mint, a)
 
+  const toroAsset = assetByMint.get(CHAIN.TORO_MINT)
+  const liveToroNav = toroAsset && toroAsset.navFloorSol > 0 ? toroAsset.navFloorSol : safeNav
+  const liveToroFeeBps =
+    toroAsset && Number.isFinite(toroAsset.currentFeeBps) ? toroAsset.currentFeeBps : t22Bps
+
   const base: RouterTokenOption[] = [
     {
       mint: CHAIN.WSOL_MINT,
       symbol: 'SOL',
+      name: 'Solana',
+      accentColor: '#9945ff',
       kind: 'NATIVE',
       decimals: 9,
       t22FeeBps: 0,
@@ -231,14 +203,20 @@ export function buildRouterTokenCatalog(args: {
     },
     {
       mint: CHAIN.TORO_MINT,
-      symbol: 'toroSOL',
+      symbol: toroAsset?.symbol || 'toroSOL',
+      name: toroAsset?.name || 'toroSOL Flagship LST',
+      imageUrl: toroAsset?.imageUrl,
+      accentColor: '#ffb800',
+      isProtocolLaunch: true,
+      floorGainPct: Math.max(0, (liveToroNav - 1) * 100),
+      tvlUsd: toroAsset ? toroAsset.tvlSol * safeSolUsd : undefined,
       kind: 'TOROSOL',
       decimals: 9,
-      t22FeeBps: t22Bps,
-      usdPrice: safeNav * safeSolUsd,
-      solPerToken: safeNav,
-      floorInUnderlying: safeNav,
-      stackedFloorMultiplier: safeNav,
+      t22FeeBps: liveToroFeeBps,
+      usdPrice: liveToroNav * safeSolUsd,
+      solPerToken: liveToroNav,
+      floorInUnderlying: liveToroNav,
+      stackedFloorMultiplier: liveToroNav,
       underlyingMint: CHAIN.WSOL_MINT,
       rootUnderlyingMint: CHAIN.WSOL_MINT,
       wrapDepth: 0,
@@ -246,6 +224,8 @@ export function buildRouterTokenCatalog(args: {
     {
       mint: CHAIN.USDC_MINT,
       symbol: 'USDC',
+      name: 'USD Coin',
+      accentColor: '#2775ca',
       kind: 'STABLE',
       decimals: 6,
       t22FeeBps: 0,
@@ -259,6 +239,8 @@ export function buildRouterTokenCatalog(args: {
     {
       mint: CHAIN.USDT_MINT,
       symbol: 'USDT',
+      name: 'Tether USD',
+      accentColor: '#26a17b',
       kind: 'STABLE',
       decimals: 6,
       t22FeeBps: 0,
@@ -277,32 +259,41 @@ export function buildRouterTokenCatalog(args: {
   for (const a of assets) {
     if (seen.has(a.mint)) continue
     seen.add(a.mint)
-    const val = resolveAssetValuation(a, assetByMint, safeSolUsd, safeNav)
+    const val = resolveAssetValuation(a, assetByMint, safeSolUsd, liveToroNav)
+    const isWrap = a.kind === 'WRAPPED_SPL_T22'
+    const layerFloor = a.navFloorSol > 0 ? a.navFloorSol : 1
+    const gainPct = Math.max(0, (val.stackedMultiplier - 1) * 100)
     base.push({
       mint: a.mint,
       symbol: a.symbol,
-      kind: a.kind === 'WRAPPED_SPL_T22' ? 'WRAPPED' : 'LST',
+      name: a.name || a.symbol,
+      imageUrl: a.imageUrl,
+      accentColor: isWrap ? '#06b6d4' : '#10b981',
+      isProtocolLaunch: true,
+      floorGainPct: gainPct,
+      tvlUsd: a.tvlSol * safeSolUsd,
+      kind: isWrap ? 'WRAPPED' : 'LST',
       decimals: val.decimals,
       t22FeeBps: a.currentFeeBps,
       usdPrice: val.usdPrice,
       solPerToken: val.solPerToken,
-      floorInUnderlying: a.navFloorSol > 0 ? a.navFloorSol : 1,
+      floorInUnderlying: layerFloor,
       stackedFloorMultiplier: val.stackedMultiplier,
       underlyingMint: a.underlyingMint,
       rootUnderlyingMint: val.rootUnderlyingMint,
       wrapDepth: val.wrapDepth,
-      isWrap: a.kind === 'WRAPPED_SPL_T22',
+      isWrap,
     })
   }
 
   // Canonical external StakePool LSTs
-  const extLsts: Array<{ mint: string; symbol: string; solPerToken: number }> = [
-    { mint: CHAIN.JITOSOL_MINT, symbol: 'JitoSOL', solPerToken: 1.24 },
-    { mint: CHAIN.MSOL_MINT, symbol: 'mSOL', solPerToken: 1.33 },
-    { mint: CHAIN.INF_MINT, symbol: 'INF', solPerToken: 1.38 },
-    { mint: CHAIN.BSOL_MINT, symbol: 'bSOL', solPerToken: 1.21 },
-    { mint: CHAIN.JUPSOL_MINT, symbol: 'JupSOL', solPerToken: 1.15 },
-    { mint: CHAIN.HSOL_MINT, symbol: 'hSOL', solPerToken: 1.13 },
+  const extLsts: Array<{ mint: string; symbol: string; name: string; solPerToken: number; accent: string }> = [
+    { mint: CHAIN.JITOSOL_MINT, symbol: 'JitoSOL', name: 'Jito Staked SOL', solPerToken: 1.24, accent: '#22c55e' },
+    { mint: CHAIN.MSOL_MINT, symbol: 'mSOL', name: 'Marinade Staked SOL', solPerToken: 1.33, accent: '#38bdf8' },
+    { mint: CHAIN.INF_MINT, symbol: 'INF', name: 'Sanctum Infinity', solPerToken: 1.38, accent: '#c084fc' },
+    { mint: CHAIN.BSOL_MINT, symbol: 'bSOL', name: 'BlazeStake Staked SOL', solPerToken: 1.21, accent: '#f97316' },
+    { mint: CHAIN.JUPSOL_MINT, symbol: 'JupSOL', name: 'Jupiter Staked SOL', solPerToken: 1.15, accent: '#84cc16' },
+    { mint: CHAIN.HSOL_MINT, symbol: 'hSOL', name: 'Helius Staked SOL', solPerToken: 1.13, accent: '#ef4444' },
   ]
   for (const l of extLsts) {
     if (seen.has(l.mint)) continue
@@ -310,6 +301,8 @@ export function buildRouterTokenCatalog(args: {
     base.push({
       mint: l.mint,
       symbol: l.symbol,
+      name: l.name,
+      accentColor: l.accent,
       kind: 'LST',
       decimals: 9,
       t22FeeBps: 0,
