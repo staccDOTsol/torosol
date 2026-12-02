@@ -663,6 +663,9 @@ async function main() {
   for (const item of preliminary) {
     const { rec, wpPk, posPk, wp, pos, toroIsA, quoteMint } = item
     if (wpPk.toBase58() === PROTECTED_FLAGSHIP_POOL || posPk.toBase58() === PROTECTED_FLAGSHIP_POS) continue
+    const recId = String(rec.id ?? rec.rigKey ?? '')
+    if (recId.startsWith('proto-k4-')) continue
+    if ((mintOwnerMap.get(quoteMint.toBase58()) ?? TOKEN_PROGRAM).equals(TOKEN_2022_PROGRAM)) continue
     const amts = computeAmountsForLiquidity(wp.sqrtPrice, pos.tickLowerIndex, pos.tickUpperIndex, pos.liquidity)
     const toroAtoms = toroIsA ? amts.reqA : amts.reqB
     const quoteAtoms = toroIsA ? amts.reqB : amts.reqA
