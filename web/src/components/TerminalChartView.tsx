@@ -1151,11 +1151,13 @@ export function TerminalChartView({
                 equityAmount: 10,
                 leverage: presetCfg.leverage,
                 torosolT22FeeBps: asset.currentFeeBps || 200,
+                torosolNavApyPct: isToroSol && floorGainPct > 0 ? Number(floorGainPct.toFixed(2)) : undefined,
                 lpFeeAprPct: 42,
                 fundingAprPct: 11,
                 marginfiBorrowAprPct: 6.5,
                 outOfRangeHedgeBps: 150,
               })
+              const simApiUrl = `/api/blender/simulate?mode=${presetCfg.mode}&equity=10&leverage=${presetCfg.leverage}&torosolT22FeeBps=${asset.currentFeeBps || 200}`
               return (
                 <div className="d4-details-panel" style={{ marginTop: 10 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -1224,6 +1226,9 @@ export function TerminalChartView({
                       10 SOL ref · T22 fee {(asset.currentFeeBps || 200) / 100}% · {sim.effectiveLpExposurePct.toFixed(1)}% effective LP exposure
                     </span>
                     <div style={{ display: 'flex', gap: 10 }}>
+                      <a href={simApiUrl} target="_blank" rel="noreferrer" className="pos" style={{ textDecoration: 'none' }}>
+                        JSON API <ExternalLink size={10} />
+                      </a>
                       <a href={LINKS.BLENDER_VAULTS} target="_blank" rel="noreferrer" className="gold" style={{ textDecoration: 'none' }}>
                         blender-vaults <ExternalLink size={10} />
                       </a>
