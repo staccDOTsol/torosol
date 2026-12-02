@@ -52,18 +52,19 @@ export async function buildLlmsTxt(env: WorkerEnv, full = false): Promise<string
     })
     .join('\n')
 
-  const header = `# torosol.fun (toroSOL + toro-protocol v2.2 on Solana Mainnet)
+  const header = `# torosol.fun (toroSOL + toro-protocol v2.3 on Solana Mainnet)
 
-> Up-only Sanctum StakePool LSTs, PR #694 Token-2022 Shield Wraps, permissionless 0% NAV router, and automated 60/40 burn-and-POL launchpad on Solana mainnet. Live toroSOL floor: ${navSol} SOL (+${gainPct}%), ${rigs} Orca toroSOL rigs across ${activePools} active proto25 pools, 0 KV writes, 100% non-custodial unsigned transaction builders.
+> Up-only Sanctum StakePool LSTs, PR #694 Token-2022 Shield Wraps, permissionless 0% NAV router, BlenderVaults x Marginfi v2 delta-neutral interop, and automated 60/40 burn-and-POL launchpad on Solana mainnet. Live toroSOL floor: ${navSol} SOL (+${gainPct}%), ${rigs} Orca toroSOL rigs across ${activePools} active proto25 pools, 0 KV writes, 100% non-custodial unsigned transaction builders.
 
 ## Quick Connect for AI Agents (Zero-Key, Non-Custodial)
-- Remote Streamable HTTP MCP: https://torosol.fun/mcp
+- Remote Streamable HTTP MCP: https://torosol.fun/mcp (16 non-custodial tools)
 - MCP Manifest: https://torosol.fun/.well-known/mcp.json (also https://torosol.fun/api/mcp)
 - OpenAPI 3.1 Spec: https://torosol.fun/openapi.json
 - Solana Actions v2.2 / Blinks: https://torosol.fun/actions.json
 - toroSOL Token Metadata JSON: https://torosol.fun/toro.json
 - Live Searcher Bounty Feed: https://torosol.fun/api/bounties
-- Formal Verification (186 Lean 4 + lean-svm Proofs, 0 sorry, sBPF v3 Certified): https://github.com/staccDOTsol/toro-protocol/tree/main/formal and https://github.com/staccDOTsol/torosol/tree/main/formal
+- BlenderVaults Delta-Neutral Simulator: https://torosol.fun/api/blender/simulate?mode=marginfi_hybrid_gamma&equity=10&leverage=3
+- Formal Verification (194 Lean 4 + lean-svm Proofs, 0 sorry, sBPF v3 Certified): https://github.com/staccDOTsol/toro-protocol/tree/main/formal , https://github.com/staccDOTsol/torosol/tree/main/formal , and https://github.com/staccDOTsol/blender-vaults/tree/main/formal
 - Full Reference: https://torosol.fun/llms-full.txt
 
 ## Canonical Mainnet Addresses
@@ -373,10 +374,17 @@ export function buildOpenApiSpec(origin = 'https://torosol.fun') {
           responses: { '200': { description: 'Unsigned launch transactions + simulation' } },
         },
       },
+      '/api/blender/simulate': {
+        get: {
+          operationId: 'simulateDeltaNeutralTorosolLp',
+          summary: 'Lean-verified BlenderVaults x Marginfi v2 delta-neutral toroSOL LP simulator (0 KV writes)',
+          responses: { '200': { description: 'Delta-neutral allocation, Marginfi borrow, net delta (0 bps), and APR breakdown' } },
+        },
+      },
       '/mcp': {
         post: {
           operationId: 'mcpJsonRpc',
-          summary: 'Remote Stateless Streamable HTTP MCP JSON-RPC 2.0 endpoint (15 non-custodial tools)',
+          summary: 'Remote Stateless Streamable HTTP MCP JSON-RPC 2.0 endpoint (16 non-custodial tools)',
           responses: { '200': { description: 'MCP JSON-RPC 2.0 response' } },
         },
         get: {

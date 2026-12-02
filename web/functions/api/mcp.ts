@@ -1,6 +1,6 @@
 // Remote Stateless Streamable HTTP MCP Endpoint for https://torosol.fun/mcp
 // Supports MCP 2025-03-26 & 2025-06-18 JSON-RPC 2.0, GET /api/mcp, GET /.well-known/mcp.json.
-// 15 strictly non-custodial tools (reads + quotes + simulated unsigned Solana txs),
+// 16 strictly non-custodial tools (reads + quotes + simulated unsigned Solana txs),
 // 3 resources, 2 prompts, ZERO npm deps, ZERO KV writes, ZERO server signing keys!
 
 import { ADDR, rpcCall, type WorkerEnv } from './_shared'

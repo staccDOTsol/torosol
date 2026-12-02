@@ -149,6 +149,20 @@ describe('Remote Stateless MCP, AI-Agent Discovery & Live Searcher Bounties (0 K
     expect(parsedSim.fLpPct).toBeGreaterThan(0)
     expect(parsedSim.programs.blenderVaults).toBe('AQeDeGx8Q6q8UBNXT5KjN88DTxHUb3Ema7UxMD4KDw86')
 
+    const restSim = await worker.fetch(
+      new Request('https://torosol.fun/api/blender/simulate?mode=marginfi_hybrid_gamma&equity=10&leverage=3'),
+      env,
+      makeCtx(),
+    )
+    expect(restSim.status).toBe(200)
+    const restText = await restSim.text()
+    expect(restText).not.toContain('\u2014')
+    const restJson = JSON.parse(restText)
+    expect(restJson.ok).toBe(true)
+    expect(restJson.kvWrites).toBe(0)
+    expect(restJson.netDeltaBps).toBe(0)
+    expect(restJson.fLpPct).toBeGreaterThan(0)
+
     const resRead = await worker.fetch(
       new Request('https://torosol.fun/mcp', {
         method: 'POST',

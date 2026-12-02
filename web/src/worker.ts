@@ -20,6 +20,10 @@ import {
   type ExploreOgAsset,
   type PortfolioOgHolding,
 } from './lib/ogImage'
+import {
+  simulateDeltaNeutralTorosolLp,
+  type BlenderTorosolMode,
+} from './lib/blenderInteropMath'
 import * as assets from '../functions/api/assets'
 import * as bounties from '../functions/api/bounties'
 import * as candles from '../functions/api/candles'
@@ -1299,6 +1303,54 @@ export default {
     }
     if (pathname === '/sitemap.xml') {
       return handleSitemapRoute(request, env)
+    }
+
+    if (pathname === '/api/blender/simulate') {
+      if (request.method === 'OPTIONS') {
+        return new Response(null, {
+          status: 204,
+          headers: {
+            'Access-Control-Allow-Origin': '*',
+            'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+            'Access-Control-Allow-Headers': 'Content-Type',
+          },
+        })
+      }
+      try {
+        const body =
+          request.method === 'POST'
+            ? ((await request.json().catch(() => ({}))) as Record<string, unknown>)
+            : {}
+        const q = url.searchParams
+        const rawMode = String(body.mode ?? q.get('mode') ?? 'marginfi_hybrid_gamma')
+        const mode: BlenderTorosolMode =
+          rawMode === 'cash_and_carry' || rawMode === 'clmm_delta_neutral'
+            ? rawMode
+            : 'marginfi_hybrid_gamma'
+        const num = (k: string, fallback: number): number => {
+          const v = body[k] ?? q.get(k)
+          const parsed = Number(v)
+          return v !== undefined && v !== null && v !== '' && Number.isFinite(parsed) ? parsed : fallback
+        }
+        const sim = simulateDeltaNeutralTorosolLp({
+          mode,
+          equityAmount: num('equityAmount', num('equity', 10)),
+          leverage: num('leverage', mode === 'cash_and_carry' ? 1 : mode === 'clmm_delta_neutral' ? 2 : 3),
+          wbBps: body.wbBps !== undefined || q.has('wbBps') ? num('wbBps', 5000) : undefined,
+          marginfiBorrowBps:
+            body.marginfiBorrowBps !== undefined || q.has('marginfiBorrowBps')
+              ? num('marginfiBorrowBps', 4000)
+              : undefined,
+          torosolT22FeeBps: num('torosolT22FeeBps', 200),
+          lpFeeAprPct: num('lpFeeAprPct', 42),
+          fundingAprPct: num('fundingAprPct', 11),
+          marginfiBorrowAprPct: num('marginfiBorrowAprPct', 6.5),
+          outOfRangeHedgeBps: num('outOfRangeHedgeBps', 150),
+        })
+        return jsonResponse({ ok: true, kvWrites: 0, ...sim }, 200, { 'Cache-Control': 'public, max-age=15' })
+      } catch (err) {
+        return jsonResponse({ ok: false, error: (err as Error).message }, 400)
+      }
     }
 
     // Solana Actions v2.2 / Blinks API endpoints (/api/actions/{mint,swap,crank,launch})
