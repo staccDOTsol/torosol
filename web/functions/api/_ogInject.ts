@@ -128,58 +128,58 @@ export function injectOgTagsIntoHtml(html: string, og: OgMetaTags): string {
   const url = escapeHtmlAttr(og.url)
 
   let out = html
-  out = out.replace(/<title>[\s\S]*?<\/title>/i, `<title>${t}</title>`)
+  out = out.replace(/<title>[\s\S]*?<\/title>/i, () => `<title>${t}</title>`)
   out = out.replace(
     /<link\s+rel="canonical"\s+href="[^"]*"\s*\/?>/i,
-    `<link rel="canonical" href="${url}" />`,
+    () => `<link rel="canonical" href="${url}" />`,
   )
   out = out.replace(
     /<meta\s+name="description"[\s\S]*?content="[^"]*"\s*\/?>/i,
-    `<meta name="description" content="${d}" />`,
+    () => `<meta name="description" content="${d}" />`,
   )
   out = out.replace(
     /<meta\s+property="og:url"\s+content="[^"]*"\s*\/?>/i,
-    `<meta property="og:url" content="${url}" />`,
+    () => `<meta property="og:url" content="${url}" />`,
   )
   out = out.replace(
     /<meta\s+property="og:title"\s+content="[^"]*"\s*\/?>/i,
-    `<meta property="og:title" content="${t}" />`,
+    () => `<meta property="og:title" content="${t}" />`,
   )
   out = out.replace(
     /<meta\s+property="og:description"[\s\S]*?content="[^"]*"\s*\/?>/i,
-    `<meta property="og:description" content="${d}" />`,
+    () => `<meta property="og:description" content="${d}" />`,
   )
   out = out.replace(
     /<meta\s+property="og:image"\s+content="[^"]*"\s*\/?>/i,
-    `<meta property="og:image" content="${img}" />`,
+    () => `<meta property="og:image" content="${img}" />`,
   )
   out = out.replace(
     /<meta\s+property="og:image:secure_url"\s+content="[^"]*"\s*\/?>/i,
-    `<meta property="og:image:secure_url" content="${img}" />`,
+    () => `<meta property="og:image:secure_url" content="${img}" />`,
   )
   out = out.replace(
     /<meta\s+property="og:image:alt"\s+content="[^"]*"\s*\/?>/i,
-    `<meta property="og:image:alt" content="${t}" />`,
+    () => `<meta property="og:image:alt" content="${t}" />`,
   )
   out = out.replace(
     /<meta\s+name="twitter:url"\s+content="[^"]*"\s*\/?>/i,
-    `<meta name="twitter:url" content="${url}" />`,
+    () => `<meta name="twitter:url" content="${url}" />`,
   )
   out = out.replace(
     /<meta\s+name="twitter:title"\s+content="[^"]*"\s*\/?>/i,
-    `<meta name="twitter:title" content="${t}" />`,
+    () => `<meta name="twitter:title" content="${t}" />`,
   )
   out = out.replace(
     /<meta\s+name="twitter:description"[\s\S]*?content="[^"]*"\s*\/?>/i,
-    `<meta name="twitter:description" content="${d}" />`,
+    () => `<meta name="twitter:description" content="${d}" />`,
   )
   out = out.replace(
     /<meta\s+name="twitter:image"\s+content="[^"]*"\s*\/?>/i,
-    `<meta name="twitter:image" content="${img}" />`,
+    () => `<meta name="twitter:image" content="${img}" />`,
   )
   out = out.replace(
     /<meta\s+name="twitter:image:alt"\s+content="[^"]*"\s*\/?>/i,
-    `<meta name="twitter:image:alt" content="${t}" />`,
+    () => `<meta name="twitter:image:alt" content="${t}" />`,
   )
   return out
 }

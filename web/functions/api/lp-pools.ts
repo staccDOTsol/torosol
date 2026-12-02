@@ -1,5 +1,6 @@
 import { ADDR, base64ToBytes, jsonResponse, parseStakePool, readU64LE, rpcCall, type WorkerEnv } from './_shared'
 import { KNOWN_MINTS_EDGE, parseMintEdge, parseWhirlpoolEdge, sqrtPriceX64ToPrice } from './_orca'
+import { matchEdgeCache, putEdgeCache } from './_indexerStore'
 
 type RpcAccountInfo = { data: [string, string]; owner: string } | null
 
@@ -196,11 +197,19 @@ const SEED_POOLS: SeedSpec[] = [
   },
 ]
 
+const LP_POOLS_TTL_MS = 30_000
+const LP_POOLS_EDGE_URL = 'https://torosol.fun/__internal_cache/lp_pools_v2'
 let cacheMem: { at: number; payload: unknown } | null = null
 
 export async function handleLpPools(env: WorkerEnv) {
-  if (cacheMem && Date.now() - cacheMem.at < 12_000) {
+  const now = Date.now()
+  if (cacheMem && now - cacheMem.at < LP_POOLS_TTL_MS) {
     return cacheMem.payload
+  }
+  const edgeHit = await matchEdgeCache<{ fetchedAt?: string }>(LP_POOLS_EDGE_URL)
+  if (edgeHit && edgeHit.fetchedAt && now - Date.parse(edgeHit.fetchedAt) < LP_POOLS_TTL_MS) {
+    cacheMem = { at: now, payload: edgeHit }
+    return edgeHit
   }
 
   const SOL_USDC_ORACLE = 'Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE'
@@ -320,13 +329,16 @@ export async function handleLpPools(env: WorkerEnv) {
 
   const payload = { fetchedAt: new Date().toISOString(), solUsd, pools }
   cacheMem = { at: Date.now(), payload }
+  await putEdgeCache(LP_POOLS_EDGE_URL, payload, 30, 120)
   return payload
 }
 
 export const onRequestGet: PagesFunction<WorkerEnv> = async ({ env }) => {
   try {
     const payload = await handleLpPools(env)
-    return jsonResponse(payload, 200, { 'Cache-Control': 'public, max-age=10' })
+    return jsonResponse(payload, 200, {
+      'Cache-Control': 'public, max-age=15, s-maxage=30, stale-while-revalidate=120',
+    })
   } catch (e: any) {
     return jsonResponse({ error: e?.message || 'lp-pools failed', pools: [] }, 500)
   }

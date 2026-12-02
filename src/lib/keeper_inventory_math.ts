@@ -15,6 +15,39 @@ export interface SolReplenishPolicyInput {
   maxResTokens: bigint
   totalLamports: bigint
   poolTokenSupply: bigint
+  pulledSolLam?: bigint
+}
+
+export interface CapEmergencyRedeemInput {
+  compactEmergency: boolean
+  nativeNowLam: bigint
+  pulledSolLam: bigint
+  compactAskMinNativeLam: bigint
+  totalLamports: bigint
+  poolTokenSupply: bigint
+  rawRedeemTokens: bigint
+  maxResTokens: bigint
+  capBufferLam?: bigint
+}
+
+export const REPLENISH_EMERGENCY_STRICT_MARGIN_LAM = 1_000_000n // strictly <= 0.399 SOL < 0.400 SOL Tier-1A floor
+
+/**
+ * Caps WithdrawSol pool tokens in compactEmergency mode so
+ * nativeNow + redeemedSol + pulledSol stays strictly below compactAskMinNativeLam
+ * across all NAV values and any LP SOL pulled during reposition.
+ */
+export function capEmergencyRedeemTokens(input: CapEmergencyRedeemInput): bigint {
+  const capped = input.rawRedeemTokens < input.maxResTokens ? input.rawRedeemTokens : input.maxResTokens
+  if (capped <= 0n || input.totalLamports <= 0n || input.poolTokenSupply <= 0n) return 0n
+  if (!input.compactEmergency) return capped
+  const marginLam = input.capBufferLam ?? REPLENISH_EMERGENCY_STRICT_MARGIN_LAM
+  const strictMaxNativeLam =
+    input.compactAskMinNativeLam > marginLam ? input.compactAskMinNativeLam - marginLam : 0n
+  const alreadyNativeLam = input.nativeNowLam + (input.pulledSolLam > 0n ? input.pulledSolLam : 0n)
+  const remainingSolLam = strictMaxNativeLam > alreadyNativeLam ? strictMaxNativeLam - alreadyNativeLam : 0n
+  const maxRedeemByCap = (remainingSolLam * input.poolTokenSupply) / input.totalLamports
+  return capped < maxRedeemByCap ? capped : maxRedeemByCap
 }
 
 export interface SolReplenishPolicyDecision {
@@ -90,6 +123,7 @@ export function computeSolReplenishPolicy(input: SolReplenishPolicyInput): SolRe
 
   const walletOnlyRelief =
     criticallyStarved &&
+    input.nativeNowLam < input.compactAskMinNativeLam &&
     walletExcessToro >= REPLENISH_MIN_STEP_TORO_ATOMS &&
     availToroInventory >= 50_000_000n
 
@@ -117,8 +151,22 @@ export function computeSolReplenishPolicy(input: SolReplenishPolicyInput): SolRe
   if (input.maxResTokens < REPLENISH_MIN_STEP_TORO_ATOMS) return baseFail('reserve_stake_cap_too_low')
   if (input.totalLamports <= 0n || input.poolTokenSupply <= 0n) return baseFail('invalid_pool_nav')
 
-  const needSolLam = targetSolLam - input.nativeNowLam
-  const needToroTotal = (needSolLam * input.poolTokenSupply) / input.totalLamports + 2_000_000n
+  const pulledSolLam = input.pulledSolLam && input.pulledSolLam > 0n ? input.pulledSolLam : 0n
+  const effNativeLam = input.nativeNowLam + (compactEmergency ? pulledSolLam : 0n)
+  const needSolLam = targetSolLam > effNativeLam ? targetSolLam - effNativeLam : 0n
+  const rawNeedToro = (needSolLam * input.poolTokenSupply) / input.totalLamports + 2_000_000n
+  const needToroTotal = compactEmergency
+    ? capEmergencyRedeemTokens({
+        compactEmergency: true,
+        nativeNowLam: input.nativeNowLam,
+        pulledSolLam,
+        compactAskMinNativeLam: input.compactAskMinNativeLam,
+        totalLamports: input.totalLamports,
+        poolTokenSupply: input.poolTokenSupply,
+        rawRedeemTokens: rawNeedToro,
+        maxResTokens: input.maxResTokens,
+      })
+    : rawNeedToro
   const needFromLp = needToroTotal > walletExcessToro ? needToroTotal - walletExcessToro : 0n
   const maxFromLp = input.lpToroAtoms > minAskToro ? input.lpToroAtoms - minAskToro : 0n
   const wantFromLp = needFromLp < maxFromLp ? needFromLp : maxFromLp

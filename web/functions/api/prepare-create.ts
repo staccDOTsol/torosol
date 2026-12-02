@@ -93,6 +93,7 @@ export interface PrepareCreateRequest {
   solDepositFeeBps?: number
   solWithdrawalFeeBps?: number
   vaultId?: string | number
+  nonceHex?: string
 }
 
 export interface WalletLaunchTxStep {
@@ -929,7 +930,7 @@ function serializeLegacy(feePayer: PublicKey, recentBlockhash: string, instructi
 
 /**
  * Dynamically discovers whether `underlyingMint` is itself a live `toroWtvp` WrapVault's `wrapped_mint`
- * (offset 72) — ZERO hardcoded parent wrap tables (P0-5)!
+ * (offset 72) - ZERO hardcoded parent wrap tables (P0-5)!
  */
 async function discoverParentWrapVaultOnChain(env: WorkerEnv, underlyingMintStr: string): Promise<PublicKey | undefined> {
   if (
@@ -1456,10 +1457,13 @@ export async function handlePrepareCreate(env: WorkerEnv, body: PrepareCreateReq
     }
   } else {
     // New StakePool T22 LST via single-signer createAccountWithSeed + Mandatory `<SYM>/toroSOL` Whirlpool + ManagedPair!
-    const nonceHex = Array.from(
-      sha256Sync(utf8(`lst:${creatorStr}:${symbol}:${Date.now()}`)).slice(0, 5),
-      (b) => b.toString(16).padStart(2, '0'),
-    ).join('')
+    const suppliedNonce = typeof body.nonceHex === 'string' ? body.nonceHex.trim().toLowerCase() : ''
+    const nonceHex = /^[a-f0-9]{10}$/.test(suppliedNonce)
+      ? suppliedNonce
+      : Array.from(
+          sha256Sync(utf8(`lst:${creatorStr}:${symbol}:${Date.now()}`)).slice(0, 5),
+          (b) => b.toString(16).padStart(2, '0'),
+        ).join('')
     const mintSeed = `tm${nonceHex}`
     const poolSeed = `tp${nonceHex}`
     const vListSeed = `tv${nonceHex}`

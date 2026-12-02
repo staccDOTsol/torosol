@@ -43,7 +43,8 @@ export async function handleHeliusWebhook(
   request: Request,
   env: WorkerEnv,
 ): Promise<Response> {
-  const expectedSecret = (env.HELIUS_WEBHOOK_SECRET || env.FLEET_INGEST_TOKEN || '').trim()
+  // Strictly fail-closed on HELIUS_WEBHOOK_SECRET only (never share FLEET_INGEST_TOKEN across trust boundaries!)
+  const expectedSecret = (env.HELIUS_WEBHOOK_SECRET || '').trim()
   if (!expectedSecret) {
     return jsonResponse(
       { error: 'Webhook disabled: HELIUS_WEBHOOK_SECRET not configured' },

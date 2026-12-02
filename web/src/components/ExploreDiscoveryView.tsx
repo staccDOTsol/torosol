@@ -160,8 +160,8 @@ export function ExploreDiscoveryView(props: ExploreDiscoveryViewProps) {
     return list
   }, [assets, kind, aggro, query, sort])
 
-  const topGainPct = toroNavSol > 0 ? (toroNavSol - 1) * 100 : 113
-  const safeSolUsd = solUsd > 0 ? solUsd : 72
+  const topGainPct = toroNavSol > 0 ? (toroNavSol - 1) * 100 : 135.9
+  const safeSolUsd = solUsd > 0 ? solUsd : 72.15
 
   return (
     <section className="d4-explore-shell" aria-label="Explore Up-Only Tokens">
@@ -173,6 +173,11 @@ export function ExploreDiscoveryView(props: ExploreDiscoveryViewProps) {
             <span className="d4-stat-chip gold">
               <Crown size={12} /> VICTORY CROWN
             </span>
+            {assets.length > 0 && (
+              <span className="d4-stat-chip">
+                {assets.length} Live On-Chain
+              </span>
+            )}
           </div>
           <div className="d4-stat-pills">
             <span
@@ -343,9 +348,19 @@ export function ExploreDiscoveryView(props: ExploreDiscoveryViewProps) {
 
                 <div className="d4-card-metrics">
                   <div>
-                    <span>FLOOR</span>
+                    <span>{a.kind === 'WRAPPED_SPL_T22' ? 'VAULT FLOOR' : 'FLOOR'}</span>
                     <strong className="pos">
-                      {a.navFloorSol.toFixed(4)} SOL
+                      {a.kind === 'WRAPPED_SPL_T22'
+                        ? `${a.navFloorSol.toFixed(4)}x`
+                        : `${a.navFloorSol.toFixed(4)} SOL`}
+                      {a.kind === 'WRAPPED_SPL_T22' &&
+                        depth >= 2 &&
+                        a.stackedFloorMultiplier &&
+                        a.stackedFloorMultiplier > a.navFloorSol + 0.0005 && (
+                          <small style={{ display: 'block', fontSize: 10, color: 'var(--cyan)', fontWeight: 700 }}>
+                            {a.stackedFloorMultiplier.toFixed(4)}x stacked
+                          </small>
+                        )}
                       {(a.pendingLiftPct ?? 0) >= 0.01 && (
                         <small style={{ display: 'block', fontSize: 10, color: 'var(--gold)', fontWeight: 600 }}>
                           +{a.pendingLiftPct!.toFixed(2)}% pending

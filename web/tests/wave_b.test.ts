@@ -10,6 +10,7 @@ import { handlePrepareCrank } from '../functions/api/prepare-crank'
 import { handlePrepareCreatorAction } from '../functions/api/prepare-creator-action'
 import { handleGetAssets, resetAssetsCacheForTest } from '../functions/api/assets'
 import { handleGetCandles, resetCandlesCacheForTest } from '../functions/api/candles'
+import { buildArenaState } from '../functions/api/state'
 import { onRequestPost as fleetIngestPost } from '../functions/api/fleet-ingest'
 import { getIndexerStore, resetMemoryIndexerStoreForTest } from '../functions/api/_indexerStore'
 import { ToroIndexerDO, type Env } from '../src/worker'
@@ -555,7 +556,9 @@ describe('Wave B + #978 Final Spec Lock: Full Live Mainnet Verification', () => 
       const ingestJson = (await ingestRes.json()) as any
       expect(ingestJson.ok).toBe(true)
       expect(ingestJson.storage).toBe('do')
-      expect(scheduledAlarmAt).not.toBeNull()
+      // STRICT 0 KV WRITES when ToroIndexerDO persists cleanly (#1133) + no spurious idle alarm on fleet push!
+      expect(trap.writes).toBe(0)
+      expect(scheduledAlarmAt).toBeNull()
 
       // 2. /api/assets dynamically reflects live 69 rigs / 196 proto25 pools (NOT frozen at 51 / 178!)
       if (LIVE_RPC) {
@@ -565,8 +568,9 @@ describe('Wave B + #978 Final Spec Lock: Full Live Mainnet Verification', () => 
         expect(assetsRes.empireSummary.operatorFleetPoolCount).toBeGreaterThanOrEqual(69)
       }
 
-      // 3. ToroIndexerDO.alarm() (#971 C3) refreshes live NAV, updates alarm_runs, notifies sockets & re-arms
+      // 3. ToroIndexerDO.alarm() (#971 C3) refreshes live NAV, updates alarm_runs, notifies sockets & re-arms (120s w/ WS)
       await instance.alarm()
+      expect(scheduledAlarmAt).not.toBeNull()
       const statusRes = await instance.fetch(new Request('https://toro-indexer.internal/internal/status'))
       const status = (await statusRes.json()) as any
       expect(status.ok).toBe(true)
@@ -622,6 +626,29 @@ describe('Wave B + #978 Final Spec Lock: Full Live Mainnet Verification', () => 
       expect(exitUsdc.txVersion).toBe('v0')
       expect(exitUsdc.txBytes).toBeLessThanOrEqual(1232)
       expect(exitUsdc.simulation?.ok).toBe(true)
+
+      // 3. Live /api/assets sparklines (toroUSDC & toro2USDC clean, no 2.24 leak) + /api/state Epoch 1104 + tight 50bp slippage LST routes
+      const [assetsRes, stateRes, solToStaccTight] = await Promise.all([
+        handleGetAssets(env),
+        buildArenaState(env),
+        handlePrepareRoute(env, {
+          payer: OPERATOR,
+          inMint: ADDR.WSOL_MINT,
+          outMint: STACC_MINT,
+          amount: 0.01,
+          slippageBps: 50,
+        }),
+      ])
+      const usdcAsset = assetsRes.assets.find((a) => a.mint === TOROUSDC_MINT)
+      expect(usdcAsset).toBeDefined()
+      for (const pt of usdcAsset!.sparkline) {
+        expect(pt).toBeLessThan(1.5)
+      }
+      expect(stateRes.epoch.nextFeeEpoch).toBe(1104)
+      expect(stateRes.epoch.nextEpochFeeBps).toBeGreaterThan(0)
+      expect(stateRes.epoch.scheduledFeeEtaHours).toBeGreaterThan(0)
+      expect(solToStaccTight.ok).toBe(true)
+      expect(solToStaccTight.simulation?.ok).toBe(true)
       expect(trap.writes).toBe(0)
     },
     45_000,

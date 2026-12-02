@@ -720,7 +720,7 @@ function drawFloorChart(
   }
 
   const pts = rawPoints.filter((n) => Number.isFinite(n) && n > 0)
-  const series = pts.length >= 2 ? pts : [1.0, 1.08, 1.19, 1.32, 1.48, 1.66, 1.85, 2.02, 2.17]
+  const series = pts.length >= 2 ? pts : [1.0, 1.12, 1.28, 1.46, 1.65, 1.84, 2.04, 2.21, 2.36]
 
   let minV = series[0]!
   let maxV = series[0]!
@@ -1394,7 +1394,7 @@ export async function renderLaunchpadOrRouterOgPng(data: LaunchpadOgData): Promi
     s,
     isCreate
       ? '0% Wrap Mint. PDA-Owned 60/40 Auto-POL. Burnt-toroSOL Sink.'
-      : 'Exact post-T22-fee quotes across 178+ Orca pools in 1x 4KB TxV1.',
+      : `Exact post-T22-fee quotes across ${Math.max(195, data.activePools)}+ Orca pools in 1x 4KB TxV1.`,
     48,
     300,
     15,

@@ -642,7 +642,110 @@ const OG_BANNER_PATH_RE = /(?:^|\/)(?:og-torosol\.png|api\/og\/)/i
 
 const URI_IMAGE_OK_TTL_MS = 10 * 60 * 1000 // 10 minutes
 const URI_IMAGE_MISS_TTL_MS = 60 * 1000 // 60 seconds
+const MAX_REMOTE_METADATA_BYTES = 65_536
 const resolvedUriImageCache = new Map<string, { url: string; at: number }>()
+
+function isBlockedPrivateOrLocalHost(hostnameRaw: string): boolean {
+  const host = hostnameRaw.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
+  if (!host || !host.includes('.')) return true
+  if (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.arpa') ||
+    host === 'metadata.google.internal' ||
+    host === 'host.docker.internal'
+  ) {
+    return true
+  }
+  // Block IPv6 literals (loopback ::1, link-local fe80::, ULA fc00::/7, IPv4-mapped ::ffff:, etc.)
+  if (host.includes(':')) return true
+  // Block numeric/hex/octal obfuscated IPv4 or RFC1918/loopback/link-local/CGNAT/multicast/reserved ranges
+  if (/^(?:0x[0-9a-f]+|\d+)$/i.test(host)) return true
+  const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)
+  if (ipv4) {
+    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])]
+    if (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      a >= 224 ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 198 && (b === 18 || b === 19))
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Strict SSRF guard for server-side off-origin metadata fetches:
+ * HTTPS-only, default port 443, zero userinfo credentials, blocks RFC1918/loopback/link-local/IPv6/self-origin.
+ */
+export function isSafePublicHttpsUrl(rawUrl: string, selfHost?: string): boolean {
+  try {
+    const parsed = new URL(rawUrl)
+    if (parsed.protocol !== 'https:') return false
+    if (parsed.username || parsed.password) return false
+    if (parsed.port && parsed.port !== '443') return false
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
+    if (isBlockedPrivateOrLocalHost(host)) return false
+    const normSelf = (selfHost || '').toLowerCase().replace(/\.$/, '')
+    if (normSelf && (host === normSelf || host.endsWith(`.${normSelf}`))) return false
+    if (host === 'torosol.fun' || host.endsWith('.torosol.fun')) return false
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Streams a Response body via ReadableStream getReader() with a hard byte cap so hostile/giant
+ * remote payloads cannot OOM the Worker isolate before length checks.
+ */
+export async function readResponseTextCapped(res: Response, maxBytes = MAX_REMOTE_METADATA_BYTES): Promise<string | null> {
+  const clHeader = res.headers.get('Content-Length')
+  if (clHeader !== null) {
+    const cl = Number(clHeader)
+    if (Number.isFinite(cl) && cl > maxBytes) {
+      try {
+        await res.body?.cancel()
+      } catch {}
+      return null
+    }
+  }
+  if (!res.body) return ''
+  const reader = res.body.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (!value || value.byteLength === 0) continue
+      total += value.byteLength
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {})
+        return null
+      }
+      chunks.push(value)
+    }
+  } catch {
+    return null
+  }
+  const merged = new Uint8Array(total)
+  let offset = 0
+  for (const c of chunks) {
+    merged.set(c, offset)
+    offset += c.byteLength
+  }
+  return new TextDecoder().decode(merged)
+}
 
 function normalizeSafeMediaUrl(raw: unknown): string {
   let s = String(raw ?? '').trim()
@@ -653,10 +756,13 @@ function normalizeSafeMediaUrl(raw: unknown): string {
   if (s.startsWith('/api/img/') || s.startsWith('/api/media/')) {
     return s
   }
-  if (!/^https?:\/\//i.test(s)) return ''
+  if (!/^https:\/\//i.test(s)) return ''
   try {
     const parsed = new URL(s)
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return ''
+    if (parsed.protocol !== 'https:') return ''
+    if (parsed.username || parsed.password) return ''
+    if (parsed.port && parsed.port !== '443') return ''
+    if (isBlockedPrivateOrLocalHost(parsed.hostname)) return ''
     if (/\.svg(\?|$)/i.test(parsed.pathname)) return ''
     return parsed.toString()
   } catch {
@@ -715,9 +821,15 @@ export async function resolveImageUrlFromMetadataUri(
       }
     }
 
-    // 3. Cached or fast off-origin HTTPS / IPFS JSON fetch
+    // 3. Cached or fast off-origin HTTPS / IPFS JSON fetch (strict SSRF guard + no redirects + 65KB stream cap).
+    // Strictly pinned immutable /api/meta/<64-hex> content-addressed JSON is also permitted on cold local miss.
     const normalizedUri = normalizeSafeMediaUrl(trimmed)
-    if (normalizedUri) {
+    let selfHost = ''
+    try {
+      selfHost = new URL(origin).hostname
+    } catch {}
+    const isPinnedImmutableMeta = /^https:\/\/torosol\.fun\/api\/meta\/[a-f0-9]{64}(?:\.json)?$/i.test(normalizedUri)
+    if (normalizedUri && (isSafePublicHttpsUrl(normalizedUri, selfHost) || isPinnedImmutableMeta)) {
       const now = Date.now()
       const cached = resolvedUriImageCache.get(normalizedUri)
       if (cached) {
@@ -731,16 +843,20 @@ export async function resolveImageUrlFromMetadataUri(
       try {
         const res = await fetch(normalizedUri, {
           method: 'GET',
+          redirect: 'error',
           headers: { Accept: 'application/json, image/*;q=0.8' },
           signal: AbortSignal.timeout(2_500),
         })
         if (res.ok) {
           const ct = (res.headers.get('Content-Type') || '').toLowerCase()
           if (ct.startsWith('image/') && !ct.includes('svg')) {
+            try {
+              await res.body?.cancel()
+            } catch {}
             resolved = sanitizeTokenAvatarUrl(normalizedUri, mint)
           } else {
-            const text = await res.text()
-            if (text.length <= 65_536) {
+            const text = await readResponseTextCapped(res, MAX_REMOTE_METADATA_BYTES)
+            if (text !== null && text.length > 0) {
               const parsed = JSON.parse(text) as { image?: unknown; properties?: { files?: Array<{ uri?: unknown }> } }
               const candidate =
                 typeof parsed?.image === 'string'

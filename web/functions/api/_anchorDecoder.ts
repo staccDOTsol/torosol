@@ -662,7 +662,7 @@ const EVENT_DECODERS: Record<string, EventFieldDecoder> = {
     }
   },
 
-  // Exact `wrap.rs` Anchor v2 events (8 structs — synced with toro-protocol/src/wrap.rs!)
+  // Exact `wrap.rs` Anchor v2 events (8 structs - synced with toro-protocol/src/wrap.rs!)
   WrappedMintCreated: (r) => {
     const wrapVault = r.pubkey()
     const unwrappedMint = r.pubkey()
@@ -970,7 +970,7 @@ const EVENT_DECODERS: Record<string, EventFieldDecoder> = {
     }
   },
 
-  // Exact `router.rs` Anchor v2 events (5 structs — synced with toro-protocol/src/router.rs!)
+  // Exact `router.rs` Anchor v2 events (5 structs - synced with toro-protocol/src/router.rs!)
   RouterConfigInitialized: (r) => {
     const creator = r.pubkey()
     const aggroPreset = r.u8()
@@ -1433,7 +1433,27 @@ function parseLiveToroSolMainnetFact(
   // Support Helius Enhanced Webhook tokenTransfers / nativeTransfers AND RPC pre/postTokenBalances
   let toroDelta = 0
   let toroBurnedDirect = 0
+  let toroBurnedFromTopIx = 0
   let solLeg = 0
+
+  // Parse top-level jsonParsed T22 burn / burnChecked instructions for ADDR.TORO_MINT.
+  // This captures exact 60/40 NAV-accreting burns even when WithdrawWithheld + BurnChecked
+  // happen in the same tx (where postBalance - preBalance == 0), while excluding SP12tWFx
+  // inner WithdrawSol burns (which are SOL redemptions, not pure supply burns).
+  const topIxs: any[] = tx?.transaction?.message?.instructions ?? []
+  for (const ix of topIxs) {
+    const parsedType = ix?.parsed?.type
+    if (parsedType !== 'burn' && parsedType !== 'burnChecked') continue
+    const info = ix?.parsed?.info
+    if (!info || info.mint !== ADDR.TORO_MINT) continue
+    const uiAmt = safeNonNeg(info?.tokenAmount?.uiAmount, 0)
+    if (uiAmt > 0) {
+      toroBurnedFromTopIx += uiAmt
+    } else if (info?.amount !== undefined) {
+      const raw = Number(info.amount)
+      if (Number.isFinite(raw) && raw > 0) toroBurnedFromTopIx += raw / 1e9
+    }
+  }
 
   if (Array.isArray(tx?.tokenTransfers) && tx.tokenTransfers.length > 0) {
     for (const tr of tx.tokenTransfers) {
@@ -1521,6 +1541,7 @@ function parseLiveToroSolMainnetFact(
 
   const hasBurn =
     txType === 'BURN' ||
+    toroBurnedFromTopIx > 0 ||
     logStr.includes('Instruction: Burn') ||
     logStr.includes('BurnChecked')
   const hasWithheld =
@@ -1532,10 +1553,17 @@ function parseLiveToroSolMainnetFact(
   const hasDepositSol = logStr.includes('Instruction: DepositSol')
   const hasWithdraw =
     logStr.includes('Instruction: WithdrawSol') || logStr.includes('WithdrawStake')
+  const hasLpMutation =
+    logStr.includes('IncreaseLiquidity') ||
+    logStr.includes('DecreaseLiquidity') ||
+    logStr.includes('OpenPosition') ||
+    logStr.includes('ClosePosition')
   const hasFeeLever =
     logStr.includes('Instruction: SetFeeRate') || logStr.includes('SetTransferFee')
   const hasStakeCrank =
     logStr.includes('UpdateStakePoolBalance') || logStr.includes('UpdateValidatorListBalance')
+  // Distinguish pure NAV-accreting top-level burns from SP12tWFx WithdrawSol inner redemption burns
+  const hasDirectBurn = toroBurnedFromTopIx > 0 || (hasBurn && !hasWithdraw)
 
   let kind = 'SWAP'
   let label = 'MAINNET TOROSOL PULSE'
@@ -1545,16 +1573,33 @@ function parseLiveToroSolMainnetFact(
   let toroBurned = 0
   let feeBps = 200
 
-  if (hasBurn && hasWithheld) {
+  if (hasDirectBurn && hasWithheld) {
     kind = 'CRANK_60_40'
-    toroBurned = toroBurnedDirect > 0 ? toroBurnedDirect : Math.abs(toroDelta)
+    toroBurned =
+      toroBurnedFromTopIx > 0
+        ? toroBurnedFromTopIx
+        : toroBurnedDirect > 0
+          ? toroBurnedDirect
+          : Math.abs(toroDelta)
     label = 'T22 FEE SWEEP + 60/40 BURN'
     detail = `Burned ${toroBurned.toFixed(6)} toroSOL from withheld fees + NAV crank`
     amountIn = toroBurned
     amountOut = solLeg
-  } else if (hasBurn) {
+  } else if (hasWithheld && hasWithdraw) {
+    kind = 'REDEEM'
+    label = 'T22 FEE SWEEP -> SOL'
+    detail = `Swept withheld toroSOL fees -> ${solLeg.toFixed(4)} SOL (StakePool redeem)`
+    amountIn = Math.abs(toroDelta)
+    amountOut = solLeg
+    feeBps = 50
+  } else if (hasDirectBurn) {
     kind = 'BURN'
-    toroBurned = toroBurnedDirect > 0 ? toroBurnedDirect : Math.abs(toroDelta)
+    toroBurned =
+      toroBurnedFromTopIx > 0
+        ? toroBurnedFromTopIx
+        : toroBurnedDirect > 0
+          ? toroBurnedDirect
+          : Math.abs(toroDelta)
     label = 'BURN TO NAV FLOOR'
     detail = `Permanently burned ${toroBurned.toFixed(6)} toroSOL${hasStakeCrank ? ' + StakePool crank' : ''}`
     amountIn = toroBurned
@@ -1597,13 +1642,21 @@ function parseLiveToroSolMainnetFact(
     detail = `${Math.abs(toroDelta).toFixed(4)} toroSOL transfer (T22 burn fee accrued)`
   }
 
-  // Implied spot SOL/toroSOL for swaps where both legs are cleanly observed
+  // Implied spot SOL/toroSOL for pure swaps only (never multi-leg LP/sweep/mint/redeem txs!).
+  // Tight 0.85x..1.25x NAV sanity band prevents multi-hop keeper SOL legs from creating fake wick spikes.
   let impliedSpot = 0
-  if (hasSwap && Math.abs(toroDelta) > 0.0001 && solLeg > 0.0001) {
+  if (
+    hasSwap &&
+    !hasWithheld &&
+    !hasDepositSol &&
+    !hasWithdraw &&
+    !hasLpMutation &&
+    Math.abs(toroDelta) > 0.0005 &&
+    solLeg > 0.0005
+  ) {
     const rawSpot = solLeg / Math.abs(toroDelta)
-    // Sanity band around NAV (0.5x to 4.0x) so unrelated SOL rent/fees never create fake wick spikes
     const ref = currentNavSol > 0 ? currentNavSol : 2.0
-    if (rawSpot >= ref * 0.5 && rawSpot <= ref * 4.0) {
+    if (rawSpot >= ref * 0.85 && rawSpot <= ref * 1.25) {
       impliedSpot = roundNum(rawSpot, 8)
     }
   }
@@ -1648,7 +1701,7 @@ function parseLiveToroSolMainnetFact(
       navFloorSol: navAfter > 0 ? navAfter : priceForCandle,
       volSol: roundNum(safeNonNeg(volSol, 0), 8),
       volUsd: roundNum(safeNonNeg(volSol, 0) * solUsd, 4),
-      isBurn: hasBurn || toroBurned > 0,
+      isBurn: hasDirectBurn || toroBurned > 0,
       isSwap: hasSwap,
     }
   }

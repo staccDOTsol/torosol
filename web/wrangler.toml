@@ -18,7 +18,36 @@ head_sampling_rate = 0.05
 directory = "./dist"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
-run_worker_first = ["/", "/og-torosol.png", "/favicon.ico", "/api/*", "/token/*", "/create", "/explore", "/router", "/fleet", "/portfolio", "/portfolio/*"]
+run_worker_first = [
+  "/",
+  "/og-torosol.png",
+  "/favicon.ico",
+  "/actions.json",
+  "/.well-known/*",
+  "/mcp",
+  "/llms.txt",
+  "/llms-full.txt",
+  "/openapi.json",
+  "/skill.md",
+  "/robots.txt",
+  "/sitemap.xml",
+  "/api/*",
+  "/token/*",
+  "/mint",
+  "/mint/*",
+  "/swap",
+  "/swap/*",
+  "/crank",
+  "/crank/*",
+  "/launch",
+  "/launch/*",
+  "/create",
+  "/explore",
+  "/router",
+  "/fleet",
+  "/portfolio",
+  "/portfolio/*"
+]
 
 # Existing KV namespace (preserved strictly for legacy fleet-ingest read fallback; ZERO KV writes on reads or indexer!)
 [[kv_namespaces]]

@@ -21,6 +21,7 @@ import {
   type PortfolioOgHolding,
 } from './lib/ogImage'
 import * as assets from '../functions/api/assets'
+import * as bounties from '../functions/api/bounties'
 import * as candles from '../functions/api/candles'
 import * as events from '../functions/api/events'
 import * as fleet from '../functions/api/fleet'
@@ -45,6 +46,21 @@ import * as tx from '../functions/api/tx'
 import * as walletBalance from '../functions/api/wallet-balance'
 import * as webhookHelius from '../functions/api/webhook/helius'
 import * as ws from '../functions/api/ws'
+import {
+  handleActionsCrank,
+  handleActionsJson,
+  handleActionsLaunch,
+  handleActionsMint,
+  handleActionsSwap,
+  renderBlinkSquareIconPng,
+} from '../functions/api/_actions'
+import {
+  handleLlmsRoute,
+  handleOpenApiRoute,
+  handleRobotsRoute,
+  handleSitemapRoute,
+} from '../functions/api/agentDiscovery'
+import { handleMcpEndpoint, handleWellKnownMcp } from '../functions/api/mcp'
 
 export interface Env extends WorkerEnv {
   ASSETS: Fetcher
@@ -90,6 +106,7 @@ const API_ROUTES: Record<string, RouteEntry> = {
   '/api/candles': { GET: candles.onRequestGet, OPTIONS: candles.onRequestOptions },
   '/api/events': { GET: events.onRequestGet, OPTIONS: events.onRequestOptions },
   '/api/assets': { GET: assets.onRequestGet, OPTIONS: assets.onRequestOptions },
+  '/api/bounties': { GET: bounties.onRequestGet, OPTIONS: bounties.onRequestOptions },
   '/api/portfolio': { GET: portfolio.onRequestGet, OPTIONS: portfolio.onRequestOptions },
   '/api/stream': { GET: stream.onRequestGet, OPTIONS: stream.onRequestOptions },
   '/api/webhook/helius': { POST: webhookHelius.onRequestPost, OPTIONS: webhookHelius.onRequestOptions },
@@ -192,7 +209,7 @@ export class ToroIndexerDO {
       if (typeof storageAny.setAlarm === 'function') {
         const cur = typeof storageAny.getAlarm === 'function' ? await storageAny.getAlarm() : null
         if (!cur || cur < nowMs) {
-          await storageAny.setAlarm(nowMs + 60_000)
+          await storageAny.setAlarm(nowMs + 120_000)
         }
       }
     } catch {}
@@ -214,6 +231,18 @@ export class ToroIndexerDO {
     let discoveredAssets = 0
     let clientsNotified = 0
 
+    let prevNavSol = 0
+    let prevAlarmRuns = 0
+    try {
+      const prevMeta = this.state.storage.sql
+        .exec<{ last_nav_sol: number; alarm_runs: number }>(
+          'SELECT last_nav_sol, alarm_runs FROM do_alarm_meta WHERE id = 1 LIMIT 1',
+        )
+        .toArray()[0]
+      prevNavSol = Number(prevMeta?.last_nav_sol ?? 0)
+      prevAlarmRuns = Number(prevMeta?.alarm_runs ?? 0)
+    } catch {}
+
     try {
       const store = getIndexerStore(this.env)
       const snap = await fetchLiveToroSpotAndNav(this.env)
@@ -227,11 +256,16 @@ export class ToroIndexerDO {
         volSol: 0,
         volUsd: 0,
       })
-      if (rolled.length > 0) {
+      // Conserve D1 daily write quota: write alarm candles on NAV movement (> 1e-5) or every 5th alarm
+      const shouldPersistCandles = Math.abs(navSol - prevNavSol) > 1e-5 || prevAlarmRuns % 5 === 0
+      if (rolled.length > 0 && shouldPersistCandles) {
         await store.upsertCandles(rolled)
       }
-      const disc = await discoverLiveToroProtocolAssets(this.env, store, snap.solUsd).catch(() => null)
-      discoveredAssets = disc?.discoveredCount ?? 0
+      // Run full protocol GPA discovery only every 5th alarm (~10-25 min) to conserve Helius RPC credits
+      if (prevAlarmRuns % 5 === 0) {
+        const disc = await discoverLiveToroProtocolAssets(this.env, store, snap.solUsd).catch(() => null)
+        discoveredAssets = disc?.discoveredCount ?? 0
+      }
 
       const sockets = this.state.getWebSockets()
       const c1m = rolled.find((c) => c.tf === '1m')
@@ -272,7 +306,7 @@ export class ToroIndexerDO {
       )
     } catch {}
 
-    // Re-arm 60s alarm while sockets are connected or recent activity occurred within 10 minutes
+    // Re-arm alarm (120s while WS sockets are connected, 300s while recently active within 10m)
     try {
       const hasSockets = this.state.getWebSockets().length > 0
       const recentlyActive = nowMs - lastActivityMs < 10 * 60_000
@@ -280,7 +314,7 @@ export class ToroIndexerDO {
         setAlarm?: (scheduledTime: number | Date) => Promise<void>
       }
       if ((hasSockets || recentlyActive) && typeof storageAny.setAlarm === 'function') {
-        await storageAny.setAlarm(nowMs + 60_000)
+        await storageAny.setAlarm(nowMs + (hasSockets ? 120_000 : 300_000))
       }
     } catch {}
 
@@ -508,7 +542,7 @@ export class ToroIndexerDO {
             updatedAt,
             rawText,
           )
-          await this.touchActivityAndEnsureAlarm()
+          // Do NOT wake idle DO alarms on background fleet pushes (avoids 24/7 empty-room alarm churn!)
           return jsonResponse({ ok: true, updatedAt, bytes: rawText.length, storage: 'do' }, 200)
         } catch (err) {
           return jsonResponse({ error: err instanceof Error ? err.message : 'DO fleet write failed' }, 500)
@@ -668,6 +702,14 @@ function isDeepLinkOgPath(pathname: string): boolean {
   return (
     pathname === '/' ||
     pathname.startsWith('/token/') ||
+    pathname === '/mint' ||
+    pathname.startsWith('/mint/') ||
+    pathname === '/swap' ||
+    pathname.startsWith('/swap/') ||
+    pathname === '/crank' ||
+    pathname.startsWith('/crank/') ||
+    pathname === '/launch' ||
+    pathname.startsWith('/launch/') ||
     pathname === '/create' ||
     pathname === '/explore' ||
     pathname === '/router' ||
@@ -774,7 +816,8 @@ function describeAssetForOg(a: assets.AssetScreenerItem): {
 function pngResponse(png: Uint8Array, extraHeaders?: Record<string, string>): Response {
   const headers = new Headers({
     'Content-Type': 'image/png',
-    'Cache-Control': 'public, max-age=60, s-maxage=60, stale-while-revalidate=300',
+    'Cache-Control': 'public, max-age=60, s-maxage=300, stale-while-revalidate=600',
+    'Access-Control-Allow-Origin': '*',
     'X-Content-Type-Options': 'nosniff',
     ...extraHeaders,
   })
@@ -821,7 +864,28 @@ async function handleOgPngRoute(
 
   let png: Uint8Array | null = null
 
-  if (normalized === '/api/og/arena.png') {
+  // 1:1 640x640 Solana Actions v2.2 / Dialect Blink square PNG icons (< 100KB, CORS *, 0 KV writes)
+  if (normalized.startsWith('/api/og/blink/')) {
+    const assetsRes = await withTimeout(assets.handleGetAssets(env), 2_200, null)
+    const toro = assetsRes?.assets.find((a) => a.mint === ADDR.TORO_MINT || a.kind === 'TOROSOL')
+    const toroSpark = buildMonotonicSparkline(toro?.sparkline, toro?.navFloorSol || 2.36)
+    if (normalized === '/api/og/blink/mint.png') {
+      png = await renderBlinkSquareIconPng({ accentRgb: [16, 185, 129], sparkline: toroSpark })
+    } else if (normalized === '/api/og/blink/swap.png') {
+      png = await renderBlinkSquareIconPng({ accentRgb: [6, 182, 212], sparkline: toroSpark })
+    } else if (normalized === '/api/og/blink/crank.png') {
+      png = await renderBlinkSquareIconPng({ accentRgb: [245, 158, 11], sparkline: toroSpark })
+    } else if (normalized === '/api/og/blink/launch.png') {
+      png = await renderBlinkSquareIconPng({ accentRgb: [255, 30, 66], sparkline: toroSpark })
+    } else if (normalized.startsWith('/api/og/blink/token/')) {
+      const mint = safeDecode(normalized.slice('/api/og/blink/token/'.length, -'.png'.length))
+      const found = assetsRes?.assets.find((a) => a.mint === mint)
+      const spark = buildMonotonicSparkline(found?.sparkline, found?.navFloorSol || 1.05)
+      const accent: readonly [number, number, number] =
+        found?.kind === 'WRAPPED_SPL_T22' ? [245, 158, 11] : [16, 185, 129]
+      png = await renderBlinkSquareIconPng({ accentRgb: accent, sparkline: spark })
+    }
+  } else if (normalized === '/api/og/arena.png') {
     const [assetsRes, liveSnap] = await Promise.all([
       withTimeout(assets.handleGetAssets(env), 3_000, null),
       withTimeout(fetchLiveToroSpotAndNav(env), 2_500, null),
@@ -1097,30 +1161,39 @@ async function resolveLiveOgTagsForRoute(
     }
   }
 
-  if (pathname === '/fleet') {
+  if (pathname === '/fleet' || pathname === '/crank' || pathname.startsWith('/crank/')) {
     return {
-      title: '51+ Rig Kingmaker Fleet & 384-Config POL Ops | torosol.fun',
-      description: 'Live 24/7 arb-induction fleet: 51+ toroSOL rigs, 178 active proto25 pools across 384 Orca configs, 100% protocol rake, KBI 98.9, and MostAggro flash-detonation.',
+      title: '69-Rig Kingmaker Fleet & 60/40 Burn Bounties | torosol.fun',
+      description: 'Live 24/7 arb-induction fleet: 69 toroSOL rigs, 195 active proto25 pools across 384 Orca configs, 100% protocol rake, and permissionless 1.5% crank bounties.',
       image: `${origin}/api/og/fleet.png?v=${v}`,
-      url: `${origin}/fleet`,
+      url: `${origin}${pathname}`,
     }
   }
 
-  if (pathname === '/create') {
+  if (pathname === '/create' || pathname === '/launch' || pathname.startsWith('/launch/')) {
     return {
       title: 'Launch Up-Only StakePool LST or PR #694 Wrapper | torosol.fun',
-      description: '1-click atomic TransactionV1 launchpad for Token-2022 transfer-fee StakePool LSTs and Any-SPL appreciating wrappers with 0% wrap mint and PDA-owned 60/40 POL.',
+      description: '1-click launchpad for Token-2022 transfer-fee StakePool LSTs and Any-SPL appreciating wrappers with 0% wrap mint and PDA-owned 60/40 POL.',
       image: `${origin}/api/og/create.png?v=${v}`,
-      url: `${origin}/create`,
+      url: `${origin}${pathname}`,
     }
   }
 
-  if (pathname === '/router') {
+  if (pathname === '/router' || pathname === '/swap' || pathname.startsWith('/swap/')) {
     return {
       title: 'Permissionless 0% NAV LST & Wrap Router | torosol.fun',
-      description: 'Zero-registry atomic TransactionV1 router across wSOL, SPL/T22 StakePool LSTs, toroSOL, and PR #694 recursive wrappers with exact post-T22-fee quotes.',
+      description: 'Zero-registry atomic router across wSOL, SPL/T22 StakePool LSTs, toroSOL, and PR #694 recursive wrappers with exact post-T22-fee quotes.',
       image: `${origin}/api/og/router.png?v=${v}`,
-      url: `${origin}/router`,
+      url: `${origin}${pathname}`,
+    }
+  }
+
+  if (pathname === '/mint' || pathname.startsWith('/mint/')) {
+    return {
+      title: 'Mint toroSOL at 0% Direct NAV | torosol.fun',
+      description: 'Up-only Sanctum StakePool LST, 100% on-chain backed, 0% direct NAV mint, 69 Orca rigs across 195 pools burning fees into NAV.',
+      image: `${origin}/api/og/arena.png?v=${v}`,
+      url: `${origin}${pathname}`,
     }
   }
 
@@ -1134,9 +1207,9 @@ function injectCompleteOgHtml(rawHtml: string, og: OgMetaTags): string {
     const re = new RegExp(`<meta\\s+${attrName}="${key}"\\s+content="[^"]*"\\s*\\/?>`, 'i')
     const tag = `<meta ${attrName}="${key}" content="${safe}" />`
     if (re.test(out)) {
-      out = out.replace(re, tag)
+      out = out.replace(re, () => tag)
     } else if (out.includes('</head>')) {
-      out = out.replace('</head>', `  ${tag}\n</head>`)
+      out = out.replace('</head>', () => `  ${tag}\n</head>`)
     }
   }
   ensureMeta('property', 'og:image', og.image)
@@ -1158,6 +1231,62 @@ export default {
       url.pathname.length > 1 && url.pathname.endsWith('/')
         ? url.pathname.slice(0, -1)
         : url.pathname
+
+    // Solana Actions v2.2 / Dialect Blinks discovery rules (/actions.json & /.well-known/actions.json)
+    if (pathname === '/actions.json' || pathname === '/.well-known/actions.json') {
+      return handleActionsJson(request.method)
+    }
+
+    // Remote Stateless Streamable HTTP MCP (/mcp, /api/mcp, /.well-known/mcp.json)
+    if (pathname === '/.well-known/mcp.json' || pathname === '/api/mcp') {
+      return handleWellKnownMcp(request, env)
+    }
+    if (pathname === '/mcp') {
+      return handleMcpEndpoint(request, env)
+    }
+
+    // AI-Agent Discovery & Search Engine Specs (0 KV writes)
+    if (pathname === '/llms.txt') {
+      return handleLlmsRoute(request, env, false)
+    }
+    if (pathname === '/llms-full.txt' || pathname === '/skill.md') {
+      return handleLlmsRoute(request, env, true)
+    }
+    if (pathname === '/openapi.json') {
+      return handleOpenApiRoute(request, env)
+    }
+    if (pathname === '/robots.txt') {
+      return handleRobotsRoute(request, env)
+    }
+    if (pathname === '/sitemap.xml') {
+      return handleSitemapRoute(request, env)
+    }
+
+    // Solana Actions v2.2 / Blinks API endpoints (/api/actions/{mint,swap,crank,launch})
+    if (pathname === '/api/actions/mint' || pathname.startsWith('/api/actions/mint/')) {
+      const target = pathname.startsWith('/api/actions/mint/')
+        ? safeDecode(pathname.slice('/api/actions/mint/'.length))
+        : ''
+      return handleActionsMint(request, env, target)
+    }
+    if (pathname === '/api/actions/swap' || pathname.startsWith('/api/actions/swap/')) {
+      const pair = pathname.startsWith('/api/actions/swap/')
+        ? safeDecode(pathname.slice('/api/actions/swap/'.length))
+        : ''
+      return handleActionsSwap(request, env, pair)
+    }
+    if (pathname === '/api/actions/crank' || pathname.startsWith('/api/actions/crank/')) {
+      const targetMint = pathname.startsWith('/api/actions/crank/')
+        ? safeDecode(pathname.slice('/api/actions/crank/'.length))
+        : ''
+      return handleActionsCrank(request, env, targetMint)
+    }
+    if (pathname === '/api/actions/launch' || pathname.startsWith('/api/actions/launch/')) {
+      const sub = pathname.startsWith('/api/actions/launch/')
+        ? safeDecode(pathname.slice('/api/actions/launch/'.length))
+        : ''
+      return handleActionsLaunch(request, env, sub)
+    }
 
     // Clean SVG favicon on /favicon.ico so browsers never receive SPA HTML
     if ((request.method === 'GET' || request.method === 'HEAD') && pathname === '/favicon.ico') {

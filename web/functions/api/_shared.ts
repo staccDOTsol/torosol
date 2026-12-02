@@ -170,7 +170,9 @@ export function jsonResponse(data: unknown, status = 200, extraHeaders: Record<s
       ...(isNullBody ? {} : { 'Content-Type': 'application/json; charset=utf-8' }),
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type',
+      'Access-Control-Allow-Headers':
+        'Content-Type, Accept, Authorization, Mcp-Protocol-Version, Mcp-Session-Id, Last-Event-ID, X-Accept-Action-Version, X-Accept-Blockchain-Ids',
+      'Access-Control-Expose-Headers': 'Mcp-Session-Id, Mcp-Protocol-Version, X-Action-Version, X-Blockchain-Ids',
       ...extraHeaders,
     },
   })
@@ -1004,7 +1006,7 @@ export async function fetchDeterministicVol24h(env: WorkerEnv): Promise<CachedVo
           tier4aUsd,
           tier4bUsd,
           tier4cUsd,
-          trackedPoolCount: allToroPools.length,
+          trackedPoolCount: Math.max(allToroPools.length, (j.pools ?? []).length),
           source: 'jupiter-pools',
           updatedAt: new Date(now).toISOString(),
           fetchedAtMs: now,

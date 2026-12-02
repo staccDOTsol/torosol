@@ -311,7 +311,7 @@ export async function handlePrepareBurn(
 
   const legacyBytes = tx.serialize({ requireAllSignatures: false, verifySignatures: false })
   const unsignedTxLegacyBase64 = bytesToBase64(legacyBytes)
-  // Canonical 1x atomic <= 4,096 B Solana TransactionV1 (0x81) — strip ComputeBudget ixs since v1 carries CU & priority fee in config header!
+  // Canonical 1x atomic <= 4,096 B Solana TransactionV1 (0x81) - strip ComputeBudget ixs since v1 carries CU & priority fee in config header!
   const v1CoreIxs = tx.instructions.filter(
     (ix) => !ix.programId.equals(ComputeBudgetProgram.programId),
   )

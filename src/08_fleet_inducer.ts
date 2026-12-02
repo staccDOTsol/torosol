@@ -49,6 +49,7 @@ import {
 import {
   createAssociatedTokenAccountIdempotentInstruction,
   createCloseAccountInstruction,
+  createInitializeAccountInstruction,
   createSyncNativeInstruction,
 } from '@solana/spl-token'
 import fs from 'node:fs'
@@ -103,11 +104,19 @@ import {
 import { ACTIVE_AGGRO_PRESET, ACTIVE_AGGRO_PROFILE, computeBridgeTriggerBpsForPreset } from './lib_protocol_dials'
 import {
   computeFleetSurgeThresholdsBps,
+  computeMultiLegT22BreakEvenBps,
   computeSideRigClearingBps,
   decodeTransferFeeBodyForEpoch,
   isBanditTransferFeeEligible,
   lookupCachedTransferFeeBps,
 } from './lib/epoch_fee_math'
+import {
+  FLEET_BATCH_MIN_POOL_USD,
+  FLEET_BATCH_MIN_TOTAL_USD,
+  FLEET_HARVEST_MIN_SOL_GUARD,
+  FLEET_SINGLE_MIN_HARVEST_USD,
+  packZeroRentHarvestBatches,
+} from './lib/fleet_harvest_math'
 import {
   computeAmountsForLiquidity,
   deriveAta,
@@ -199,7 +208,7 @@ const KINGMAKER_FILE = path.join(STATE_DIR, 'kingmaker_blueprint.json')
 const KINGMAKER_RIGS_FILE = path.join(STATE_DIR, 'kingmaker_rigs.json')
 const GRAPH_BRIDGE_RIGS_FILE = path.join(STATE_DIR, 'graph_bridge_rigs.json')
 const PROTOCOL_KINGMAKER_RIGS_FILE = path.join(STATE_DIR, 'protocol_kingmaker_rigs.json')
-const PROTOCOL_DISCOVERY_POLL_MS = Math.min(90_000, Math.max(30_000, Number(process.env.FLEET_PROTO_DISCOVERY_MS ?? '60000')))
+const PROTOCOL_DISCOVERY_POLL_MS = Math.min(600_000, Math.max(60_000, Number(process.env.FLEET_PROTO_DISCOVERY_MS ?? '300000')))
 const T22_SCAN_FILE = path.join(STATE_DIR, 'fee_sweep_t22.json')
 const PROTOCOL_DIALS_STATE_FILE = path.join(STATE_DIR, 'protocol_dials_state.json')
 const DOUBLE_BURN_BRIDGE_STATE_FILE = path.join(STATE_DIR, 'double_burn_bridge_state.json')
@@ -236,10 +245,13 @@ const INVENTORY_REFRESH_MS = Number(process.env.FLEET_INVENTORY_MS ?? '300000')
 const FULL_FLEET_REFRESH_MS = Number(process.env.FLEET_FULL_REFRESH_MS ?? '600000')
 const HARVEST_TICK_MS = Number(process.env.FLEET_HARVEST_TICK_MS ?? String(30 * 60_000))
 
-// Hard SOL guardrails protecting toroSOL keeper's MIN_SOL_RESERVE = 0.180 SOL / SOL_DEPLOY_FLOOR = 0.185 SOL
+// Hard SOL guardrails protecting toroSOL keeper's MIN_SOL_RESERVE = 0.180 SOL / SOL_DEPLOY_FLOOR = 0.25 SOL
 const MIN_SOL_FEE_GUARD = Math.max(0.185, Number(process.env.FLEET_MIN_SOL_FEE_GUARD ?? '0.185'))
-const MIN_SOL_GUARD = Math.max(0.21, Number(process.env.FLEET_MIN_SOL_GUARD ?? '0.21'))
-const MIN_HARVEST_USD = Math.max(0.20, Number(process.env.FLEET_MIN_HARVEST_USD ?? '0.20'))
+const MIN_SOL_GUARD = Math.max(FLEET_HARVEST_MIN_SOL_GUARD, Number(process.env.FLEET_MIN_SOL_GUARD ?? String(FLEET_HARVEST_MIN_SOL_GUARD)))
+const MIN_HARVEST_USD = Math.max(
+  FLEET_SINGLE_MIN_HARVEST_USD,
+  Number(process.env.FLEET_MIN_HARVEST_USD ?? String(FLEET_SINGLE_MIN_HARVEST_USD)),
+)
 const MAX_ZERO_FEE_DAILY_SOL = Math.min(0.005, Number(process.env.FLEET_MAX_ZERO_FEE_DAILY_SOL ?? '0.003'))
 const ZERO_FEE_SWAP_SOL = Math.min(0.002, Number(process.env.FLEET_ZERO_FEE_SWAP_SOL ?? '0.001'))
 const PRIO_FEE = Number(process.env.PRIO_FEE ?? '3000')
@@ -3014,6 +3026,12 @@ async function refreshProtocolLaunchesAndOracles(
 
     const verifiedMintsNeedingSeed: string[] = []
     const nextAutoEnrolled: KingmakerRigSpec[] = []
+    const pendingAutoEnrollMps: Array<{
+      mp: NonNullable<ReturnType<typeof snap.managedPairByAssetMint.get>>
+      rep: UnderlyingSafetyReport
+      wpStr: string
+      cfgStr: string
+    }> = []
 
     for (const mintStr of discoveredMints) {
       const rep = await checkUnderlyingSafety(ctx.conn, mintStr, {
@@ -3055,59 +3073,70 @@ async function refreshProtocolLaunchesAndOracles(
         verifiedMintsNeedingSeed.push(mintStr)
       }
 
-      // Auto-enroll verified explicit-WL launch if it already has a 12Nqk2jy ManagedPair Whirlpool
+      // Queue verified explicit-WL ManagedPair Whirlpools for a single batched RPC read below
       const mp = snap.managedPairByAssetMint.get(mintStr)
       if (mp) {
         const wpStr = mp.whirlpool.toBase58()
         const cfgStr = mp.whirlpoolsConfig.toBase58()
         if (ownedConfigs12N.has(cfgStr) && !alreadyKnownPools.has(wpStr)) {
-          try {
-            const wpAcc = await ctx.conn.getAccountInfo(mp.whirlpool, 'confirmed')
-            if (wpAcc && wpAcc.data.length >= 245) {
-              const wp = parseWhirlpool(Buffer.from(wpAcc.data))
-              const mA = wp.tokenMintA.toBase58()
-              const mB = wp.tokenMintB.toBase58()
-              const symA = deriveDynamicProtoSymbol(mA, ctx.mintMeta, ctx.protocolSafetyByMint.get(mA))
-              const symB = deriveDynamicProtoSymbol(mB, ctx.mintMeta, ctx.protocolSafetyByMint.get(mB))
-              const isSolLst = rep.assetKind === 'LAUNCHED_LST' && rep.rootUnderlying === WSOL_MINT.toBase58()
-              const cat: 'USD_ANCHOR' | 'SOL_ANCHOR' | 'SOL_USD_BRIDGE' =
-                isSolLst && (mA === TOROSOL_MINT || mB === TOROSOL_MINT || mA === WSOL_MINT.toBase58() || mB === WSOL_MINT.toBase58())
-                  ? 'SOL_ANCHOR'
-                  : 'SOL_USD_BRIDGE'
-              nextAutoEnrolled.push({
-                id: `auto-proto-${wpStr.slice(0, 8).toLowerCase()}`,
-                rigKey: `auto:${wpStr.slice(0, 8).toLowerCase()}`,
-                tier: cat === 'SOL_USD_BRIDGE' ? 5 : 4,
-                tierLabel: `Auto-Enrolled WL Protocol Kingmaker (${cat})`,
-                pair: `${symA} / ${symB}`,
-                status: 'live',
-                config: cfgStr,
-                whirlpool: wpStr,
-                tickSpacing: wp.tickSpacing,
-                feeRate: cat === 'SOL_USD_BRIDGE' ? 25_000 : 10_000,
-                feeBps: cat === 'SOL_USD_BRIDGE' ? 250 : 100,
-                protocolFeeRate: wp.protocolFeeRate || 2500,
-                tokenMintA: mA,
-                tokenMintB: mB,
-                tokenSymbolA: symA,
-                tokenSymbolB: symB,
-                position: mp.position.toBase58(),
-                tickLower: wp.tickCurrentIndex - 1200,
-                tickUpper: wp.tickCurrentIndex + 1200,
-                depositedSolEq: 0.05,
-                isGraphBridge: false,
-                isProtocolKingmaker: true,
-                protocolCategory: cat,
-                ownedBacking: `Auto-Enrolled toroWtvp WL (${rep.rootSymbol}, depth=${rep.wrapChain.length})`,
-              })
-              alreadyKnownPools.add(wpStr)
-              log(
-                `[proto-auto-enroll] ENROLLED verified WL ManagedPair ${symA}/${symB} (${wpStr.slice(0, 8)}, root=${rep.rootSymbol}, floorMult=${rep.stackedFloorMultiplier.toFixed(6)})`,
-              )
-            }
-          } catch {}
+          pendingAutoEnrollMps.push({ mp, rep, wpStr, cfgStr })
+          alreadyKnownPools.add(wpStr)
         }
       }
+    }
+
+    if (pendingAutoEnrollMps.length > 0) {
+      try {
+        const wpAccs = await getMultipleAccountsChunked(
+          ctx.conn,
+          pendingAutoEnrollMps.map((x) => x.mp.whirlpool),
+          'proto-auto-enroll',
+        )
+        for (let idx = 0; idx < pendingAutoEnrollMps.length; idx++) {
+          const { mp, rep, wpStr, cfgStr } = pendingAutoEnrollMps[idx]!
+          const wpAcc = wpAccs[idx]
+          if (!wpAcc || wpAcc.data.length < 245) continue
+          const wp = parseWhirlpool(Buffer.from(wpAcc.data))
+          const mA = wp.tokenMintA.toBase58()
+          const mB = wp.tokenMintB.toBase58()
+          const symA = deriveDynamicProtoSymbol(mA, ctx.mintMeta, ctx.protocolSafetyByMint.get(mA))
+          const symB = deriveDynamicProtoSymbol(mB, ctx.mintMeta, ctx.protocolSafetyByMint.get(mB))
+          const isSolLst = rep.assetKind === 'LAUNCHED_LST' && rep.rootUnderlying === WSOL_MINT.toBase58()
+          const cat: 'USD_ANCHOR' | 'SOL_ANCHOR' | 'SOL_USD_BRIDGE' =
+            isSolLst && (mA === TOROSOL_MINT || mB === TOROSOL_MINT || mA === WSOL_MINT.toBase58() || mB === WSOL_MINT.toBase58())
+              ? 'SOL_ANCHOR'
+              : 'SOL_USD_BRIDGE'
+          nextAutoEnrolled.push({
+            id: `auto-proto-${wpStr.slice(0, 8).toLowerCase()}`,
+            rigKey: `auto:${wpStr.slice(0, 8).toLowerCase()}`,
+            tier: cat === 'SOL_USD_BRIDGE' ? 5 : 4,
+            tierLabel: `Auto-Enrolled WL Protocol Kingmaker (${cat})`,
+            pair: `${symA} / ${symB}`,
+            status: 'live',
+            config: cfgStr,
+            whirlpool: wpStr,
+            tickSpacing: wp.tickSpacing,
+            feeRate: cat === 'SOL_USD_BRIDGE' ? 25_000 : 10_000,
+            feeBps: cat === 'SOL_USD_BRIDGE' ? 250 : 100,
+            protocolFeeRate: wp.protocolFeeRate || 2500,
+            tokenMintA: mA,
+            tokenMintB: mB,
+            tokenSymbolA: symA,
+            tokenSymbolB: symB,
+            position: mp.position.toBase58(),
+            tickLower: wp.tickCurrentIndex - 1200,
+            tickUpper: wp.tickCurrentIndex + 1200,
+            depositedSolEq: 0.05,
+            isGraphBridge: false,
+            isProtocolKingmaker: true,
+            protocolCategory: cat,
+            ownedBacking: `Auto-Enrolled toroWtvp WL (${rep.rootSymbol}, depth=${rep.wrapChain.length})`,
+          })
+          log(
+            `[proto-auto-enroll] ENROLLED verified WL ManagedPair ${symA}/${symB} (${wpStr.slice(0, 8)}, root=${rep.rootSymbol}, floorMult=${rep.stackedFloorMultiplier.toFixed(6)})`,
+          )
+        }
+      } catch {}
     }
 
     // Dynamic on-chain scan of ALL active Whirlpools under 12Nqk2jy KINGMAKER_CONFIG (#904 zero static pool table!)
@@ -3377,9 +3406,10 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
     ...rigPosKeys,
     ...dropInPoolKeys,
     ...dropInPosKeys,
+    manager.publicKey,
+    orcaAuth.publicKey,
   ]
-  const [solBalLam, slot, accsBatch, freshJupPrices] = await Promise.all([
-    withRetry('bal', () => conn.getBalance(manager.publicKey, 'confirmed')),
+  const [slot, accsBatch, freshJupPrices] = await Promise.all([
     withRetry('slot', () => conn.getSlot('confirmed')),
     getMultipleAccountsChunked(conn, poolKeys, 'watched-pools'),
     fetchJupPrices([
@@ -3407,7 +3437,10 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
     if (Number.isFinite(px) && px > 0) ctx.lastGoodJupPrices[m] = px
   }
   const jupPrices: Record<string, number> = { ...ctx.lastGoodJupPrices, ...freshJupPrices }
+  const solBalLam = accsBatch[accsBatch.length - 2]?.lamports ?? 0
+  const orcaAuthSolBalLam = accsBatch[accsBatch.length - 1]?.lamports ?? 0
   const solBal = solBalLam / LAMPORTS_PER_SOL
+  const orcaAuthSolBal = orcaAuthSolBalLam / LAMPORTS_PER_SOL
   const wpAccs = accsBatch.slice(0, watched.length)
   const oracleAcc = accsBatch[watched.length]
   const flagshipAcc = accsBatch[watched.length + 1]
@@ -3914,19 +3947,49 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
         // - Vol Cross-Pairs (K5/K6/K8..K12): calm 250bp -> flash 2bp when |div| >= (tauA + tauB + 12bp)
         // - Instant snap-back to calm fee on fill arrival, spread closing, or 60s window expiry!
         const isAnchor = spec.protocolCategory === 'USD_ANCHOR' || spec.protocolCategory === 'SOL_ANCHOR'
-        // Zero-LVR SOL/SOL anchors (SOL/stacc, stacc/toroSOL, SOL/toroLST, toroLST/toroSOL) cruise at
-        // 2..10bp (honoring spec.feeRate <= 10bp) so T22 burn-arbs fire continuously instead of stalling at 100bp!
+        // Zero-LVR SOL/<LaunchedLst> Muleta pools (SOL/stacc, SOL/ARpP) stay at nimble 2..10bp even during
+        // SOL/USD volatility shocks so Fleet never fights 59_launch_muleta_waver's 2bp Muleta waves!
+        const isSolMuletaPool =
+          spec.protocolCategory === 'SOL_ANCHOR' &&
+          (spec.tokenMintA === WSOL_MINT.toBase58() || spec.tokenMintB === WSOL_MINT.toBase58()) &&
+          spec.tokenMintA !== TOROSOL_MINT &&
+          spec.tokenMintB !== TOROSOL_MINT
         const calmFee =
           spec.protocolCategory === 'SOL_ANCHOR'
             ? Math.max(200, Math.min(spec.feeRate || 1_000, 1_000))
             : isAnchor
               ? 10_000
               : 25_000
-        const volTargetBaseFee = volState.volRegime === 'SHOCK' ? FLASH_DEFENSE_FEE_RATE : calmFee
-        const tauSum = (fairA?.tau ?? 0) + (fairB?.tau ?? 0)
-        const flashTrigBp = tauSum + (isAnchor ? 8 : 12)
+        const volTargetBaseFee = volState.volRegime === 'SHOCK' && !isSolMuletaPool ? FLASH_DEFENSE_FEE_RATE : calmFee
+        // Recursive depth-aware T22 break-even (#1155/#1160): e.g. toro2USDC/USDC walks [tau(toro2USDC), tau(toroUSDC)]
+        // -> 628.1bp @ 300+300bp (306.9bp @ Epoch 1104 150+150bp) instead of single-layer 308bp!
+        const collectRecursiveTaus = (mintStr: string, counterMint: string, fallbackTau: number): number[] => {
+          const rep = ctx.protocolSafetyByMint.get(mintStr)
+          if (rep && rep.wrapChain.length > 0) {
+            const taus: number[] = []
+            for (const link of rep.wrapChain) {
+              if (link.wrappedMint === counterMint) break
+              const t = lookupCachedTransferFeeBps(link.wrappedMint, ctx.protocolT22BpsByMint, mintMeta)
+              if (t !== null && t > 0) taus.push(t)
+              if (link.unwrappedMint === counterMint) break
+            }
+            if (taus.length > 0) return taus
+          }
+          return fallbackTau > 0 ? [fallbackTau] : []
+        }
+        const legTaus = [
+          ...collectRecursiveTaus(spec.tokenMintA, spec.tokenMintB, fairA?.tau ?? 0),
+          ...collectRecursiveTaus(spec.tokenMintB, spec.tokenMintA, fairB?.tau ?? 0),
+        ]
+        const tauSum = legTaus.reduce((s, t) => s + t, 0)
+        const multBeBp = computeMultiLegT22BreakEvenBps(legTaus)
+        const flashTrigBp = round(multBeBp + (isAnchor ? 8 : 12), 1)
         const absDiv = premBps !== null ? Math.abs(premBps) : 0
         const protoFlashRate = 200 // 2.00 bp flash detonation!
+        if (fillJustArrived) tr.detonatorConsecMisses = 0
+        // Exponential backoff on 0-fill detonations (60s -> 180s -> 540s -> 1620s -> 1800s) stops K1/K7/K8/K9 ping-pong!
+        const missStreak = tr.detonatorConsecMisses ?? 0
+        const detonateCooldownMs = Math.min(1_800_000, 60_000 * Math.pow(3, Math.min(missStreak, 4)))
 
         if (!protoOracleTrusted) {
           // Attack C Defense: block 2bp flash detonation and lock at 250bp defense wall!
@@ -3944,7 +4007,10 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
               },
             })
           }
-        } else if (tr.detonateUntilMs && (now >= tr.detonateUntilMs || fillJustArrived || absDiv < Math.max(8, tauSum))) {
+        } else if (isSolMuletaPool && curFee <= 1_000) {
+          // SOL/<LaunchedLst> Muleta pools (SOL/stacc, SOL/ARpP) are actively waved at 2..5bp by 59_launch_muleta_waver;
+          // exempt them from Fleet fee-surfing so Fleet never fights Launch-Muleta's fee drops!
+        } else if (tr.detonateUntilMs && (now >= tr.detonateUntilMs || fillJustArrived || absDiv < Math.max(8, multBeBp))) {
           const wasHit = Boolean(fillJustArrived || tr.detonatorHitInWindow)
           if (curFee !== volTargetBaseFee) {
             rigFeeUpdates.push({
@@ -3954,17 +4020,18 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
               targetFee: volTargetBaseFee,
               reason:
                 `PROTO-KINGMAKER ${spec.pair} instant snap-back -> ${(volTargetBaseFee / 100).toFixed(2)}bp (` +
-                `${wasHit ? 'arb fill landed!' : absDiv < Math.max(8, tauSum) ? 'spread closed' : '60s flash window ended'})`,
+                `${wasHit ? 'arb fill landed!' : absDiv < Math.max(8, multBeBp) ? 'spread closed' : `60s flash window ended, misses=${missStreak + 1}`})`,
               kind: 'CASCADE_DETONATE',
               onCommit: (t) => {
                 t.detonateUntilMs = 0
                 t.lastDetonateEndMs = now
                 t.detonatorHitInWindow = false
                 if (wasHit) t.detonatorConsecMisses = 0
+                else t.detonatorConsecMisses = Math.min(8, (t.detonatorConsecMisses ?? 0) + 1)
               },
             })
           }
-        } else if (!tr.detonateUntilMs && volState.volRegime === 'SHOCK') {
+        } else if (!tr.detonateUntilMs && volState.volRegime === 'SHOCK' && !isSolMuletaPool) {
           if (curFee !== FLASH_DEFENSE_FEE_RATE) {
             rigFeeUpdates.push({
               spec,
@@ -3981,7 +4048,7 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
           absDiv >= flashTrigBp &&
           absDiv < 2500 &&
           curFee > protoFlashRate &&
-          now - (tr.lastDetonateEndMs ?? 0) >= 60_000
+          now - (tr.lastDetonateEndMs ?? 0) >= detonateCooldownMs
         ) {
           if (hasToroSolMint && !flagshipSolHealthyForDetonate) {
             deferredForFlagshipSol.push(`${spec.whirlpool.slice(0, 8)}:${spec.id}`)
@@ -3993,7 +4060,7 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
               targetFee: protoFlashRate,
               reason:
                 `PROTO-KINGMAKER FLASH DETONATE (${spec.pair}, ${spec.protocolCategory}): ` +
-                `|div|=${absDiv.toFixed(1)}bp >= ${flashTrigBp}bp (tau=${tauSum}bp) -> 2.00bp (60s window)`,
+                `|div|=${absDiv.toFixed(1)}bp >= ${flashTrigBp}bp (be=${multBeBp.toFixed(1)}bp, tauSum=${tauSum}bp, cd=${Math.round(detonateCooldownMs / 1000)}s) -> 2.00bp`,
               kind: 'CASCADE_DETONATE',
               onCommit: (t) => {
                 t.detonateUntilMs = now + 60_000
@@ -5299,16 +5366,25 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
     }
   }
 
-  // Broadcast batched setFeeRate updates across fleet + Kingmaker side rigs (strictly enforcing MIN_SOL_FEE_GUARD >= 0.183 SOL!)
+  // Broadcast batched setFeeRate updates across fleet + Kingmaker side rigs.
+  // Use 1-signer feePayer=orcaAuth (12N) whenever 12N >= 0.27 SOL (cuts base fee 50%: 5k vs 10k lam/tx!),
+  // falling back safely to manager (331n) if 12N ever dips below 0.27 SOL!
+  const ORCA_AUTH_MIN_PAYER_SOL = 0.27
+  const use12nFeePayer = orcaAuthSolBal >= ORCA_AUTH_MIN_PAYER_SOL
+  const feeTxPayer = use12nFeePayer ? orcaAuth : manager
+  const feeTxExtraSigners = use12nFeePayer ? [] : [orcaAuth]
+  const canSendFeeTx = use12nFeePayer || solBal >= MIN_SOL_FEE_GUARD
+  const FLEET_SET_FEE_PRIO_UL = 100
+
   let feeChanges = 0
-  if (rigFeeUpdates.length > 0 && solBal >= MIN_SOL_FEE_GUARD) {
+  if (rigFeeUpdates.length > 0 && canSendFeeTx) {
     const RIG_BATCH = 9
     for (let i = 0; i < rigFeeUpdates.length; i += RIG_BATCH) {
       const chunk = rigFeeUpdates.slice(i, i + RIG_BATCH)
       for (const u of chunk) {
         log(
           `[kingmaker-lever] ${u.spec.id} (${u.spec.whirlpool.slice(0, 8)} ${u.spec.pair}): ` +
-            `${(u.curFee / 100).toFixed(2)}bp → ${(u.targetFee / 100).toFixed(2)}bp | ${u.reason}`,
+            `${(u.curFee / 100).toFixed(2)}bp -> ${(u.targetFee / 100).toFixed(2)}bp | ${u.reason}`,
         )
       }
       const rigIxs = chunk.map((u) =>
@@ -5320,9 +5396,10 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
         }),
       )
       try {
-        const res = await simulateOrSendTx(conn, rigIxs, manager, [orcaAuth], {
-          cuLimit: 20_000 + chunk.length * 10_000,
-          cuPriceMicroLamports: PRIO_FEE,
+        const res = await simulateOrSendTx(conn, rigIxs, feeTxPayer, feeTxExtraSigners, {
+          cuLimit: 4_500 * chunk.length + 2_500,
+          cuPriceMicroLamports: FLEET_SET_FEE_PRIO_UL,
+          prioTier: 'housekeeping',
           dryRun: DRY_RUN,
           label: `kingmaker:setFee(${chunk.length} rigs)`,
         })
@@ -5357,17 +5434,17 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
       }
     }
   } else if (rigFeeUpdates.length > 0) {
-    log(`[kingmaker-lever] deferring ${rigFeeUpdates.length} rig fee updates: native SOL ${solBal.toFixed(4)} < ${MIN_SOL_FEE_GUARD}`)
+    log(`[kingmaker-lever] deferring ${rigFeeUpdates.length} rig fee updates: 12N=${orcaAuthSolBal.toFixed(4)} / 331=${solBal.toFixed(4)} < guard`)
   }
 
-  if (feeUpdates.length > 0 && solBal >= MIN_SOL_FEE_GUARD) {
+  if (feeUpdates.length > 0 && canSendFeeTx) {
     const BATCH = 9
     for (let i = 0; i < feeUpdates.length; i += BATCH) {
       const chunk = feeUpdates.slice(i, i + BATCH)
       for (const u of chunk) {
         log(
           `[fleet-surf] ${u.item.meta.pool.slice(0, 8)} (${u.item.pair}, $${u.item.meta.tvlUsd.toFixed(0)}): ` +
-            `${(u.curFee / 100).toFixed(2)}bp → ${(u.targetFee / 100).toFixed(2)}bp | ${u.reason}`,
+            `${(u.curFee / 100).toFixed(2)}bp -> ${(u.targetFee / 100).toFixed(2)}bp | ${u.reason}`,
         )
       }
       const ixs = chunk.map((u) =>
@@ -5379,9 +5456,10 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
         }),
       )
       try {
-        const res = await simulateOrSendTx(conn, ixs, manager, [orcaAuth], {
-          cuLimit: 20_000 + chunk.length * 10_000,
-          cuPriceMicroLamports: PRIO_FEE,
+        const res = await simulateOrSendTx(conn, ixs, feeTxPayer, feeTxExtraSigners, {
+          cuLimit: 4_500 * chunk.length + 2_500,
+          cuPriceMicroLamports: FLEET_SET_FEE_PRIO_UL,
+          prioTier: 'housekeeping',
           dryRun: DRY_RUN,
           label: `fleet:setFee(${chunk.length} pools)`,
         })
@@ -5446,7 +5524,7 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
     (p) => p.feeAuth && !handledPoolSet.has(p.pool),
   )
   let allPoolAggroManagedCount = watched.length + rigSpecs.length + extraAggroCandidates.length
-  if (extraAggroCandidates.length > 0 && solBal >= MIN_SOL_FEE_GUARD && (ctx.lastAllPoolAggroMs === 0 || now - ctx.lastAllPoolAggroMs >= 120_000)) {
+  if (extraAggroCandidates.length > 0 && canSendFeeTx && (ctx.lastAllPoolAggroMs === 0 || now - ctx.lastAllPoolAggroMs >= 120_000)) {
     ctx.lastAllPoolAggroMs = now
     try {
       const [extraAccs, extraJupPrices] = await Promise.all([
@@ -5514,7 +5592,8 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
         const poolPx = sqrtPriceX64ToPrice(wp.sqrtPrice, p.decA, p.decB)
         const refPx = oracleFreshTrusted ? jA / jB : 0
         const absGap = refPx > 0 && poolPx > 0 ? Math.abs(((poolPx - refPx) / refPx) * 10_000) : null
-        const flashTrigBp = tauSum + (isSameBeta ? 8 : tauSum > 0 ? 12 : 15)
+        const multAllPoolBeBp = computeMultiLegT22BreakEvenBps([mA?.transferFeeBps ?? 0, mB?.transferFeeBps ?? 0])
+        const flashTrigBp = round(multAllPoolBeBp + (isSameBeta ? 8 : tauSum > 0 ? 12 : 15), 1)
 
         if (!oracleFreshTrusted) {
           // Non-WL / unverified-oracle pools NEVER flash-detonate to 2bp: hold MostAggro calm 100/250bp LVR wall!
@@ -5576,9 +5655,10 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
             feeRate: u.targetFee,
           }),
         )
-        const res = await simulateOrSendTx(conn, ixs, manager, [orcaAuth], {
-          cuLimit: 20_000 + chunk.length * 10_000,
-          cuPriceMicroLamports: PRIO_FEE,
+        const res = await simulateOrSendTx(conn, ixs, feeTxPayer, feeTxExtraSigners, {
+          cuLimit: 4_500 * chunk.length + 2_500,
+          cuPriceMicroLamports: FLEET_SET_FEE_PRIO_UL,
+          prioTier: 'housekeeping',
           dryRun: DRY_RUN,
           label: `fleet:allPoolAggro(${chunk.length} pools)`,
         })
@@ -5813,6 +5893,15 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
     ) {
       continue
     }
+    // Leave ALL 331n-owned toroSOL side-rigs AND toroSOL Graph Bridges to 03_keeper_service.ts
+    // atomic LP+proto collector (0.00035 SOL) so Keeper's wp.protocolFeeOwed * 4 LP-fee detector
+    // is never blinded by Fleet proto-only sweeps (#1182)!
+    if (
+      !spec.isProtocolKingmaker &&
+      (spec.tokenMintA === TOROSOL_MINT || spec.tokenMintB === TOROSOL_MINT)
+    ) {
+      continue
+    }
     const wpRig = rigWpByPool.get(spec.whirlpool)
     const liveRig = liveKingmakerRigs.find((r) => r.pool === spec.whirlpool)
     if (!wpRig || !liveRig) continue
@@ -5830,7 +5919,13 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
     })
   }
 
-  const pendingZeroRentReady = zeroRentCandidates.filter((c) => c.owedUsd >= MIN_HARVEST_USD)
+  const packedPreviewBatches = packZeroRentHarvestBatches(zeroRentCandidates, {
+    minPoolUsd: FLEET_BATCH_MIN_POOL_USD,
+    minBatchTotalUsd: FLEET_BATCH_MIN_TOTAL_USD,
+    minSingleUsd: Math.max(MIN_HARVEST_USD, FLEET_SINGLE_MIN_HARVEST_USD),
+    maxPoolsPerBatch: 4,
+  })
+  const pendingZeroRentReady = packedPreviewBatches.flatMap((b) => b.items)
   const pendingZeroRentHarvestUsd = round(zeroRentCandidates.reduce((s, c) => s + c.owedUsd, 0), 4)
   const pendingZeroRentHarvestCount = pendingZeroRentReady.length
 
@@ -5862,31 +5957,47 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
         }
       }
 
-      for (const c of pendingZeroRentReady) {
-        if ((c.mintA !== wsolStr && !verifiedNonWsolMints.has(c.mintA)) || (c.mintB !== wsolStr && !verifiedNonWsolMints.has(c.mintB))) {
-          continue
-        }
+      const verifiedCandidates = pendingZeroRentReady.filter(
+        (c) =>
+          (c.mintA === wsolStr || verifiedNonWsolMints.has(c.mintA)) &&
+          (c.mintB === wsolStr || verifiedNonWsolMints.has(c.mintB)),
+      )
+      const packedBatches = packZeroRentHarvestBatches(verifiedCandidates, {
+        minPoolUsd: FLEET_BATCH_MIN_POOL_USD,
+        minBatchTotalUsd: FLEET_BATCH_MIN_TOTAL_USD,
+        minSingleUsd: Math.max(MIN_HARVEST_USD, FLEET_SINGLE_MIN_HARVEST_USD),
+        maxPoolsPerBatch: 4,
+      })
+
+      // Build and execute 1-tx batched harvests using an EPHEMERAL createAccountWithSeed WSOL account
+      // (NEVER touches 331n's canonical DrfWXM7a WSOL ATA -> zero contention with Flagship Keeper!).
+      const WSOL_ACCOUNT_RENT_LAM = 2_039_280
+      let batchSeq = 0
+
+      const buildPoolHarvestIxs = (
+        c: ZeroRentHarvestCandidate,
+        ephemeralWsolPk: PublicKey | null,
+      ): TransactionInstruction[] => {
         const mA = new PublicKey(c.mintA)
         const mB = new PublicKey(c.mintB)
         const pA = new PublicKey(mintMeta.get(c.mintA)?.programId ?? TOKEN_PROGRAM.toBase58())
         const pB = new PublicKey(mintMeta.get(c.mintB)?.programId ?? TOKEN_PROGRAM.toBase58())
-        const ataA = deriveAta(manager.publicKey, mA, pA)
-        const ataB = deriveAta(manager.publicKey, mB, pB)
+        const destA = mA.equals(WSOL_MINT) && ephemeralWsolPk ? ephemeralWsolPk : deriveAta(manager.publicKey, mA, pA)
+        const destB = mB.equals(WSOL_MINT) && ephemeralWsolPk ? ephemeralWsolPk : deriveAta(manager.publicKey, mB, pB)
         const wpPk = new PublicKey(c.pool)
-        const ixs: TransactionInstruction[] = []
-        // NEVER create non-WSOL ATAs (0 rent guarantee); WSOL ATA is created and closed atomically in the same tx!
-        if (mA.equals(WSOL_MINT)) {
-          ixs.push(createAssociatedTokenAccountIdempotentInstruction(manager.publicKey, ataA, manager.publicKey, mA, pA))
-        }
-        if (mB.equals(WSOL_MINT)) {
-          ixs.push(createAssociatedTokenAccountIdempotentInstruction(manager.publicKey, ataB, manager.publicKey, mB, pB))
-        }
-        // For non-toroSOL Drop-In Factory rigs owned by 331n: atomically collect BOTH 331n LP fees AND 12N config proto fees!
-        if (c.collectLp && c.position && c.positionTokenAccount && c.tickLower !== undefined && c.tickUpper !== undefined && c.tickSpacing) {
+        const poolIxs: TransactionInstruction[] = []
+        if (
+          c.collectLp &&
+          c.position &&
+          c.positionTokenAccount &&
+          c.tickLower !== undefined &&
+          c.tickUpper !== undefined &&
+          c.tickSpacing
+        ) {
           const posPk = new PublicKey(c.position)
           const taLower = deriveTickArrayPda(wpPk, getStartTickIndex(c.tickLower, c.tickSpacing))
           const taUpper = deriveTickArrayPda(wpPk, getStartTickIndex(c.tickUpper, c.tickSpacing))
-          ixs.push(
+          poolIxs.push(
             ixUpdateFeesAndRewards({ whirlpool: wpPk, position: posPk, tickArrayLower: taLower, tickArrayUpper: taUpper }),
             ixCollectFeesV2({
               whirlpool: wpPk,
@@ -5895,16 +6006,16 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
               positionTokenAccount: new PublicKey(c.positionTokenAccount),
               tokenMintA: mA,
               tokenMintB: mB,
-              tokenOwnerAccountA: ataA,
+              tokenOwnerAccountA: destA,
               tokenVaultA: new PublicKey(c.vaultA),
-              tokenOwnerAccountB: ataB,
+              tokenOwnerAccountB: destB,
               tokenVaultB: new PublicKey(c.vaultB),
               tokenProgramA: pA,
               tokenProgramB: pB,
             }),
           )
         }
-        ixs.push(
+        poolIxs.push(
           ixCollectProtocolFeesV2({
             config: new PublicKey(c.config),
             whirlpool: wpPk,
@@ -5913,28 +6024,55 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
             tokenMintB: mB,
             tokenVaultA: new PublicKey(c.vaultA),
             tokenVaultB: new PublicKey(c.vaultB),
-            tokenDestinationA: ataA,
-            tokenDestinationB: ataB,
+            tokenDestinationA: destA,
+            tokenDestinationB: destB,
             tokenProgramA: pA,
             tokenProgramB: pB,
           }),
         )
-        if (mA.equals(WSOL_MINT)) {
-          ixs.push(createCloseAccountInstruction(ataA, manager.publicKey, manager.publicKey, [], TOKEN_PROGRAM))
-        } else if (mB.equals(WSOL_MINT)) {
-          ixs.push(createCloseAccountInstruction(ataB, manager.publicKey, manager.publicKey, [], TOKEN_PROGRAM))
+        return poolIxs
+      }
+
+      const executeHarvestSubBatch = async (subItems: ZeroRentHarvestCandidate[]): Promise<void> => {
+        if (subItems.length === 0) return
+        const subTotalUsd = subItems.reduce((s, c) => s + c.owedUsd, 0)
+        const minSubThreshold = subItems.length >= 2 ? FLEET_BATCH_MIN_TOTAL_USD : Math.max(MIN_HARVEST_USD, FLEET_SINGLE_MIN_HARVEST_USD)
+        if (subTotalUsd < minSubThreshold) return
+
+        batchSeq += 1
+        const needsWsol = subItems.some((c) => c.mintA === wsolStr || c.mintB === wsolStr)
+        let ephemeralWsolPk: PublicKey | null = null
+        const seed = `wh${(now % 1_000_000_000).toString(36)}b${batchSeq}`
+        const ixs: TransactionInstruction[] = []
+        if (needsWsol) {
+          ephemeralWsolPk = await PublicKey.createWithSeed(manager.publicKey, seed, TOKEN_PROGRAM)
+          ixs.push(
+            SystemProgram.createAccountWithSeed({
+              fromPubkey: manager.publicKey,
+              newAccountPubkey: ephemeralWsolPk,
+              basePubkey: manager.publicKey,
+              seed,
+              lamports: WSOL_ACCOUNT_RENT_LAM,
+              space: 165,
+              programId: TOKEN_PROGRAM,
+            }),
+            createInitializeAccountInstruction(ephemeralWsolPk, WSOL_MINT, manager.publicKey, TOKEN_PROGRAM),
+          )
         }
-        // Atomic 1% SOL proceeds split -> Fy61NW counted ONCE at harvest time (zero double-taxing!)
-        // Appends inline if SOL headroom >= 0.251 SOL and tx <= 1215 B; otherwise accrues to state/proceeds_split_fleet.json
-        // for atomic carry inside the next Beat #5 tx or standalone >= 0.005 SOL auto-flush!
+        for (const c of subItems) {
+          ixs.push(...buildPoolHarvestIxs(c, ephemeralWsolPk))
+        }
+        if (ephemeralWsolPk) {
+          ixs.push(createCloseAccountInstruction(ephemeralWsolPk, manager.publicKey, manager.publicKey, [], TOKEN_PROGRAM))
+        }
+
+        const harvestCu = subItems.reduce((s, c) => s + (c.collectLp ? 140_000 : 45_000), needsWsol ? 25_000 : 15_000)
         const harvestGrossSolLam =
-          solPriceUsd > 0 ? BigInt(Math.max(0, Math.floor((c.owedUsd / solPriceUsd) * LAMPORTS_PER_SOL))) : 0n
-        const harvestCu = c.collectLp ? 180_000 : 120_000
+          solPriceUsd > 0 ? BigInt(Math.max(0, Math.floor((subTotalUsd / solPriceUsd) * LAMPORTS_PER_SOL))) : 0n
         const postFlushFloorLam = BigInt(Math.ceil(FLEET_SPLIT_MIN_POST_FLUSH_SOL * LAMPORTS_PER_SOL))
         const solHeadroomLam =
           BigInt(solBalLam) > postFlushFloorLam ? BigInt(solBalLam) - postFlushFloorLam : 0n
-        const maxInlineHarvestSplit =
-          mA.equals(WSOL_MINT) || mB.equals(WSOL_MINT) || solHeadroomLam > 0n ? solHeadroomLam : 0n
+        const maxInlineHarvestSplit = needsWsol || solHeadroomLam > 0n ? solHeadroomLam : 0n
         const harvestSplitPlan = buildAtomicProceedsSplitIx(manager.publicKey, harvestGrossSolLam, {
           source: 'fleet',
           includePending: true,
@@ -5948,18 +6086,25 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
           ixs.push(harvestSplitPlan.ix)
           harvestSplitSentLam = harvestSplitPlan.sendLamports
         }
+
+        const poolSummary = subItems.map((c) => `${c.pool.slice(0, 6)}(${c.pair})`).join('+')
         try {
           log(
-            `[fleet-harvest] zero-rent claim ~$${c.owedUsd.toFixed(4)} ${c.collectLp ? 'LP+protocol' : 'protocol'} fees from ${c.pool.slice(0, 8)} (${c.pair}) → 331` +
-              `${harvestSplitSentLam > 0n ? ` | split=${(Number(harvestSplitSentLam) / 1e9).toFixed(6)} SOL → ${PROCEEDS_SPLIT_RECIPIENT_STR.slice(0, 6)}` : ''}`,
+            `[fleet-harvest] zero-rent ${subItems.length > 1 ? `batch(${subItems.length})` : 'claim'} ~$${subTotalUsd.toFixed(4)} ` +
+              `${subItems.some((c) => c.collectLp) ? 'LP+protocol' : 'protocol'} fees [${poolSummary}] -> 331 (ephemeralWsol=${needsWsol})` +
+              `${harvestSplitSentLam > 0n ? ` | split=${(Number(harvestSplitSentLam) / 1e9).toFixed(6)} SOL -> ${PROCEEDS_SPLIT_RECIPIENT_STR.slice(0, 6)}` : ''}`,
           )
           const res = await simulateOrSendTx(conn, ixs, manager, [orcaAuth], {
             cuLimit: harvestCu,
-            cuPriceMicroLamports: PRIO_FEE,
+            cuPriceMicroLamports: 200,
+            prioTier: 'housekeeping',
             dryRun: DRY_RUN,
-            label: `fleet:harvest(${c.pool.slice(0, 8)})`,
+            label:
+              subItems.length > 1
+                ? `fleet:harvest-batch(${subItems.length})`
+                : `fleet:harvest(${subItems[0]!.pool.slice(0, 8)})`,
           })
-          harvested += 1
+          harvested += subItems.length
           if (!DRY_RUN) {
             if (harvestGrossSolLam > 0n || harvestSplitSentLam > 0n) {
               recordAtomicProceedsSplit({
@@ -5968,49 +6113,94 @@ async function runFleetTick(ctx: TickContext): Promise<void> {
                 splitLamports: harvestSplitPlan.splitLamports,
                 sentLamports: harvestSplitSentLam,
                 signature: res.sig,
-                label: `fleet:harvest:${c.pool.slice(0, 8)}`,
+                label:
+                  subItems.length > 1
+                    ? `fleet:harvest-batch:${subItems.length}`
+                    : `fleet:harvest:${subItems[0]!.pool.slice(0, 8)}`,
                 dryRun: DRY_RUN,
               })
             }
-            st.harvestsTotal += 1
-            st.harvestedUsdTotal = round((st.harvestedUsdTotal ?? 0) + c.owedUsd, 4)
-            if (st.pools[c.pool]) st.pools[c.pool]!.harvests += 1
-            pushAction(st, {
-              ts: nowIso,
-              kind: 'HARVEST',
-              pool: c.pool,
-              pair: c.pair,
-              detail: `Zero-rent harvest of $${c.owedUsd.toFixed(4)} ${c.collectLp ? 'LP+protocol' : 'protocol'} fees → 331 (0 ATA rent)`,
-              usdValue: round(c.owedUsd, 4),
-              sig: res.sig,
-            })
-            pushDialFlip(st, {
-              ts: nowIso,
-              dial: 'AUTO_HARVEST',
-              target: `${c.pool.slice(0, 8)} ${c.pair}`,
-              pool: c.pool,
-              before: `$${c.owedUsd.toFixed(4)} owed`,
-              after: `$0.00 (swept to 331)`,
-              reason: `0-rent auto-harvest (>= $${MIN_HARVEST_USD.toFixed(2)}, 331=${solBal.toFixed(3)} SOL)`,
-            })
-            // Wave 10/12 Beat #5: enforce 70/30 profit split & credit non-toroSOL fleet harvest (30% Burn-to-NAV, 70% pure 331n SOL)
-            if (c.mintA !== TOROSOL_MINT && c.mintB !== TOROSOL_MINT && solPriceUsd > 0 && fs.existsSync(FLOOR_MODULE_FILE)) {
-              try {
-                ensureFleetToFloorSplitConfig(FLEET_TO_FLOOR_SUBSIDY_PCT, DRY_RUN)
-                const mod: any = await import(FLOOR_MODULE_FILE)
-                if (typeof mod?.recordNonToroFleetHarvest === 'function') {
-                  mod.recordNonToroFleetHarvest(round(c.owedUsd / solPriceUsd, 6), `${c.pool.slice(0, 8)}:${c.pair}`, {
-                    usdValue: round(c.owedUsd, 4),
-                    txSig: res.sig ?? undefined,
-                  })
+            for (const c of subItems) {
+              st.harvestsTotal += 1
+              st.harvestedUsdTotal = round((st.harvestedUsdTotal ?? 0) + c.owedUsd, 4)
+              if (st.pools[c.pool]) st.pools[c.pool]!.harvests += 1
+              pushAction(st, {
+                ts: nowIso,
+                kind: 'HARVEST',
+                pool: c.pool,
+                pair: c.pair,
+                detail: `Zero-rent ${subItems.length > 1 ? `batched(${subItems.length}) ` : ''}harvest of $${c.owedUsd.toFixed(4)} ${c.collectLp ? 'LP+protocol' : 'protocol'} fees -> 331 (0 ATA rent)`,
+                usdValue: round(c.owedUsd, 4),
+                sig: res.sig,
+              })
+              pushDialFlip(st, {
+                ts: nowIso,
+                dial: 'AUTO_HARVEST',
+                target: `${c.pool.slice(0, 8)} ${c.pair}`,
+                pool: c.pool,
+                before: `$${c.owedUsd.toFixed(4)} owed`,
+                after: `$0.00 (swept to 331)`,
+                reason: `0-rent auto-harvest (batch=$${subTotalUsd.toFixed(3)}, 331=${solBal.toFixed(3)} SOL)`,
+              })
+              if (c.mintA !== TOROSOL_MINT && c.mintB !== TOROSOL_MINT && solPriceUsd > 0 && fs.existsSync(FLOOR_MODULE_FILE)) {
+                try {
+                  ensureFleetToFloorSplitConfig(FLEET_TO_FLOOR_SUBSIDY_PCT, DRY_RUN)
+                  const mod: any = await import(FLOOR_MODULE_FILE)
+                  if (typeof mod?.recordNonToroFleetHarvest === 'function') {
+                    mod.recordNonToroFleetHarvest(round(c.owedUsd / solPriceUsd, 6), `${c.pool.slice(0, 8)}:${c.pair}`, {
+                      usdValue: round(c.owedUsd, 4),
+                      txSig: res.sig ?? undefined,
+                    })
+                  }
+                } catch (hookErr) {
+                  log(`[fleet-floor-credit] err: ${sanitizeErr(hookErr)}`)
                 }
-              } catch (hookErr) {
-                log(`[fleet-floor-credit] err: ${sanitizeErr(hookErr)}`)
               }
             }
           }
         } catch (e) {
-          log(`[fleet-harvest] err on ${c.pool.slice(0, 8)}: ${sanitizeErr(e)}`)
+          log(`[fleet-harvest] err on [${poolSummary}]: ${sanitizeErr(e)}`)
+        }
+      }
+
+      for (const batch of packedBatches) {
+        // Fit-check legacy 1215B wire limit before sending; auto-split cleanly if distinct mints/vaults push >1215B
+        const probeWsolPk = await PublicKey.createWithSeed(manager.publicKey, `whprobe${batchSeq}`, TOKEN_PROGRAM)
+        let currentSub: ZeroRentHarvestCandidate[] = []
+        for (const c of batch.items) {
+          const trialSub = [...currentSub, c]
+          const trialNeedsWsol = trialSub.some((x) => x.mintA === wsolStr || x.mintB === wsolStr)
+          const trialIxs: TransactionInstruction[] = []
+          if (trialNeedsWsol) {
+            trialIxs.push(
+              SystemProgram.createAccountWithSeed({
+                fromPubkey: manager.publicKey,
+                newAccountPubkey: probeWsolPk,
+                basePubkey: manager.publicKey,
+                seed: `whprobe${batchSeq}`,
+                lamports: WSOL_ACCOUNT_RENT_LAM,
+                space: 165,
+                programId: TOKEN_PROGRAM,
+              }),
+              createInitializeAccountInstruction(probeWsolPk, WSOL_MINT, manager.publicKey, TOKEN_PROGRAM),
+            )
+          }
+          for (const item of trialSub) {
+            trialIxs.push(...buildPoolHarvestIxs(item, trialNeedsWsol ? probeWsolPk : null))
+          }
+          if (trialNeedsWsol) {
+            trialIxs.push(createCloseAccountInstruction(probeWsolPk, manager.publicKey, manager.publicKey, [], TOKEN_PROGRAM))
+          }
+          const trialBytes = estimateFleetTxBytes(trialIxs, manager.publicKey, 180_000, 200, 2)
+          if (currentSub.length > 0 && trialBytes > 1215) {
+            await executeHarvestSubBatch(currentSub)
+            currentSub = [c]
+          } else {
+            currentSub = trialSub
+          }
+        }
+        if (currentSub.length > 0) {
+          await executeHarvestSubBatch(currentSub)
         }
       }
     }
@@ -7209,11 +7399,55 @@ async function main() {
   )
   const manager = loadManagerKeypair()
   const orcaAuth = loadOrcaAuthKeypair()
-  const conn = new Connection(RPC_URL, {
+  const primaryConn = new Connection(RPC_URL, {
     commitment: 'confirmed',
     wsEndpoint: 'wss://localhost:1',
     disableRetryOnRateLimit: true,
   })
+  const backupRpcUrl = (process.env.BACKUP_RPC_URL ?? '').trim()
+  const backupConn =
+    backupRpcUrl && backupRpcUrl !== RPC_URL
+      ? new Connection(backupRpcUrl, {
+          commitment: 'confirmed',
+          wsEndpoint: 'wss://localhost:1',
+          disableRetryOnRateLimit: true,
+        })
+      : null
+  // Primary Helius handles all hot-path traffic; transient 429/5xx/ECONNRESET on read RPCs transparently fails over to BACKUP_RPC_URL (#1133/#1151)
+  const conn = backupConn
+    ? new Proxy(primaryConn, {
+        get(target, prop, receiver) {
+          const val = Reflect.get(target, prop, receiver)
+          if (typeof val !== 'function') return val
+          const name = String(prop)
+          const isReadMethod =
+            name.startsWith('get') || name === 'simulateTransaction'
+          if (!isReadMethod) return val.bind(target)
+          return async (...args: unknown[]) => {
+            try {
+              return await val.apply(target, args)
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err)
+              if (
+                msg.includes('429') ||
+                msg.includes('Too Many Requests') ||
+                msg.includes('ECONNRESET') ||
+                msg.includes('fetch failed') ||
+                msg.includes('502') ||
+                msg.includes('503') ||
+                msg.includes('504')
+              ) {
+                const bVal = (backupConn as any)[prop]
+                if (typeof bVal === 'function') {
+                  return await bVal.apply(backupConn, args)
+                }
+              }
+              throw err
+            }
+          }
+        },
+      })
+    : primaryConn
   const st = loadFleetState()
 
   // Watched pools: >= $5 TVL (excluding toroSOL keeper pools) PLUS any custom dual-control pool

@@ -1,4 +1,5 @@
 import { PublicKey } from './_sol'
+import { loadLiveFleetSnapshot } from './fleet'
 import {
   ALL_ORCA_VAULT_OWNERS,
   FIRST_MINT_ISO,
@@ -151,7 +152,7 @@ export function classifyTransaction(signature: string, tx: any): ParsedEvent {
 }
 
 export async function buildArenaState(env: WorkerEnv) {
-  const [epochInfo, solUsd, volInfo, multiAccs, sigs] = await Promise.all([
+  const [epochInfo, solUsd, volInfo, liveFleetSnap, multiAccs, sigs] = await Promise.all([
     rpcCall<{ epoch: number; absoluteSlot: number; slotIndex: number; slotsInEpoch: number }>(
       env,
       'getEpochInfo',
@@ -159,6 +160,7 @@ export async function buildArenaState(env: WorkerEnv) {
     ),
     fetchSolUsd(),
     fetchDeterministicVol24h(env),
+    loadLiveFleetSnapshot(env).catch(() => null),
     rpcCall<{ value: Array<{ data: [string, string]; lamports: number } | null> }>(
       env,
       'getMultipleAccounts',
@@ -728,6 +730,13 @@ export async function buildArenaState(env: WorkerEnv) {
     .reduce((s, e) => s + Math.abs(e.toroDelta) * navUsd, 0)
 
   const cachedAgeSec = Math.max(0, Math.round((Date.now() - volInfo.fetchedAtMs) / 1000))
+  const liveFleetToroRigs = Number(
+    (liveFleetSnap?.doc as any)?.headline?.toroSolActivePoolsCount ??
+      (Array.isArray((liveFleetSnap?.doc as any)?.kingmakerRigs)
+        ? (liveFleetSnap?.doc as any).kingmakerRigs.length
+        : 0),
+  )
+  const trackedPoolCount = Math.max(volInfo.trackedPoolCount, Number.isFinite(liveFleetToroRigs) ? liveFleetToroRigs : 0)
 
   return {
     fetchedAt: new Date().toISOString(),
@@ -739,6 +748,9 @@ export async function buildArenaState(env: WorkerEnv) {
       progressPct: (epochInfo.slotIndex / Math.max(1, epochInfo.slotsInEpoch)) * 100,
       poolLastUpdateEpoch: sp?.lastUpdateEpoch ?? epochInfo.epoch,
       needsEpochCrank: sp ? sp.lastUpdateEpoch < epochInfo.epoch : false,
+      nextFeeEpoch: mint?.nextFeeEpoch ?? null,
+      nextEpochFeeBps: mint?.nextEpochFeeBps ?? null,
+      scheduledFeeEtaHours: mint?.scheduledFeeEtaHours ?? null,
     },
     prices: {
       solUsd,
@@ -758,7 +770,7 @@ export async function buildArenaState(env: WorkerEnv) {
         tier4aUsd: volInfo.tier4aUsd ?? 0,
         tier4bUsd: volInfo.tier4bUsd ?? 0,
         tier4cUsd: volInfo.tier4cUsd ?? 0,
-        trackedPoolCount: volInfo.trackedPoolCount,
+        trackedPoolCount,
         source: volInfo.source,
         cachedAgeSec,
         updatedAt: volInfo.updatedAt,
@@ -897,16 +909,16 @@ export async function buildArenaState(env: WorkerEnv) {
   }
 }
 
-const STATE_EDGE_TTL_MS = 5_000
+const STATE_EDGE_TTL_MS = 15_000
 const STATE_STALE_FALLBACK_MAX_MS = 120_000
-const STATE_CACHE_KEY = 'https://torosol.fun/__internal_cache/arena_state_v51'
+const STATE_CACHE_KEY = 'https://torosol.fun/__internal_cache/arena_state_v52'
 let stateIsolateCache: { data: Awaited<ReturnType<typeof buildArenaState>>; at: number } | null = null
 
 export const onRequestGet: PagesFunction<WorkerEnv> = async ({ env }) => {
   const now = Date.now()
   if (stateIsolateCache && now - stateIsolateCache.at < STATE_EDGE_TTL_MS) {
     return jsonResponse(stateIsolateCache.data, 200, {
-      'Cache-Control': 'public, max-age=5, stale-while-revalidate=15',
+      'Cache-Control': 'public, max-age=10, s-maxage=15, stale-while-revalidate=60',
       'X-State-Cache': 'isolate-hit',
     })
   }
@@ -921,7 +933,7 @@ export const onRequestGet: PagesFunction<WorkerEnv> = async ({ env }) => {
         if (parsed && ageMs >= 0 && ageMs < STATE_EDGE_TTL_MS) {
           stateIsolateCache = { data: parsed, at: now - ageMs }
           return jsonResponse(parsed, 200, {
-            'Cache-Control': 'public, max-age=5, stale-while-revalidate=15',
+            'Cache-Control': 'public, max-age=10, s-maxage=15, stale-while-revalidate=60',
             'X-State-Cache': 'edge-hit',
           })
         }
@@ -939,14 +951,14 @@ export const onRequestGet: PagesFunction<WorkerEnv> = async ({ env }) => {
           new Response(JSON.stringify(state), {
             headers: {
               'Content-Type': 'application/json; charset=utf-8',
-              'Cache-Control': 'public, max-age=5, stale-while-revalidate=15',
+              'Cache-Control': 'public, max-age=15, stale-while-revalidate=60',
             },
           }),
         )
       } catch {}
     }
     return jsonResponse(state, 200, {
-      'Cache-Control': 'public, max-age=5, stale-while-revalidate=15',
+      'Cache-Control': 'public, max-age=10, s-maxage=15, stale-while-revalidate=60',
       'X-State-Cache': 'miss',
     })
   } catch (e: any) {

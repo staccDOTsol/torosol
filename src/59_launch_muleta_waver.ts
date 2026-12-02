@@ -67,7 +67,13 @@ import {
   loadOrcaAuthKeypair,
 } from './config'
 import { parseStakePoolData } from './sanctum'
-import { confirmByPolling, log } from './tx'
+import {
+  computeTightenedCuLimit,
+  confirmByPolling,
+  log,
+  resolveEffectiveCuPriceMicroLamports,
+  sendRawTransactionWithRebate,
+} from './tx'
 import {
   Q64,
   alignTickCeil,
@@ -123,7 +129,9 @@ export const DEFAULT_BAND_LOW_PREMIUM_MULT = 1.003 // [be * 1.003, be * 1.009]
 export const DEFAULT_BAND_HIGH_PREMIUM_MULT = 1.009
 export const DEFAULT_WALK_EDGE_BPS = 60 // be * 1.006 (midpoint of [1.003, 1.009])
 const TRIGGER_SWAP_LAMPORTS = 50_000n // 0.00005 SOL live curve wakeup ping
-export const MIN_WAVE_SOL_ATOMS = 15_000_000n // 0.015 SOL threshold (8.3x+ net-positive vs ~45k lam tx cost; unblocks ARpP8t 23.92M recoup!)
+export const MIN_WAVE_SOL_ATOMS = 10_000_000n // 0.010 SOL threshold (>200x tx cost; unblocks smaller recoup cycles)
+export const WALLET_LST_DUST_CUSHION_ATOMS = 5_000_000n // keep >= 0.005 LST dust cushion in wallet
+export const RECOUP_POOL_NON_DECAY_ALPHA = 0.56 // >= 54% Lean-proved non-decay threshold through Epoch 1104 500bp (#1142/#1160)
 const MIN_RESERVE_CUSHION_LAMPORTS = 100_000_000n // keep >= 0.10 SOL liquid in StakePool reserveStake
 const MAX_RECOUP_WITHDRAWAL_FEE_BPS = 50 // fail-closed: skip auto-recoup if withdrawal fee > 50bp
 const DEFAULT_MAX_RECOUP_SOL = 0.08
@@ -131,7 +139,8 @@ const DEFAULT_LOOP_INTERVAL_MS = 180_000
 const DEFAULT_MINT_COOLDOWN_MS = 600_000
 const DEFAULT_MAX_WAVES_PER_DAY = 24
 const SPL_TOKEN_ACCOUNT_SIZE = 165
-const PRIO_FEE_MICRO_LAMPORTS = 25_000
+const SPL_TOKEN_ACCOUNT_RENT_LAM = 2_039_280 // constant mainnet rent-exempt minimum for 165B SPL token account
+const PRIO_FEE_MICRO_LAMPORTS = 1_500 // tiered down further to 250 uL/CU on housekeeping via tx.ts (#1146/#1151)
 const RECEIPT_FILE = path.join(STATE_DIR, 'launch_muleta_waver_receipt.json')
 const STATE_FILE = path.join(STATE_DIR, 'launch_muleta_waver_state.json')
 
@@ -360,6 +369,7 @@ export function computeLaunchMuletaGeometry(args: {
   t22Bps: number
   solDepositFeeBps?: number
   extraSolAtoms?: bigint
+  extraLstAtoms?: bigint
   solIsA: boolean
   tickSpacing: number
   currentTick: number
@@ -458,6 +468,7 @@ export function computeLaunchMuletaGeometry(args: {
   const existingSolAtoms = solIsA ? existing.reqA : existing.reqB
   const existingLstAtoms = solIsA ? existing.reqB : existing.reqA
   const extraSolAtoms = args.extraSolAtoms ?? 0n
+  const extraLstAtoms = args.extraLstAtoms ?? 0n
 
   // Retain 99.98% of LST inside the vault during park so delta_LST ~ 0 (~0 T22 fee during park!)
   const parkLstBudget = (existingLstAtoms * 9998n) / 10_000n
@@ -480,7 +491,9 @@ export function computeLaunchMuletaGeometry(args: {
     totalAvailSol > TRIGGER_SWAP_LAMPORTS + 150_000n
       ? ((totalAvailSol - TRIGGER_SWAP_LAMPORTS) * 995n) / 1000n
       : (totalAvailSol * 990n) / 1000n
-  const lstBudgetForAnchor = ((solIsA ? parkCalc.reqB : parkCalc.reqA) * 9995n) / 10_000n
+  // Recycle optional idle wallet LST (already net-of-T22-fee bounded by computeRecoupPlan) into the anchor
+  // so repeated snipe/recoup cycles NEVER suffer geometric LP decay (#1121/#1126/#1142)!
+  const lstBudgetForAnchor = ((solIsA ? parkCalc.reqB : parkCalc.reqA) * 9995n) / 10_000n + extraLstAtoms
 
   const anchorCalc = computeLiquidityForAmounts(
     walkSqrtPriceLimit,
@@ -552,6 +565,8 @@ export interface RecoupPlan {
   reason: string
   recoupLstAtoms: bigint
   expectedSolLamports: bigint
+  /** Net extra LST atoms recycled from idle wallet balance back into anchor to prevent LP decay (#1121/#1126/#1142). */
+  extraLstToDepositAtoms: bigint
 }
 
 export function computeRecoupPlan(args: {
@@ -564,6 +579,7 @@ export function computeRecoupPlan(args: {
   spLastUpdateEpoch: bigint
   currentEpoch: number
   maxRecoupSol: number
+  t22Bps?: number
 }): RecoupPlan {
   const {
     navSol,
@@ -576,8 +592,15 @@ export function computeRecoupPlan(args: {
     currentEpoch,
     maxRecoupSol,
   } = args
+  const t22Bps = args.t22Bps ?? 500 // conservative Epoch 1104 worst-case default if omitted
   if (existingSolAtoms >= MIN_WAVE_SOL_ATOMS) {
-    return { canRecoup: false, reason: 'POOL_HAS_SUFFICIENT_SOL', recoupLstAtoms: 0n, expectedSolLamports: 0n }
+    return {
+      canRecoup: false,
+      reason: 'POOL_HAS_SUFFICIENT_SOL',
+      recoupLstAtoms: 0n,
+      expectedSolLamports: 0n,
+      extraLstToDepositAtoms: 0n,
+    }
   }
   if (solWithdrawalFeeBps > MAX_RECOUP_WITHDRAWAL_FEE_BPS) {
     return {
@@ -585,6 +608,7 @@ export function computeRecoupPlan(args: {
       reason: `WITHDRAWAL_FEE_TOO_HIGH(${solWithdrawalFeeBps}bp>${MAX_RECOUP_WITHDRAWAL_FEE_BPS}bp)`,
       recoupLstAtoms: 0n,
       expectedSolLamports: 0n,
+      extraLstToDepositAtoms: 0n,
     }
   }
   if (spLastUpdateEpoch < BigInt(currentEpoch)) {
@@ -593,35 +617,75 @@ export function computeRecoupPlan(args: {
       reason: `STAKE_POOL_STALE_EPOCH(${spLastUpdateEpoch}<${currentEpoch})`,
       recoupLstAtoms: 0n,
       expectedSolLamports: 0n,
+      extraLstToDepositAtoms: 0n,
     }
   }
   if (reserveLamports <= MIN_RESERVE_CUSHION_LAMPORTS + MIN_WAVE_SOL_ATOMS) {
-    return { canRecoup: false, reason: 'RESERVE_LIQUIDITY_LOW', recoupLstAtoms: 0n, expectedSolLamports: 0n }
+    return {
+      canRecoup: false,
+      reason: 'RESERVE_LIQUIDITY_LOW',
+      recoupLstAtoms: 0n,
+      expectedSolLamports: 0n,
+      extraLstToDepositAtoms: 0n,
+    }
   }
   const availReserveSol = reserveLamports - MIN_RESERVE_CUSHION_LAMPORTS
   const maxByCapSol = BigInt(Math.floor(maxRecoupSol * LAMPORTS_PER_SOL))
-  const maxByPoolHalfSol = BigInt(Math.floor((Number(existingLstAtoms) * 0.48) * navSol))
+  const usableWalletLst =
+    walletLstAtoms > WALLET_LST_DUST_CUSHION_ATOMS
+      ? walletLstAtoms - WALLET_LST_DUST_CUSHION_ATOMS
+      : 0n
+  const totalCombinedLst = existingLstAtoms + usableWalletLst
+  // Non-decay sizing (#1121/#1126/#1142/#1160):
+  // - Uses alpha=56% (>= 54% Epoch 1104 non-decay threshold) on existing pool LST, AND
+  // - Counts combined pool + usable wallet LST (48% balanced SOL half) when idle wallet LST is
+  //   recycled back into the anchor, unblocking decayed pools like ARpP8t (0.029 pool + 0.162 wallet)!
+  const maxByPoolNonDecaySol = BigInt(Math.floor(Number(existingLstAtoms) * RECOUP_POOL_NON_DECAY_ALPHA * navSol))
+  const maxByCombinedHalfSol = BigInt(Math.floor(Number(totalCombinedLst) * 0.48 * navSol))
+  const maxByPoolOrCombinedSol =
+    maxByCombinedHalfSol > maxByPoolNonDecaySol ? maxByCombinedHalfSol : maxByPoolNonDecaySol
   const netFactor = 1 - solWithdrawalFeeBps / 10_000
-  const maxByWalletSol = BigInt(Math.floor(Number(walletLstAtoms) * 0.85 * navSol * netFactor))
-  const targetSol = [availReserveSol, maxByCapSol, maxByPoolHalfSol, maxByWalletSol].reduce((a, b) => (a < b ? a : b))
+  const maxByWalletSol = BigInt(Math.floor(Number(usableWalletLst) * 0.85 * navSol * netFactor))
+  const targetSol = [availReserveSol, maxByCapSol, maxByPoolOrCombinedSol, maxByWalletSol].reduce((a, b) =>
+    a < b ? a : b,
+  )
   if (targetSol < MIN_WAVE_SOL_ATOMS) {
     return {
       canRecoup: false,
       reason: `INSUFFICIENT_RECOUP_CAPACITY(target=${targetSol}<${MIN_WAVE_SOL_ATOMS})`,
       recoupLstAtoms: 0n,
       expectedSolLamports: 0n,
+      extraLstToDepositAtoms: 0n,
     }
   }
   const recoupLstAtoms = BigInt(Math.floor(Number(targetSol) / (navSol * netFactor)))
-  if (recoupLstAtoms <= 0n || recoupLstAtoms > walletLstAtoms) {
-    return { canRecoup: false, reason: 'INSUFFICIENT_WALLET_LST', recoupLstAtoms: 0n, expectedSolLamports: 0n }
+  if (recoupLstAtoms <= 0n || recoupLstAtoms > usableWalletLst) {
+    return {
+      canRecoup: false,
+      reason: 'INSUFFICIENT_WALLET_LST',
+      recoupLstAtoms: 0n,
+      expectedSolLamports: 0n,
+      extraLstToDepositAtoms: 0n,
+    }
   }
   const expectedSolLamports = BigInt(Math.floor(Number(recoupLstAtoms) * navSol * netFactor * 0.995))
+
+  // Compute net extra LST atoms to recycle from remaining idle wallet balance back into anchor
+  // ONLY when existing pool LST is below 1.10x the recouped SOL side (zero extra T22 transfer when pool is already balanced!).
+  const remainingWalletLst = usableWalletLst > recoupLstAtoms ? usableWalletLst - recoupLstAtoms : 0n
+  const safeNetBps = BigInt(Math.max(0, 10_000 - Math.ceil(Math.max(0, t22Bps)) - 50))
+  const maxNetExtraLstFromWallet = (remainingWalletLst * safeNetBps) / 10_000n
+  const desiredAnchorLst = BigInt(Math.ceil((Number(expectedSolLamports) / navSol) * 1.1))
+  const lstShortfall = desiredAnchorLst > existingLstAtoms ? desiredAnchorLst - existingLstAtoms : 0n
+  const extraLstToDepositAtoms =
+    lstShortfall < maxNetExtraLstFromWallet ? lstShortfall : maxNetExtraLstFromWallet
+
   return {
     canRecoup: true,
-    reason: 'OK',
+    reason: extraLstToDepositAtoms > 0n ? 'OK_WITH_WALLET_LST_RECYCLE' : 'OK',
     recoupLstAtoms,
     expectedSolLamports,
+    extraLstToDepositAtoms,
   }
 }
 
@@ -919,19 +983,23 @@ async function simAndOptionalSend(args: {
   assertNoCanonicalWsolTouch(ixs, canonicalWsol331, label)
   assertNoProtectedPoolTouch(ixs, label, protectedSet)
 
-  const fullIxs = [
-    ComputeBudgetProgram.setComputeUnitLimit({ units: args.cuLimit ?? 320_000 }),
-    ComputeBudgetProgram.setComputeUnitPrice({ microLamports: PRIO_FEE_MICRO_LAMPORTS }),
-    ...ixs,
-  ]
-
-  const { blockhash, lastValidBlockHeight } = await conn.getLatestBlockhash('confirmed')
-  const msg = new TransactionMessage({
-    payerKey: feePayer.publicKey,
-    recentBlockhash: blockhash,
-    instructions: fullIxs,
-  }).compileToV0Message()
-  const vtx = new VersionedTransaction(msg)
+  const effectivePrio = resolveEffectiveCuPriceMicroLamports(label, PRIO_FEE_MICRO_LAMPORTS)
+  const requestedCu = args.cuLimit ?? 260_000
+  const buildV0Tx = (cuLimitToUse: number, blockhashStr: string): { vtx: VersionedTransaction; rawBytes: Uint8Array } => {
+    const fullIxs = [
+      ComputeBudgetProgram.setComputeUnitLimit({ units: cuLimitToUse }),
+      ...(effectivePrio > 0 ? [ComputeBudgetProgram.setComputeUnitPrice({ microLamports: effectivePrio })] : []),
+      ...ixs,
+    ]
+    const msg = new TransactionMessage({
+      payerKey: feePayer.publicKey,
+      recentBlockhash: blockhashStr,
+      instructions: fullIxs,
+    }).compileToV0Message()
+    const built = new VersionedTransaction(msg)
+    built.sign(uniqueSigners)
+    return { vtx: built, rawBytes: built.serialize() }
+  }
 
   const uniqueSigners: Signer[] = []
   const seen = new Set<string>()
@@ -942,9 +1010,9 @@ async function simAndOptionalSend(args: {
       uniqueSigners.push(s)
     }
   }
-  vtx.sign(uniqueSigners)
 
-  const rawBytes = vtx.serialize()
+  const { blockhash, lastValidBlockHeight } = await conn.getLatestBlockhash('confirmed')
+  let { vtx, rawBytes } = buildV0Tx(requestedCu, blockhash)
   if (rawBytes.length > 1_232) {
     throw new Error(`${label}: serialized v0 tx ${rawBytes.length}B > 1232B Solana packet limit`)
   }
@@ -987,8 +1055,10 @@ async function simAndOptionalSend(args: {
   }
 
   const cu = sim.value.unitsConsumed ?? 0
+  const tightenedCu = computeTightenedCuLimit(requestedCu, cu) ?? requestedCu
+  const cuTag = tightenedCu < requestedCu ? `${cu}(tight=${tightenedCu}/${requestedCu})` : `${cu}`
   log(
-    `[muleta-waver] SIM OK [${label}] bytes=${rawBytes.length} cu=${cu} post331=${post331Sol.toFixed(5)} post12N=${post12NSol.toFixed(5)}` +
+    `[muleta-waver] SIM OK [${label}] bytes=${rawBytes.length} cu=${cuTag} prio=${effectivePrio}uL post331=${post331Sol.toFixed(5)} post12N=${post12NSol.toFixed(5)}` +
       `${dryCredit12NSol > 0 ? `(chained=${checked12NSol.toFixed(5)})` : ''}`,
   )
 
@@ -996,7 +1066,14 @@ async function simAndOptionalSend(args: {
     return { label, wireBytes: rawBytes.length, cu, simOk: true, post331Sol, post12NSol, sig: null }
   }
 
-  const sig = await conn.sendRawTransaction(rawBytes, {
+  if (tightenedCu < requestedCu) {
+    const rebuilt = buildV0Tx(tightenedCu, blockhash)
+    if (rebuilt.rawBytes.length <= 1_232) {
+      rawBytes = rebuilt.rawBytes
+    }
+  }
+
+  const sig = await sendRawTransactionWithRebate(conn, rawBytes, {
     skipPreflight: true,
     maxRetries: 5,
   })
@@ -1172,7 +1249,8 @@ async function runSingleMintMuleta(args: {
   const feeIxs: TransactionInstruction[] = []
   const rigUpdates: Array<{ whirlpool: string; feeRate: number; tickLower?: number; tickUpper?: number }> = []
 
-  if (solWp.feeRate !== targetSolFeeRate) {
+  // Only DROP fees when above target (never raise a lower Fleet-detonated fee back up -> 0 fee ping-pong!)
+  if (solWp.feeRate > targetSolFeeRate) {
     feeIxs.push(
       ixSetFeeRate({
         config: KINGMAKER_CONFIG,
@@ -1182,10 +1260,10 @@ async function runSingleMintMuleta(args: {
       }),
     )
   }
-  rigUpdates.push({ whirlpool: solPoolPk.toBase58(), feeRate: targetSolFeeRate })
+  rigUpdates.push({ whirlpool: solPoolPk.toBase58(), feeRate: Math.min(solWp.feeRate, targetSolFeeRate) })
 
   if (toroWp && toroWp.whirlpoolsConfig.equals(KINGMAKER_CONFIG)) {
-    if (toroWp.feeRate !== targetToroFeeRate) {
+    if (toroWp.feeRate > targetToroFeeRate) {
       feeIxs.push(
         ixSetFeeRate({
           config: KINGMAKER_CONFIG,
@@ -1195,7 +1273,7 @@ async function runSingleMintMuleta(args: {
         }),
       )
     }
-    rigUpdates.push({ whirlpool: toroPoolPk.toBase58(), feeRate: targetToroFeeRate })
+    rigUpdates.push({ whirlpool: toroPoolPk.toBase58(), feeRate: Math.min(toroWp.feeRate, targetToroFeeRate) })
   }
 
   if (feeIxs.length > 0) {
@@ -1212,11 +1290,11 @@ async function runSingleMintMuleta(args: {
       floor331Sol: opts.floor331Sol,
       floor12NSol: opts.floor12NSol,
       execute: opts.execute,
-      cuLimit: 60_000,
+      cuLimit: 30_000,
     })
     txResults.push(res)
   } else {
-    log(`[muleta-waver] [${mintStr.slice(0, 6)}] Fee rates already at target (${opts.solPoolFeeBps}bp / ${opts.toroPoolFeeBps}bp)`)
+    log(`[muleta-waver] [${mintStr.slice(0, 6)}] Fee rates already <= target (sol=${(solWp.feeRate / 100).toFixed(2)}bp, toro=${toroWp ? (toroWp.feeRate / 100).toFixed(2) : 'n/a'}bp)`)
   }
 
   // ---------------------------------------------------------------------------
@@ -1325,12 +1403,13 @@ async function runSingleMintMuleta(args: {
     const existingSolAtoms = solIsA ? existingAmts.reqA : existingAmts.reqB
     const existingLstAtoms = solIsA ? existingAmts.reqB : existingAmts.reqA
 
-    // Check if pool was sniped (< 0.025 SOL left) and needs capital-neutral StakePool WithdrawSol recoup
+    // Check if pool was sniped (< MIN_WAVE_SOL_ATOMS left) and needs capital-neutral StakePool WithdrawSol recoup
     let extraSolAtoms = 0n
+    let extraLstAtoms = 0n
     let plannedRecoup: RecoupPlan | null = null
     if (existingSolAtoms < MIN_WAVE_SOL_ATOMS) {
       if (!opts.autoRecoup) {
-        log(`[muleta-waver] [${mintStr.slice(0, 6)}] Pool SOL=${(Number(existingSolAtoms) / 1e9).toFixed(5)} < 0.025 and --no-auto-recoup set - skipping`)
+        log(`[muleta-waver] [${mintStr.slice(0, 6)}] Pool SOL=${(Number(existingSolAtoms) / 1e9).toFixed(5)} < ${(Number(MIN_WAVE_SOL_ATOMS) / 1e9).toFixed(3)} and --no-auto-recoup set - skipping`)
         return { mint: mintStr, txCount: txResults.length, skippedReason: 'NEEDS_RECOUP_DISABLED' }
       }
       const [walletLstBal, reserveLamports] = await Promise.all([
@@ -1348,12 +1427,14 @@ async function runSingleMintMuleta(args: {
         spLastUpdateEpoch: sp.lastUpdateEpoch,
         currentEpoch: epochInfo.epoch,
         maxRecoupSol: opts.maxRecoupSol,
+        t22Bps: feeInfo.activeFeeBps,
       })
       if (!plannedRecoup.canRecoup) {
         log(`[muleta-waver] [${mintStr.slice(0, 6)}] Recoup blocked (${plannedRecoup.reason}) - skipping wave`)
         return { mint: mintStr, txCount: txResults.length, skippedReason: `RECOUP_BLOCKED:${plannedRecoup.reason}` }
       }
       extraSolAtoms = plannedRecoup.expectedSolLamports
+      extraLstAtoms = plannedRecoup.extraLstToDepositAtoms
     }
 
     geom = computeLaunchMuletaGeometry({
@@ -1361,6 +1442,7 @@ async function runSingleMintMuleta(args: {
       t22Bps: feeInfo.activeFeeBps,
       solDepositFeeBps: effectiveSolDepositFeeBps,
       extraSolAtoms,
+      extraLstAtoms,
       solIsA,
       tickSpacing: solWp.tickSpacing,
       currentTick: solWp.tickCurrentIndex,
@@ -1420,7 +1502,7 @@ async function runSingleMintMuleta(args: {
           floor331Sol: opts.floor331Sol,
           floor12NSol: opts.floor12NSol,
           execute: opts.execute,
-          cuLimit: 120_000,
+          cuLimit: 65_000,
         })
         txResults.push(recRes)
         recoupedSolLamports = plannedRecoup.expectedSolLamports
@@ -1428,7 +1510,7 @@ async function runSingleMintMuleta(args: {
 
       log(
         `[muleta-waver] [${mintStr.slice(0, 6)}] Muleta plan (${decision.reason}): be=${geom.breakEvenSol.toFixed(6)} ` +
-          `(dep=${effectiveSolDepositFeeBps}bp, t22=${feeInfo.activeFeeBps}bp, extraSol=${(Number(extraSolAtoms) / 1e9).toFixed(5)}) ` +
+          `(dep=${effectiveSolDepositFeeBps}bp, t22=${feeInfo.activeFeeBps}bp, extraSol=${(Number(extraSolAtoms) / 1e9).toFixed(5)}, extraLst=${(Number(extraLstAtoms) / 1e9).toFixed(5)}) ` +
           `band=[${geom.bandLowSol.toFixed(6)}, ${geom.bandHighSol.toFixed(6)}] ` +
           `walk=${geom.walkSpotSol.toFixed(6)} (tick ${geom.currentTick}->${geom.walkTickExact}, aToB=${geom.walkAToB}) ` +
           `park=[${geom.parkLow},${geom.parkHigh}] anchor=[${geom.anchorLow},${geom.anchorHigh}] ` +
@@ -1458,11 +1540,10 @@ async function runSingleMintMuleta(args: {
 
       const uniqueStarts = [...new Set([exLowSt, exHighSt, pkLowSt, pkHighSt, anLowSt, anHighSt, walkTa0, walkTa1, walkTa2, trigTa0, trigTa1])]
       const taPdas = uniqueStarts.map((st) => deriveTickArrayPda(solPoolPk, st))
-      const [taInfos, lstAtaInfo, rentEx165] = await Promise.all([
-        conn.getMultipleAccountsInfo(taPdas, 'confirmed'),
-        conn.getAccountInfo(posOwnerLstAta, 'confirmed'),
-        conn.getMinimumBalanceForRentExemption(SPL_TOKEN_ACCOUNT_SIZE, 'confirmed'),
-      ])
+      const taAndAtaInfos = await conn.getMultipleAccountsInfo([...taPdas, posOwnerLstAta], 'confirmed')
+      const taInfos = taAndAtaInfos.slice(0, taPdas.length)
+      const lstAtaInfo = taAndAtaInfos[taPdas.length]
+      const rentEx165 = SPL_TOKEN_ACCOUNT_RENT_LAM
       const missingTaIxs: TransactionInstruction[] = []
       for (let i = 0; i < uniqueStarts.length; i++) {
         if (!taInfos[i]) {
@@ -1633,81 +1714,109 @@ async function runSingleMintMuleta(args: {
         floor331Sol: opts.floor331Sol,
         floor12NSol: opts.floor12NSol,
         execute: opts.execute,
-        cuLimit: 360_000,
+        cuLimit: 260_000,
         dryRunChainedCredit12NLamports: !opts.execute && use12NStaging ? recoupedSolLamports : 0n,
       })
       txResults.push(waveRes)
 
       if (!opts.skipTriggerPing) {
-        const trigEphem = Keypair.generate()
-        const trigLstAta = deriveAta(orcaAuth.publicKey, mintPk, TOKEN_2022_PROGRAM)
-        const trigLstAtaInfo = await conn.getAccountInfo(trigLstAta, 'confirmed')
-        const trigOwnerA = solIsA ? trigEphem.publicKey : trigLstAta
-        const trigOwnerB = solIsA ? trigLstAta : trigEphem.publicKey
-        const pingBaseTick = opts.execute ? trigTick : geom.currentTick
-        const pingTa0 = getStartTickIndex(pingBaseTick, solWp.tickSpacing, 0)
-        const pingLimitTick = solIsA ? pingBaseTick - 12 : pingBaseTick + 12
-        const pingTa1 = getStartTickIndex(pingLimitTick, solWp.tickSpacing, 0)
-        const trigIxs: TransactionInstruction[] = []
-        if (!trigLstAtaInfo) {
-          trigIxs.push(
-            createAssociatedTokenAccountIdempotentInstruction(
-              orcaAuth.publicKey,
-              trigLstAta,
-              orcaAuth.publicKey,
-              mintPk,
-              TOKEN_2022_PROGRAM,
-            ),
-          )
+        // Post-wave live sqrtPrice check (#1146/#1151): external snipers (e.g. LionX7R6) frequently backrun
+        // Launch-Muleta waves in slot +0/+1! Re-read live pool spot and skip the redundant 2-sig ping if already sniped!
+        let alreadySniped = false
+        if (opts.execute) {
+          try {
+            const postPoolAcc = await conn.getAccountInfo(solPoolPk, 'confirmed')
+            if (postPoolAcc && postPoolAcc.data.length >= 245) {
+              const postWp = parseWhirlpool(postPoolAcc.data)
+              const postSpotSol = solIsA
+                ? 1 / sqrtPriceX64ToPrice(postWp.sqrtPrice, 9, 9)
+                : sqrtPriceX64ToPrice(postWp.sqrtPrice, 9, 9)
+              const movedAwayFromWalk =
+                postSpotSol < geom.bandLowSol ||
+                Math.abs(postWp.tickCurrentIndex - geom.walkTickExact) >= solWp.tickSpacing * 2
+              if (movedAwayFromWalk) {
+                alreadySniped = true
+                log(
+                  `[muleta-waver] [${mintStr.slice(0, 6)}] Skipping bot-wakeup-ping: already sniped post-wave ` +
+                    `(postSpot=${postSpotSol.toFixed(6)} vs bandLow=${geom.bandLowSol.toFixed(6)}, tick=${postWp.tickCurrentIndex} vs walk=${geom.walkTickExact})`,
+                )
+              }
+            }
+          } catch {
+            // If post-wave check hits transient RPC hiccup, fall through to ping safely
+          }
         }
-        trigIxs.push(
-          SystemProgram.createAccount({
-            fromPubkey: orcaAuth.publicKey,
-            newAccountPubkey: trigEphem.publicKey,
-            lamports: rentEx165 + Number(TRIGGER_SWAP_LAMPORTS),
-            space: SPL_TOKEN_ACCOUNT_SIZE,
-            programId: TOKEN_PROGRAM,
-          }),
-          createInitializeAccountInstruction(trigEphem.publicKey, WSOL_MINT, orcaAuth.publicKey, TOKEN_PROGRAM),
-          ixSwapV2({
-            tokenProgramA,
-            tokenProgramB,
-            tokenAuthority: orcaAuth.publicKey,
-            whirlpool: solPoolPk,
-            tokenMintA: solWp.tokenMintA,
-            tokenMintB: solWp.tokenMintB,
-            tokenOwnerAccountA: trigOwnerA,
-            tokenVaultA: solWp.tokenVaultA,
-            tokenOwnerAccountB: trigOwnerB,
-            tokenVaultB: solWp.tokenVaultB,
-            tickArray0: deriveTickArrayPda(solPoolPk, pingTa0),
-            tickArray1: deriveTickArrayPda(solPoolPk, pingTa1),
-            tickArray2: deriveTickArrayPda(solPoolPk, pingTa1),
-            oracle: deriveOraclePda(solPoolPk),
-            amount: TRIGGER_SWAP_LAMPORTS,
-            otherAmountThreshold: 0n,
-            sqrtPriceLimit: tickIndexToSqrtPriceX64(pingLimitTick),
-            amountSpecifiedIsInput: true,
-            aToB: solIsA,
-          }),
-          createCloseAccountInstruction(trigEphem.publicKey, orcaAuth.publicKey, orcaAuth.publicKey, [], TOKEN_PROGRAM),
-        )
-        const trigRes = await simAndOptionalSend({
-          conn,
-          label: `${mintStr.slice(0, 6)}:bot-wakeup-ping(0.00005SOL)`,
-          ixs: trigIxs,
-          feePayer: orcaAuth,
-          signers: [orcaAuth, trigEphem],
-          managerPk: manager.publicKey,
-          orcaAuthPk: orcaAuth.publicKey,
-          canonicalWsol331,
-          protectedSet,
-          floor331Sol: opts.floor331Sol,
-          floor12NSol: opts.floor12NSol,
-          execute: opts.execute,
-          cuLimit: 160_000,
-        })
-        txResults.push(trigRes)
+        if (!alreadySniped) {
+          const trigEphem = Keypair.generate()
+          const trigLstAta = deriveAta(orcaAuth.publicKey, mintPk, TOKEN_2022_PROGRAM)
+          const trigLstAtaInfo = await conn.getAccountInfo(trigLstAta, 'confirmed')
+          const trigOwnerA = solIsA ? trigEphem.publicKey : trigLstAta
+          const trigOwnerB = solIsA ? trigLstAta : trigEphem.publicKey
+          const pingBaseTick = opts.execute ? trigTick : geom.currentTick
+          const pingTa0 = getStartTickIndex(pingBaseTick, solWp.tickSpacing, 0)
+          const pingLimitTick = solIsA ? pingBaseTick - 12 : pingBaseTick + 12
+          const pingTa1 = getStartTickIndex(pingLimitTick, solWp.tickSpacing, 0)
+          const trigIxs: TransactionInstruction[] = []
+          if (!trigLstAtaInfo) {
+            trigIxs.push(
+              createAssociatedTokenAccountIdempotentInstruction(
+                orcaAuth.publicKey,
+                trigLstAta,
+                orcaAuth.publicKey,
+                mintPk,
+                TOKEN_2022_PROGRAM,
+              ),
+            )
+          }
+          trigIxs.push(
+            SystemProgram.createAccount({
+              fromPubkey: orcaAuth.publicKey,
+              newAccountPubkey: trigEphem.publicKey,
+              lamports: rentEx165 + Number(TRIGGER_SWAP_LAMPORTS),
+              space: SPL_TOKEN_ACCOUNT_SIZE,
+              programId: TOKEN_PROGRAM,
+            }),
+            createInitializeAccountInstruction(trigEphem.publicKey, WSOL_MINT, orcaAuth.publicKey, TOKEN_PROGRAM),
+            ixSwapV2({
+              tokenProgramA,
+              tokenProgramB,
+              tokenAuthority: orcaAuth.publicKey,
+              whirlpool: solPoolPk,
+              tokenMintA: solWp.tokenMintA,
+              tokenMintB: solWp.tokenMintB,
+              tokenOwnerAccountA: trigOwnerA,
+              tokenVaultA: solWp.tokenVaultA,
+              tokenOwnerAccountB: trigOwnerB,
+              tokenVaultB: solWp.tokenVaultB,
+              tickArray0: deriveTickArrayPda(solPoolPk, pingTa0),
+              tickArray1: deriveTickArrayPda(solPoolPk, pingTa1),
+              tickArray2: deriveTickArrayPda(solPoolPk, pingTa1),
+              oracle: deriveOraclePda(solPoolPk),
+              amount: TRIGGER_SWAP_LAMPORTS,
+              otherAmountThreshold: 0n,
+              sqrtPriceLimit: tickIndexToSqrtPriceX64(pingLimitTick),
+              amountSpecifiedIsInput: true,
+              aToB: solIsA,
+            }),
+            createCloseAccountInstruction(trigEphem.publicKey, orcaAuth.publicKey, orcaAuth.publicKey, [], TOKEN_PROGRAM),
+          )
+          const trigRes = await simAndOptionalSend({
+            conn,
+            label: `${mintStr.slice(0, 6)}:bot-wakeup-ping(0.00005SOL)`,
+            ixs: trigIxs,
+            feePayer: orcaAuth,
+            signers: [orcaAuth, trigEphem],
+            managerPk: manager.publicKey,
+            orcaAuthPk: orcaAuth.publicKey,
+            canonicalWsol331,
+            protectedSet,
+            floor331Sol: opts.floor331Sol,
+            floor12NSol: opts.floor12NSol,
+            execute: opts.execute,
+            cuLimit: 95_000,
+          })
+          txResults.push(trigRes)
+        }
       }
 
       rigUpdates[0]!.tickLower = geom.anchorLow
@@ -1769,7 +1878,53 @@ async function runSingleMintMuleta(args: {
 // =============================================================================
 
 export async function runLaunchMuletaWaver(opts: MuletaWaverCliOpts): Promise<void> {
-  const conn = new Connection(RPC_URL, 'confirmed')
+  const primaryConn = new Connection(RPC_URL, {
+    commitment: 'confirmed',
+    wsEndpoint: 'wss://localhost:1',
+    disableRetryOnRateLimit: false,
+  })
+  const backupRpcUrl = (process.env.BACKUP_RPC_URL ?? '').trim()
+  const backupConn =
+    backupRpcUrl && backupRpcUrl !== RPC_URL
+      ? new Connection(backupRpcUrl, {
+          commitment: 'confirmed',
+          wsEndpoint: 'wss://localhost:1',
+          disableRetryOnRateLimit: false,
+        })
+      : null
+  const conn = backupConn
+    ? new Proxy(primaryConn, {
+        get(target, prop, receiver) {
+          const val = Reflect.get(target, prop, receiver)
+          if (typeof val !== 'function') return val
+          const name = String(prop)
+          const isReadMethod = name.startsWith('get') || name === 'simulateTransaction'
+          if (!isReadMethod) return val.bind(target)
+          return async (...args: unknown[]) => {
+            try {
+              return await val.apply(target, args)
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err)
+              if (
+                msg.includes('429') ||
+                msg.includes('Too Many Requests') ||
+                msg.includes('ECONNRESET') ||
+                msg.includes('fetch failed') ||
+                msg.includes('502') ||
+                msg.includes('503') ||
+                msg.includes('504')
+              ) {
+                const bVal = (backupConn as any)[prop]
+                if (typeof bVal === 'function') {
+                  return await bVal.apply(backupConn, args)
+                }
+              }
+              throw err
+            }
+          }
+        },
+      })
+    : primaryConn
   const manager = loadManagerKeypair()
   const orcaAuth = loadOrcaAuthKeypair()
   const canonicalWsol331 = deriveAta(manager.publicKey, WSOL_MINT, TOKEN_PROGRAM)

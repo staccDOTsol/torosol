@@ -8,7 +8,7 @@
 //   - `handle_graph`           -> disc 30 (`handle_graph`: 50/50 Width/Depth surplus deployer + bounty)
 //   - `flush_router_fee_vault` -> disc 47 (`flush_router_fee_vault_to_sink`: router SOL dust -> burnt-toroSOL!)
 //   - `auto`                   -> dynamically inspects on-chain state & picks the best live-passing crank!
-// 100% Dynamic On-Chain Discovery — ZERO static launch/wrap/pair tables, ZERO KV writes!
+// 100% Dynamic On-Chain Discovery - ZERO static launch/wrap/pair tables, ZERO KV writes!
 
 import {
   ADDR,

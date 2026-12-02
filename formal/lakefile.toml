@@ -1,0 +1,6 @@
+name = "toro_formal"
+version = "0.1.0"
+defaultTargets = ["ToroFormal"]
+
+[[lean_lib]]
+name = "ToroFormal"

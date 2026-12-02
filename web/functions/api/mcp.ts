@@ -1,0 +1,637 @@
+// Remote Stateless Streamable HTTP MCP Endpoint for https://torosol.fun/mcp
+// Supports MCP 2025-03-26 & 2025-06-18 JSON-RPC 2.0, GET /api/mcp, GET /.well-known/mcp.json.
+// 15 strictly non-custodial tools (reads + quotes + simulated unsigned Solana txs),
+// 3 resources, 2 prompts, ZERO npm deps, ZERO KV writes, ZERO server signing keys!
+
+import { ADDR, rpcCall, type WorkerEnv } from './_shared'
+import { buildArenaState } from './state'
+import { handleGetAssets } from './assets'
+import { handleGetCandles } from './candles'
+import { handleGetEvents } from './events'
+import { handleGetPortfolio } from './portfolio'
+import { handleLpPools } from './lp-pools'
+import { handleGetBounties } from './bounties'
+import { handlePrepareRoute } from './prepare-route'
+import { handlePrepareMint } from './prepare-mint'
+import { handlePrepareBurn } from './prepare-burn'
+import { handlePrepareCrank, type CrankActionKind } from './prepare-crank'
+import { handlePrepareCreate } from './prepare-create'
+import { buildLlmsTxt } from './agentDiscovery'
+
+export const MCP_PROTOCOL_VERSION = '2025-03-26'
+export const MCP_SERVER_INFO = {
+  name: 'torosol-mcp',
+  version: '2.2.0',
+}
+
+export const MCP_CORS_HEADERS: Record<string, string> = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  'Access-Control-Allow-Headers':
+    'Content-Type, Accept, Authorization, Mcp-Protocol-Version, Mcp-Session-Id, Last-Event-ID',
+  'Access-Control-Expose-Headers': 'Mcp-Session-Id, Mcp-Protocol-Version',
+  'Mcp-Protocol-Version': MCP_PROTOCOL_VERSION,
+}
+
+interface McpToolDef {
+  name: string
+  description: string
+  annotations: {
+    readOnlyHint: boolean
+    destructiveHint: boolean
+    idempotentHint: boolean
+    openWorldHint: boolean
+  }
+  inputSchema: Record<string, unknown>
+}
+
+export const MCP_TOOLS: McpToolDef[] = [
+  {
+    name: 'get_protocol_state',
+    description: 'Fetch live toroSOL NAV, Epoch 1104 scheduled fee telemetry, StakePool backing, 24h DEX volume, and Orca pools.',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'list_assets',
+    description: 'List all live toroSOL, LaunchedLst, and recursive PR #694 WrapVault assets with 3-rail fees, authorities, and sparklines.',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        kind: { type: 'string', description: 'Optional filter: TOROSOL | LAUNCHED_LST | WRAPPED_SPL_T22' },
+        q: { type: 'string', description: 'Optional search substring by symbol or mint' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'get_candles',
+    description: 'Fetch real on-chain OHLCV candles with monotonic NAV floor overlay and burn markers.',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        mint: { type: 'string', description: 'Solana mint address (defaults to toroSOL)' },
+        tf: { type: 'string', enum: ['1m', '5m', '15m', '1h', '4h', '1d'], default: '15m' },
+        limit: { type: 'integer', minimum: 10, maximum: 500, default: 120 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'list_events',
+    description: 'Fetch live decoded Anchor emit_cpi! + Token-2022 Burn + Swap + 60/40 Crank events.',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        mint: { type: 'string', description: 'Optional mint address filter' },
+        kind: { type: 'string', description: 'Optional event kind filter (CRANK_60_40, BURN, SWAP, MINT, FEE_LEVER)' },
+        limit: { type: 'integer', minimum: 1, maximum: 250, default: 50 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'get_portfolio',
+    description: 'Inspect a Solana wallet across SOL, toroSOL, LaunchedLsts, and WrapVaults with auto floor gain and holder rank.',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    inputSchema: {
+      type: 'object',
+      required: ['wallet'],
+      properties: { wallet: { type: 'string', description: 'Solana wallet public key' } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'list_lp_pools',
+    description: 'List live Orca Whirlpool CLMM pools in the toroSOL Kingmaker fleet with TVL, tick state, and fee rates.',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'list_bounties',
+    description: 'List live permissionless toroWtvp searcher & keeper bounties (withheld balances, OOR pairs, bounty pools, Dutch auctions, RouterFeeVault).',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'get_tx_status',
+    description: 'Check Solana mainnet confirmation status for a transaction signature.',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    inputSchema: {
+      type: 'object',
+      required: ['signature'],
+      properties: { signature: { type: 'string', description: 'Base58 Solana transaction signature' } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'quote_route',
+    description: 'Get exact post-T22-fee and post-StakePool-fee quote across SOL, USDC, toroSOL, LaunchedLsts, and recursive Shield Wraps (read-only).',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    inputSchema: {
+      type: 'object',
+      required: ['inMint', 'outMint', 'amount'],
+      properties: {
+        inMint: { type: 'string' },
+        outMint: { type: 'string' },
+        amount: { type: 'number' },
+        slippageBps: { type: 'integer', default: 150 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'quote_exit',
+    description: 'Quote instant StakePool / Sanctum SOL exit for toroSOL or a launched LST (read-only).',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    inputSchema: {
+      type: 'object',
+      required: ['amount'],
+      properties: {
+        mint: { type: 'string', description: 'LST mint (defaults to toroSOL)' },
+        amount: { type: 'number', description: 'LST amount to redeem' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'prepare_route',
+    description: 'Build & simulate an unsigned non-custodial v0/0x81-v1 atomic swap, wrap, unwrap, or LST route transaction.',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    inputSchema: {
+      type: 'object',
+      required: ['payer', 'inMint', 'outMint', 'amount'],
+      properties: {
+        payer: { type: 'string' },
+        inMint: { type: 'string' },
+        outMint: { type: 'string' },
+        amount: { type: 'number' },
+        slippageBps: { type: 'integer', default: 150 },
+        txVersion: { type: 'string', enum: ['v0', 'v1'] },
+        ref: { type: 'string' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'prepare_mint_torosol',
+    description: 'Build an unsigned 0% fee direct StakePool DepositSol transaction to mint toroSOL at exact NAV.',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    inputSchema: {
+      type: 'object',
+      required: ['payer', 'solAmount'],
+      properties: {
+        payer: { type: 'string' },
+        solAmount: { type: 'number' },
+        referrer: { type: 'string' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'prepare_burn_or_redeem',
+    description: 'Build & simulate an unsigned burn-to-floor or instant StakePool/Sanctum redeem transaction.',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    inputSchema: {
+      type: 'object',
+      required: ['payer'],
+      properties: {
+        payer: { type: 'string' },
+        mode: { type: 'string', enum: ['burn', 'redeem', 'sink'], default: 'burn' },
+        mint: { type: 'string' },
+        amount: { type: 'number' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'prepare_crank',
+    description: 'Build & simulate an unsigned permissionless 60/40 crank transaction earning a 1.5% on-chain caller bounty.',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    inputSchema: {
+      type: 'object',
+      required: ['payer'],
+      properties: {
+        payer: { type: 'string' },
+        mint: { type: 'string' },
+        action: {
+          type: 'string',
+          enum: [
+            'auto',
+            'harvest_lst',
+            'harvest_wrap',
+            'crank_60_40',
+            'crank_adaptive_fee',
+            'handle_graph',
+            'flush_router_fee_vault',
+          ],
+          default: 'auto',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'prepare_launch',
+    description: 'Build & simulate unsigned launchpad transactions for a new StakePool T22 LST or PR #694 Shield Wrap.',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    inputSchema: {
+      type: 'object',
+      required: ['creator', 'mode', 'name', 'symbol'],
+      properties: {
+        creator: { type: 'string' },
+        mode: { type: 'string', enum: ['lst', 'wrap'] },
+        name: { type: 'string' },
+        symbol: { type: 'string' },
+        underlyingMint: { type: 'string' },
+        feeRegime: { type: 'string', enum: ['composable', 'balanced', 'burn-engine'] },
+        seedSol: { type: 'number' },
+        bootstrapPool: { type: 'boolean' },
+        nonceHex: { type: 'string' },
+      },
+      additionalProperties: false,
+    },
+  },
+]
+
+const MCP_RESOURCES = [
+  {
+    uri: 'torosol://protocol/state',
+    name: 'Live Protocol State',
+    description: 'Real-time toroSOL NAV, Epoch 1104 fee schedule, StakePool backing, and Orca pools.',
+    mimeType: 'application/json',
+  },
+  {
+    uri: 'torosol://protocol/assets',
+    name: 'Live Ecosystem Assets',
+    description: 'All live toroSOL, LaunchedLst, and PR #694 WrapVault assets with 3-rail fees.',
+    mimeType: 'application/json',
+  },
+  {
+    uri: 'torosol://docs/llms',
+    name: 'torosol.fun Agent Documentation',
+    description: 'Canonical llms.txt reference for toroSOL and toro-protocol v2.2.',
+    mimeType: 'text/plain',
+  },
+]
+
+const MCP_PROMPTS = [
+  {
+    name: 'discover_best_toro_yield',
+    description: 'Compare live toroSOL, LaunchedLst, and recursive WrapVault floors, Epoch 1104 fees, and direct 0% mint quotes.',
+    arguments: [
+      { name: 'budgetSol', description: 'Optional SOL budget to quote', required: false },
+    ],
+  },
+  {
+    name: 'build_crank_or_swap_plan',
+    description: 'Inspect live searcher bounties or quote an atomic route and prepare an unsigned simulated Solana transaction.',
+    arguments: [
+      { name: 'wallet', description: 'User Solana wallet public key', required: true },
+      { name: 'goal', description: 'Goal: crank | mint | swap | launch', required: false },
+    ],
+  },
+]
+
+function mcpJson(payload: unknown, status = 200): Response {
+  const isNullBody = status === 204 || status === 202
+  return new Response(isNullBody ? null : JSON.stringify(payload), {
+    status,
+    headers: {
+      ...(isNullBody ? {} : { 'Content-Type': 'application/json; charset=utf-8' }),
+      'Cache-Control': 'no-store',
+      ...MCP_CORS_HEADERS,
+    },
+  })
+}
+
+async function executeMcpTool(env: WorkerEnv, name: string, args: Record<string, any>): Promise<unknown> {
+  switch (name) {
+    case 'get_protocol_state':
+      return buildArenaState(env)
+    case 'list_assets':
+      return handleGetAssets(env, { kind: args.kind, q: args.q })
+    case 'get_candles':
+      return handleGetCandles(env, { mint: args.mint, tf: args.tf, limit: args.limit })
+    case 'list_events':
+      return handleGetEvents(env, { mint: args.mint, kind: args.kind, limit: args.limit })
+    case 'get_portfolio':
+      return handleGetPortfolio(env, String(args.wallet || ''))
+    case 'list_lp_pools':
+      return handleLpPools(env)
+    case 'list_bounties':
+      return handleGetBounties(env)
+    case 'get_tx_status': {
+      const sig = String(args.signature || '').trim()
+      if (!sig || sig.length < 32) throw new Error('Invalid transaction signature')
+      const res = await rpcCall<{ value: Array<Record<string, unknown> | null> }>(env, 'getSignatureStatuses', [
+        [sig],
+        { searchTransactionHistory: true },
+      ])
+      return { signature: sig, status: res?.value?.[0] ?? null }
+    }
+    case 'quote_route':
+      return handlePrepareRoute(env, {
+        inMint: String(args.inMint || ''),
+        outMint: String(args.outMint || ''),
+        amount: Number(args.amount),
+        slippageBps: args.slippageBps !== undefined ? Number(args.slippageBps) : 150,
+        quoteOnly: true,
+      })
+    case 'quote_exit':
+      return handlePrepareBurn(env, {
+        payer: ADDR.OPERATOR,
+        mode: 'redeem',
+        mint: args.mint ? String(args.mint) : ADDR.TORO_MINT,
+        amount: Number(args.amount),
+        quoteOnly: true,
+      } as any)
+    case 'prepare_route':
+      return handlePrepareRoute(env, {
+        payer: String(args.payer || ''),
+        inMint: String(args.inMint || ''),
+        outMint: String(args.outMint || ''),
+        amount: Number(args.amount),
+        slippageBps: args.slippageBps !== undefined ? Number(args.slippageBps) : 150,
+        txVersion: args.txVersion === 'v1' ? 'v1' : 'v0',
+        ref: args.ref ? String(args.ref) : undefined,
+      })
+    case 'prepare_mint_torosol':
+      return handlePrepareMint(env, {
+        payer: String(args.payer || ''),
+        solAmount: Number(args.solAmount),
+        referrer: args.referrer ? String(args.referrer) : undefined,
+      })
+    case 'prepare_burn_or_redeem':
+      return handlePrepareBurn(env, {
+        payer: String(args.payer || ''),
+        mode: args.mode ? String(args.mode) : 'burn',
+        mint: args.mint ? String(args.mint) : ADDR.TORO_MINT,
+        amount: args.amount !== undefined ? Number(args.amount) : undefined,
+      } as any)
+    case 'prepare_crank':
+      return handlePrepareCrank(env, {
+        payer: String(args.payer || ''),
+        mint: args.mint ? String(args.mint) : undefined,
+        action: (args.action ? String(args.action) : 'auto') as CrankActionKind,
+      })
+    case 'prepare_launch':
+      return handlePrepareCreate(env, {
+        creator: String(args.creator || ''),
+        mode: args.mode === 'wrap' ? 'wrap' : 'lst',
+        name: String(args.name || ''),
+        symbol: String(args.symbol || ''),
+        underlyingMint: args.underlyingMint ? String(args.underlyingMint) : undefined,
+        feeRegime: args.feeRegime ? String(args.feeRegime) : undefined,
+        seedSol: args.seedSol !== undefined ? Number(args.seedSol) : undefined,
+        bootstrapPool: typeof args.bootstrapPool === 'boolean' ? args.bootstrapPool : undefined,
+        nonceHex: args.nonceHex ? String(args.nonceHex) : undefined,
+      })
+    default:
+      throw new Error(`Unknown MCP tool: ${name}`)
+  }
+}
+
+async function handleSingleJsonRpc(
+  env: WorkerEnv,
+  req: Record<string, unknown>,
+): Promise<Record<string, unknown> | null> {
+  const id = req.id ?? null
+  const method = typeof req.method === 'string' ? req.method : ''
+  const params = (req.params && typeof req.params === 'object' ? req.params : {}) as Record<string, any>
+
+  // Notifications have no id and require no JSON-RPC response object
+  if (method.startsWith('notifications/')) {
+    return null
+  }
+
+  try {
+    switch (method) {
+      case 'initialize':
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            protocolVersion: MCP_PROTOCOL_VERSION,
+            capabilities: {
+              tools: { listChanged: false },
+              resources: { subscribe: false, listChanged: false },
+              prompts: { listChanged: false },
+            },
+            serverInfo: MCP_SERVER_INFO,
+            instructions:
+              'Non-custodial Solana mainnet MCP for torosol.fun and toro-protocol v2.2. Always check live fees with list_assets or quote_route before preparing unsigned transactions.',
+          },
+        }
+      case 'ping':
+        return { jsonrpc: '2.0', id, result: {} }
+      case 'tools/list':
+        return { jsonrpc: '2.0', id, result: { tools: MCP_TOOLS } }
+      case 'tools/call': {
+        const toolName = String(params.name || '')
+        const toolArgs = (params.arguments && typeof params.arguments === 'object' ? params.arguments : {}) as Record<string, any>
+        const data = await executeMcpTool(env, toolName, toolArgs)
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            content: [{ type: 'text', text: JSON.stringify(data) }],
+            structuredContent: typeof data === 'object' && data !== null ? data : { value: data },
+            isError: false,
+          },
+        }
+      }
+      case 'resources/list':
+        return { jsonrpc: '2.0', id, result: { resources: MCP_RESOURCES } }
+      case 'resources/read': {
+        const uri = String(params.uri || '')
+        if (uri === 'torosol://protocol/state') {
+          const data = await buildArenaState(env)
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: { contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(data) }] },
+          }
+        }
+        if (uri === 'torosol://protocol/assets') {
+          const data = await handleGetAssets(env)
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: { contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(data) }] },
+          }
+        }
+        if (uri === 'torosol://docs/llms') {
+          const text = await buildLlmsTxt(env, false)
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: { contents: [{ uri, mimeType: 'text/plain', text }] },
+          }
+        }
+        return {
+          jsonrpc: '2.0',
+          id,
+          error: { code: -32002, message: `Resource not found: ${uri}` },
+        }
+      }
+      case 'prompts/list':
+        return { jsonrpc: '2.0', id, result: { prompts: MCP_PROMPTS } }
+      case 'prompts/get': {
+        const promptName = String(params.name || '')
+        const pArgs = (params.arguments && typeof params.arguments === 'object' ? params.arguments : {}) as Record<string, string>
+        if (promptName === 'discover_best_toro_yield') {
+          const budget = pArgs.budgetSol || '1'
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              description: 'Analyze live toroSOL ecosystem yields and direct 0% NAV mint options.',
+              messages: [
+                {
+                  role: 'user',
+                  content: {
+                    type: 'text',
+                    text: `Call list_assets and get_protocol_state, compare live floor gain, Epoch 1104 scheduled fees, and call quote_route for ${budget} SOL into toroSOL and stacc.`,
+                  },
+                },
+              ],
+            },
+          }
+        }
+        if (promptName === 'build_crank_or_swap_plan') {
+          const wallet = pArgs.wallet || '<USER_SOLANA_WALLET>'
+          const goal = pArgs.goal || 'crank'
+          return {
+            jsonrpc: '2.0',
+            id,
+            result: {
+              description: 'Inspect live bounties or routes and build an unsigned simulated transaction.',
+              messages: [
+                {
+                  role: 'user',
+                  content: {
+                    type: 'text',
+                    text: `For wallet ${wallet} with goal=${goal}: inspect list_bounties and list_assets, verify live fees, then build a non-custodial simulated unsigned transaction using prepare_crank or prepare_route.`,
+                  },
+                },
+              ],
+            },
+          }
+        }
+        return {
+          jsonrpc: '2.0',
+          id,
+          error: { code: -32602, message: `Unknown prompt: ${promptName}` },
+        }
+      }
+      default:
+        return {
+          jsonrpc: '2.0',
+          id,
+          error: { code: -32601, message: `Method not found: ${method}` },
+        }
+    }
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err || 'MCP tool execution failed')
+    if (method === 'tools/call') {
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          content: [{ type: 'text', text: JSON.stringify({ error: msg }) }],
+          isError: true,
+        },
+      }
+    }
+    return {
+      jsonrpc: '2.0',
+      id,
+      error: { code: -32000, message: msg },
+    }
+  }
+}
+
+export function buildMcpManifest(origin = 'https://torosol.fun') {
+  return {
+    name: MCP_SERVER_INFO.name,
+    version: MCP_SERVER_INFO.version,
+    protocolVersion: MCP_PROTOCOL_VERSION,
+    transport: 'streamable-http',
+    endpoint: `${origin}/mcp`,
+    openapi: `${origin}/openapi.json`,
+    llmsTxt: `${origin}/llms.txt`,
+    actionsJson: `${origin}/actions.json`,
+    custody: 'non-custodial',
+    auth: 'none',
+    kvWrites: 0,
+    toolCount: MCP_TOOLS.length,
+    tools: MCP_TOOLS.map((t) => ({
+      name: t.name,
+      description: t.description,
+      readOnly: t.annotations.readOnlyHint,
+    })),
+    resources: MCP_RESOURCES.map((r) => r.uri),
+    prompts: MCP_PROMPTS.map((p) => p.name),
+  }
+}
+
+export function handleWellKnownMcp(request: Request, env: WorkerEnv): Response {
+  if (request.method === 'OPTIONS') return mcpJson(null, 204)
+  const origin = env.PUBLIC_ORIGIN ? env.PUBLIC_ORIGIN.replace(/\/$/, '') : 'https://torosol.fun'
+  const manifest = buildMcpManifest(origin)
+  const res = new Response(request.method === 'HEAD' ? null : JSON.stringify(manifest), {
+    status: 200,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'public, max-age=300, s-maxage=300',
+      ...MCP_CORS_HEADERS,
+    },
+  })
+  return res
+}
+
+export async function handleMcpEndpoint(request: Request, env: WorkerEnv): Promise<Response> {
+  if (request.method === 'OPTIONS') return mcpJson(null, 204)
+  if (request.method === 'GET' || request.method === 'HEAD') {
+    return handleWellKnownMcp(request, env)
+  }
+  if (request.method !== 'POST') {
+    return mcpJson({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Method not allowed' } }, 405)
+  }
+
+  let parsed: unknown
+  try {
+    parsed = await request.json()
+  } catch {
+    return mcpJson({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error: invalid JSON' } }, 400)
+  }
+
+  if (Array.isArray(parsed)) {
+    if (parsed.length === 0) {
+      return mcpJson({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request: empty batch' } }, 400)
+    }
+    const results = (
+      await Promise.all(
+        parsed.slice(0, 16).map((item) =>
+          item && typeof item === 'object'
+            ? handleSingleJsonRpc(env, item as Record<string, unknown>)
+            : Promise.resolve({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } }),
+        ),
+      )
+    ).filter((r): r is Record<string, unknown> => r !== null)
+    if (results.length === 0) return mcpJson(null, 202)
+    return mcpJson(results, 200)
+  }
+
+  if (!parsed || typeof parsed !== 'object') {
+    return mcpJson({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } }, 400)
+  }
+
+  const result = await handleSingleJsonRpc(env, parsed as Record<string, unknown>)
+  if (result === null) return mcpJson(null, 202)
+  return mcpJson(result, 200)
+}

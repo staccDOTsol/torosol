@@ -67,7 +67,7 @@ export async function handleGetCandles(
     return memHit.data
   }
 
-  const edgeUrl = `https://torosol.fun/__internal_cache/candles_v3/${encodeURIComponent(mint)}/${tf}/${limit}`
+  const edgeUrl = `https://torosol.fun/__internal_cache/candles_v4/${encodeURIComponent(mint)}/${tf}/${limit}`
   const edgeHit = await matchEdgeCache<CandlesApiResponse>(edgeUrl)
   if (edgeHit && edgeHit.updatedAt && now - Date.parse(edgeHit.updatedAt) < CANDLES_EDGE_TTL_MS) {
     isolateCandlesCache.set(cacheKey, { data: edgeHit, at: now })
@@ -78,18 +78,20 @@ export async function handleGetCandles(
   const asset = await store.getAsset(mint)
   let poolAddress = mint === ADDR.TORO_MINT ? ADDR.ORCA_SOL_POOL : asset?.torosolPool
   let assetNavFloor = mint === ADDR.TORO_MINT ? undefined : asset?.navFloor
+  let assetSpotPrice = mint === ADDR.TORO_MINT ? undefined : asset?.spotPrice
   if (mint !== ADDR.TORO_MINT && (!asset || !(asset.navFloor > 0))) {
     const disc = await discoverLiveToroProtocolAssets(env, store).catch(() => null)
     const found = disc?.assets.find((a) => a.mint === mint)
     if (found) {
       if (!poolAddress && found.torosolPool) poolAddress = found.torosolPool
       if (typeof found.navFloor === 'number' && found.navFloor > 0) assetNavFloor = found.navFloor
+      if (typeof found.spotPrice === 'number' && found.spotPrice > 0) assetSpotPrice = found.spotPrice
     }
   }
 
   // Ensure live mainnet events are hydrated in parallel so burn markers are populated on first load
   const [result, events] = await Promise.all([
-    fetchAndBackfillCandles(env, store, mint, tf, limit, poolAddress, assetNavFloor),
+    fetchAndBackfillCandles(env, store, mint, tf, limit, poolAddress, assetNavFloor, assetSpotPrice),
     ensureRecentMainnetEventsHydrated(env, store, mint),
   ])
 
@@ -112,13 +114,15 @@ export async function handleGetCandles(
     const tfSec = TF_SECONDS[tf] || 900
     const nowBucket = Math.floor(now / 1000 / tfSec) * tfSec
     const baseFloor =
-      candles[0]?.navFloor ||
+      (assetNavFloor && assetNavFloor > 0 ? assetNavFloor : 0) ||
       (result.latestNavFloorSol > 0 ? result.latestNavFloorSol : 0) ||
-      (asset?.navFloor && asset.navFloor > 0 ? asset.navFloor : 1.0)
+      candles[0]?.navFloor ||
+      1.0
     const baseSpot =
-      candles[0]?.close ||
+      (assetSpotPrice && assetSpotPrice > 0 ? assetSpotPrice : 0) ||
       (result.latestSpotSol > 0 ? result.latestSpotSol : 0) ||
-      (asset?.spotPrice && asset.spotPrice > 0 ? asset.spotPrice : baseFloor)
+      candles[0]?.close ||
+      baseFloor
     const startFloor = Math.min(baseFloor, 1.0)
     const count = 6
     const synth: typeof candles = []
@@ -145,7 +149,7 @@ export async function handleGetCandles(
 
   const minTs = candles.length > 0 ? candles[0]!.time : 0
   const maxTs = candles.length > 0 ? candles[candles.length - 1]!.time : 0
-  const burnMarkers = extractBurnMarkers(events, tf, minTs, maxTs)
+  const burnMarkers = extractBurnMarkers(events, tf, minTs, maxTs, result.candles)
 
   const payload: CandlesApiResponse = {
     mint,

@@ -415,7 +415,7 @@ export function FleetArbTab({
 
           <div className="dn-tile accent-gold">
             <div className="dn-tile-k">ORGANIC BUY BURN</div>
-            <div className="dn-tile-v gold">{organicBuyMinBurnPct}–100% PURE BURN</div>
+            <div className="dn-tile-v gold">{organicBuyMinBurnPct}-100% PURE BURN</div>
             <div className="dn-tile-sub">≤{organicBuyMaxRecoupPct}% debt recoup when owed · 100% pure burn at 0 debt</div>
           </div>
 
@@ -425,7 +425,7 @@ export function FleetArbTab({
             <div className="dn-tile-sub">
               {sideRigSweptToro > 0
                 ? `LVR-protected +EV · swept ${sideRigSweptToro.toFixed(4)} (${sideRigBurnedToro.toFixed(4)} burned)`
-                : 'LVR-protected +EV recoup · remaining 40–65% burned to NAV'}
+                : 'LVR-protected +EV recoup · remaining 40-65% burned to NAV'}
             </div>
           </div>
 
@@ -1091,7 +1091,7 @@ export function FleetArbTab({
               mSOL 75bp · 600bp Shield
             </text>
             <text x="562" y="276" textAnchor="middle" fill="#00e5ff" fontFamily="JetBrains Mono, monospace" fontSize="10">
-              Loops 11–12 · 2m Detonator
+              Loops 11-12 · 2m Detonator
             </text>
 
             {/* Convergence Arrows */}

@@ -40,11 +40,31 @@ export function sanitizeTransferFeeBps(t22Bps: number, fallback = 200): number {
  * Examples:
  *   - 200 bp -> 1.020408163...
  *   - 300 bp -> 1.030927835...
+ *   - 375 bp -> 1.038961039...
+ *   - 450 bp -> 1.047120419...
+ *   - 500 bp -> 1.052631579...
  *   - 150 bp -> 1.015228426...
  */
 export function computeT22BreakEvenMult(t22Bps: number): number {
   const safeBps = sanitizeTransferFeeBps(t22Bps)
   return 1 / (1 - safeBps / 10_000)
+}
+
+/**
+ * Exact multiplicative multi-leg T22 break-even excess in basis points:
+ *   (prod_i (1 / (1 - tau_i / 10_000)) - 1) * 10_000.
+ * Prevents the 13..80 bp Epoch 1104 (375..500 bp) linear undershoot bug where `sum(tau_i)`
+ * falls strictly below true multiplicative break-even and triggers false 2bp detonations.
+ */
+export function computeMultiLegT22BreakEvenBps(tausBps: readonly number[]): number {
+  let mult = 1
+  for (const raw of tausBps) {
+    const safe = sanitizeTransferFeeBps(raw, 0)
+    if (safe > 0) {
+      mult /= 1 - safe / 10_000
+    }
+  }
+  return roundTo((mult - 1) * 10_000, 2)
 }
 
 /**
@@ -102,9 +122,8 @@ export function computeKeeperSurgeThresholdsPct(t22Bps: number): {
 
 /**
  * Side-rig double-burn cross-pool and single-burn Sanctum redeem clearing thresholds in bps.
- * Replaces hardcoded 200bp in computeSideRigClearing with live toroT22Bps (+ optional quoteT22Bps).
- *
- * At toroT22Bps=200, quoteT22Bps=0: bit-exact equivalence with pre-patch formulas.
+ * Uses exact multiplicative T22 break-even (`computeMultiLegT22BreakEvenBps`) so Epoch 1104
+ * fees (375 / 386 / 450 / 500 bp) never fire below true arbitrage break-even.
  */
 export function computeSideRigClearingBps(args: {
   toroT22Bps: number
@@ -116,17 +135,23 @@ export function computeSideRigClearingBps(args: {
 }): { otherLegFeeBp: number; crossClearingBp: number; navClearingBp: number } {
   const toroTau = sanitizeTransferFeeBps(args.toroT22Bps)
   const quoteTau = sanitizeTransferFeeBps(args.quoteT22Bps ?? 0, 0)
-  // Double-burn cross-pool path: (toroTau + quoteTau) side rig burn + [toroTau flagship burn + flagshipFeeBp + quoteLegFeeBp] + adaptMarginBp
-  const otherLegFeeBp = roundTo(toroTau + Math.max(0, args.flagshipFeeBp) + args.quoteLegFeeBp, 1)
-  const crossClearingBp = roundTo(toroTau + quoteTau + otherLegFeeBp + args.adaptMarginBp, 1)
-  // Single-burn Sanctum redeem path: -(toroTau + quoteTau + quoteLegFeeBp + detonFeeBp + adaptMarginBp)
-  const navClearingBp = roundTo(-(toroTau + quoteTau + args.quoteLegFeeBp + args.detonFeeBp + args.adaptMarginBp), 1)
+  const flagshipBeBp = computeMultiLegT22BreakEvenBps([toroTau])
+  const crossT22BeBp = computeMultiLegT22BreakEvenBps([toroTau, toroTau, quoteTau])
+  const singleT22BeBp = computeMultiLegT22BreakEvenBps([toroTau, quoteTau])
+  // Double-burn cross-pool path: exact multiplicative T22 break-even + flagship AMM fee + quote leg fee + adaptMarginBp
+  const otherLegFeeBp = roundTo(flagshipBeBp + Math.max(0, args.flagshipFeeBp) + args.quoteLegFeeBp, 1)
+  const crossClearingBp = roundTo(
+    crossT22BeBp + Math.max(0, args.flagshipFeeBp) + args.quoteLegFeeBp + args.adaptMarginBp,
+    1,
+  )
+  // Single-burn Sanctum redeem path: -(exact multiplicative single-leg T22 break-even + quoteLegFeeBp + detonFeeBp + adaptMarginBp)
+  const navClearingBp = roundTo(-(singleT22BeBp + args.quoteLegFeeBp + args.detonFeeBp + args.adaptMarginBp), 1)
   return { otherLegFeeBp, crossClearingBp, navClearingBp }
 }
 
 /**
  * Bandit pool eligibility guard against extreme meme-tax tokens (>500bp),
- * while ensuring toroSOL (300bp in Epoch 1103, up to 500bp max cap) and protocol mint pairs
+ * while ensuring toroSOL (up to 500bp cap) and protocol mint pairs
  * are NEVER erroneously excluded from bandit optimization.
  */
 export function isBanditTransferFeeEligible(args: {
@@ -139,11 +164,7 @@ export function isBanditTransferFeeEligible(args: {
 
 /**
  * Dynamic Tier-2 cascade detonator, Tier-0 funnel surge, Core positive surge, and radar thresholds,
- * all scaled cleanly relative to live toroT22Bps.
- *
- * At 200 bp: exact { tier2DetonateBp: 300, flagshipRadarBp: 235, tier0UpperClearBp: 206,
- *   tier0SurgeBaseBp: 210, tier0SurgeTriggerBp: 260, tier0SurgeRestoreBp: 245,
- *   coreSurgeTriggerBp: 280, coreSurgeRestoreBp: 250 }.
+ * anchored to exact single-leg multiplicative break-even `computeMultiLegT22BreakEvenBps([toroT22Bps])`.
  */
 export function computeFleetSurgeThresholdsBps(toroT22Bps: number): {
   tier2DetonateBp: number
@@ -156,22 +177,23 @@ export function computeFleetSurgeThresholdsBps(toroT22Bps: number): {
   coreSurgeRestoreBp: number
 } {
   const tau = sanitizeTransferFeeBps(toroT22Bps)
+  const be1 = computeMultiLegT22BreakEvenBps([tau])
   return {
-    tier2DetonateBp: tau + 100,
-    flagshipRadarBp: tau + 35,
-    tier0UpperClearBp: tau + 6,
-    tier0SurgeBaseBp: tau + 10,
-    tier0SurgeTriggerBp: tau + 60,
-    tier0SurgeRestoreBp: tau + 45,
-    coreSurgeTriggerBp: tau + 80,
-    coreSurgeRestoreBp: tau + 50,
+    tier2DetonateBp: roundTo(be1 + 100, 1),
+    flagshipRadarBp: roundTo(be1 + 35, 1),
+    tier0UpperClearBp: roundTo(be1 + 6, 1),
+    tier0SurgeBaseBp: roundTo(be1 + 10, 1),
+    tier0SurgeTriggerBp: roundTo(be1 + 60, 1),
+    tier0SurgeRestoreBp: roundTo(be1 + 45, 1),
+    coreSurgeTriggerBp: roundTo(be1 + 80, 1),
+    coreSurgeRestoreBp: roundTo(be1 + 50, 1),
   }
 }
 
 /**
- * Dynamic Graph-Bridge flash-detonator thresholds for any AggroPreset:
- *   - trigBp      = toroT22Bps + quoteT22Bps + marginBp        (most-aggro: +8, balanced: +15, chill: +25)
- *   - crossTrigBp = 2*toroT22Bps + quoteT22Bps + crossMarginBp (most-aggro: +30, balanced/chill: +45)
+ * Dynamic Graph-Bridge flash-detonator thresholds for any AggroPreset using exact multiplicative break-even:
+ *   - trigBp      = be([toroT22Bps, quoteT22Bps]) + marginBp
+ *   - crossTrigBp = be([toroT22Bps, toroT22Bps, quoteT22Bps]) + crossMarginBp
  *   - clearTrigBp = max(0, trigBp - 30)
  *   - clearCrossBp = max(0, crossTrigBp - 45)
  */
@@ -188,8 +210,10 @@ export function computeGraphBridgeTriggerBps(args: {
 } {
   const toroTau = sanitizeTransferFeeBps(args.toroT22Bps)
   const quoteTau = sanitizeTransferFeeBps(args.quoteT22Bps ?? 0, 0)
-  const trigBp = roundTo(toroTau + quoteTau + args.triggerMarginBp, 1)
-  const crossTrigBp = roundTo(2 * toroTau + quoteTau + args.crossMarginBp, 1)
+  const beSingle = computeMultiLegT22BreakEvenBps([toroTau, quoteTau])
+  const beCross = computeMultiLegT22BreakEvenBps([toroTau, toroTau, quoteTau])
+  const trigBp = roundTo(beSingle + args.triggerMarginBp, 1)
+  const crossTrigBp = roundTo(beCross + args.crossMarginBp, 1)
   const clearTrigBp = roundTo(Math.max(0, trigBp - 30), 1)
   const clearCrossBp = roundTo(Math.max(0, crossTrigBp - 45), 1)
   return { trigBp, crossTrigBp, clearTrigBp, clearCrossBp }

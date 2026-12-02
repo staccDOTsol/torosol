@@ -28,6 +28,7 @@ import {
   aggregateCandlesToHigherTf,
   bucketTimestamp,
   buildCandlesFromRealNavHistory,
+  extractBurnMarkers,
   fetchAndBackfillCandles,
   interpolateMonotonicNavFloor,
   resetBackfillCooldownForTest,
@@ -42,7 +43,9 @@ import {
 } from '../functions/api/_indexerStore'
 import {
   detectImageMimeFromMagicBytes,
+  isSafePublicHttpsUrl,
   MAX_IMAGE_BYTES,
+  readResponseTextCapped,
   resetMediaStoreForTest,
 } from '../functions/api/_mediaStore'
 import { injectOgTagsIntoHtml, resolveDynamicOgTags } from '../functions/api/_ogInject'
@@ -382,7 +385,7 @@ describe('Anchor v2 emit! & truncation-proof self-CPI emit_cpi! decoder', () => 
     expect(evInv!.kind).toBe('MANAGE_LIQ')
     expect(evInv!.amountOut).toBeCloseTo(0.235, 6)
 
-    // GraphHandled (disc 30 — 50/50 width expand + edge_tier 0=member, 1=empire_263k, 2=pyth_verified)
+    // GraphHandled (disc 30 - 50/50 width expand + edge_tier 0=member, 1=empire_263k, 2=pyth_verified)
     for (const [tier, expectedLabel] of [
       [0, 'member'],
       [1, 'empire_263k'],
@@ -1064,4 +1067,240 @@ describe('Live Mainnet toroSOL Backfill & Read APIs (0 NaN, 0 Infinity, 0 KV wri
     }
     expect(trap.writes).toBe(0)
   }, 15_000)
+
+  test('[improve-whole-shebang] flagship spike guard, exact 60/40 burnChecked parse, live non-toroSOL bar & diff-only writes', async () => {
+    const toroNav = 2.36
+
+    // 1. Multi-leg keeper tx with distorted solLeg/toroDelta (~6.8 SOL) must NEVER stamp 6.8 spotSol
+    const lpSwapTx = {
+      slot: 476_388_000,
+      blockTime: 1796176000,
+      transaction: {
+        signatures: ['LpSwapSpikeGuardTestSig111111111111111111111111111111111111111111111111111111111111'],
+        message: { accountKeys: [ADDR.OPERATOR, ADDR.TORO_MINT, ADDR.ORCA_SOL_POOL], instructions: [] },
+      },
+      meta: {
+        logMessages: [
+          'Program whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc invoke [1]',
+          'Program log: Instruction: SwapV2',
+          'Program log: Instruction: IncreaseLiquidity',
+        ],
+        preBalances: [2_000_000_000],
+        postBalances: [1_320_000_000], // 0.68 SOL diff
+        preTokenBalances: [{ accountIndex: 1, mint: ADDR.TORO_MINT, owner: ADDR.OPERATOR, uiTokenAmount: { uiAmount: 1.0 } }],
+        postTokenBalances: [{ accountIndex: 1, mint: ADDR.TORO_MINT, owner: ADDR.OPERATOR, uiTokenAmount: { uiAmount: 1.1 } }], // 0.1 toroSOL -> 6.8 ratio!
+      },
+    }
+    const decodedSpike = decodeSolanaTransaction(lpSwapTx, { currentNavSol: toroNav, solUsd: 72.5 })
+    expect(decodedSpike.candleTick?.spotSol).toBe(toroNav)
+
+    // 2. Exact 60/40 WithdrawWithheld + top-level burnChecked + WithdrawSol (pre == post balance!) captures exact burn
+    const crank6040Tx = {
+      slot: 476_388_001,
+      blockTime: 1796176010,
+      transaction: {
+        signatures: ['ExactBurnCheckedCrankSig11111111111111111111111111111111111111111111111111111111111'],
+        message: {
+          accountKeys: [ADDR.OPERATOR, ADDR.TORO_MINT, ADDR.STAKE_POOL],
+          instructions: [
+            { program: 'spl-token', parsed: { type: 'withdrawWithheldTokensFromAccounts', info: { mint: ADDR.TORO_MINT } } },
+            {
+              program: 'spl-token',
+              parsed: {
+                type: 'burnChecked',
+                info: {
+                  mint: ADDR.TORO_MINT,
+                  tokenAmount: { amount: '678777', decimals: 9, uiAmount: 0.000678777 },
+                },
+              },
+            },
+          ],
+        },
+      },
+      meta: {
+        logMessages: [
+          'Program log: TransferFeeInstruction: WithdrawWithheldTokensFromAccounts',
+          'Program log: Instruction: BurnChecked',
+          'Program log: Instruction: WithdrawSol',
+          'Program log: Instruction: Burn',
+        ],
+        preBalances: [2_000_000_000],
+        postBalances: [2_001_068_000],
+        preTokenBalances: [{ accountIndex: 1, mint: ADDR.TORO_MINT, owner: ADDR.OPERATOR, uiTokenAmount: { uiAmount: 0.0789 } }],
+        postTokenBalances: [{ accountIndex: 1, mint: ADDR.TORO_MINT, owner: ADDR.OPERATOR, uiTokenAmount: { uiAmount: 0.0789 } }],
+      },
+    }
+    const decodedCrank = decodeSolanaTransaction(crank6040Tx, { currentNavSol: toroNav, solUsd: 72.5 })
+    expect(decodedCrank.events[0]!.kind).toBe('CRANK_60_40')
+    expect(decodedCrank.events[0]!.toroBurned).toBeCloseTo(0.00067878, 7)
+
+    // 3. WithdrawWithheld + WithdrawSol (no top-level burnChecked) classifies honestly as REDEEM (not 0-burn CRANK_60_40)
+    const sweepRedeemTx = {
+      ...crank6040Tx,
+      transaction: {
+        signatures: ['SweepRedeemOnlyTestSig1111111111111111111111111111111111111111111111111111111111111'],
+        message: {
+          accountKeys: [ADDR.OPERATOR, ADDR.TORO_MINT, ADDR.STAKE_POOL],
+          instructions: [
+            { program: 'spl-token', parsed: { type: 'withdrawWithheldTokensFromAccounts', info: { mint: ADDR.TORO_MINT } } },
+          ],
+        },
+      },
+      meta: {
+        ...crank6040Tx.meta,
+        logMessages: [
+          'Program log: TransferFeeInstruction: WithdrawWithheldTokensFromAccounts',
+          'Program log: Instruction: WithdrawSol',
+          'Program log: Instruction: Burn',
+        ],
+      },
+    }
+    const decodedSweep = decodeSolanaTransaction(sweepRedeemTx, { currentNavSol: toroNav, solUsd: 72.5 })
+    expect(decodedSweep.events[0]!.kind).toBe('REDEEM')
+    expect(decodedSweep.events[0]!.label).toBe('T22 FEE SWEEP -> SOL')
+    expect(decodedSweep.events[0]!.toroBurned).toBe(0)
+
+    // 4. Read-time toroSOL spike repair + historical burn markers + live non-toroSOL current bucket + diff-only persistence
+    const trap = createZeroWriteTrapKv()
+    const env: WorkerEnv = { TOROSOL_KV: trap.kv }
+    const store = getIndexerStore(env)
+    const nowSec = Math.floor(Date.now() / 1000)
+    const staleBucket = bucketTimestamp(nowSec - 72_000, '15m')
+    const toroSpikeBucket = bucketTimestamp(nowSec - 3_600, '15m')
+
+    await store.upsertCandles(
+      [
+        {
+          mint: ADDR.TORO_MINT,
+          tf: '15m',
+          bucketTs: toroSpikeBucket,
+          open: 2.21,
+          high: 8.3756,
+          low: 2.18,
+          close: 2.22,
+          navFloor: 2.21,
+          volSol: 12.5,
+          volUsd: 900,
+          burnsCount: 42,
+          swapsCount: 15,
+        },
+      ],
+      'replace',
+    )
+    const toroRes = await fetchAndBackfillCandles(env, store, ADDR.TORO_MINT, '15m', 200, ADDR.ORCA_SOL_POOL)
+    for (const bar of toroRes.candles) {
+      expect(bar.high).toBeLessThan(bar.navFloor * 1.36)
+    }
+    const markers = extractBurnMarkers([], '15m', toroRes.candles[0]!.bucketTs, toroRes.candles[toroRes.candles.length - 1]!.bucketTs, toroRes.candles)
+    expect(markers.some((m) => m.time === toroSpikeBucket && m.label === '42 BURNS')).toBe(true)
+
+    // Non-toroSOL stale bar (20h old at 1.0102) must get live current bucket at 1.087375
+    const TOROUSDC_MINT = 'FYyD1er1MQAquZBfncbVbUcoQyrcucyMLrpMTQnUwwG4'
+    await store.upsertCandles(
+      [
+        {
+          mint: TOROUSDC_MINT,
+          tf: '15m',
+          bucketTs: staleBucket,
+          open: 1.0102,
+          high: 1.0102,
+          low: 1.0102,
+          close: 1.0102,
+          navFloor: 1.0102,
+          volSol: 0,
+          volUsd: 0,
+          burnsCount: 1,
+          swapsCount: 0,
+        },
+      ],
+      'replace',
+    )
+    const usdcFresh = await fetchAndBackfillCandles(env, store, TOROUSDC_MINT, '15m', 100, undefined, 1.087375, 1.087375)
+    const lastBar = usdcFresh.candles[usdcFresh.candles.length - 1]!
+    expect(nowSec - lastBar.bucketTs).toBeLessThan(1_800)
+    expect(lastBar.navFloor).toBeCloseTo(1.087375, 5)
+
+    // Diff-only persistence: second read with identical state performs 0 candle writes!
+    let spyWrites = 0
+    const spyStore = {
+      ...store,
+      upsertCandles: async (bars: any[], mode?: 'replace' | 'accumulate') => {
+        spyWrites += bars.length
+        return store.upsertCandles(bars, mode)
+      },
+    }
+    await fetchAndBackfillCandles(env, spyStore, TOROUSDC_MINT, '15m', 100, undefined, 1.087375, 1.087375)
+    expect(spyWrites).toBe(0)
+    expect(trap.writes).toBe(0)
+  }, 20_000)
+
+  test('#1148 red-team security hardenings: SSRF + 65KB stream cap, OG callback replacers, webhook secret isolation', async () => {
+    // 1. SSRF guard blocks http:, RFC1918, loopback, link-local, IPv6, credentials, non-443, and self-origin
+    const blocked = [
+      'http://arweave.net/meta.json',
+      'https://127.0.0.1/meta.json',
+      'https://localhost/meta.json',
+      'https://169.254.169.254/latest/meta-data/',
+      'https://10.0.0.1/meta.json',
+      'https://172.16.0.1/meta.json',
+      'https://192.168.1.1/meta.json',
+      'https://[::1]/meta.json',
+      'https://user:pass@arweave.net/meta.json',
+      'https://arweave.net:8443/meta.json',
+      'https://torosol.fun/api/state',
+      'https://api.torosol.fun/meta.json',
+      'https://metadata.google.internal/computeMetadata/v1/',
+    ]
+    for (const u of blocked) {
+      expect(isSafePublicHttpsUrl(u, 'torosol.fun')).toBe(false)
+    }
+    expect(isSafePublicHttpsUrl('https://arweave.net/abc123', 'torosol.fun')).toBe(true)
+    expect(isSafePublicHttpsUrl('https://ipfs.io/ipfs/QmTest', 'torosol.fun')).toBe(true)
+
+    // 2. Streaming byte cap cancels > 65,536B response without buffering unbounded body
+    let cancelled = false
+    const bigStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(new Uint8Array(32_768).fill(65))
+      },
+      cancel() {
+        cancelled = true
+      },
+    })
+    const capped = await readResponseTextCapped(new Response(bigStream), 65_536)
+    expect(capped).toBeNull()
+    expect(cancelled).toBe(true)
+
+    const smallOk = await readResponseTextCapped(new Response('{"image":"https://arweave.net/a.png"}'), 65_536)
+    expect(smallOk).toBe('{"image":"https://arweave.net/a.png"}')
+
+    // 3. OG injector uses callback replacers so $& / $' / $$ / $` never break out of attributes
+    const baseHtml =
+      '<html><head><title>Old</title><meta property="og:title" content="Old" /><meta name="description" content="Old" /></head><body>TAIL_MARKER</body></html>'
+    const injected = injectOgTagsIntoHtml(baseHtml, {
+      title: "Token $& $' $$ $` <script>",
+      description: "Desc $' $&",
+      image: 'https://torosol.fun/api/og/arena.png',
+      url: 'https://torosol.fun/token/test',
+    })
+    expect(injected).toContain("<title>Token $&amp; $&#39; $$ $` &lt;script&gt;</title>")
+    expect(injected).toContain('content="Desc $&#39; $&amp;"')
+    // Must appear exactly once (proving $' did NOT duplicate the trailing HTML!)
+    expect(injected.split('TAIL_MARKER').length - 1).toBe(1)
+
+    // 4. Helius webhook fails closed 503 when HELIUS_WEBHOOK_SECRET is unset even if FLEET_INGEST_TOKEN is set!
+    const trap = createZeroWriteTrapKv()
+    const envOnlyFleet: WorkerEnv = {
+      TOROSOL_KV: trap.kv,
+      FLEET_INGEST_TOKEN: 'fleet-secret-only',
+    }
+    const reqWithFleetToken = new Request('https://torosol.fun/api/webhook/helius', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer fleet-secret-only' },
+      body: '[]',
+    })
+    const res503 = await handleHeliusWebhook(reqWithFleetToken, envOnlyFleet)
+    expect(res503.status).toBe(503)
+    expect(trap.writes).toBe(0)
+  })
 })

@@ -32,7 +32,7 @@ export const IX_ORCA_SWAP_V2 = Uint8Array.from([43, 4, 237, 11, 26, 201, 30, 98]
 
 // =============================================================================
 // USD-Normalized Dynamic Token Catalog & Route Quote Engine
-// ZERO static tables of toroWtvp launches or WrapVaults — populated 100% from live on-chain discovery!
+// ZERO static tables of toroWtvp launches or WrapVaults: populated 100% from live on-chain discovery!
 // =============================================================================
 
 export interface RouterTokenOption {

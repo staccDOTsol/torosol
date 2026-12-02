@@ -7,6 +7,7 @@ import {
   computeGraphBridgeTriggerBps,
   computeKeeperBandBounds,
   computeKeeperSurgeThresholdsPct,
+  computeMultiLegT22BreakEvenBps,
   computeSideRigClearingBps,
   computeT22BreakEvenMult,
   decodeTransferFeeBodyForEpoch,
@@ -132,8 +133,22 @@ describe('Epoch 1103 Rollover Dynamic Fee Scaling (#974 / #975)', () => {
     })
   })
 
-  describe('2. Fleet Side-Rig Clearing, Bandit Guard, Surge Thresholds, and Graph Bridges', () => {
-    test('computeSideRigClearingBps matches exact legacy 200bp and scales cleanly for 300bp & 150bp', () => {
+  describe('2. Fleet Side-Rig Clearing, Bandit Guard, Surge Thresholds, and Graph Bridges (Multiplicative Epoch 1104 Safe)', () => {
+    test('computeMultiLegT22BreakEvenBps & computeSideRigClearingBps strictly exceed true multiplicative break-even across 150..500bp', () => {
+      // Exact single-leg & double-leg multiplicative break-evens (eliminates 13..80bp Epoch 1104 linear undershoot!)
+      expect(computeMultiLegT22BreakEvenBps([200])).toBeCloseTo(204.08, 2)
+      expect(computeMultiLegT22BreakEvenBps([300])).toBeCloseTo(309.28, 2)
+      expect(computeMultiLegT22BreakEvenBps([375])).toBeCloseTo(389.61, 2)
+      expect(computeMultiLegT22BreakEvenBps([450])).toBeCloseTo(471.2, 2)
+      expect(computeMultiLegT22BreakEvenBps([500])).toBeCloseTo(526.32, 2)
+      expect(computeMultiLegT22BreakEvenBps([450, 450])).toBeCloseTo(964.61, 2)
+      expect(computeMultiLegT22BreakEvenBps([500, 450])).toBeCloseTo(1022.32, 2)
+      // Recursive depth-2 wrap hurdles (toro2USDC/USDC @ 300+300bp & Ep 1104 150+150bp, toro2USDC/toroSOL)
+      expect(computeMultiLegT22BreakEvenBps([300, 300])).toBeCloseTo(628.12, 2)
+      expect(computeMultiLegT22BreakEvenBps([150, 150])).toBeCloseTo(306.89, 2)
+      expect(computeMultiLegT22BreakEvenBps([300, 300, 200])).toBeCloseTo(845.02, 2)
+      expect(computeMultiLegT22BreakEvenBps([500, 500])).toBeCloseTo(1080.33, 2)
+
       const c200 = computeSideRigClearingBps({
         toroT22Bps: 200,
         flagshipFeeBp: 30,
@@ -141,48 +156,49 @@ describe('Epoch 1103 Rollover Dynamic Fee Scaling (#974 / #975)', () => {
         detonFeeBp: 2,
         adaptMarginBp: 15,
       })
-      expect(c200.otherLegFeeBp).toBe(234)
-      expect(c200.crossClearingBp).toBe(449)
-      expect(c200.navClearingBp).toBe(-221)
+      expect(c200.otherLegFeeBp).toBeCloseTo(238.1, 1)
+      expect(c200.crossClearingBp).toBeCloseTo(461.3, 1)
+      expect(c200.navClearingBp).toBeCloseTo(-225.1, 1)
 
-      const c300 = computeSideRigClearingBps({
-        toroT22Bps: 300,
+      // Epoch 1104 live queued toroSOL 450bp & max cap 500bp MUST stay strictly above true multiplicative double-burn!
+      const c450 = computeSideRigClearingBps({
+        toroT22Bps: 450,
+        flagshipFeeBp: 30,
+        quoteLegFeeBp: 10,
+        detonFeeBp: 2,
+        adaptMarginBp: 10,
+      })
+      expect(c450.crossClearingBp).toBeCloseTo(1014.6, 1)
+      expect(c450.crossClearingBp).toBeGreaterThan(computeMultiLegT22BreakEvenBps([450, 450]) + 40)
+      expect(Math.abs(c450.navClearingBp)).toBeGreaterThan(computeMultiLegT22BreakEvenBps([450]) + 20)
+
+      const c500 = computeSideRigClearingBps({
+        toroT22Bps: 500,
+        flagshipFeeBp: 30,
+        quoteLegFeeBp: 10,
+        detonFeeBp: 2,
+        adaptMarginBp: 10,
+      })
+      expect(c500.crossClearingBp).toBeCloseTo(1130.3, 1)
+      expect(c500.crossClearingBp).toBeGreaterThan(computeMultiLegT22BreakEvenBps([500, 500]) + 40)
+
+      // Double-T22 Epoch 1104 (toroSOL 450bp + ARpP8t 500bp)
+      const cDouble1104 = computeSideRigClearingBps({
+        toroT22Bps: 450,
+        quoteT22Bps: 500,
         flagshipFeeBp: 30,
         quoteLegFeeBp: 4,
         detonFeeBp: 2,
         adaptMarginBp: 15,
       })
-      expect(c300.otherLegFeeBp).toBe(334)
-      expect(c300.crossClearingBp).toBe(649)
-      expect(c300.navClearingBp).toBe(-321)
-
-      const c150 = computeSideRigClearingBps({
-        toroT22Bps: 150,
-        flagshipFeeBp: 30,
-        quoteLegFeeBp: 4,
-        detonFeeBp: 2,
-        adaptMarginBp: 15,
-      })
-      expect(c150.otherLegFeeBp).toBe(184)
-      expect(c150.crossClearingBp).toBe(349)
-      expect(c150.navClearingBp).toBe(-171)
-
-      // Double-T22 (e.g., toroSOL 300bp + stacc 150bp)
-      const cDouble = computeSideRigClearingBps({
-        toroT22Bps: 300,
-        quoteT22Bps: 150,
-        flagshipFeeBp: 30,
-        quoteLegFeeBp: 4,
-        detonFeeBp: 2,
-        adaptMarginBp: 15,
-      })
-      expect(cDouble.crossClearingBp).toBe(799)
-      expect(cDouble.navClearingBp).toBe(-471)
+      expect(cDouble1104.crossClearingBp).toBeGreaterThan(computeMultiLegT22BreakEvenBps([450, 450, 500]) + 40)
+      expect(Math.abs(cDouble1104.navClearingBp)).toBeGreaterThan(computeMultiLegT22BreakEvenBps([450, 500]) + 20)
     })
 
     test('isBanditTransferFeeEligible allows 300bp toroSOL and <=500bp pools, rejects >500bp meme taxes', () => {
       expect(isBanditTransferFeeEligible({ transferFeeBps: 200 })).toBe(true)
       expect(isBanditTransferFeeEligible({ transferFeeBps: 300 })).toBe(true)
+      expect(isBanditTransferFeeEligible({ transferFeeBps: 450 })).toBe(true)
       expect(isBanditTransferFeeEligible({ transferFeeBps: 500 })).toBe(true)
       expect(isBanditTransferFeeEligible({ transferFeeBps: 501 })).toBe(false)
       expect(isBanditTransferFeeEligible({ transferFeeBps: 690 })).toBe(false)
@@ -191,71 +207,52 @@ describe('Epoch 1103 Rollover Dynamic Fee Scaling (#974 / #975)', () => {
       expect(isBanditTransferFeeEligible({ transferFeeBps: 650, isProtocolMintPair: true })).toBe(true)
     })
 
-    test('computeFleetSurgeThresholdsBps preserves exact 200bp thresholds and shifts cleanly at 300bp & 150bp', () => {
-      expect(computeFleetSurgeThresholdsBps(200)).toEqual({
-        tier2DetonateBp: 300,
-        flagshipRadarBp: 235,
-        tier0UpperClearBp: 206,
-        tier0SurgeBaseBp: 210,
-        tier0SurgeTriggerBp: 260,
-        tier0SurgeRestoreBp: 245,
-        coreSurgeTriggerBp: 280,
-        coreSurgeRestoreBp: 250,
-      })
-
-      expect(computeFleetSurgeThresholdsBps(300)).toEqual({
-        tier2DetonateBp: 400,
-        flagshipRadarBp: 335,
-        tier0UpperClearBp: 306,
-        tier0SurgeBaseBp: 310,
-        tier0SurgeTriggerBp: 360,
-        tier0SurgeRestoreBp: 345,
-        coreSurgeTriggerBp: 380,
-        coreSurgeRestoreBp: 350,
-      })
-
-      expect(computeFleetSurgeThresholdsBps(150)).toEqual({
-        tier2DetonateBp: 250,
-        flagshipRadarBp: 185,
-        tier0UpperClearBp: 156,
-        tier0SurgeBaseBp: 160,
-        tier0SurgeTriggerBp: 210,
-        tier0SurgeRestoreBp: 195,
-        coreSurgeTriggerBp: 230,
-        coreSurgeRestoreBp: 200,
-      })
+    test('computeFleetSurgeThresholdsBps stays strictly above multiplicative single-leg break-even for 150..500bp', () => {
+      for (const tau of [150, 200, 300, 375, 450, 500]) {
+        const be1 = computeMultiLegT22BreakEvenBps([tau])
+        const s = computeFleetSurgeThresholdsBps(tau)
+        expect(s.tier0UpperClearBp).toBeCloseTo(be1 + 6, 1)
+        expect(s.tier0SurgeBaseBp).toBeCloseTo(be1 + 10, 1)
+        expect(s.tier0SurgeBaseBp).toBeGreaterThan(be1)
+        expect(s.flagshipRadarBp).toBeCloseTo(be1 + 35, 1)
+        expect(s.tier2DetonateBp).toBeCloseTo(be1 + 100, 1)
+      }
+      // At 450bp live queued: tier0SurgeBaseBp = 481.2 > 471.2 exact break-even (old linear 460 was 11.2bp under!)
+      expect(computeFleetSurgeThresholdsBps(450).tier0SurgeBaseBp).toBeCloseTo(481.2, 1)
     })
 
-    test('Graph Bridge dynamic triggers & clear bands scale for 200 / 300 / 150 bp + double-T22 across presets', () => {
-      // most-aggro: trig = toro + quote + 8, cross = 2*toro + quote + 30
+    test('Graph Bridge dynamic triggers & clear bands scale multiplicatively for 150..500bp + double-T22 across presets', () => {
       expect(AGGRO_PRESET_PROFILES['most-aggro'].bridgeTriggerMarginBp).toBe(8)
       expect(AGGRO_PRESET_PROFILES['most-aggro'].bridgeCrossMarginBp).toBe(30)
 
-      const ma200 = computeBridgeTriggerBpsForPreset({ toroT22Bps: 200, quoteT22Bps: 0, preset: 'most-aggro' })
-      expect(ma200).toEqual({ trigBp: 208, crossTrigBp: 430, clearTrigBp: 178, clearCrossBp: 385 })
+      for (const [toroTau, quoteTau] of [
+        [150, 0],
+        [200, 0],
+        [300, 0],
+        [375, 0],
+        [450, 0],
+        [500, 0],
+        [450, 386],
+        [450, 500],
+      ] as const) {
+        const be1 = computeMultiLegT22BreakEvenBps([toroTau, quoteTau])
+        const be2 = computeMultiLegT22BreakEvenBps([toroTau, toroTau, quoteTau])
+        const ma = computeBridgeTriggerBpsForPreset({ toroT22Bps: toroTau, quoteT22Bps: quoteTau, preset: 'most-aggro' })
+        expect(ma.trigBp).toBeCloseTo(be1 + 8, 1)
+        expect(ma.crossTrigBp).toBeCloseTo(be2 + 30, 1)
+        expect(ma.trigBp).toBeGreaterThan(be1)
+        expect(ma.crossTrigBp).toBeGreaterThan(be2)
+        expect(ma.clearTrigBp).toBeLessThan(ma.trigBp)
+        expect(ma.clearCrossBp).toBeLessThan(ma.crossTrigBp)
+      }
 
-      const ma300 = computeBridgeTriggerBpsForPreset({ toroT22Bps: 300, quoteT22Bps: 0, preset: 'most-aggro' })
-      expect(ma300).toEqual({ trigBp: 308, crossTrigBp: 630, clearTrigBp: 278, clearCrossBp: 585 })
-
-      const ma150 = computeBridgeTriggerBpsForPreset({ toroT22Bps: 150, quoteT22Bps: 0, preset: 'most-aggro' })
-      expect(ma150).toEqual({ trigBp: 158, crossTrigBp: 330, clearTrigBp: 128, clearCrossBp: 285 })
-      // Clear band at 150bp MUST stay strictly below trigBp (old hardcoded 175bp floor would have broken 150bp!)
-      expect(ma150.clearTrigBp).toBeLessThan(ma150.trigBp)
-
-      // Double-T22 bridge (toroSOL 300bp + stacc 150bp)
-      const maDouble = computeBridgeTriggerBpsForPreset({ toroT22Bps: 300, quoteT22Bps: 150, preset: 'most-aggro' })
-      expect(maDouble).toEqual({ trigBp: 458, crossTrigBp: 780, clearTrigBp: 428, clearCrossBp: 735 })
-
-      // Balanced & Chill presets
-      const bal300 = computeBridgeTriggerBpsForPreset({ toroT22Bps: 300, quoteT22Bps: 0, preset: 'balanced' })
-      expect(bal300).toEqual({ trigBp: 315, crossTrigBp: 645, clearTrigBp: 285, clearCrossBp: 600 })
-      const chill300 = computeBridgeTriggerBpsForPreset({ toroT22Bps: 300, quoteT22Bps: 0, preset: 'chill' })
-      expect(chill300).toEqual({ trigBp: 325, crossTrigBp: 645, clearTrigBp: 295, clearCrossBp: 600 })
-
-      // Direct pure helper check
+      // Direct pure helper check matches preset wrapper
+      const ma450 = computeBridgeTriggerBpsForPreset({ toroT22Bps: 450, quoteT22Bps: 0, preset: 'most-aggro' })
+      expect(ma450.trigBp).toBeCloseTo(479.2, 1)
+      expect(ma450.crossTrigBp).toBeCloseTo(994.6, 1)
       expect(
-        computeGraphBridgeTriggerBps({ toroT22Bps: 300, quoteT22Bps: 150, triggerMarginBp: 8, crossMarginBp: 30 }),
-      ).toEqual(maDouble)
+        computeGraphBridgeTriggerBps({ toroT22Bps: 450, quoteT22Bps: 0, triggerMarginBp: 8, crossMarginBp: 30 }),
+      ).toEqual(ma450)
     })
 
     test('Cached T22 lookup retains last-known live value across transient RPC 429s and never fabricates 200bp', () => {

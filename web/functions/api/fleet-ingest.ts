@@ -108,7 +108,8 @@ export const onRequestPost: PagesFunction<WorkerEnv> = async ({ request, env }) 
   let doOk = false
   if (env.TORO_INDEXER_DO) {
     try {
-      const stub = env.TORO_INDEXER_DO.get(env.TORO_INDEXER_DO.idFromName('toro-mainnet-v2'))
+      // Unified single DO hub ('global-hub') avoids split-brain SQLite DOs & duplicate alarms
+      const stub = env.TORO_INDEXER_DO.get(env.TORO_INDEXER_DO.idFromName('global-hub'))
       const doRes = await stub.fetch('https://toro-indexer.internal/internal/fleet', {
         method: 'PUT',
         headers: {
@@ -121,9 +122,10 @@ export const onRequestPost: PagesFunction<WorkerEnv> = async ({ request, env }) 
     } catch {}
   }
 
+  // STRICT 0 KV WRITES when ToroIndexerDO SQLite persists cleanly (eliminates KV daily cap 429s!)
   let kvOk = false
   let kvErrDetail = ''
-  if (env.TOROSOL_KV) {
+  if (!doOk && env.TOROSOL_KV) {
     try {
       await env.TOROSOL_KV.put('fleet_telemetry_v2', rawJson)
       kvOk = true

@@ -152,7 +152,7 @@ export async function handleGetPortfolio(
     return memHit.data
   }
 
-  const edgeUrl = `https://torosol.fun/__internal_cache/portfolio_v3/${encodeURIComponent(wallet)}`
+  const edgeUrl = `https://torosol.fun/__internal_cache/portfolio_v4/${encodeURIComponent(wallet)}`
   const edgeHit = await matchEdgeCache<PortfolioApiResponse>(edgeUrl)
   if (edgeHit && edgeHit.updatedAt && now - Date.parse(edgeHit.updatedAt) < PORTFOLIO_EDGE_TTL_MS) {
     isolatePortfolioCache.set(wallet, { data: edgeHit, at: now })

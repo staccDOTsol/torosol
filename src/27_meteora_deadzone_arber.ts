@@ -62,7 +62,7 @@ import {
   WSOL_MINT,
   loadManagerKeypair,
 } from './config'
-import { confirmByPolling, createConnection, log, sleep } from './tx'
+import { buildHeliusRebateRpcUrl, confirmByPolling, createConnection, log, sleep } from './tx'
 import { recordNonToroFleetHarvest } from './lib_fleet_to_floor'
 import {
   PROCEEDS_SPLIT_BPS,
@@ -73,6 +73,14 @@ import {
   recordAtomicProceedsSplit,
   setProceedsSplitSolUsdPrice,
 } from './lib_proceeds_split'
+import {
+  DEADZONE_TEMP_RENT_BUFFER_LAM,
+  type VpCalibrationRatio,
+  computeAdaptiveDeadzoneSizing,
+  computeCalibratedPreClaimAmounts,
+  computeSafePreClaimStableSweepAtoms,
+  evaluateDeadzonePreSimFilter,
+} from './lib/deadzone_math'
 import {
   deriveAta,
   deriveOraclePda,
@@ -104,6 +112,11 @@ const DEADZONE_VERSION = '1.2'
 const DEADZONE_PROCEEDS_SOURCE = 'deadzone'
 const DEADZONE_MAX_TX_BYTES = 3_950 // Stricter headroom inside 4,096 B Solana v1 wire limit
 const POOL_BSDD_SOL_USDC = new PublicKey('BSddxwYW73as8852ZTHRH13pbZEmZ96NBjayc5mSVtkZ')
+// Canonical Orca SOL/USDT 2bp pool for zero-bias USDT-SOL pre-filtering (#1133/#1145/#1165)
+const SOL_USDT_ORACLE_POOL = new PublicKey('FwewVm8u6tFPGewAyHmWAqad9hmF7mvqxK4mJ7iNqqGC')
+const REPEAT_SIM_COOLDOWN_MS = 30_000
+const repeatSimCooldownMap = new Map<string, { spotKey: string; untilMs: number }>()
+const vpCalibByPoolId = new Map<string, VpCalibrationRatio>()
 const DISC_METEORA_CLAIM_FEE = Buffer.from('a9204f8988e84689', 'hex')
 const MAX_SQRT_PRICE = 79226673515401279992447579055n
 const MIN_SQRT_PRICE = 4295048016n
@@ -118,8 +131,8 @@ const DEFAULT_MIN_USD = 5.0
 const DEFAULT_MAX_USD = 50.0
 const DEFAULT_INTERVAL_MS = 7_000
 const DEFAULT_PRIORITY_FEE_LAMPORTS = 5_000
-const DEFAULT_CU_LIMIT = 800_000
-const TEMP_ATA_RENT_BUFFER_LAMPORTS = 5_000_000n // WSOL + LP ATA temp rent + tx fee headroom
+const DEFAULT_CU_LIMIT = 450_000 // Live sims consume 255k..295k CU (+52% headroom, down from 800k)
+const TEMP_ATA_RENT_BUFFER_LAMPORTS = DEADZONE_TEMP_RENT_BUFFER_LAM // WSOL + LP ATA temp rent + tx fee headroom
 
 // ------------------------------------------------------------------- CLI parser
 type PoolFilter = 'all' | 'usdc-sol' | 'usdt-sol'
@@ -232,7 +245,7 @@ function parseCli(argv: string[]): CliOpts {
 }
 
 // ------------------------------------------------------------------- RPC & low-level helpers
-async function rpcCall<T = any>(rpcUrl: string, method: string, params: unknown[]): Promise<T> {
+async function rpcCallSingle<T = any>(rpcUrl: string, method: string, params: unknown[]): Promise<T> {
   const resp = await fetch(rpcUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -243,6 +256,33 @@ async function rpcCall<T = any>(rpcUrl: string, method: string, params: unknown[
   const json = (await resp.json()) as { result?: T; error?: { code?: number; message?: string } }
   if (json.error) throw new Error(json.error.message || `RPC error ${json.error.code}`)
   return json.result as T
+}
+
+async function rpcCall<T = any>(rpcUrl: string, method: string, params: unknown[]): Promise<T> {
+  try {
+    return await rpcCallSingle<T>(rpcUrl, method, params)
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    const isTransient =
+      msg.includes('RPC HTTP 429') ||
+      msg.includes('RPC HTTP 5') ||
+      msg.includes('fetch failed') ||
+      msg.includes('TimeoutError') ||
+      msg.includes('ECONNRESET')
+    const backup = (process.env.BACKUP_RPC_URL ?? '').trim()
+    if (isTransient && method !== 'sendTransaction') {
+      await sleep(200)
+      if (backup && backup !== rpcUrl) {
+        try {
+          return await rpcCallSingle<T>(backup, method, params)
+        } catch {
+          // Fall back to one retry on primary
+        }
+      }
+      return await rpcCallSingle<T>(rpcUrl, method, params)
+    }
+    throw err
+  }
 }
 
 function tryParseKeypairFromJson(parsed: unknown, expectedPubkey: PublicKey): Keypair | null {
@@ -407,6 +447,8 @@ interface MeteoraPoolLiveState {
   poolLpSupply: bigint
   escrowLockedLp: bigint
   escrowLpPerTokenQ64: bigint
+  rawCurVpQ64: bigint
+  preClaimCalibrated: boolean
   preExistingClaimableLp: bigint
   preExistingClaimStableAtoms: bigint
   preExistingClaimSolLamports: bigint
@@ -516,6 +558,7 @@ async function fetchLiveMeteoraStates(
   recipient331UsdtAtoms: bigint
   orcaCanonData: Buffer
   orcaBsddData: Buffer
+  orcaUsdtData: Buffer | null
 }> {
   const nowSec = BigInt(Math.floor(Date.now() / 1000))
   const recipientUsdcAta = deriveAta(SAFE_RECIPIENT_331, USDC_MINT, TOKEN_PROGRAM)
@@ -528,6 +571,7 @@ async function fetchLiveMeteoraStates(
     recipientUsdtAta.toBase58(),
     SOL_USDC_ORACLE_POOL.toBase58(),
     POOL_BSDD_SOL_USDC.toBase58(),
+    SOL_USDT_ORACLE_POOL.toBase58(),
   ]
   const poolOffsets: number[] = []
   for (const p of pools) {
@@ -558,6 +602,7 @@ async function fetchLiveMeteoraStates(
   const recipient331UsdtAtoms = readSplBalance(accs[3]?.data?.[0])
   const orcaCanonData = Buffer.from(accs[4]!.data[0], 'base64')
   const orcaBsddData = Buffer.from(accs[5]!.data[0], 'base64')
+  const orcaUsdtData = accs[6]?.data?.[0] ? Buffer.from(accs[6].data[0], 'base64') : null
 
   const states: MeteoraPoolLiveState[] = []
   for (let i = 0; i < pools.length; i++) {
@@ -592,13 +637,20 @@ async function fetchLiveMeteoraStates(
     const escrowLockedLp = escBuf.readBigUInt64LE(105)
     const escrowLpPerTokenQ64 = escBuf.readBigUInt64LE(113) + (escBuf.readBigUInt64LE(121) << 64n)
     const d = isqrt(reserveStableAtoms * reserveSolLamports)
-    const curVpQ64 = (d << 64n) / poolLpSupply
-    const preExistingClaimableLp =
-      curVpQ64 > escrowLpPerTokenQ64
-        ? escrowLockedLp - (escrowLockedLp * escrowLpPerTokenQ64) / curVpQ64
-        : 0n
-    const preExistingClaimStableAtoms = (preExistingClaimableLp * reserveStableAtoms) / poolLpSupply
-    const preExistingClaimSolLamports = (preExistingClaimableLp * reserveSolLamports) / poolLpSupply
+    const rawCurVpQ64 = (d << 64n) / poolLpSupply
+    const preClaim = computeCalibratedPreClaimAmounts({
+      rawCurVpQ64,
+      escrowLpPerTokenQ64,
+      escrowLockedLp,
+      reserveStableAtoms,
+      reserveSolLamports,
+      poolLpSupply,
+      calib: vpCalibByPoolId.get(p.id),
+    })
+    const preClaimCalibrated = preClaim.calibrated
+    const preExistingClaimableLp = preClaim.claimableLp
+    const preExistingClaimStableAtoms = preClaim.claimStableAtoms
+    const preExistingClaimSolLamports = preClaim.claimSolLamports
     const preExistingClaimUsd =
       Number(preExistingClaimStableAtoms) / 10 ** p.tokenADecimals +
       (Number(preExistingClaimSolLamports) / 1e9) * spotStablePerSol
@@ -629,6 +681,8 @@ async function fetchLiveMeteoraStates(
       poolLpSupply,
       escrowLockedLp,
       escrowLpPerTokenQ64,
+      rawCurVpQ64,
+      preClaimCalibrated,
       preExistingClaimableLp,
       preExistingClaimStableAtoms,
       preExistingClaimSolLamports,
@@ -645,6 +699,7 @@ async function fetchLiveMeteoraStates(
     recipient331UsdtAtoms,
     orcaCanonData,
     orcaBsddData,
+    orcaUsdtData,
   }
 }
 
@@ -913,6 +968,7 @@ async function evaluateAndSimulatePool(args: {
   recipient331StableAtoms: bigint
   orcaCanonData: Buffer
   orcaBsddData: Buffer
+  orcaUsdtData: Buffer | null
   mgrKeypair: Keypair
   owner89Keypair: Keypair | null
 }): Promise<DeadzoneEvalReport> {
@@ -923,16 +979,61 @@ async function evaluateAndSimulatePool(args: {
   const probeStableAtoms = 15_000_000n // $15 stable reference quote
 
   // Zero-API on-chain pre-filter in live --loop mode (avoids burning shared Jupiter quota when
-  // either 331n is mid-keeper-wave or Orca canonical SOL/USDC confirms spread is well below dead-zone!)
+  // either 331n is mid-keeper-wave or canonical Orca SOL/USDC or SOL/USDT confirms spread is below dead-zone!)
   const minMidLamports = BigInt(Math.round(opts.minMidSol * LAMPORTS_PER_SOL))
-  const maxSpendableLamports =
-    args.recipient331SolLamports > minMidLamports + TEMP_ATA_RENT_BUFFER_LAMPORTS
-      ? args.recipient331SolLamports - minMidLamports - TEMP_ATA_RENT_BUFFER_LAMPORTS
-      : 0n
-  const orcaRefPx = sqrtPriceX64ToPrice(parseWhirlpool(args.orcaCanonData).sqrtPrice, 9, 6)
+  let orcaRefPx = sqrtPriceX64ToPrice(parseWhirlpool(args.orcaCanonData).sqrtPrice, 9, 6)
+  if (stableMint.equals(USDT_MINT) && args.orcaUsdtData) {
+    const usdtWp = parseWhirlpool(args.orcaUsdtData)
+    const rawUsdtPx = usdtWp.tokenMintA.equals(WSOL_MINT)
+      ? sqrtPriceX64ToPrice(usdtWp.sqrtPrice, 9, 6)
+      : 1 / sqrtPriceX64ToPrice(usdtWp.sqrtPrice, 6, 9)
+    if (Number.isFinite(rawUsdtPx) && rawUsdtPx > 0) {
+      orcaRefPx = rawUsdtPx
+    }
+  }
   const roughSpreadBps = (st.spotStablePerSol / orcaRefPx - 1) * 10_000
+  const spotKey = st.spotStablePerSol.toFixed(4)
+  if (opts.execute && opts.loop) {
+    const cd = repeatSimCooldownMap.get(st.poolInfo.id)
+    if (cd && cd.spotKey === spotKey && Date.now() < cd.untilMs) {
+      return {
+        poolId: st.poolInfo.id,
+        poolLabel: st.poolInfo.label,
+        pair: `${stableSym}/SOL`,
+        meteoraSpot: st.spotStablePerSol,
+        jupBid: orcaRefPx,
+        jupAsk: orcaRefPx,
+        jupMid: orcaRefPx,
+        spreadBps: roughSpreadBps,
+        absSpreadBps: Math.abs(roughSpreadBps),
+        regime: 'NO_TRADE',
+        direction: roughSpreadBps < 0 ? 'BUY_SOL_ON_METEORA' : 'SELL_SOL_ON_METEORA',
+        effectiveHurdleBps: st.effectiveMeteoraHurdleBps + 0.5,
+        netSpreadBps: Math.abs(roughSpreadBps) - (st.effectiveMeteoraHurdleBps + 0.5),
+        exactOptimalUsd: 0,
+        chosenTradeUsd: 0,
+        chosenTradeSol: 0,
+        marginalArbGrossLamports: 0n,
+        marginalArbGrossBps: 0,
+        preExistingClaimUsd: st.preExistingClaimUsd,
+        hedgeRoute: 'skip:repeat_sim_cooldown',
+        simulation: null,
+      }
+    }
+  }
+  const preSizing = computeAdaptiveDeadzoneSizing({
+    live331Lamports: args.recipient331SolLamports,
+    minMidLamports,
+    tempRentBufferLamports: TEMP_ATA_RENT_BUFFER_LAMPORTS,
+    exactOptimalUsd: opts.maxUsd,
+    minUsd: opts.minUsd,
+    maxUsd: opts.maxUsd,
+    overrideUsd: opts.overrideUsd,
+    jupMidUsdPerSol: orcaRefPx,
+    execute: opts.execute,
+  })
 
-  if (opts.execute && maxSpendableLamports < 5_000_000n) {
+  if (preSizing.belowMinHeadroom) {
     return {
       poolId: st.poolInfo.id,
       poolLabel: st.poolInfo.label,
@@ -1016,26 +1117,21 @@ async function evaluateAndSimulatePool(args: {
         )
       : 0
 
-  const maxSpendableUsd = (Number(maxSpendableLamports) / 1e9) * jupMid
-
-  // Pick optimal trade size:
-  //   - Never overshoot exactOptimalUsd (prevents marginal slippage loss!) unless explicitly overridden in dry-run
-  //   - Respect [minUsd..maxUsd] clamp when exactOptimalUsd >= minUsd; otherwise use exactOptimalUsd so small
-  //     10-20bp dead-zone trades stay 100% marginally +EV!
-  let chosenTradeUsd: number
-  if (opts.overrideUsd !== null) {
-    chosenTradeUsd = opts.overrideUsd
-  } else if (exactOptimalUsd >= opts.minUsd) {
-    chosenTradeUsd = Math.min(opts.maxUsd, exactOptimalUsd)
-  } else {
-    chosenTradeUsd = Math.max(1.0, exactOptimalUsd)
-  }
-  // In execute mode, strictly cap by 331n working capital above 0.25 SOL
-  if (opts.execute && maxSpendableUsd < chosenTradeUsd) {
-    chosenTradeUsd = maxSpendableUsd
-  }
-  const chosenTradeSol = chosenTradeUsd / jupMid
-  const chosenTradeLamports = BigInt(Math.max(1_000_000, Math.round(chosenTradeSol * 1e9)))
+  // Adaptive 90% headroom sizing (keeps >= 0.255 SOL + 10% Keeper-race cushion mid-tx, never overshoots exactOptimalUsd!)
+  const sizing = computeAdaptiveDeadzoneSizing({
+    live331Lamports: args.recipient331SolLamports,
+    minMidLamports,
+    tempRentBufferLamports: TEMP_ATA_RENT_BUFFER_LAMPORTS,
+    exactOptimalUsd,
+    minUsd: opts.minUsd,
+    maxUsd: opts.maxUsd,
+    overrideUsd: opts.overrideUsd,
+    jupMidUsdPerSol: jupMid,
+    execute: opts.execute,
+  })
+  const chosenTradeUsd = sizing.chosenTradeUsd
+  const chosenTradeSol = sizing.chosenTradeSol
+  const chosenTradeLamports = sizing.chosenTradeLamports
 
   // Compute exact marginal arb P&L (strictly EXCLUDING pre-existing LockEscrow fees!) & reuse quote for swap-ixs
   let marginalArbGrossLamports = 0n
@@ -1068,14 +1164,23 @@ async function evaluateAndSimulatePool(args: {
       ? (Number(marginalArbGrossLamports) / Number(chosenTradeLamports)) * 10_000
       : 0
 
-  // In live --loop mode, skip Jupiter swap-instructions + RPC sim if expected total gross value
-  // (marginal arb + pre-existing claimable fees) cannot possibly beat minProfitLamports + gas!
+  // Pre-sim necessity filter: use actual realizable SOL (marginal arb + SOL pre-claim + actually-swept stable pre-claim)
+  // against >= 75k lamports floor (50k profit + 25k fee/slippage) to eliminate >90% of wasted Jupiter swap-ix + RPC sims!
   const estPreClaimSolLamports = BigInt(Math.floor((st.preExistingClaimUsd / jupMid) * 1e9))
-  const estTotalGrossLamports = marginalArbGrossLamports + estPreClaimSolLamports
-  const skipSubFloorLiveLoop =
-    opts.execute &&
-    opts.loop &&
-    (marginalArbGrossLamports <= 0n || estTotalGrossLamports < opts.minProfitLamports + 10_000n)
+  const sweptPreClaimStableAtoms = computeSafePreClaimStableSweepAtoms(st.preExistingClaimStableAtoms, direction)
+  const estTxFeePreSim = BigInt(5_000 * (owner89Keypair ? 2 : 1) + opts.priorityFeeLamports)
+  const preSimFilter = evaluateDeadzonePreSimFilter({
+    execute: opts.execute,
+    loop: opts.loop,
+    chosenTradeLamports,
+    marginalArbGrossLamports,
+    preExistingClaimSolLamports: st.preExistingClaimSolLamports,
+    sweptPreClaimStableAtoms,
+    jupMidUsdPerSol: jupMid,
+    minProfitLamports: opts.minProfitLamports,
+    estTxFeeLamports: estTxFeePreSim,
+  })
+  const skipSubFloorLiveLoop = preSimFilter.skip
 
   if (regime === 'NO_TRADE' || skipSubFloorLiveLoop) {
     return {
@@ -1112,6 +1217,7 @@ async function evaluateAndSimulatePool(args: {
 
   const instructions: TransactionInstruction[] = [
     ixCreateAtaIdempotent(SAFE_RECIPIENT_331, ataWsol, SAFE_RECIPIENT_331, WSOL_MINT),
+    ixCreateAtaIdempotent(SAFE_RECIPIENT_331, ataStable, SAFE_RECIPIENT_331, stableMint),
     SystemProgram.transfer({
       fromPubkey: SAFE_RECIPIENT_331,
       toPubkey: ataWsol,
@@ -1281,11 +1387,8 @@ async function evaluateAndSimulatePool(args: {
     )
 
     // Leg 3: Single reverse hedge converting 99.98% of deterministic Leg 1 + 90% of our own swap's
-    // deterministic stable rebate + safe pre-existing claimed stable -> WSOL (guarantees delta331Stable >= 0!)
-    const safePreClaimStable =
-      st.preExistingClaimStableAtoms > 50_000n
-        ? ((st.preExistingClaimStableAtoms - 50_000n) * 950n) / 1000n
-        : 0n
+    // deterministic stable rebate + safe pre-existing claimed stable ($0.01 cushion, 92% keep) -> WSOL (guarantees delta331Stable >= 0!)
+    const safePreClaimStable = computeSafePreClaimStableSweepAtoms(st.preExistingClaimStableAtoms, 'SELL_SOL_ON_METEORA')
     const ownRebateStable = (metQuote.marginalRebateStableAtoms * 900n) / 1000n
     const totalStableToSell =
       (metQuote.outAmount * 9998n) / 10000n + ownRebateStable + safePreClaimStable
@@ -1553,12 +1656,31 @@ async function evaluateAndSimulatePool(args: {
       throw new Error('REFUSING LIVE BROADCAST: sigVerify=true with owner signer is required!')
     }
     if (!profitGatePassed || gateFailures.length > 0) {
+      if (sv.err !== null || delta331SolLamports < opts.minProfitLamports) {
+        repeatSimCooldownMap.set(st.poolInfo.id, {
+          spotKey,
+          untilMs: Date.now() + REPEAT_SIM_COOLDOWN_MS,
+        })
+      }
       log(`  [ABORT LIVE ${st.poolInfo.id}] Gate refused broadcast: ${gateFailures.join(' | ')}`)
     } else {
-      const sentSig = await rpcCall<string>(rpcUrl, 'sendTransaction', [
-        txBase64,
-        { encoding: 'base64', skipPreflight: true, maxRetries: 2 },
-      ])
+      const sendEndpoint = buildHeliusRebateRpcUrl(rpcUrl) ?? rpcUrl
+      let sentSig: string
+      try {
+        sentSig = await rpcCallSingle<string>(sendEndpoint, 'sendTransaction', [
+          txBase64,
+          { encoding: 'base64', skipPreflight: true, maxRetries: 2 },
+        ])
+      } catch (sendErr) {
+        if (sendEndpoint !== rpcUrl) {
+          sentSig = await rpcCallSingle<string>(rpcUrl, 'sendTransaction', [
+            txBase64,
+            { encoding: 'base64', skipPreflight: true, maxRetries: 2 },
+          ])
+        } else {
+          throw sendErr
+        }
+      }
       log(`  [SENT LIVE v1 ${st.poolInfo.id}] sig=${sentSig} (waiting for confirmation...)`)
       const conn = createConnection()
       const conf = await confirmByPolling(
@@ -1570,6 +1692,7 @@ async function evaluateAndSimulatePool(args: {
       if (conf.err) {
         log(`  [FAILED ON-CHAIN ${st.poolInfo.id}] sig=${sentSig} err=${JSON.stringify(conf.err)}`)
       } else {
+        repeatSimCooldownMap.delete(st.poolInfo.id)
         txSignature = sentSig
         const netSolUi = Number(delta331SolLamports) / LAMPORTS_PER_SOL
         const splitSolUi = Number(deltaFy61SolLamports) / LAMPORTS_PER_SOL
@@ -1677,8 +1800,25 @@ async function runTick(
   )
 
   const reports: DeadzoneEvalReport[] = []
+  let poolIdx = 0
   for (const st of live.states) {
     if (opts.pool !== 'all' && st.poolInfo.id !== opts.pool) continue
+    // Refresh 331n SOL balance before subsequent pools so pool-2 sizing never races concurrent Keeper waves
+    let fresh331SolLamports = live.recipient331SolLamports
+    if (poolIdx > 0 && opts.execute) {
+      try {
+        const balResp = await rpcCall<{ value: number }>(rpcUrl, 'getBalance', [
+          SAFE_RECIPIENT_331.toBase58(),
+          { commitment: 'confirmed' },
+        ])
+        if (typeof balResp?.value === 'number' && Number.isFinite(balResp.value)) {
+          fresh331SolLamports = BigInt(balResp.value)
+        }
+      } catch {
+        // Keep tick-start balance if transient RPC error
+      }
+    }
+    poolIdx += 1
     const stableAtoms = st.poolInfo.tokenAMint.equals(USDC_MINT)
       ? live.recipient331UsdcAtoms
       : live.recipient331UsdtAtoms
@@ -1688,10 +1828,11 @@ async function runTick(
       opts,
       st,
       owner89SolLamports: live.owner89SolLamports,
-      recipient331SolLamports: live.recipient331SolLamports,
+      recipient331SolLamports: fresh331SolLamports,
       recipient331StableAtoms: stableAtoms,
       orcaCanonData: live.orcaCanonData,
       orcaBsddData: live.orcaBsddData,
+      orcaUsdtData: live.orcaUsdtData,
       mgrKeypair,
       owner89Keypair,
     })
@@ -1721,6 +1862,128 @@ async function runTick(
     }
   }
   return reports
+}
+
+/**
+ * Startup read-only `dual_claim` simulation calibrating Meteora's exact on-chain `lp_per_token`
+ * virtual price (`trueVpQ64 / rawCurVpQ64`) for every pool (#1165/#1182).
+ * Eliminates the constant phantom pre-claim offset (e.g. 16x inflated USDT-SOL preClaim) to
+ * <10 LP accuracy with 0 broadcast and 0 state writes. Fails closed (preClaim=0) if sim errors.
+ */
+async function calibrateMeteoraVirtualPrices(
+  rpcUrl: string,
+  pools: ResolvedMeteoraLockPool[],
+  mgrKeypair: Keypair,
+): Promise<void> {
+  if (pools.length === 0) return
+  try {
+    const preLive = await fetchLiveMeteoraStates(rpcUrl, pools)
+    const ataWsol = deriveAta(SAFE_RECIPIENT_331, WSOL_MINT, TOKEN_PROGRAM)
+    const bhResp = await rpcCall<{ value: { blockhash: string } }>(rpcUrl, 'getLatestBlockhash', [
+      { commitment: 'confirmed' },
+    ])
+
+    const simSubset = async (subset: MeteoraPoolLiveState[]): Promise<boolean> => {
+      const ixs: TransactionInstruction[] = [
+        ixCreateAtaIdempotent(SAFE_RECIPIENT_331, ataWsol, SAFE_RECIPIENT_331, WSOL_MINT),
+      ]
+      const seenStable = new Set<string>()
+      for (const st of subset) {
+        const stableMint = st.poolInfo.tokenAMint
+        const ataStable = deriveAta(SAFE_RECIPIENT_331, stableMint, TOKEN_PROGRAM)
+        if (!seenStable.has(stableMint.toBase58())) {
+          seenStable.add(stableMint.toBase58())
+          ixs.push(ixCreateAtaIdempotent(SAFE_RECIPIENT_331, ataStable, SAFE_RECIPIENT_331, stableMint))
+        }
+        if (!st.ownerLpAtaExists) {
+          ixs.push(
+            ixCreateAtaIdempotent(
+              SAFE_RECIPIENT_331,
+              st.poolInfo.ownerSourceLpAta,
+              LEAKED_OWNER_89VB,
+              st.poolInfo.lpMint,
+            ),
+          )
+        }
+        ixs.push(
+          ixMeteoraClaimFeeDirect({
+            poolInfo: st.poolInfo,
+            recipientAToken: ataStable,
+            recipientBToken: ataWsol,
+          }),
+          ixCloseTokenAccount(st.poolInfo.ownerSourceLpAta, SAFE_RECIPIENT_331, LEAKED_OWNER_89VB),
+        )
+      }
+      ixs.push(ixCloseTokenAccount(ataWsol, SAFE_RECIPIENT_331, SAFE_RECIPIENT_331))
+
+      const compiled = buildV1Transaction({
+        feePayer: SAFE_RECIPIENT_331,
+        recentBlockhash: bhResp.value.blockhash,
+        instructions: ixs,
+        config: {
+          priorityFeeLamports: 0,
+          computeUnitLimit: 300_000,
+          loadedAccountsDataSizeLimit: 67_108_864,
+        },
+        signers: [mgrKeypair],
+      })
+      const simResp = await rpcCall<{
+        value: { err: unknown; accounts: Array<{ data: [string, string] } | null> | null }
+      }>(rpcUrl, 'simulateTransaction', [
+        Buffer.from(compiled.serializedTx).toString('base64'),
+        {
+          encoding: 'base64',
+          sigVerify: false,
+          replaceRecentBlockhash: true,
+          commitment: 'confirmed',
+          accounts: {
+            encoding: 'base64',
+            addresses: subset.map((s) => s.poolInfo.lockEscrow.toBase58()),
+          },
+        },
+      ])
+      if (simResp.value.err || !simResp.value.accounts) return false
+
+      for (let i = 0; i < subset.length; i++) {
+        const st = subset[i]!
+        const postEsc = simResp.value.accounts[i]
+        if (!postEsc?.data?.[0] || st.rawCurVpQ64 <= 0n) continue
+        const postBuf = Buffer.from(postEsc.data[0], 'base64')
+        if (postBuf.length < 129) continue
+        const trueVpQ64 = postBuf.readBigUInt64LE(113) + (postBuf.readBigUInt64LE(121) << 64n)
+        const scale = Number(trueVpQ64) / Number(st.rawCurVpQ64)
+        if (trueVpQ64 > 0n && Number.isFinite(scale) && scale > 0.95 && scale < 1.05) {
+          vpCalibByPoolId.set(st.poolInfo.id, { num: trueVpQ64, den: st.rawCurVpQ64 })
+          const cal = computeCalibratedPreClaimAmounts({
+            rawCurVpQ64: st.rawCurVpQ64,
+            escrowLpPerTokenQ64: st.escrowLpPerTokenQ64,
+            escrowLockedLp: st.escrowLockedLp,
+            reserveStableAtoms: st.reserveStableAtoms,
+            reserveSolLamports: st.reserveSolLamports,
+            poolLpSupply: st.poolLpSupply,
+            calib: { num: trueVpQ64, den: st.rawCurVpQ64 },
+          })
+          const realUsd =
+            Number(cal.claimStableAtoms) / 10 ** st.poolInfo.tokenADecimals +
+            (Number(cal.claimSolLamports) / 1e9) * st.spotStablePerSol
+          log(
+            `[vp-calib] ${st.poolInfo.id}: scale=${scale.toFixed(8)} realPreClaim=$${realUsd.toFixed(4)} ` +
+              `(${cal.claimStableAtoms} ${st.poolInfo.tokenASymbol} + ${cal.claimSolLamports} lam)`,
+          )
+        }
+      }
+      return true
+    }
+
+    const dualOk = await simSubset(preLive.states)
+    if (!dualOk) {
+      for (const st of preLive.states) {
+        await simSubset([st]).catch(() => false)
+      }
+    }
+  } catch (e) {
+    log(`[vp-calib] startup calibration skipped (fail-closed preClaim=0): ${e instanceof Error ? e.message : String(e)}`)
+  }
 }
 
 async function main() {
@@ -1763,6 +2026,7 @@ async function main() {
   }
 
   const pools = await resolveMeteoraLockPools(rpcUrl, LEAKED_OWNER_89VB)
+  await calibrateMeteoraVirtualPrices(rpcUrl, pools, mgrKeypair)
   const stateFile = path.join(STATE_DIR, 'meteora_deadzone_live_state.json')
 
   if (!opts.loop) {

@@ -569,6 +569,12 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
             role="button"
             tabIndex={0}
             aria-label="Upload token icon"
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault()
+                fileInputRef.current?.click()
+              }
+            }}
           >
             <input
               ref={fileInputRef}

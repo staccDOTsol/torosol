@@ -162,8 +162,8 @@ export function RouterSwapView({
   const [walletBalances, setWalletBalances] = useState<Record<string, number>>({})
   const [balanceTick, setBalanceTick] = useState(0)
 
-  const navSol = state?.prices.navSol ?? 2.17
-  const solUsd = state?.prices.solUsd ?? 73.3
+  const navSol = state?.prices.navSol ?? 2.36
+  const solUsd = state?.prices.solUsd ?? 72.15
   const t22Bps = state?.backing.transferFeeBps ?? 200
 
   const tokenCatalog: RouterTokenOption[] = useMemo(
@@ -600,6 +600,23 @@ export function RouterSwapView({
           </div>
         </div>
       </div>
+
+      {/* LIVE CONVERSION RATE + SLIPPAGE MICRO-STRIP */}
+      {parsedAmt > 0 && displayNetOut > 0 && (
+        <div className="d4-rate-strip mono">
+          <span>
+            1 {displayInSym} ~{' '}
+            <strong>{(displayNetOut / parsedAmt).toFixed(4)}</strong> {displayOutSym}
+          </span>
+          <span className="muted">
+            {isDirectMintToro
+              ? '0% fee · Floor Mint'
+              : isDirectRedeemToro
+                ? '1-Tx Floor Exit'
+                : `1.5% max slip · ${liveMatch ? 'Live RPC' : 'Est.'}`}
+          </span>
+        </div>
+      )}
 
       {/* LIVE ON-CHAIN HOP-FLOW DIAGRAM */}
       <div className="d4-hop-diagram" aria-label="On-chain toroWtvp swap route" style={{ flexWrap: 'wrap', rowGap: 6 }}>

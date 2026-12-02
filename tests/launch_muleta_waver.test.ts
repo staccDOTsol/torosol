@@ -321,40 +321,93 @@ describe('59_launch_muleta_waver (#990/#1000 Generalized LaunchedLst Muleta)', (
     expect(allLoop.autoRecoup).toBe(true)
   })
 
-  test('ARpP8t recoup unblocked at MIN_WAVE_SOL_ATOMS=15M while tiny dust pools remain blocked & 03_keeper_service constants stay untouched (#1057/#1061 Bug #2)', () => {
-    expect(MIN_WAVE_SOL_ATOMS).toBe(15_000_000n)
+  test('wallet-LST recycling unblocks decayed ARpP8t & stacc pools, prevents geometric LP decay through Epoch 1104 (500bp), and blocks dust wallets (#1121/#1126/#1142)', () => {
+    expect(MIN_WAVE_SOL_ATOMS).toBe(10_000_000n)
 
-    // Exact live mainnet ARpP8t snapshot (existingLst=47,745,853 -> maxByPoolHalfSol=23,924,452 lamports)
+    // Live decayed ARpP8t snapshot (0.029 ARpP left in pool + 0.1621 ARpP idle in 331n wallet) ->
+    // recycles idle wallet LST back into anchor and restores full ~0.08 SOL wave capacity!
     const arppRecoup = computeRecoupPlan({
       navSol: 1.043915,
       existingSolAtoms: 636_236n,
-      existingLstAtoms: 47_745_853n,
-      walletLstAtoms: 153_379_276n,
+      existingLstAtoms: 29_000_000n,
+      walletLstAtoms: 162_100_000n,
       reserveLamports: 456_300_000n,
+      solWithdrawalFeeBps: 15,
+      spLastUpdateEpoch: 1104n,
+      currentEpoch: 1104,
+      maxRecoupSol: 0.08,
+      t22Bps: 500,
+    })
+    expect(arppRecoup.canRecoup).toBe(true)
+    expect(arppRecoup.reason).toBe('OK_WITH_WALLET_LST_RECYCLE')
+    expect(arppRecoup.expectedSolLamports).toBeGreaterThan(75_000_000n)
+    expect(arppRecoup.extraLstToDepositAtoms).toBeGreaterThan(45_000_000n)
+    // Solvency: gross LST pulled from wallet (recoup + deposit/(1-t22)) MUST leave >= 5M wallet dust cushion
+    const grossExtraLst500 = (arppRecoup.extraLstToDepositAtoms * 10_000n + 9_499n) / 9_500n
+    expect(arppRecoup.recoupLstAtoms + grossExtraLst500).toBeLessThanOrEqual(162_100_000n - 5_000_000n)
+
+    // Geometry with recycled wallet LST jumps anchor liquidity > 2.4x vs pool-only!
+    const curSqrt = priceToSqrtPriceX64(1.01, 9, 9)
+    const curTick = priceToTickIndex(1.01, 9, 9)
+    const gWithoutRecycle = computeLaunchMuletaGeometry({
+      navSol: 1.043915,
+      t22Bps: 500,
+      solDepositFeeBps: 50,
+      extraSolAtoms: arppRecoup.expectedSolLamports,
+      extraLstAtoms: 0n,
+      solIsA: false,
+      tickSpacing: 8,
+      currentTick: curTick,
+      currentSqrtPrice: curSqrt,
+      posTickLower: curTick - 400,
+      posTickUpper: curTick + 400,
+      posLiquidity: 800_000_000n,
+    })
+    const gWithRecycle = computeLaunchMuletaGeometry({
+      navSol: 1.043915,
+      t22Bps: 500,
+      solDepositFeeBps: 50,
+      extraSolAtoms: arppRecoup.expectedSolLamports,
+      extraLstAtoms: arppRecoup.extraLstToDepositAtoms,
+      solIsA: false,
+      tickSpacing: 8,
+      currentTick: curTick,
+      currentSqrtPrice: curSqrt,
+      posTickLower: curTick - 400,
+      posTickUpper: curTick + 400,
+      posLiquidity: 800_000_000n,
+    })
+    expect(gWithRecycle.anchorLiquidity).toBeGreaterThan(gWithoutRecycle.anchorLiquidity * 2n)
+    expect(gWithRecycle.breakEvenSol).toBeCloseTo(1.043915 / (0.995 * 0.95), 5)
+
+    // Balanced pool (plenty of existing pool LST) does NOT transfer unnecessary extra wallet LST (0 extra T22 fee!)
+    const balancedRecoup = computeRecoupPlan({
+      navSol: 1.0106,
+      existingSolAtoms: 601_237n,
+      existingLstAtoms: 166_165_586n,
+      walletLstAtoms: 107_406_334n,
+      reserveLamports: 377_650_000n,
       solWithdrawalFeeBps: 0,
       spLastUpdateEpoch: 1102n,
       currentEpoch: 1102,
       maxRecoupSol: 0.08,
+      t22Bps: 386,
     })
-    expect(arppRecoup.canRecoup).toBe(true)
-    expect(arppRecoup.reason).toBe('OK')
-    expect(arppRecoup.expectedSolLamports).toBeGreaterThan(22_000_000n)
-    expect(arppRecoup.expectedSolLamports).toBeLessThanOrEqual(25_000_000n)
-    // Net-positive economics: 250bp (50bp StakePool SolDeposit + 200bp T22 burn) >> ~45k lamports tx cost
-    const estProtocolYieldLamports = (arppRecoup.expectedSolLamports * 250n) / 10_000n
-    expect(estProtocolYieldLamports).toBeGreaterThan(500_000n)
+    expect(balancedRecoup.canRecoup).toBe(true)
+    expect(balancedRecoup.extraLstToDepositAtoms).toBe(0n)
 
-    // Sub-15M dust pool MUST still fail closed (never burn gas on unprofitable dust waves)
+    // Tiny dust pool + tiny wallet MUST still fail closed (never burn gas on sub-10M dust waves)
     const dustBlocked = computeRecoupPlan({
       navSol: 1.043915,
       existingSolAtoms: 0n,
-      existingLstAtoms: 20_000_000n, // maxByPoolHalfSol ≈ 10.02M < 15M
-      walletLstAtoms: 153_379_276n,
+      existingLstAtoms: 6_000_000n,
+      walletLstAtoms: 12_000_000n, // usable=7M -> maxByWalletSol < 10M
       reserveLamports: 456_300_000n,
       solWithdrawalFeeBps: 0,
       spLastUpdateEpoch: 1102n,
       currentEpoch: 1102,
       maxRecoupSol: 0.08,
+      t22Bps: 500,
     })
     expect(dustBlocked.canRecoup).toBe(false)
     expect(dustBlocked.reason).toContain('INSUFFICIENT_RECOUP_CAPACITY')

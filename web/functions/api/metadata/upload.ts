@@ -1,6 +1,6 @@
 // POST /api/metadata/upload
 // Accepts multipart/form-data OR application/json image + Token-2022 TokenMetadata fields.
-// Enforces <= 1.5 MB cap, strict magic-byte MIME validation (PNG/JPG/WEBP/GIF ONLY — SVG rejected!),
+// Enforces <= 1.5 MB cap, strict magic-byte MIME validation (PNG/JPG/WEBP/GIF ONLY - SVG rejected!),
 // per-IP rate limiting, SHA-256 content addressing across R2 -> D1 -> Memory. ZERO KV writes!
 
 import { base64ToBytes, jsonResponse, type WorkerEnv } from '../_shared'

@@ -116,7 +116,7 @@ export function aggregateCandlesToHigherTf(
 
 // ---------------------------------------------------------------------------
 // Verified Mainnet `toroSOL` On-Chain NAV Anchor Milestones
-// (Strictly real on-chain mainnet StakePool NAV checkpoints — 0 mock numbers!)
+// (Strictly real on-chain mainnet StakePool NAV checkpoints - 0 mock numbers!)
 // ---------------------------------------------------------------------------
 
 interface NavAnchor {
@@ -489,7 +489,7 @@ export function buildCandlesFromRealNavHistory(
 }
 
 const backfillCooldown = new Map<string, number>()
-const BACKFILL_COOLDOWN_MS = 30_000
+const BACKFILL_COOLDOWN_MS = 120_000
 
 export function resetBackfillCooldownForTest(): void {
   backfillCooldown.clear()
@@ -499,11 +499,11 @@ export function resetBackfillCooldownForTest(): void {
 
 /**
  * Fetches real mainnet OHLCV candles via 3-tier waterfall:
- *   1. Jupiter Data API v2 Charts (`datapi.jup.ag/v2/charts` — edge-reliable, zero CF-PoP 429s)
+ *   1. Jupiter Data API v2 Charts (`datapi.jup.ag/v2/charts` - edge-reliable, zero CF-PoP 429s)
  *   2. GeckoTerminal pool OHLCV fallback
  *   3. Verified 160+ real mainnet `navHistory` (`TOROSOL_KV` read-only / GitHub `fleet-telemetry.json`)
- * Overlays monotonic on-chain `navFloor`, appends live RPC current-bucket candle, and persists
- * into `IndexerStore` (D1 or memory — ZERO KV writes!).
+ * Overlays monotonic on-chain `navFloor`, appends live RPC current-bucket candle across all assets,
+ * and persists diff-only changed rows into `IndexerStore` (D1 or memory - ZERO KV writes!).
  */
 export async function fetchAndBackfillCandles(
   env: WorkerEnv,
@@ -513,6 +513,7 @@ export async function fetchAndBackfillCandles(
   limit: number,
   poolAddress?: string,
   assetNavFloor?: number,
+  assetSpotPrice?: number,
 ): Promise<{
   candles: StoredCandle[]
   source: string
@@ -523,6 +524,12 @@ export async function fetchAndBackfillCandles(
   const isToro = mint === ADDR.TORO_MINT
   const targetPool = poolAddress || (isToro ? ADDR.ORCA_SOL_POOL : '')
   const liveAssetFloor = !isToro && assetNavFloor && Number.isFinite(assetNavFloor) && assetNavFloor > 0 ? assetNavFloor : 0
+  const liveAssetSpot =
+    !isToro && assetSpotPrice && Number.isFinite(assetSpotPrice) && assetSpotPrice > 0
+      ? liveAssetFloor > 0
+        ? Math.min(assetSpotPrice, liveAssetFloor * 1.5)
+        : assetSpotPrice
+      : liveAssetFloor
 
   const [existing, liveSnap, existingEvents, fleetNav] = await Promise.all([
     store.getCandles(mint, tf, cap),
@@ -653,9 +660,10 @@ export async function fetchAndBackfillCandles(
     }
   }
 
-  // Merge existing stored candles + fresh backfill (with read-time outlier guard for legacy non-toroSOL rows!)
+  // Merge existing stored candles + fresh backfill (with read-time outlier guard for BOTH toroSOL and non-toroSOL rows!)
   const maxSaneFloor = !isToro && liveAssetFloor > 0 ? liveAssetFloor * 1.15 : Infinity
   const maxSaneSpot = !isToro && liveAssetFloor > 0 ? liveAssetFloor * 1.5 : Infinity
+  const existingByTs = new Map<number, StoredCandle>(existing.map((c) => [c.bucketTs, c]))
   let repairedAny = false
   const mergedMap = new Map<number, StoredCandle>()
   for (const c of backfilled) {
@@ -666,11 +674,46 @@ export async function fetchAndBackfillCandles(
     }
   }
   for (const c of existing) {
-    const isPoisoned = !isToro && (c.navFloor > maxSaneFloor || c.high > maxSaneSpot || c.close > maxSaneSpot)
+    const toroBarRef = isToro
+      ? Math.max(
+          1.0,
+          Math.min(liveSnap.navSol, Math.max(c.navFloor, interpolateMonotonicNavFloor(c.bucketTs, liveSnap.navSol, liveSnap.nowSec, eventAnchors))),
+        )
+      : 0
+    const toroMaxSpot = isToro ? toroBarRef * 1.35 : Infinity
+    const isToroPoisoned =
+      isToro && (c.high > toroMaxSpot || c.close > toroMaxSpot || c.open > toroMaxSpot || c.low < 0.85)
+    const isNonToroPoisoned =
+      !isToro && (c.navFloor > maxSaneFloor || c.high > maxSaneSpot || c.close > maxSaneSpot)
     const prev = mergedMap.get(c.bucketTs)
-    if (isPoisoned) {
+    if (isToroPoisoned) {
+      repairedAny = true
       if (prev) {
-        // Fresh Jupiter/Gecko bar is clean — keep its OHLC & floor, preserve burn/swap counts
+        // Prefer clean Jupiter/Gecko OHLC while preserving accumulated burns/swaps
+        mergedMap.set(c.bucketTs, {
+          ...prev,
+          burnsCount: Math.max(prev.burnsCount, c.burnsCount),
+          swapsCount: Math.max(prev.swapsCount, c.swapsCount),
+        })
+      } else {
+        const cleanOpen = c.open >= 0.85 && c.open <= toroMaxSpot ? c.open : toroBarRef
+        const cleanClose = c.close >= 0.85 && c.close <= toroMaxSpot ? c.close : toroBarRef
+        const cleanLow = c.low >= 0.85 && c.low <= Math.min(cleanOpen, cleanClose) ? c.low : Math.min(cleanOpen, cleanClose)
+        const cleanHigh = Math.max(cleanOpen, cleanClose, toroBarRef)
+        mergedMap.set(c.bucketTs, {
+          ...c,
+          open: roundNum(cleanOpen, 8),
+          high: roundNum(cleanHigh, 8),
+          low: roundNum(cleanLow, 8),
+          close: roundNum(cleanClose, 8),
+          navFloor: roundNum(Math.min(liveSnap.navSol, Math.max(c.navFloor, toroBarRef)), 8),
+        })
+      }
+      continue
+    }
+    if (isNonToroPoisoned) {
+      if (prev) {
+        // Fresh Jupiter/Gecko bar is clean - keep its OHLC & floor, preserve burn/swap counts
         repairedAny = true
         mergedMap.set(c.bucketTs, {
           ...prev,
@@ -717,9 +760,9 @@ export async function fetchAndBackfillCandles(
     }
   }
 
-  // Always ensure live current bucket reflects real-time mainnet StakePool NAV + Orca spot for toroSOL
+  // Always ensure live current bucket reflects real-time mainnet NAV + spot across ALL 5 assets (never stale 7-20h!)
+  const curBucket = bucketTimestamp(liveSnap.nowSec, tf)
   if (isToro && liveSnap.spotSol > 0 && liveSnap.navSol > 0) {
-    const curBucket = bucketTimestamp(liveSnap.nowSec, tf)
     const prevCur = mergedMap.get(curBucket)
     const liveBar = sanitizeCandle({
       mint,
@@ -736,9 +779,27 @@ export async function fetchAndBackfillCandles(
       swapsCount: Math.max(prevCur?.swapsCount ?? 0, swapsByBucket.get(curBucket) ?? 0),
     })
     if (liveBar) mergedMap.set(curBucket, liveBar)
+  } else if (!isToro && liveAssetFloor > 0) {
+    const prevCur = mergedMap.get(curBucket)
+    const curSpot = prevCur && prevCur.close > 0 && prevCur.close <= maxSaneSpot ? prevCur.close : liveAssetSpot
+    const liveBar = sanitizeCandle({
+      mint,
+      tf,
+      bucketTs: curBucket,
+      open: prevCur ? prevCur.open : curSpot,
+      high: prevCur ? Math.max(prevCur.high, curSpot, liveAssetFloor) : Math.max(curSpot, liveAssetFloor),
+      low: prevCur ? Math.min(prevCur.low, curSpot) : curSpot,
+      close: curSpot,
+      navFloor: roundNum(liveAssetFloor, 8),
+      volSol: prevCur?.volSol ?? 0,
+      volUsd: prevCur?.volUsd ?? 0,
+      burnsCount: Math.max(prevCur?.burnsCount ?? 0, burnsByBucket.get(curBucket) ?? 0),
+      swapsCount: Math.max(prevCur?.swapsCount ?? 0, swapsByBucket.get(curBucket) ?? 0),
+    })
+    if (liveBar) mergedMap.set(curBucket, liveBar)
   }
 
-  // Sort strictly ascending and enforce monotonic non-decreasing navFloor across series for toroSOL
+  // Sort strictly ascending and enforce monotonic non-decreasing navFloor across series
   const sorted = Array.from(mergedMap.values()).sort((a, b) => a.bucketTs - b.bucketTs)
   if (isToro && sorted.length > 0) {
     let runningFloor = sorted[0]!.navFloor
@@ -747,19 +808,46 @@ export async function fetchAndBackfillCandles(
       runningFloor = Math.min(liveSnap.navSol, Math.max(runningFloor, c.navFloor, interp))
       c.navFloor = roundNum(runningFloor, 6)
     }
+  } else if (!isToro && liveAssetFloor > 0 && sorted.length > 0) {
+    let runningFloor = Math.min(liveAssetFloor, sorted[0]!.navFloor > 0 ? sorted[0]!.navFloor : 1.0)
+    for (let i = 0; i < sorted.length; i++) {
+      const c = sorted[i]!
+      const isLast = i === sorted.length - 1
+      runningFloor = isLast
+        ? liveAssetFloor
+        : Math.min(liveAssetFloor, Math.max(runningFloor, c.navFloor))
+      c.navFloor = roundNum(runningFloor, 6)
+    }
   }
 
   const trimmed = sorted.length > cap ? sorted.slice(sorted.length - cap) : sorted
 
-  // Persist freshly backfilled or repaired bars (0 KV writes — D1 or memory only!)
-  if (backfilled.length > 0 || repairedAny || (isToro && trimmed.length > 0)) {
-    const toPersist = backfilled.length > 0 || repairedAny ? trimmed : trimmed.slice(-1)
-    await store.upsertCandles(toPersist, 'replace')
+  // Diff-only D1/store persistence: ONLY write rows that are new or changed (> 1e-6), saving ~99% of D1 writes!
+  const dirtyBars: StoredCandle[] = []
+  if (backfilled.length > 0 || repairedAny || trimmed.length > 0) {
+    const candidatesToPersist = backfilled.length > 0 || repairedAny ? trimmed : trimmed.slice(-1)
+    for (const c of candidatesToPersist) {
+      const prev = existingByTs.get(c.bucketTs)
+      const changed =
+        !prev ||
+        Math.abs(prev.open - c.open) > 1e-6 ||
+        Math.abs(prev.high - c.high) > 1e-6 ||
+        Math.abs(prev.low - c.low) > 1e-6 ||
+        Math.abs(prev.close - c.close) > 1e-6 ||
+        Math.abs(prev.navFloor - c.navFloor) > 1e-6 ||
+        Math.abs(prev.volSol - c.volSol) > 1e-5 ||
+        prev.burnsCount !== c.burnsCount ||
+        prev.swapsCount !== c.swapsCount
+      if (changed) dirtyBars.push(c)
+    }
+    if (dirtyBars.length > 0) {
+      await store.upsertCandles(dirtyBars, 'replace')
+    }
   }
 
   const last = trimmed[trimmed.length - 1]
-  const latestSpotSol = isToro ? liveSnap.spotSol : (last?.close ?? liveAssetFloor)
-  const latestNavFloorSol = isToro ? liveSnap.navSol : (last?.navFloor ?? liveAssetFloor)
+  const latestSpotSol = isToro ? liveSnap.spotSol : (last?.close ?? liveAssetSpot)
+  const latestNavFloorSol = isToro ? liveSnap.navSol : (liveAssetFloor > 0 ? liveAssetFloor : (last?.navFloor ?? 0))
   const prefix = store.backend === 'd1' ? 'd1+' : ''
   const source =
     backfillSource === 'jupiter'
@@ -783,6 +871,7 @@ export function extractBurnMarkers(
   tf: CandleTf,
   minTimeSec: number,
   maxTimeSec: number,
+  candles?: Array<{ bucketTs?: number; time?: number; burnsCount: number; navFloor: number }>,
 ): Array<{ time: number; toroBurned: number; navAfter: number; sig: string; label: string }> {
   const byBucket = new Map<number, { time: number; toroBurned: number; navAfter: number; sig: string; label: string }>()
   for (const ev of events) {
@@ -805,6 +894,34 @@ export function extractBurnMarkers(
       prev.toroBurned = roundNum(prev.toroBurned + ev.toroBurned, 4)
       prev.navAfter = Math.max(prev.navAfter, roundNum(ev.navAfter, 6))
       prev.label = prev.toroBurned > 0 ? `BURN ${prev.toroBurned.toFixed(4)}` : 'BURN CRANK'
+    }
+  }
+  // Supplement older historical buckets from indexed candle burn counters so multi-day charts
+  // display real historical burn milestones even when the latest 100 events only span minutes!
+  if (Array.isArray(candles) && candles.length > 0) {
+    const histBuckets: Array<{ time: number; burnsCount: number; navFloor: number }> = []
+    for (const c of candles) {
+      const t = Number(c.bucketTs ?? c.time ?? 0)
+      if (!t || c.burnsCount <= 0 || byBucket.has(t)) continue
+      if (minTimeSec > 0 && t < minTimeSec) continue
+      if (maxTimeSec > 0 && t > maxTimeSec) continue
+      histBuckets.push({ time: t, burnsCount: c.burnsCount, navFloor: c.navFloor })
+    }
+    const maxExtra = Math.max(0, 40 - byBucket.size)
+    const selected =
+      histBuckets.length <= maxExtra
+        ? histBuckets
+        : [...histBuckets]
+            .sort((a, b) => b.burnsCount - a.burnsCount || b.time - a.time)
+            .slice(0, maxExtra)
+    for (const hb of selected) {
+      byBucket.set(hb.time, {
+        time: hb.time,
+        toroBurned: 0,
+        navAfter: roundNum(hb.navFloor, 6),
+        sig: '',
+        label: hb.burnsCount === 1 ? '1 BURN' : `${hb.burnsCount} BURNS`,
+      })
     }
   }
   return Array.from(byBucket.values()).sort((a, b) => a.time - b.time)

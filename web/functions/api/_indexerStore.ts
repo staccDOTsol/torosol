@@ -261,6 +261,7 @@ export function resetMemoryIndexerStoreForTest(): void {
   memoryState.assets.clear()
   memoryState.assets.set(INITIAL_TOROSOL_ASSET.mint, { ...INITIAL_TOROSOL_ASSET })
   memoryState.meta.clear()
+  d1AssetWriteMemo.clear()
 }
 
 function pruneMapIfNeeded<K, V>(map: Map<K, V>, max: number): void {
@@ -476,6 +477,8 @@ function createMemoryStore(): IndexerStore {
 }
 
 let d1QuotaBlockedUntil = 0
+const d1AssetWriteMemo = new Map<string, { fp: string; at: number }>()
+const D1_ASSET_WRITE_DEDUPE_MS = 60_000
 function isD1StoreUsable(): boolean {
   return Date.now() >= d1QuotaBlockedUntil
 }
@@ -510,10 +513,10 @@ function createD1Store(db: D1Database): IndexerStore {
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
              ON CONFLICT(mint, tf, bucket_ts) DO UPDATE SET
                open = excluded.open,
-               high = MAX(candles.high, excluded.high),
-               low = MIN(candles.low, excluded.low),
+               high = excluded.high,
+               low = excluded.low,
                close = excluded.close,
-               nav_floor = MAX(candles.nav_floor, excluded.nav_floor),
+               nav_floor = excluded.nav_floor,
                vol_sol = MAX(candles.vol_sol, excluded.vol_sol),
                vol_usd = MAX(candles.vol_usd, excluded.vol_usd),
                burns_count = MAX(candles.burns_count, excluded.burns_count),
@@ -741,6 +744,13 @@ function createD1Store(db: D1Database): IndexerStore {
     async upsertAsset(patch: Partial<StoredLaunchedAsset> & { mint: string }): Promise<StoredLaunchedAsset> {
       const merged = await memMirror.upsertAsset(patch)
       if (!isD1StoreUsable()) return merged
+      // Deduplicate identical asset writes within 60s to preserve D1 daily write budget
+      const nowMs = Date.now()
+      const fp = `${merged.symbol}|${merged.currentFeeBps}|${roundNum(merged.navFloor, 6)}|${roundNum(merged.spotPrice, 6)}|${roundNum(merged.tvlSol, 4)}|${roundNum(merged.totalBurned, 6)}|${roundNum(merged.totalToroSolBurned, 6)}|${merged.imageUrl}|${merged.torosolPool}`
+      const prevWrite = d1AssetWriteMemo.get(merged.mint)
+      if (prevWrite && prevWrite.fp === fp && nowMs - prevWrite.at < D1_ASSET_WRITE_DEDUPE_MS) {
+        return merged
+      }
       try {
         await db
           .prepare(
@@ -793,6 +803,7 @@ function createD1Store(db: D1Database): IndexerStore {
             merged.updatedAt,
           )
           .run()
+        d1AssetWriteMemo.set(merged.mint, { fp, at: nowMs })
       } catch (err) {
         recordD1StoreError(err)
         // Memory mirror retained

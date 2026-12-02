@@ -79,14 +79,14 @@ export function buildDefaultLevers(navSol: number) {
       name: 'Orca Whirlpool feeRate',
       authority: '12Nqk2jy' as const,
       program: 'whirLbMi...tyCc (ixSetFeeRate)',
-      rangeLabel: '0 – 600 bp (0 – 60,000 hundredths-bp)',
+      rangeLabel: '0 - 600 bp (0 - 60,000 hundredths-bp)',
       minVal: 0,
       maxVal: 600,
       unit: 'bp',
       currentValue: 2,
-      currentLabel: '2bp (BSdd) · 30bp (toroSOL) · 0.5–600bp fleet',
-      activeScope: '384 Orca Configs / 130 Active Pools ($2,484+ TVL)',
-      constraint: '331 native SOL >= 0.183 SOL; never mutate protected keeper pool 3m5V1Ufe',
+      currentLabel: '2bp (BSdd) · 30bp (toroSOL) · 0.5-600bp fleet',
+      activeScope: '384 Orca Configs / 195 Active Pools (69 toroSOL Rigs)',
+      constraint: '331 native SOL >= 0.25 SOL; never mutate protected keeper pool 3m5V1Ufe',
       arbRole: 'Drops feeRate to ~55% of |gapBps| to unlock fee-locked pools & trigger Jupiter/Jito fills; lifts on live fills to harvest spread.',
     },
     {
@@ -94,15 +94,15 @@ export function buildDefaultLevers(navSol: number) {
       name: 'Orca protocolFeeRate Rake',
       authority: '12Nqk2jy' as const,
       program: 'whirLbMi...tyCc (ixSetProtocolFeeRate)',
-      rangeLabel: '0% – 25.00% (0 – 2,500 bps of swap fees)',
+      rangeLabel: '0% - 25.00% (0 - 2,500 bps of swap fees)',
       minVal: 0,
       maxVal: 25,
       unit: '%',
       currentValue: 25,
-      currentLabel: '25.00% MAX RAKE across active fleet (86+ upgrades)',
-      activeScope: 'All 130 active pools across 384 configs',
+      currentLabel: '25.00% MAX RAKE across 195/195 active pools (100% proto25)',
+      activeScope: 'All 195 active pools across 384 configs',
       constraint: 'Hard-capped by Orca program at 25.00% (2500); zero-waste harvests >= $0.15',
-      arbRole: 'Routes 25% of every arber swap fee across 130 pools directly to 331 working capital (100% when paired with 331 LP).',
+      arbRole: 'Routes 25% of every arber swap fee across 195 pools directly to 331 working capital (100% when paired with 331 LP).',
     },
     {
       id: 't22-transfer-fee',
@@ -310,10 +310,10 @@ export async function buildLiveFleetFallback(env: WorkerEnv) {
   }
 }
 
-const FLEET_LIVE_TTL_MS = 5_000
+const FLEET_LIVE_TTL_MS = 30_000
 const FLEET_STALE_FALLBACK_MAX_MS = 120_000
 const FLEET_BASE_TTL_MS = 60_000
-const FLEET_CACHE_KEY = 'https://torosol.fun/__internal_cache/fleet_live_v51'
+const FLEET_CACHE_KEY = 'https://torosol.fun/__internal_cache/fleet_live_v52'
 const KNOWN_DECIMALS: Record<string, number> = {
   [ADDR.WSOL_MINT]: 9,
   [ADDR.TORO_MINT]: 9,
@@ -417,14 +417,14 @@ async function fetchGithubBaseline(env: WorkerEnv): Promise<any | null> {
 
 async function readFleetFromDo(env: WorkerEnv): Promise<any | null> {
   if (!env.TORO_INDEXER_DO) return null
-  try {
-    const stub = env.TORO_INDEXER_DO.get(env.TORO_INDEXER_DO.idFromName('toro-mainnet-v2'))
-    const r = await stub.fetch('https://toro-indexer.internal/internal/fleet')
-    if (!r.ok) return null
-    return (await r.json()) as any
-  } catch {
-    return null
+  for (const hubName of ['global-hub', 'toro-mainnet-v2']) {
+    try {
+      const stub = env.TORO_INDEXER_DO.get(env.TORO_INDEXER_DO.idFromName(hubName))
+      const r = await stub.fetch('https://toro-indexer.internal/internal/fleet')
+      if (r.ok) return (await r.json()) as any
+    } catch {}
   }
+  return null
 }
 
 /**
@@ -979,7 +979,7 @@ export const onRequestGet: PagesFunction<WorkerEnv> = async ({ env }) => {
   try {
     if (fleetLiveCache && now - fleetLiveCache.at < FLEET_LIVE_TTL_MS) {
       return jsonResponse(fleetLiveCache.data, 200, {
-        'Cache-Control': 'public, max-age=5, stale-while-revalidate=20',
+        'Cache-Control': 'public, max-age=15, s-maxage=30, stale-while-revalidate=120',
         'X-Fleet-Cache': 'isolate-hit',
       })
     }
@@ -994,7 +994,7 @@ export const onRequestGet: PagesFunction<WorkerEnv> = async ({ env }) => {
           if (parsed && ageMs >= 0 && ageMs < FLEET_LIVE_TTL_MS) {
             fleetLiveCache = { data: parsed, at: now - ageMs }
             return jsonResponse(parsed, 200, {
-              'Cache-Control': 'public, max-age=5, stale-while-revalidate=20',
+              'Cache-Control': 'public, max-age=15, s-maxage=30, stale-while-revalidate=120',
               'X-Fleet-Cache': 'edge-hit',
             })
           }
@@ -1012,14 +1012,14 @@ export const onRequestGet: PagesFunction<WorkerEnv> = async ({ env }) => {
           new Response(JSON.stringify(hydrated), {
             headers: {
               'Content-Type': 'application/json; charset=utf-8',
-              'Cache-Control': 'public, max-age=5, stale-while-revalidate=20',
+              'Cache-Control': 'public, max-age=30, stale-while-revalidate=120',
             },
           }),
         )
       } catch {}
     }
     return jsonResponse(hydrated, 200, {
-      'Cache-Control': 'public, max-age=5, stale-while-revalidate=20',
+      'Cache-Control': 'public, max-age=15, s-maxage=30, stale-while-revalidate=120',
       'X-Fleet-Cache': 'miss',
     })
   } catch (e: any) {

@@ -34,7 +34,7 @@ import { useFleetData } from './hooks/useFleetData'
 import { useIndexerLive } from './hooks/useIndexerLive'
 import { useSolanaWallet } from './hooks/useSolanaWallet'
 import { arenaAudio } from './lib/audio'
-import { CHAIN, LINKS, shortAddr } from './lib/constants'
+import { CHAIN, LINKS, formatUsd, shortAddr } from './lib/constants'
 import { FX_STORAGE_KEY, FxContext, getInitialFxEnabled } from './lib/fxContext'
 import { parseRouteFromLocation, pushRoute } from './lib/router'
 import type {
@@ -447,10 +447,10 @@ export function App() {
         aggroPreset: 'MostAggro',
         feeMode: 'AutoTwap',
         currentFeeBps: state?.backing.transferFeeBps ?? 200,
-        navFloorSol: state?.prices.navSol ?? 2.12,
-        spotPriceSol: state?.pools.solToro.spotSolPerToro ?? state?.prices.navSol ?? 2.15,
+        navFloorSol: state?.prices.navSol ?? 2.36,
+        spotPriceSol: state?.pools.solToro.spotSolPerToro ?? state?.prices.navSol ?? 2.38,
         premiumBps: 140,
-        tvlSol: state?.backing.tvlSol ?? 20.1,
+        tvlSol: state?.backing.tvlSol ?? 22.6,
         vol24hUsd: state?.prices.vol24hUsd ?? 0,
         totalBurned: indexer.totalBurntToroSol,
         totalToroSolBurned: indexer.totalBurntToroSol,
@@ -461,10 +461,27 @@ export function App() {
     )
   }, [indexer.assets, indexer.totalBurntToroSol, activeTerminalMint, state])
 
-  const navSol = state?.prices.navSol ?? fleetData.fleet?.summary.navSol ?? 2.12
+  const navSol = state?.prices.navSol ?? fleetData.fleet?.summary.navSol ?? 2.36
   const solUsd = state?.prices.solUsd ?? 72.15
   const solAmtNum = Number(solInput)
   const estToroOut = Number.isFinite(solAmtNum) && solAmtNum > 0 && navSol > 0 ? solAmtNum / navSol : 0
+  const redeemAmtNum = Number(redeemInput)
+  const estRedeemSolOut = redeemQuote
+    ? redeemQuote.estSolOut
+    : Number.isFinite(redeemAmtNum) && redeemAmtNum > 0
+      ? redeemAmtNum * navSol * 0.995
+      : 0
+  const applySolBalanceFrac = (frac: number) => {
+    if (wallet.solBalance === null || wallet.solBalance <= 0) return
+    const usable = Math.max(0, wallet.solBalance - 0.015) * frac
+    setSolInput(usable > 0 ? usable.toFixed(4).replace(/\.?0+$/, '') : '0')
+  }
+  const applyToroBalanceFrac = (frac: number) => {
+    if (wallet.toroBalance === null || wallet.toroBalance <= 0) return
+    const usable = Math.max(0, wallet.toroBalance) * frac
+    setRedeemInput(usable > 0 ? usable.toFixed(4).replace(/\.?0+$/, '') : '0')
+  }
+  const heroYm = state?.hero?.yieldMetrics ?? null
 
   const holoSol = (state?.stakes ?? [])
     .filter((s) => s.voter === CHAIN.HOLOSOL_VOTE)
@@ -810,8 +827,15 @@ export function App() {
                       <>
                         <div className="d4-input-card">
                           <div className="d4-input-top">
-                            <span>PAY SOL</span>
-                            <span className="pos">0% FEE</span>
+                            <span>
+                              PAY SOL
+                              {Number.isFinite(solAmtNum) && solAmtNum > 0 ? ` · ${formatUsd(solAmtNum * solUsd)}` : ''}
+                            </span>
+                            {wallet.solBalance !== null ? (
+                              <span className="mono muted">Bal: {wallet.solBalance.toFixed(4)} SOL</span>
+                            ) : (
+                              <span className="pos">0% FEE</span>
+                            )}
                           </div>
                           <div className="d4-input-row">
                             <input
@@ -831,12 +855,27 @@ export function App() {
                                 {v}
                               </button>
                             ))}
+                            {wallet.solBalance !== null && wallet.solBalance > 0.015 && (
+                              <>
+                                <button type="button" className="copy-mini" onClick={() => applySolBalanceFrac(0.5)}>
+                                  50%
+                                </button>
+                                <button type="button" className="copy-mini" onClick={() => applySolBalanceFrac(1)}>
+                                  MAX
+                                </button>
+                              </>
+                            )}
                           </div>
                         </div>
 
                         <div className="d4-out-pill">
                           <span>EST. RECEIVED (0% FEE · AT FLOOR)</span>
-                          <strong className="pos">{estToroOut.toFixed(4)} toroSOL</strong>
+                          <strong className="pos">
+                            {estToroOut.toFixed(4)} toroSOL
+                            {estToroOut > 0 && (
+                              <small className="d4-out-usd"> ({formatUsd(estToroOut * navSol * solUsd)})</small>
+                            )}
+                          </strong>
                         </div>
                         <div className="muted" style={{ fontSize: 11, lineHeight: 1.4, marginTop: -2 }}>
                           New mints enter at today&apos;s floor ({navSol.toFixed(4)} SOL); future floor growth depends strictly on future fee burns + base staking yield.
@@ -867,8 +906,17 @@ export function App() {
                       <>
                         <div className="d4-input-card">
                           <div className="d4-input-top">
-                            <span>REDEEM toroSOL</span>
-                            <span>1-TX EXIT</span>
+                            <span>
+                              REDEEM toroSOL
+                              {Number.isFinite(redeemAmtNum) && redeemAmtNum > 0
+                                ? ` · ${formatUsd(redeemAmtNum * navSol * solUsd)}`
+                                : ''}
+                            </span>
+                            {wallet.toroBalance !== null ? (
+                              <span className="mono muted">Bal: {wallet.toroBalance.toFixed(4)}</span>
+                            ) : (
+                              <span>1-TX EXIT</span>
+                            )}
                           </div>
                           <div className="d4-input-row">
                             <input
@@ -888,13 +936,26 @@ export function App() {
                                 {v}
                               </button>
                             ))}
+                            {wallet.toroBalance !== null && wallet.toroBalance > 0 && (
+                              <>
+                                <button type="button" className="copy-mini" onClick={() => applyToroBalanceFrac(0.5)}>
+                                  50%
+                                </button>
+                                <button type="button" className="copy-mini" onClick={() => applyToroBalanceFrac(1)}>
+                                  MAX
+                                </button>
+                              </>
+                            )}
                           </div>
                         </div>
 
                         <div className="d4-out-pill">
                           <span>YOU GET</span>
                           <strong className="pos">
-                            {redeemQuote ? `${redeemQuote.estSolOut.toFixed(4)} SOL` : `${Math.max(0, (Number(redeemInput) || 0) * navSol * 0.995).toFixed(4)} SOL`}
+                            {estRedeemSolOut.toFixed(4)} SOL
+                            {estRedeemSolOut > 0 && (
+                              <small className="d4-out-usd"> ({formatUsd(estRedeemSolOut * solUsd)})</small>
+                            )}
                           </strong>
                         </div>
 
@@ -930,9 +991,16 @@ export function App() {
                     aria-expanded={proofsOpen}
                     onClick={() => setProofsOpen((v) => !v)}
                   >
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                       <ShieldCheck size={15} style={{ color: 'var(--emerald)' }} />
-                      Proofs, Yield &amp; Holders ({state?.backing.holderCount ?? 72} Holders · 100% SOL Backed)
+                      <span>
+                        Proofs, Yield &amp; Holders ({state?.backing.holderCount ?? 75} Holders · 100% SOL Backed)
+                      </span>
+                      {heroYm && (
+                        <span className="d4-yield-pace-chip">
+                          +{heroYm.gainPct.toFixed(1)}% in {heroYm.elapsedDays.toFixed(1)}d · ~{Math.round(heroYm.vsStakingMultiple)}x staking
+                        </span>
+                      )}
                     </span>
                     <ChevronDown size={15} />
                   </button>

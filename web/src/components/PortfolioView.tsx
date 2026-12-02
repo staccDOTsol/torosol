@@ -32,7 +32,7 @@ export interface PortfolioViewProps {
 }
 
 function MiniSpark({ points, idKey }: { points?: number[]; idKey: string }) {
-  const vals = Array.isArray(points) && points.length >= 2 ? points : [1, 1.4, 2.13]
+  const vals = Array.isArray(points) && points.length >= 2 ? points : [1, 1.55, 2.36]
   const minV = Math.min(...vals) * 0.995
   const maxV = Math.max(...vals) * 1.005
   const span = Math.max(1e-6, maxV - minV)
@@ -68,6 +68,7 @@ export function PortfolioView({
   const [error, setError] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
   const [tickKey, setTickKey] = useState(0)
+  const [refreshNonce, setRefreshNonce] = useState(0)
 
   useEffect(() => {
     setSearchInput(routeWallet || '')
@@ -95,7 +96,7 @@ export function PortfolioView({
         if (!ctrl.signal.aborted) setLoading(false)
       })
     return () => ctrl.abort()
-  }, [activeWallet])
+  }, [activeWallet, refreshNonce])
 
   const submitInspect = (e: React.FormEvent) => {
     e.preventDefault()
@@ -131,10 +132,12 @@ export function PortfolioView({
               <button
                 type="button"
                 className="copy-mini"
-                onClick={() => onSelectWallet(activeWallet)}
+                disabled={loading}
+                onClick={() => setRefreshNonce((n) => n + 1)}
                 title="Refresh locker"
+                aria-label="Refresh locker"
               >
-                <RefreshCw size={12} />
+                <RefreshCw size={12} className={loading ? 'd4-spin' : ''} />
               </button>
             </div>
           )}
@@ -315,7 +318,7 @@ export function PortfolioView({
                           {h.floorGainPct > 0 && (
                             <span className="micro-tag green">+{h.floorGainPct.toFixed(1)}%</span>
                           )}
-                          {(h.wrapDepth ?? 0) >= 2 && (
+                          {(h.wrapDepth ?? 0) >= 1 && (
                             <span className="micro-tag cyan">SHIELD x{h.wrapDepth}</span>
                           )}
                         </div>

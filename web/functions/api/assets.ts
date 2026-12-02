@@ -164,7 +164,7 @@ export async function handleGetAssets(
   if (isolateAssetsCache && now - isolateAssetsCache.at < ASSETS_EDGE_TTL_MS) {
     basePayload = isolateAssetsCache.data
   } else {
-    const edgeUrl = 'https://torosol.fun/__internal_cache/assets_v26_live_fleet_rails'
+    const edgeUrl = 'https://torosol.fun/__internal_cache/assets_v27_live_fleet_rails'
     const edgeHit = await matchEdgeCache<AssetsApiResponse>(edgeUrl)
     if (edgeHit && edgeHit.updatedAt && now - Date.parse(edgeHit.updatedAt) < ASSETS_EDGE_TTL_MS) {
       isolateAssetsCache = { data: edgeHit, at: now }
@@ -400,9 +400,21 @@ export async function handleGetAssets(
           let sparkline = a.mint === ADDR.TORO_MINT ? toroSparkline : []
           if (sparkline.length === 0) {
             const c = await store.getCandles(a.mint, '1h', 24)
-            sparkline = c.length > 0 ? c.map((bar) => bar.navFloor) : [1.0, navFloorSol]
-            if (sparkline.length > 0 && sparkline[sparkline.length - 1]! < navFloorSol) {
-              sparkline = [...sparkline, navFloorSol]
+            const maxSane = navFloorSol * 1.15
+            const cleanFloors: number[] = []
+            let running = 0
+            for (const bar of c) {
+              if (!Number.isFinite(bar.navFloor) || bar.navFloor <= 0 || bar.navFloor > maxSane) continue
+              const clamped = roundNum(Math.min(bar.navFloor, navFloorSol), 6)
+              running = Math.max(running, clamped)
+              cleanFloors.push(running)
+            }
+            sparkline = cleanFloors.length > 0 ? cleanFloors : [Math.min(1.0, navFloorSol), navFloorSol]
+            if (sparkline[sparkline.length - 1]! < navFloorSol) {
+              sparkline = [...sparkline, roundNum(navFloorSol, 6)]
+            }
+            if (sparkline.length === 1) {
+              sparkline = [Math.min(1.0, navFloorSol), sparkline[0]!]
             }
           }
           let resolvedImg = sanitizeTokenAvatarUrl(a.imageUrl, a.mint)

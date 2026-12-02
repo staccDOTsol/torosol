@@ -165,10 +165,13 @@ export function TerminalChartView({
     if (action === 'crank' || action === 'wrap') setMoreOpen(true)
   }, [action])
 
-  const solUsd = state?.prices.solUsd ?? 71.5
+  const solUsd = state?.prices.solUsd ?? 72.15
   const solUsdRef = useRef(solUsd)
   solUsdRef.current = solUsd
   const isToroSol = mint === CHAIN.TORO_MINT
+  const isWrapAsset = asset.kind === 'WRAPPED_SPL_T22'
+  const formatFloorMetric = (v: number) => (isWrapAsset ? `${v.toFixed(4)}x` : `${v.toFixed(4)} SOL`)
+  const yieldMetrics = isToroSol ? state?.hero?.yieldMetrics ?? null : null
   const latestSpot =
     candlesRes?.latestSpotSol || asset.spotPriceSol || (isToroSol ? state?.pools.solToro.spotSolPerToro : 0) || 0
   const latestFloor =
@@ -746,13 +749,21 @@ export function TerminalChartView({
                 +<Odometer value={floorGainPct.toFixed(2)} flashTrigger={odoTrigger} />%
               </strong>
               <small>
-                {latestFloor > 0 ? `Entry Floor: ${latestFloor.toFixed(4)} SOL` : '100% SOL'}
+                {yieldMetrics
+                  ? `${yieldMetrics.elapsedDays.toFixed(1)}d · +${yieldMetrics.simpleDailyPct.toFixed(1)}%/d · ~${Math.round(yieldMetrics.vsStakingMultiple)}x SOL staking`
+                  : isWrapAsset && (asset.wrapDepth ?? 0) >= 2 && asset.stackedFloorMultiplier
+                    ? `Entry: ${formatFloorMetric(latestFloor)} (${asset.stackedFloorMultiplier.toFixed(4)}x stacked)`
+                    : latestFloor > 0
+                      ? `Entry Floor: ${formatFloorMetric(latestFloor)}`
+                      : isWrapAsset
+                        ? '100% Escrow'
+                        : '100% SOL'}
               </small>
             </div>
           </div>
         </div>
         <div className="muted" style={{ fontSize: 11, marginTop: 6, lineHeight: 1.4 }}>
-          Historical floor since inception (+{floorGainPct.toFixed(2)}%). New mints enter at today&apos;s floor ({latestFloor > 0 ? `${latestFloor.toFixed(4)} SOL` : '1.0000 SOL'}); future floor growth depends strictly on future fee burns + base staking yield.
+          Historical floor since inception (+{floorGainPct.toFixed(2)}%). New mints enter at today&apos;s floor ({latestFloor > 0 ? formatFloorMetric(latestFloor) : isWrapAsset ? '1.0000x' : '1.0000 SOL'}); future floor growth depends strictly on future fee burns + base staking yield.
         </div>
 
         {/* LIVE "WINNING" RACE BAR */}
@@ -822,8 +833,8 @@ export function TerminalChartView({
                   allowCustomMint={false}
                   options={buildRouterTokenCatalog({
                     assets,
-                    navSol: state?.prices.navSol ?? 2.19,
-                    solUsd: state?.prices.solUsd ?? 73,
+                    navSol: state?.prices.navSol ?? 2.36,
+                    solUsd: state?.prices.solUsd ?? 72.15,
                     t22Bps: state?.backing.transferFeeBps ?? liveFeeBps,
                   }).filter((opt) => assets.some((a) => a.mint === opt.mint))}
                   selectedMint={mint}
@@ -831,8 +842,8 @@ export function TerminalChartView({
                     mint,
                     buildRouterTokenCatalog({
                       assets,
-                      navSol: state?.prices.navSol ?? 2.19,
-                      solUsd: state?.prices.solUsd ?? 73,
+                      navSol: state?.prices.navSol ?? 2.36,
+                      solUsd: state?.prices.solUsd ?? 72.15,
                       t22Bps: state?.backing.transferFeeBps ?? liveFeeBps,
                     }),
                   )}
@@ -871,37 +882,37 @@ export function TerminalChartView({
           <div className="v2-chart-toolbar">
             <div className="d4-live-nums">
               <span>
-                DEX SPOT <b>{displaySpot > 0 ? `${displaySpot.toFixed(4)} SOL` : '...'}</b>
+                DEX SPOT <b>{displaySpot > 0 ? formatFloorMetric(displaySpot) : '...'}</b>
               </span>
               <span className="gold">
-                ON-CHAIN FLOOR <b>{displayFloor > 0 ? `${displayFloor.toFixed(4)} SOL` : '...'}</b>
+                ON-CHAIN FLOOR <b>{displayFloor > 0 ? formatFloorMetric(displayFloor) : '...'}</b>
                 {pendingLiftPct >= 0.01 && (
                   <small style={{ marginLeft: 6, color: 'var(--emerald)', fontWeight: 700 }}>
                     (+{pendingLiftPct.toFixed(2)}% pending)
                   </small>
                 )}
               </span>
-              <span>
-                FEE <b>{(liveFeeBps / 100).toFixed(liveFeeBps % 100 === 0 ? 0 : 2)}%</b>
+              <span className="d4-fee-rail-pill">
+                T22 <b>{(liveFeeBps / 100).toFixed(liveFeeBps % 100 === 0 ? 0 : 2)}%</b>
                 {nextEpochFeeBps != null && nextEpochFeeBps !== liveFeeBps && (
-                  <small style={{ marginLeft: 5, color: 'var(--gold)', fontWeight: 700 }}>
-                    (Next Ep {nextFeeEpoch}
-                    {scheduledFeeEtaHours != null ? ` ~${scheduledFeeEtaHours.toFixed(1)}h` : ''}: {(nextEpochFeeBps / 100).toFixed(nextEpochFeeBps % 100 === 0 ? 0 : 1)}%)
+                  <small className="d4-fee-next">
+                    Ep {nextFeeEpoch}
+                    {scheduledFeeEtaHours != null ? ` ~${scheduledFeeEtaHours.toFixed(1)}h` : ''}: {(nextEpochFeeBps / 100).toFixed(nextEpochFeeBps % 100 === 0 ? 0 : 1)}%
                   </small>
                 )}
               </span>
               {asset.feeRails && (
                 <span
+                  className="d4-fee-rail-pill muted"
                   title="Live on-chain Mint/Deposit fee, Burn/Exit fee, and PR #1508 anti-bot slot ratchet"
-                  style={{ fontSize: 11, color: 'var(--muted)' }}
                 >
                   MINT{' '}
-                  <b style={{ color: 'var(--text)' }}>
-                    {asset.kind === 'WRAPPED_SPL_T22' ? asset.feeRails.wrapFeeBps : asset.feeRails.solDepositFeeBps}bp
-                  </b>{' '}
-                  · EXIT{' '}
-                  <b style={{ color: 'var(--text)' }}>
-                    {asset.kind === 'WRAPPED_SPL_T22' ? asset.feeRails.unwrapFeeBps : asset.feeRails.solWithdrawalFeeBps}bp
+                  <b>
+                    {isWrapAsset ? asset.feeRails.wrapFeeBps : asset.feeRails.solDepositFeeBps}bp
+                  </b>
+                  {' · '}EXIT{' '}
+                  <b>
+                    {isWrapAsset ? asset.feeRails.unwrapFeeBps : asset.feeRails.solWithdrawalFeeBps}bp
                   </b>
                   {asset.feeRails.slotRefEnabled ? ` · #1508 ${asset.feeRails.slotRefFloorBps}bp+` : ''}
                 </span>
@@ -949,11 +960,11 @@ export function TerminalChartView({
               <div className="d4-kpi-pair">
                 <div className="v2-mini-kpi">
                   <span className="v2-mini-lbl">SPOT</span>
-                  <strong className="v2-mini-val">{latestSpot.toFixed(4)} SOL</strong>
+                  <strong className="v2-mini-val">{formatFloorMetric(latestSpot)}</strong>
                 </div>
                 <div className="v2-mini-kpi gold">
                   <span className="v2-mini-lbl">FLOOR</span>
-                  <strong className="v2-mini-val">{latestFloor.toFixed(4)} SOL</strong>
+                  <strong className="v2-mini-val">{formatFloorMetric(latestFloor)}</strong>
                 </div>
               </div>
               <button

@@ -1,6 +1,6 @@
 // GET / POST /api/prepare-route
 // Live On-Chain `toroWtvp7DNVwSBp3RiYf3g8yydrmRUgmmvfHkwBbqG` Permissionless Router & PR #694 Wrap Compiler
-// 100% Dynamic On-Chain Discovery — ZERO static tables of toroWtvp launches, WrapVaults, ManagedPairs, or Whirlpools!
+// 100% Dynamic On-Chain Discovery - ZERO static tables of toroWtvp launches, WrapVaults, ManagedPairs, or Whirlpools!
 // Builds real, wallet-ready (Phantom/Solflare/Backpack v0 <= 1,232 B + 0x81 v1 metadata) atomic 1-tx routes for ANY wallet!
 // Dynamically discovers:
 //   - ALL `toroWtvp` `LaunchedLst`, `WrapVault` (arbitrary recursive depth), and `ManagedPair` PDAs live on-chain
@@ -457,7 +457,7 @@ async function discoverLiveProtocolAndPools(
 
 /**
  * Dynamically discovers ANY external StakePool (SPL StakePool, Sanctum Single, Sanctum Multi)
- * for a given LST mint via `memcmp` on `pool_mint` at exact byte offset 162 — ZERO static table!
+ * for a given LST mint via `memcmp` on `pool_mint` at exact byte offset 162 - ZERO static table!
  */
 async function discoverExternalStakePoolForMint(
   env: WorkerEnv,
@@ -1348,7 +1348,7 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
     managedPairByAssetMint.set(mp.assetMintStr, mp)
   }
 
-  // Deterministic Orca Main Whirlpool PDAs (SOL/USDC 4bp + direct [in, out] candidates) — ZERO hardcoded pool addresses!
+  // Deterministic Orca Main Whirlpool PDAs (SOL/USDC 4bp + direct [in, out] candidates) - ZERO hardcoded pool addresses!
   const derivedOrcaPoolPdas = new Set<string>([
     deriveOrcaWhirlpoolPda(ORCA_MAIN_CONFIG_PK, WSOL_MINT_PK, USDC_MINT_PK, 4).toBase58(),
     ...snap.managedPairWhirlpools,
@@ -1594,7 +1594,7 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
 
   // Live on-chain symbol resolver:
   // 1) T22 TokenMetadata.symbol, 2) canonical base token, 3) recursive WrapVault derivation (toroUSDC / toro2USDC / toroN<Root>),
-  // 4) LaunchedLst prefix fallback (toroLST-XXXX), 5) short mint address — ZERO static tables!
+  // 4) LaunchedLst prefix fallback (toroLST-XXXX), 5) short mint address - ZERO static tables!
   const getSymbol = (mStr: string, depth = 0): string => {
     const liveSym = getMintMeta(mStr).t22Symbol
     if (liveSym) return liveSym
@@ -2041,7 +2041,9 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
   //   - External StakePool LST (`JitoSOL`, `bSOL`, `JupSOL`, `hSOL`, etc.): `toroWtvp::lst_mint_from_wsol` (disc 34 + RouterSinkTail + auto disc 8/33)!
   const outSp = stakePoolByMint.get(outMintStr)
   if (inMintStr === ADDR.WSOL_MINT && outSp && outSp.totalLamports > 0n) {
-    const outAtoms = (inAtoms * outSp.poolTokenSupply) / outSp.totalLamports
+    const depFeeBps = Math.max(0, Math.min(2_500, outSp.solDepositFeeBps || 0))
+    const rawOutAtoms = (inAtoms * outSp.poolTokenSupply) / outSp.totalLamports
+    const outAtoms = (rawOutAtoms * BigInt(10_000 - depFeeBps)) / 10_000n
     const minLstOut = (outAtoms * BigInt(10_000 - slippageBps)) / 10_000n || 1n
     const launchedOut = launchedLstByMint.get(outMintStr)
     if (outAtoms > 0n) {
@@ -2204,7 +2206,9 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
   // --- CANDIDATE 4: Direct StakePool LST -> SOL via `toroWtvp::lst_redeem_to_wsol` (disc 35 + RouterSinkTail) ---
   const inSp = stakePoolByMint.get(inMintStr)
   if (inSp && outMintStr === ADDR.WSOL_MINT && inSp.poolTokenSupply > 0n) {
-    const outAtoms = (inAtoms * inSp.totalLamports) / inSp.poolTokenSupply
+    const wdFeeBps = Math.max(0, Math.min(2_500, inSp.solWithdrawalFeeBps || 0))
+    const rawOutAtoms = (inAtoms * inSp.totalLamports) / inSp.poolTokenSupply
+    const outAtoms = (rawOutAtoms * BigInt(10_000 - wdFeeBps)) / 10_000n
     if (outAtoms > 0n) {
       const minOut = (outAtoms * BigInt(10_000 - slippageBps)) / 10_000n || 1n
       candidates.push({
@@ -2259,8 +2263,10 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
 
   // --- CANDIDATE 5: Atomic LST_A <-> LST_B via `toroWtvp::swap_lst_to_lst` (disc 36 + auto disc 33 + RouterSinkTail) ---
   if (inSp && outSp && inSp.poolTokenSupply > 0n && outSp.totalLamports > 0n) {
-    const midLamports = (inAtoms * inSp.totalLamports) / inSp.poolTokenSupply
-    const outAtoms = (midLamports * outSp.poolTokenSupply) / outSp.totalLamports
+    const wdFeeBps = Math.max(0, Math.min(2_500, inSp.solWithdrawalFeeBps || 0))
+    const depFeeBps = Math.max(0, Math.min(2_500, outSp.solDepositFeeBps || 0))
+    const midLamports = (((inAtoms * inSp.totalLamports) / inSp.poolTokenSupply) * BigInt(10_000 - wdFeeBps)) / 10_000n
+    const outAtoms = (((midLamports * outSp.poolTokenSupply) / outSp.totalLamports) * BigInt(10_000 - depFeeBps)) / 10_000n
     if (outAtoms > 0n) {
       const minOut = (outAtoms * BigInt(10_000 - slippageBps)) / 10_000n || 1n
       candidates.push({

@@ -741,6 +741,20 @@ function loadPrevState(): Partial<ProtocolDialsState> | null {
 }
 
 // ------------------------------------------------------------------- DIAL 1: Token-2022 Transfer Fee
+/**
+ * Epoch 1103/1104 Zeno activation-starvation guard:
+ * SPL Token-2022 SetTransferFee ALWAYS overwrites newerTransferFee.epoch = currentEpoch + 2.
+ * Whenever a pending fee change is already scheduled for next epoch or later
+ * (cfg.pendingChange && cfg.newerEpoch >= currentEpoch + 1), hold strictly so an imminent
+ * activation (e.g. Epoch 1104 450bp during Epoch 1103) is never deferred to Epoch+2 (1105).
+ */
+export function shouldHoldForPendingT22Activation(
+  cfg: Pick<FullT22TransferFeeConfig, 'pendingChange' | 'newerEpoch'>,
+  currentEpoch: number,
+): boolean {
+  return Boolean(cfg.pendingChange && cfg.newerEpoch >= currentEpoch + 1)
+}
+
 export async function evaluateT22TransferFeeDial(args: {
   conn: Connection
   manager: Keypair
@@ -772,6 +786,31 @@ export async function evaluateT22TransferFeeDial(args: {
   } else if (args.telemetry.externalFillsPerHr < 0.5 && args.telemetry.detonatorHitRate < 0.15) {
     targetBps = clamp(referenceBps - T22_STEP_BPS, T22_MIN_BPS, T22_MAX_BPS)
     reason = `Sluggish external velocity (${args.telemetry.externalFillsPerHr} fills/hr, hitRate=${args.telemetry.detonatorHitRate}, preset=${ACTIVE_AGGRO_PRESET}) — step DOWN -${T22_STEP_BPS}bp to ${targetBps}bp to cut cross-DEX arb friction`
+  }
+
+  // Zeno activation-starvation guard: never overwrite an already-pending Epoch+1/Epoch+2 fee activation.
+  if (shouldHoldForPendingT22Activation(cfg, args.currentEpoch)) {
+    return {
+      result: {
+        currentActiveBps: cfg.activeBps,
+        olderBps: cfg.olderBps,
+        olderEpoch: cfg.olderEpoch,
+        newerBps: cfg.newerBps,
+        newerEpoch: cfg.newerEpoch,
+        currentEpoch: args.currentEpoch,
+        pendingChange: cfg.pendingChange,
+        targetBps: cfg.newerBps,
+        externalFillsPerHr: args.telemetry.externalFillsPerHr,
+        detonatorHitRate: args.telemetry.detonatorHitRate,
+        organic24hUsd: args.telemetry.organic24hUsd,
+        action: 'hold',
+        reason: `Pending T22 change to ${cfg.newerBps}bp activates at Epoch ${cfg.newerEpoch} (cur=${args.currentEpoch}); holding to prevent Epoch+2 Zeno deferral (candidate=${targetBps}bp)`,
+        dryRun: args.dryRun,
+        simulated: false,
+        simOk: true,
+        lastChangeMs: args.lastChangeMs,
+      },
+    }
   }
 
   // Idempotency: skip if newerTransferFee already matches targetBps
