@@ -29,7 +29,7 @@ import {
   Shield,
   Zap,
 } from 'lucide-react'
-import { CHAIN, formatUsd, timeAgo } from '../lib/constants'
+import { CHAIN, FORMAL_PROOFS, LINKS, formatUsd, timeAgo } from '../lib/constants'
 import { AGGRO_PRESETS, calcCrankWaterfall } from '../lib/protocolMath'
 import { buildRouterTokenCatalog, resolveFallbackTokenOption } from '../lib/protocolTx'
 import { buildAbsoluteShareUrl, buildTokenPath } from '../lib/router'
@@ -1119,6 +1119,37 @@ export function TerminalChartView({
                     )}
                   </div>
                 )}
+              </div>
+            </div>
+
+            <div className="d4-details-panel" style={{ marginTop: 10 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <div className="d4-details-h" style={{ margin: 0 }}>
+                  Formal Verification ({FORMAL_PROOFS.totalTheorems} Lean 4 + lean-svm Proofs · 0 sorry · sBPF v3 Certified)
+                </div>
+                <div style={{ display: 'flex', gap: 10, fontSize: 11.5 }}>
+                  <a href={LINKS.LEAN_PROTOCOL} target="_blank" rel="noreferrer" className="pos" style={{ textDecoration: 'none' }}>
+                    toro-protocol/formal <ExternalLink size={10} />
+                  </a>
+                  <a href={LINKS.LEAN_TOROSOL} target="_blank" rel="noreferrer" className="gold" style={{ textDecoration: 'none' }}>
+                    torosol/formal <ExternalLink size={10} />
+                  </a>
+                </div>
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+                {[...FORMAL_PROOFS.protocol, ...FORMAL_PROOFS.torosol].map((p) => (
+                  <a
+                    key={p.url}
+                    href={p.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="copy-mini"
+                    style={{ textDecoration: 'none', fontSize: 11 }}
+                  >
+                    <span>{p.name}</span>
+                    <ExternalLink size={10} />
+                  </a>
+                ))}
               </div>
             </div>
 

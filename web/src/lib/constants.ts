@@ -56,10 +56,36 @@ export const LINKS = {
   SOLSCAN_MINT: `https://solscan.io/token/${CHAIN.TORO_MINT}`,
   GITHUB: 'https://github.com/staccDOTsol/torosol',
   GITHUB_PROTOCOL: 'https://github.com/staccDOTsol/toro-protocol',
+  LEAN_TOROSOL: 'https://github.com/staccDOTsol/torosol/tree/main/formal',
+  LEAN_PROTOCOL: 'https://github.com/staccDOTsol/toro-protocol/tree/main/formal',
   RECEIPTS: 'https://github.com/staccDOTsol/torosol/blob/main/RECEIPTS.md',
   TOKEN_IMAGE: '/toro-logo.png',
   AICHAT: 'https://aichat.fyi',
   AGAVE: 'https://github.com/staccdotsol/agave',
+} as const
+
+export const FORMAL_PROOFS = {
+  totalTheorems: 186,
+  protocol: [
+    { name: 'LeanSvmProgram (sBPF v3)', url: 'https://github.com/staccDOTsol/toro-protocol/blob/main/formal/ToroFormal/LeanSvmProgram.lean' },
+    { name: 'V23Hardening', url: 'https://github.com/staccDOTsol/toro-protocol/blob/main/formal/ToroFormal/V23Hardening.lean' },
+    { name: 'Waterfall6040', url: 'https://github.com/staccDOTsol/toro-protocol/blob/main/formal/ToroFormal/Waterfall6040.lean' },
+    { name: 'RecursiveWrapVault', url: 'https://github.com/staccDOTsol/toro-protocol/blob/main/formal/ToroFormal/RecursiveWrapVault.lean' },
+    { name: 'TwapDeviation', url: 'https://github.com/staccDOTsol/toro-protocol/blob/main/formal/ToroFormal/TwapDeviation.lean' },
+    { name: 'RecenterMonotonicity', url: 'https://github.com/staccDOTsol/toro-protocol/blob/main/formal/ToroFormal/RecenterMonotonicity.lean' },
+    { name: 'RustVerifierBounds', url: 'https://github.com/staccDOTsol/toro-protocol/blob/main/formal/ToroFormal/RustVerifierBounds.lean' },
+    { name: 'RedTeamAndSanctumBounds', url: 'https://github.com/staccDOTsol/toro-protocol/blob/main/formal/ToroFormal/RedTeamAndSanctumBounds.lean' },
+    { name: 'KeeperOrderAndBounds', url: 'https://github.com/staccDOTsol/toro-protocol/blob/main/formal/ToroFormal/KeeperOrderAndBounds.lean' },
+    { name: 'ProceedsSplit', url: 'https://github.com/staccDOTsol/toro-protocol/blob/main/formal/ToroFormal/ProceedsSplit.lean' },
+  ],
+  torosol: [
+    { name: 'KeeperInventory', url: 'https://github.com/staccDOTsol/torosol/blob/main/formal/ToroFormal/KeeperInventory.lean' },
+    { name: 'EpochFeeMath', url: 'https://github.com/staccDOTsol/torosol/blob/main/formal/ToroFormal/EpochFeeMath.lean' },
+    { name: 'ClmmAndDeadzone', url: 'https://github.com/staccDOTsol/torosol/blob/main/formal/ToroFormal/ClmmAndDeadzone.lean' },
+    { name: 'T22Flywheel', url: 'https://github.com/staccDOTsol/torosol/blob/main/formal/ToroFormal/T22Flywheel.lean' },
+    { name: 'SanctumAndRedTeam', url: 'https://github.com/staccDOTsol/torosol/blob/main/formal/ToroFormal/SanctumAndRedTeam.lean' },
+    { name: 'RatHelpers', url: 'https://github.com/staccDOTsol/torosol/blob/main/formal/ToroFormal/RatHelpers.lean' },
+  ],
 } as const
 
 export function shortAddr(addr: string | null | undefined, n = 4): string {

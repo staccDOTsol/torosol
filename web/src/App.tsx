@@ -1122,6 +1122,7 @@ export function App() {
               </a>
               <a href={LINKS.GITHUB} target="_blank" rel="noreferrer">GitHub</a>
               <a href={LINKS.GITHUB_PROTOCOL} target="_blank" rel="noreferrer">Protocol</a>
+              <a href={LINKS.LEAN_PROTOCOL} target="_blank" rel="noreferrer">Proofs</a>
               <a href={LINKS.SOLSCAN_MINT} target="_blank" rel="noreferrer">Solscan</a>
               <a href="/llms.txt" target="_blank" rel="noreferrer">Docs</a>
             </div>

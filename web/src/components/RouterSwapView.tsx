@@ -11,7 +11,7 @@ import {
   X,
   Zap,
 } from 'lucide-react'
-import { CHAIN, formatUsd, shortAddr } from '../lib/constants'
+import { CHAIN, LINKS, formatUsd, shortAddr } from '../lib/constants'
 import {
   buildRouterTokenCatalog,
   computeLocalRouteQuote,
@@ -684,6 +684,29 @@ export function RouterSwapView({
                 >
                   {shortAddr(displayRouteProgram, 5)} <ExternalLink size={10} />
                 </a>
+              </div>
+              <div>
+                <span>Formal Proofs</span>
+                <span style={{ display: 'inline-flex', gap: 8 }}>
+                  <a
+                    href={LINKS.LEAN_PROTOCOL}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="pos"
+                    style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 3 }}
+                  >
+                    Lean 4 / lean-svm <ExternalLink size={10} />
+                  </a>
+                  <a
+                    href={LINKS.LEAN_TOROSOL}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="gold"
+                    style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 3 }}
+                  >
+                    Keeper Math <ExternalLink size={10} />
+                  </a>
+                </span>
               </div>
             </div>
 

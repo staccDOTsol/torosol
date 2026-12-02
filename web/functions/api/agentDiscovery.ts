@@ -63,6 +63,7 @@ export async function buildLlmsTxt(env: WorkerEnv, full = false): Promise<string
 - Solana Actions v2.2 / Blinks: https://torosol.fun/actions.json
 - toroSOL Token Metadata JSON: https://torosol.fun/toro.json
 - Live Searcher Bounty Feed: https://torosol.fun/api/bounties
+- Formal Verification (186 Lean 4 + lean-svm Proofs, 0 sorry, sBPF v3 Certified): https://github.com/staccDOTsol/toro-protocol/tree/main/formal and https://github.com/staccDOTsol/torosol/tree/main/formal
 - Full Reference: https://torosol.fun/llms-full.txt
 
 ## Canonical Mainnet Addresses
