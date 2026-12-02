@@ -198,10 +198,10 @@ export function DynamicFleetmap({
     return Array.from(byPool.values())
   }, [fleet, indexerRigs, state?.pools.solToro.tvlUsd, state?.prices.solUsd, assets])
 
-  const liveToroCount = Math.max(
-    totalToroRigs,
-    nodes.filter((n) => n.group === 'core' || n.group === 'bridge' || n.group === 'launched').length,
-  )
+  const liveToroCount =
+    totalToroRigs > 0
+      ? totalToroRigs
+      : nodes.filter((n) => n.group === 'core' || n.group === 'bridge' || n.group === 'launched').length
 
   const radialLayout = useMemo(() => {
     const cx = 460
@@ -332,11 +332,11 @@ export function DynamicFleetmap({
       {/* Compact Visual Header + 1 Map / Heatmap Pill Toggle */}
       <section className="card d4-fleet-head">
         <div className="d4-fleet-head-left">
-          <h1 className="d4-title">Battle Map</h1>
+          <h1 className="d4-title">Network</h1>
           <div className="d4-stat-pills">
-            <span className="d4-stat-chip pos">{liveToroCount} Operator Rigs</span>
+            <span className="d4-stat-chip pos">{liveToroCount} Active Pools</span>
             <span className="d4-stat-chip cyan">{activeEmpirePools}+ Fleet Pools</span>
-            <span className="d4-stat-chip gold">Redeemable Backing: {tvlSol.toFixed(2)} SOL</span>
+            <span className="d4-stat-chip gold">Backing: {tvlSol.toFixed(2)} SOL</span>
           </div>
         </div>
 
@@ -413,7 +413,15 @@ export function DynamicFleetmap({
                 {radialLayout.placed.map((n) => {
                   const isSel = activeNode?.pool === n.pool
                   const col = regimeColor(n.regime)
-                  const shortSym = n.pair.replace(/\s*\/\s*toroSOL/i, '').replace(/toroSOL\s*\/\s*/i, '').slice(0, 8)
+                  const baseSym = n.pair.replace(/\s*\/\s*toroSOL/i, '').replace(/toroSOL\s*\/\s*/i, '').trim()
+                  const feeStr =
+                    n.feeBps >= 100
+                      ? `${(n.feeBps / 100).toFixed(0)}%`
+                      : `${(n.feeBps / 100).toFixed(n.feeBps % 10 === 0 ? 1 : 2)}%`
+                  const shortSym =
+                    baseSym.toUpperCase() === 'SOL'
+                      ? `SOL ${feeStr}`
+                      : baseSym.slice(0, 8)
                   return (
                     <g
                       key={`node-${n.pool}`}
@@ -463,16 +471,16 @@ export function DynamicFleetmap({
                   style={{ cursor: 'pointer' }}
                   onClick={() => onOpenToken(CHAIN.TORO_MINT, 'trade')}
                 >
-                  <circle r="39" fill="#0d0e15" stroke="#ffb800" strokeWidth="2.4" />
-                  <circle r="45" fill="none" stroke="rgba(255, 30, 66, 0.5)" strokeWidth="1.2" strokeDasharray="6 4" />
-                  <text y="-6" textAnchor="middle" fill="#ffb800" fontFamily="Chakra Petch, sans-serif" fontSize="13.5" fontWeight="700">
+                  <circle r="48" fill="#0d0e15" stroke="#ffb800" strokeWidth="2.4" />
+                  <circle r="54" fill="none" stroke="rgba(255, 30, 66, 0.5)" strokeWidth="1.2" strokeDasharray="6 4" />
+                  <text y="-8" textAnchor="middle" fill="#ffb800" fontFamily="Chakra Petch, sans-serif" fontSize="13.5" fontWeight="700">
                     toroSOL
                   </text>
-                  <text y="9" textAnchor="middle" fill="#00ff94" fontFamily="JetBrains Mono, monospace" fontSize="10.5" fontWeight="700">
+                  <text y="8" textAnchor="middle" fill="#00ff94" fontFamily="JetBrains Mono, monospace" fontSize="10.5" fontWeight="700">
                     +{navGainPct.toFixed(1)}%
                   </text>
-                  <text y="22" textAnchor="middle" fill="#8b93a7" fontFamily="JetBrains Mono, monospace" fontSize="8.5">
-                    {tvlSol.toFixed(1)} SOL · {liveToroCount}R
+                  <text y="23" textAnchor="middle" fill="#8b93a7" fontFamily="JetBrains Mono, monospace" fontSize="8.5">
+                    {tvlSol.toFixed(1)} SOL · {liveToroCount}P
                   </text>
                 </g>
               </svg>

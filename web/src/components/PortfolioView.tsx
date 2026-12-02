@@ -1,14 +1,9 @@
 import { useEffect, useState } from 'react'
 import {
   ArrowRightLeft,
-  ArrowUpRight,
-  Check,
-  Crown,
   ExternalLink,
   Flame,
-  RefreshCw,
   Search,
-  Share2,
   Shield,
   TrendingUp,
   Wallet,
@@ -16,9 +11,8 @@ import {
 } from 'lucide-react'
 import { fetchPortfolio } from '../lib/api'
 import { CHAIN, formatUsd, shortAddr, timeAgo } from '../lib/constants'
-import { buildAbsoluteShareUrl, isLikelyPubkey } from '../lib/router'
+import { isLikelyPubkey } from '../lib/router'
 import type { PortfolioHoldingItem, PortfolioResponse } from '../lib/types'
-import { Odometer } from './Odometer'
 import { TokenAvatar } from './TokenAvatar'
 
 export interface PortfolioViewProps {
@@ -58,20 +52,18 @@ export function PortfolioView({
   onOpenConnectWallet,
   onSelectWallet,
   onOpenToken,
-  onOpenShieldWrap,
   onOpenRouter,
 }: PortfolioViewProps) {
   const activeWallet = routeWallet || connectedWallet || null
   const [searchInput, setSearchInput] = useState(routeWallet || '')
+  const [showInspect, setShowInspect] = useState(false)
   const [data, setData] = useState<PortfolioResponse | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [copied, setCopied] = useState(false)
-  const [tickKey, setTickKey] = useState(0)
-  const [refreshNonce, setRefreshNonce] = useState(0)
 
   useEffect(() => {
     setSearchInput(routeWallet || '')
+    setShowInspect(false)
   }, [routeWallet])
 
   useEffect(() => {
@@ -87,139 +79,124 @@ export function PortfolioView({
     fetchPortfolio(activeWallet, ctrl.signal)
       .then((res) => {
         setData(res)
-        setTickKey((k) => k + 1)
       })
       .catch((e: any) => {
-        if (e?.name !== 'AbortError') setError(e?.message || 'Could not load locker')
+        if (e?.name !== 'AbortError') setError(e?.message || 'Could not load portfolio')
       })
       .finally(() => {
         if (!ctrl.signal.aborted) setLoading(false)
       })
     return () => ctrl.abort()
-  }, [activeWallet, refreshNonce])
+  }, [activeWallet])
 
   const submitInspect = (e: React.FormEvent) => {
     e.preventDefault()
     const trimmed = searchInput.trim()
-    if (isLikelyPubkey(trimmed)) onSelectWallet(trimmed)
-  }
-
-  const copyCrownLink = () => {
-    if (!activeWallet) return
-    const url = buildAbsoluteShareUrl(`/portfolio/${activeWallet}`)
-    navigator.clipboard?.writeText(url).catch(() => {})
-    setCopied(true)
-    window.setTimeout(() => setCopied(false), 1500)
+    if (isLikelyPubkey(trimmed)) {
+      onSelectWallet(trimmed)
+      setShowInspect(false)
+    }
   }
 
   const sum = data?.summary
 
   return (
-    <section className="d4-locker-shell" aria-label="Locker and Crown Stats">
-      {/* Top Wallet Switcher Bar */}
-      <div className="card d4-locker-bar">
-        <div className="d4-locker-head">
-          <div>
-            <h1 className="d4-title">Locker &amp; Crown Stats</h1>
-            <div className="d4-sub">Live SOL floor value vs holding plain SOL</div>
-          </div>
+    <section className="d4-locker-shell" aria-label="Portfolio">
+      {/* Compact Header */}
+      <div className="d4-tokens-head">
+        <div>
+          <h1 className="d4-title">Portfolio</h1>
           {activeWallet && (
-            <div className="d4-pill-pair">
-              <button type="button" className="copy-mini" onClick={copyCrownLink}>
-                {copied ? <Check size={12} className="pos" /> : <Share2 size={12} />}
-                {copied ? 'Crown Link Copied' : 'Share Crown Link'}
-              </button>
-              <button
-                type="button"
-                className="copy-mini"
-                disabled={loading}
-                onClick={() => setRefreshNonce((n) => n + 1)}
-                title="Refresh locker"
-                aria-label="Refresh locker"
-              >
-                <RefreshCw size={12} className={loading ? 'd4-spin' : ''} />
-              </button>
-            </div>
+            <div className="d4-sub">{shortAddr(activeWallet, 5)}</div>
           )}
         </div>
+        {activeWallet && (
+          <button
+            type="button"
+            className="copy-mini"
+            onClick={() => setShowInspect((v) => !v)}
+          >
+            <Search size={12} /> {showInspect ? 'Close' : 'Inspect wallet'}
+          </button>
+        )}
+      </div>
 
-        <form className="d4-wallet-search" onSubmit={submitInspect}>
+      {activeWallet && showInspect && (
+        <form className="card d4-wallet-search" onSubmit={submitInspect}>
           <div className="d4-search-grow">
             <Search size={14} />
             <input
               type="text"
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
-              placeholder="Paste any Solana wallet to compare..."
+              placeholder="Paste any Solana wallet..."
               aria-label="Inspect wallet address"
             />
           </div>
           <button type="submit" className="copy-mini" style={{ padding: '8px 14px' }}>
             Inspect
           </button>
-          {!connectedWallet && (
-            <button type="button" className="cta-primary d4-cta-glow" style={{ width: 'auto', padding: '8px 16px' }} onClick={onOpenConnectWallet}>
-              <Wallet size={14} /> Connect
-            </button>
-          )}
-          <button
-            type="button"
-            className="copy-mini"
-            style={{ padding: '8px 12px' }}
-            onClick={() => onSelectWallet(CHAIN.OPERATOR)}
-          >
-            <Crown size={12} className="gold" /> View #1 Vault
-          </button>
         </form>
-      </div>
+      )}
 
-      {/* Empty State (Unconnected & No Route Wallet) */}
+      {/* Clean Empty State */}
       {!activeWallet && (
         <div className="card d4-locker-empty">
-          <Crown size={34} style={{ color: 'var(--gold)' }} />
-          <h2>Check Your Floor Gain</h2>
-          <p className="d4-sub">Connect your wallet or inspect any address to see live floor wins.</p>
+          <Wallet size={28} style={{ color: 'var(--gold)' }} />
+          <h2>View Your Holdings</h2>
+          <p className="d4-sub">Connect your wallet to see your SOL-backed floor value.</p>
           <div className="d4-pill-pair" style={{ justifyContent: 'center', marginTop: 8 }}>
-            <button type="button" className="cta-primary d4-cta-glow" style={{ width: 'auto', paddingInline: 22 }} onClick={onOpenConnectWallet}>
+            <button type="button" className="cta-primary" style={{ width: 'auto', paddingInline: 22 }} onClick={onOpenConnectWallet}>
               <Wallet size={15} /> Connect Wallet
             </button>
-            <button type="button" className="cta-sec" onClick={() => onSelectWallet(CHAIN.OPERATOR)}>
-              <Crown size={14} /> Inspect Live Vault (331n)
-            </button>
           </div>
+          <form className="d4-wallet-search" style={{ maxWidth: 420, width: '100%', marginTop: 12 }} onSubmit={submitInspect}>
+            <div className="d4-search-grow">
+              <Search size={14} />
+              <input
+                type="text"
+                value={searchInput}
+                onChange={(e) => setSearchInput(e.target.value)}
+                placeholder="Or paste any wallet address..."
+                aria-label="Inspect wallet address"
+              />
+            </div>
+            <button type="submit" className="copy-mini" style={{ padding: '8px 14px' }}>
+              View
+            </button>
+          </form>
         </div>
       )}
 
       {error && <div className="sim-box bad">{error}</div>}
       {loading && !data && activeWallet && (
-        <div className="card d4-empty-row">Scanning live mainnet SPL &amp; Token-2022 accounts for {shortAddr(activeWallet, 5)}...</div>
+        <div className="card d4-empty-row">Loading holdings for {shortAddr(activeWallet, 5)}...</div>
       )}
 
-      {/* LIVE CROWN SCORE CARD */}
+      {/* PORTFOLIO SUMMARY */}
       {data && sum && (
         <>
           <section className="card d4-crown-hero">
             <div className="d4-crown-top">
               <div className="d4-crown-badges">
-                <span className="d4-stat-chip gold">
-                  <Crown size={13} />
-                  {sum.holderRank ? `#${sum.holderRank} / ${sum.totalHolders}` : 'UNRANKED'} · {sum.holderTier}
-                </span>
-                <span className="d4-stat-chip">
-                  {shortAddr(data.wallet, 5)}
-                </span>
+                {sum.holderRank ? (
+                  <span className="d4-stat-chip gold">Holder #{sum.holderRank}</span>
+                ) : null}
+                <span className="d4-stat-chip">{shortAddr(data.wallet, 5)}</span>
               </div>
-              <span className="d4-floor-badge">
-                <TrendingUp size={12} style={{ display: 'inline', verticalAlign: '-2px', marginRight: 4 }} />
-                +{sum.vsPlainSolDeltaSol.toFixed(3)} SOL vs Plain SOL
-              </span>
+              {sum.vsPlainSolDeltaSol > 0 && (
+                <span className="d4-floor-badge">
+                  <TrendingUp size={12} style={{ display: 'inline', verticalAlign: '-2px', marginRight: 4 }} />
+                  +{sum.vsPlainSolDeltaSol.toFixed(3)} SOL gain
+                </span>
+              )}
             </div>
 
             <div className="d4-crown-main">
               <div>
-                <span className="d4-node-step">GUARANTEED FLOOR VALUE</span>
+                <span className="d4-node-step">FLOOR VALUE</span>
                 <div className="d4-crown-odo">
-                  <Odometer value={sum.totalFloorValueSol.toFixed(4)} flashTrigger={tickKey} />
+                  <span>{sum.totalFloorValueSol.toFixed(4)}</span>
                   <span>SOL</span>
                 </div>
                 <div className="d4-crown-usd">{formatUsd(sum.totalFloorValueUsd)}</div>
@@ -227,30 +204,31 @@ export function PortfolioView({
 
               <div className="d4-crown-scores">
                 <div className="v2-mini-kpi gold">
-                  <span className="v2-mini-lbl">AUTO FLOOR GAIN</span>
+                  <span className="v2-mini-lbl">FLOOR GAIN</span>
                   <strong className="v2-mini-val pos">+{sum.autoFloorGainSol.toFixed(3)} SOL</strong>
-                  <span className="v2-mini-sub">+{sum.autoFloorGainPct.toFixed(1)}% vs 1.0</span>
+                  <span className="v2-mini-sub">+{sum.autoFloorGainPct.toFixed(1)}%</span>
                 </div>
                 <div className="v2-mini-kpi burn">
                   <span className="v2-mini-lbl">
                     <Flame size={11} style={{ display: 'inline', verticalAlign: '-1px', marginRight: 3 }} />
-                    ELIMS BURNED
+                    BURNED
                   </span>
                   <strong className="v2-mini-val">{sum.totalToroBurned.toFixed(3)}</strong>
                   <span className="v2-mini-sub">{sum.burnsCount} burns</span>
                 </div>
-                <div className="v2-mini-kpi">
-                  <span className="v2-mini-lbl">
-                    <Zap size={11} style={{ display: 'inline', verticalAlign: '-1px', marginRight: 3, color: 'var(--cyan)' }} />
-                    BOUNTIES
-                  </span>
-                  <strong className="v2-mini-val" style={{ color: 'var(--cyan)' }}>+{sum.keeperBountiesSol.toFixed(4)} SOL</strong>
-                  <span className="v2-mini-sub">{sum.cranksCount} cranks</span>
-                </div>
+                {sum.keeperBountiesSol > 0 && (
+                  <div className="v2-mini-kpi">
+                    <span className="v2-mini-lbl">
+                      <Zap size={11} style={{ display: 'inline', verticalAlign: '-1px', marginRight: 3, color: 'var(--cyan)' }} />
+                      BOUNTIES
+                    </span>
+                    <strong className="v2-mini-val" style={{ color: 'var(--cyan)' }}>+{sum.keeperBountiesSol.toFixed(4)} SOL</strong>
+                    <span className="v2-mini-sub">{sum.cranksCount} cranks</span>
+                  </div>
+                )}
               </div>
             </div>
 
-            {/* Dynamic Visual Allocation Bar Infographic */}
             {data.allocation.length > 0 && (
               <div className="d4-alloc-wrap">
                 <div className="d4-split-bar">
@@ -281,7 +259,7 @@ export function PortfolioView({
             )}
           </section>
 
-          {/* Clean Visual Holding Rows */}
+          {/* Clean Holding Rows (1 Action Button + Clickable Row) */}
           <section className="card d4-holdings-card">
             <div className="d4-sec-h">
               <Shield size={15} style={{ color: 'var(--emerald)' }} />
@@ -297,13 +275,26 @@ export function PortfolioView({
                   style={{ marginLeft: 8 }}
                   onClick={() => onOpenToken(CHAIN.TORO_MINT, 'mint')}
                 >
-                  Drop In Now
+                  Buy toroSOL
                 </button>
               </div>
             ) : (
               <div className="d4-holding-list">
                 {data.holdings.map((h: PortfolioHoldingItem) => (
-                  <div key={h.mint} className="d4-holding-row">
+                  <div
+                    key={h.mint}
+                    className="d4-holding-row"
+                    role="button"
+                    tabIndex={0}
+                    style={{ cursor: 'pointer' }}
+                    onClick={() => onOpenToken(h.mint === CHAIN.WSOL_MINT ? CHAIN.TORO_MINT : h.mint, 'trade')}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault()
+                        onOpenToken(h.mint === CHAIN.WSOL_MINT ? CHAIN.TORO_MINT : h.mint, 'trade')
+                      }
+                    }}
+                  >
                     <div className="d4-holding-id">
                       <TokenAvatar
                         src={h.imageUrl}
@@ -319,7 +310,7 @@ export function PortfolioView({
                             <span className="micro-tag green">+{h.floorGainPct.toFixed(1)}%</span>
                           )}
                           {(h.wrapDepth ?? 0) >= 1 && (
-                            <span className="micro-tag cyan">SHIELD x{h.wrapDepth}</span>
+                            <span className="micro-tag cyan">Wrapped</span>
                           )}
                         </div>
                         <div className="d4-card-kind">{h.balance.toFixed(4)} {h.symbol}</div>
@@ -335,43 +326,19 @@ export function PortfolioView({
                       <small>{formatUsd(h.floorValueUsd)}</small>
                     </div>
 
-                    <div className="d4-holding-acts">
+                    <div className="d4-holding-acts" onClick={(e) => e.stopPropagation()}>
                       <button
                         type="button"
-                        className="copy-mini"
+                        className="d4-open-btn"
                         onClick={() =>
                           onOpenRouter(
                             CHAIN.WSOL_MINT,
                             h.mint === CHAIN.WSOL_MINT ? CHAIN.TORO_MINT : h.mint,
                           )
                         }
-                        title={`Quick swap ${h.symbol} without leaving Locker`}
+                        title={`Quick swap ${h.symbol}`}
                       >
-                        <ArrowRightLeft size={11} style={{ color: 'var(--gold)' }} /> Swap
-                      </button>
-                      <button
-                        type="button"
-                        className="copy-mini"
-                        onClick={() => onOpenToken(h.mint === CHAIN.WSOL_MINT ? CHAIN.TORO_MINT : h.mint, 'trade')}
-                      >
-                        Chart <ArrowUpRight size={11} />
-                      </button>
-                      {h.mint !== CHAIN.WSOL_MINT && (
-                        <button
-                          type="button"
-                          className="copy-mini"
-                          onClick={() => onOpenRouter(h.mint, CHAIN.WSOL_MINT)}
-                        >
-                          Exit
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className="copy-mini"
-                        onClick={() => onOpenShieldWrap(h.mint)}
-                        title="Stack PR #694 Shield Wrap"
-                      >
-                        <Shield size={11} /> +1
+                        <ArrowRightLeft size={12} /> Trade
                       </button>
                     </div>
                   </div>
@@ -385,10 +352,10 @@ export function PortfolioView({
             <section className="card d4-activity-card">
               <div className="d4-sec-h">
                 <Flame size={15} style={{ color: 'var(--gold)' }} />
-                <strong>Your Elim &amp; Crank History</strong>
+                <strong>Recent Activity</strong>
               </div>
               <div className="d4-feed-list">
-                {data.recentActivity.slice(0, 8).map((ev) => (
+                {data.recentActivity.slice(0, 6).map((ev) => (
                   <a
                     key={ev.sig}
                     className="d4-feed-row"

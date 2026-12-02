@@ -467,7 +467,7 @@ export function useIndexerLive(args: {
       creator: CHAIN.OPERATOR,
       createdSlot: 300_000_000,
       liveOnChain: true,
-      imageUrl: 'https://i.imgur.com/vAs7XNs.jpeg',
+      imageUrl: 'https://torosol.fun/toro-logo.png',
       sparkline: sparkline.length >= 2 ? sparkline : undefined,
       floorGainPct: Number(((liveNav - 1) * 100).toFixed(2)),
     }

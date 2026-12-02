@@ -1,0 +1,16 @@
+/toro.json
+  Content-Type: application/json; charset=utf-8
+  Access-Control-Allow-Origin: *
+  Access-Control-Allow-Methods: GET, HEAD, OPTIONS
+  Access-Control-Allow-Headers: Content-Type, Accept
+  Cross-Origin-Resource-Policy: cross-origin
+  Cache-Control: public, max-age=300, s-maxage=300, stale-while-revalidate=600
+  X-Content-Type-Options: nosniff
+
+/toro-logo.png
+  Content-Type: image/png
+  Access-Control-Allow-Origin: *
+  Access-Control-Allow-Methods: GET, HEAD, OPTIONS
+  Cross-Origin-Resource-Policy: cross-origin
+  Cache-Control: public, max-age=86400, s-maxage=86400, stale-while-revalidate=604800
+  X-Content-Type-Options: nosniff

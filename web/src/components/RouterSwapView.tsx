@@ -2,12 +2,10 @@ import { useEffect, useMemo, useState } from 'react'
 import {
   ArrowDownUp,
   ArrowRight,
-  Check,
   ChevronDown,
   ExternalLink,
   Flame,
   Maximize2,
-  Share2,
   ShieldCheck,
   Wallet,
   X,
@@ -20,7 +18,7 @@ import {
   resolveFallbackTokenOption,
   type RouterTokenOption,
 } from '../lib/protocolTx'
-import { buildAbsoluteShareUrl, isLikelyPubkey } from '../lib/router'
+import { isLikelyPubkey } from '../lib/router'
 import { TokenSelector } from './TokenSelector'
 import type {
   ArenaState,
@@ -152,7 +150,6 @@ export function RouterSwapView({
 
   const [customIn, setCustomIn] = useState('')
   const [customOut, setCustomOut] = useState('')
-  const [copiedKey, setCopiedKey] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [txSig, setTxSig] = useState<string | null>(null)
   const [txErr, setTxErr] = useState<string | null>(null)
@@ -322,16 +319,6 @@ export function RouterSwapView({
       ? liveMatch.routeHops
       : localQuote.hops
 
-  const copyShare = () => {
-    const url = buildAbsoluteShareUrl(
-      `/router?in=${encodeURIComponent(inMint)}&out=${encodeURIComponent(outMint)}&amount=${encodeURIComponent(amount || '0.05')}`,
-      walletAddress || refWallet || CHAIN.OPERATOR,
-    )
-    navigator.clipboard?.writeText(url).catch(() => {})
-    setCopiedKey('share')
-    window.setTimeout(() => setCopiedKey(null), 1400)
-  }
-
   const applyBalanceFraction = (frac: number) => {
     if (selectedInBalance === null || selectedInBalance <= 0) return
     const reserve = inMint === CHAIN.WSOL_MINT ? 0.015 : 0
@@ -440,54 +427,48 @@ export function RouterSwapView({
         <div style={{ minWidth: 0 }}>
           {isEmbedded ? (
             <div className="d4-dock-title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <Zap size={14} style={{ color: 'var(--gold)' }} />
-              <span>Swap {displayOutSym}</span>
+              <span>Buy {displayOutSym}</span>
             </div>
           ) : (
             <h1 className="d4-title" style={isModal ? { fontSize: 18 } : undefined}>
-              toroWtvp Router
+              Swap
             </h1>
           )}
-          <div className="d4-sub" style={isEmbedded ? { fontSize: 11 } : undefined}>
-            1 atomic in-wallet tx · 0 redirects
+        </div>
+        {(onOpenFullRouter && (isEmbedded || isModal)) || (isModal && onClose) ? (
+          <div className="d4-pill-pair" style={{ gap: 6, flexShrink: 0 }}>
+            {onOpenFullRouter && (isEmbedded || isModal) && (
+              <button
+                type="button"
+                className="copy-mini"
+                onClick={() => onOpenFullRouter(inMint, outMint, amount)}
+                title="Open full Swap page"
+                aria-label="Open full Swap page"
+              >
+                <Maximize2 size={12} />
+              </button>
+            )}
+            {isModal && onClose && (
+              <button
+                type="button"
+                className="d4-swap-modal-close"
+                onClick={onClose}
+                aria-label="Close swap modal"
+              >
+                <X size={16} />
+              </button>
+            )}
           </div>
-        </div>
-        <div className="d4-pill-pair" style={{ gap: 6, flexShrink: 0 }}>
-          <button type="button" className="copy-mini" onClick={copyShare} title="Copy shareable swap link">
-            {copiedKey === 'share' ? <Check size={12} className="pos" /> : <Share2 size={12} />}
-            {!isEmbedded && (copiedKey === 'share' ? 'Copied' : 'Share')}
-          </button>
-          {onOpenFullRouter && (isEmbedded || isModal) && (
-            <button
-              type="button"
-              className="copy-mini"
-              onClick={() => onOpenFullRouter(inMint, outMint, amount)}
-              title="Open full-page Router"
-              aria-label="Open full-page Router"
-            >
-              <Maximize2 size={12} />
-            </button>
-          )}
-          {isModal && onClose && (
-            <button
-              type="button"
-              className="d4-swap-modal-close"
-              onClick={onClose}
-              aria-label="Close swap modal"
-            >
-              <X size={16} />
-            </button>
-          )}
-        </div>
+        ) : null}
       </div>
 
       {/* PAY BOX */}
       <div className="v2-swap-box">
         <div className="v2-swap-box-top">
-          <span>PAY · {formatUsd(displayInUsd)}</span>
+          <span>Pay</span>
           <span className="mono muted">
             {selectedInBalance !== null
-              ? `Bal: ${selectedInBalance.toFixed(4)} ${displayInSym}`
+              ? `Bal: ${selectedInBalance.toFixed(3)} ${displayInSym}`
               : formatUsd(displayInUsd)}
           </span>
         </div>
@@ -519,23 +500,26 @@ export function RouterSwapView({
             onChange={(e) => applyQueryPatch({ amount: e.target.value })}
             className="v2-swap-amount"
             placeholder="0.0"
+            aria-label="Pay amount"
           />
         </div>
         <div className="d4-chip-row">
-          {(inTok.kind === 'STABLE' || inTok.isWrap ? ['1', '5', '25', '100'] : ['0.05', '0.1', '0.5', '1.0']).map((v) => (
+          {(selectedInBalance !== null && selectedInBalance > 0
+            ? inTok.kind === 'STABLE' || inTok.isWrap
+              ? ['5', '25']
+              : ['0.1', '1']
+            : inTok.kind === 'STABLE' || inTok.isWrap
+              ? ['5', '25', '100']
+              : ['0.1', '0.5', '1']
+          ).map((v) => (
             <button key={v} type="button" className="copy-mini" onClick={() => applyQueryPatch({ amount: v })}>
               {v}
             </button>
           ))}
           {selectedInBalance !== null && selectedInBalance > 0 && (
-            <>
-              <button type="button" className="copy-mini" onClick={() => applyBalanceFraction(0.5)}>
-                50%
-              </button>
-              <button type="button" className="copy-mini" onClick={() => applyBalanceFraction(1)}>
-                MAX
-              </button>
-            </>
+            <button type="button" className="copy-mini" onClick={() => applyBalanceFraction(1)}>
+              MAX
+            </button>
           )}
           {outUnderlyingOpt && (
             <button
@@ -544,12 +528,12 @@ export function RouterSwapView({
               onClick={() =>
                 applyQueryPatch({
                   inMint: outUnderlyingOpt.mint,
-                  amount: outUnderlyingOpt.kind === 'STABLE' || outUnderlyingOpt.isWrap ? '5' : '0.05',
+                  amount: outUnderlyingOpt.kind === 'STABLE' || outUnderlyingOpt.isWrap ? '5' : '0.1',
                 })
               }
               title={`Wrap directly from ${outUnderlyingOpt.symbol}`}
             >
-              Pay {outUnderlyingOpt.symbol}
+              Use {outUnderlyingOpt.symbol}
             </button>
           )}
         </div>
@@ -570,9 +554,9 @@ export function RouterSwapView({
       {/* GET BOX */}
       <div className="v2-swap-box out">
         <div className="v2-swap-box-top">
-          <span>GET (AFTER FEES)</span>
+          <span>Receive</span>
           <span className="mono pos">
-            {quoteLoading ? 'Quoting live...' : formatUsd(displayNetOutUsd)}
+            {quoteLoading ? 'Quoting...' : formatUsd(displayNetOutUsd)}
           </span>
         </div>
         <div className="v2-swap-input-row">
@@ -601,98 +585,52 @@ export function RouterSwapView({
         </div>
       </div>
 
-      {/* LIVE CONVERSION RATE + SLIPPAGE MICRO-STRIP */}
+      {/* CLEAN 1-LINE RATE READOUT */}
       {parsedAmt > 0 && displayNetOut > 0 && (
         <div className="d4-rate-strip mono">
           <span>
-            1 {displayInSym} ~{' '}
-            <strong>{(displayNetOut / parsedAmt).toFixed(4)}</strong> {displayOutSym}
+            1 {displayInSym} = <strong>{(displayNetOut / parsedAmt).toFixed(4)}</strong> {displayOutSym}
           </span>
           <span className="muted">
             {isDirectMintToro
-              ? '0% fee · Floor Mint'
+              ? '0% fee'
               : isDirectRedeemToro
-                ? '1-Tx Floor Exit'
-                : `1.5% max slip · ${liveMatch ? 'Live RPC' : 'Est.'}`}
+                ? 'Floor exit'
+                : `${(displayT22Bps / 100).toFixed(displayT22Bps % 100 === 0 ? 0 : 1)}% burn fee`}
           </span>
         </div>
       )}
 
-      {/* LIVE ON-CHAIN HOP-FLOW DIAGRAM */}
-      <div className="d4-hop-diagram" aria-label="On-chain toroWtvp swap route" style={{ flexWrap: 'wrap', rowGap: 6 }}>
-        {displayHops.map((hop, idx) => (
-          <div key={`${hop.label}-${idx}`} style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-            {idx > 0 && (
-              <div className="d4-flow-connector sm gold" aria-hidden="true">
-                <span className="d4-flow-beam gold" />
-                <ArrowRight size={12} />
-              </div>
-            )}
-            <div
-              className={`d4-hop-pill ${
-                idx === displayHops.length - 1 ? 'out' : idx > 0 ? 'hub' : ''
-              }`}
-              title={hop.detail}
-            >
-              {idx > 0 && idx < displayHops.length - 1 && <Flame size={12} />}
-              <span>{hop.label}</span>
-            </div>
-          </div>
-        ))}
-      </div>
-
-      <div
-        className="mono muted"
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          gap: 8,
-          fontSize: 11,
-          flexWrap: 'wrap',
-        }}
-      >
-        <span>{displayRouteLabel}</span>
-        <a
-          href={`https://solscan.io/account/${displayRouteProgram}`}
-          target="_blank"
-          rel="noreferrer"
-          style={{ color: 'var(--gold)', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 4 }}
-        >
-          {shortAddr(displayRouteProgram, 4)} <ExternalLink size={10} />
-        </a>
-      </div>
-
-      {/* ONE PRIMARY IN-WALLET CTA (ZERO jup.ag REDIRECTS!) */}
+      {/* ONE PRIMARY IN-WALLET CTA */}
       <button
         type="button"
-        className="cta-primary d4-cta-glow"
+        className="cta-primary"
         disabled={busy}
         onClick={() => void handleExecute()}
       >
         {walletConnected ? <Zap size={16} /> : <Wallet size={16} />}
         {busy
-          ? 'Building & Signing In-Wallet...'
+          ? 'Confirming...'
           : !walletConnected
-            ? 'Connect Wallet to Swap'
+            ? 'Connect to Swap'
             : isDirectMintToro
-              ? `Mint ${displayNetOut.toFixed(4)} toroSOL (0% Fee)`
+              ? `Buy ${displayNetOut.toFixed(4)} toroSOL`
               : isDirectRedeemToro
-                ? `Redeem ${displayNetOut.toFixed(4)} SOL (1 Tx)`
-                : `Swap ${parsedAmt || 0} ${displayInSym} -> ${displayNetOut.toFixed(4)} ${displayOutSym}`}
+                ? `Sell for ${displayNetOut.toFixed(4)} SOL`
+                : `Swap ${parsedAmt || 0} ${displayInSym} -> ${displayOutSym}`}
       </button>
 
       {txErr && <div className="sim-box bad">{txErr}</div>}
       {txSig && (
-        <div className="sim-box ok d4-confirm-glow">
-          Confirmed on Solana!{' '}
+        <div className="sim-box ok">
+          Confirmed!{' '}
           <a href={`https://solscan.io/tx/${txSig}`} target="_blank" rel="noreferrer" style={{ color: 'var(--emerald)' }}>
             {shortAddr(txSig, 6)} <ExternalLink size={11} />
           </a>
         </div>
       )}
 
-      {/* COLLAPSED ROUTE DETAILS DRAWER */}
+      {/* COLLAPSED DETAILS DRAWER */}
       <div className="d4-drawer">
         <button
           type="button"
@@ -700,15 +638,31 @@ export function RouterSwapView({
           aria-expanded={routeDetailsOpen}
           onClick={() => setRouteDetailsOpen((v) => !v)}
         >
-          <span>Route Details &amp; Custom Mint</span>
+          <span>Details</span>
           <ChevronDown size={15} />
         </button>
         {routeDetailsOpen && (
           <div className="d4-drawer-body">
+            <div className="d4-hop-diagram" aria-label="Swap route" style={{ flexWrap: 'wrap', rowGap: 6 }}>
+              {displayHops.map((hop, idx) => (
+                <div key={`${hop.label}-${idx}`} style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  {idx > 0 && <ArrowRight size={12} style={{ color: 'var(--gold)' }} />}
+                  <div
+                    className={`d4-hop-pill ${
+                      idx === displayHops.length - 1 ? 'out' : idx > 0 ? 'hub' : ''
+                    }`}
+                    title={hop.detail}
+                  >
+                    {idx > 0 && idx < displayHops.length - 1 && <Flame size={12} />}
+                    <span>{hop.label}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
             <div className="v2-kv-list">
               <div><span>Route</span><strong>{displayRouteLabel}</strong></div>
-              <div><span>Pool / Router Fee</span><strong>{(displayRouterFeeBps / 100).toFixed(2)}%</strong></div>
-              <div><span>T22 Transfer Fee</span><strong>{(displayT22Bps / 100).toFixed(2)}%</strong></div>
+              <div><span>Pool Fee</span><strong>{(displayRouterFeeBps / 100).toFixed(2)}%</strong></div>
+              <div><span>Transfer Burn Fee</span><strong>{(displayT22Bps / 100).toFixed(2)}%</strong></div>
               <div>
                 <span>Unit Price</span>
                 <strong className="gold">
@@ -716,12 +670,20 @@ export function RouterSwapView({
                 </strong>
               </div>
               <div>
-                <span>toroSOL Burned</span>
-                <strong className="gold">{displayBurntToro > 0 ? `+${displayBurntToro.toFixed(5)}` : '0% Wrap/Mint'}</strong>
+                <span>Est. Burn</span>
+                <strong className="gold">{displayBurntToro > 0 ? `+${displayBurntToro.toFixed(5)} toroSOL` : '0%'}</strong>
               </div>
               <div>
                 <span>Program</span>
-                <strong className="pos">{shortAddr(displayRouteProgram, 5)}</strong>
+                <a
+                  href={`https://solscan.io/account/${displayRouteProgram}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="pos"
+                  style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                >
+                  {shortAddr(displayRouteProgram, 5)} <ExternalLink size={10} />
+                </a>
               </div>
             </div>
 

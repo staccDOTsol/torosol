@@ -19,7 +19,6 @@ import { uploadAssetMetadata } from '../lib/api'
 import { CHAIN, shortAddr } from '../lib/constants'
 import {
   AGGRO_PRESETS,
-  AGGRO_PRESET_ORDER,
   FEE_LEVER_MODES,
   calcCrankWaterfall,
   calcSlotReferenceFeePreview,
@@ -31,7 +30,7 @@ import {
   buildTokenPath,
   isLikelyPubkey,
 } from '../lib/router'
-import { V1_MAX_TX_BYTES, V1_VERSION_PREFIX, compileUnsignedTransactionV1 } from '../lib/txv1'
+import { V1_MAX_TX_BYTES, compileUnsignedTransactionV1 } from '../lib/txv1'
 import type {
   AggroPresetKey,
   CreateLaunchpadViewProps,
@@ -142,10 +141,9 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
       const nextDepth = a.mint === CHAIN.TORO_MINT || a.kind === 'LAUNCHED_LST' || a.kind === 'WRAPPED_SPL_T22'
         ? currentDepth + 1
         : 1
-      const badge = nextDepth >= 3 ? `Prestige x${nextDepth}` : nextDepth === 2 ? 'Over-Shield x2' : 'Shield x1'
       out.push({
         symbol: a.symbol,
-        label: `Wrap ${a.symbol} (${badge})`,
+        label: a.symbol,
         mint: a.mint,
         nextDepth,
         imageUrl: a.imageUrl,
@@ -447,68 +445,39 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
   const shareUrl = buildAbsoluteShareUrl(buildTokenPath(launchOutcome?.mint || previewMint), walletAddress)
 
   return (
-    <section className="d4-create-shell" aria-label="Launch Up-Only Token">
+    <section className="d4-create-shell" aria-label="Launch Token">
       <div className="card d4-create-card">
-        {/* Header: <= 4 words + 2 crisp badges */}
         <div className="d4-create-head">
-          <div>
-            <h1 className="d4-title">Launch Pad</h1>
-            <div className="d4-sub">Exit last, get the best price · 1 Tx</div>
-          </div>
-          <div className="d4-pill-pair">
-            <span className="micro-tag green">ATOMIC</span>
-            <span className="micro-tag gold">PDA-OWNED · BETA</span>
-          </div>
+          <h1 className="d4-title">Launch Token</h1>
         </div>
 
-        {/* Big Visual 2-Pill Mode Switch */}
-        <div className="d4-mode-toggle" role="tablist" aria-label="Launch type">
+        {/* Slim 1-Line Segmented Mode Toggle */}
+        <div className="d4-mode-seg" role="tablist" aria-label="Token type">
           <button
             type="button"
             role="tab"
             aria-selected={mode === 'lst'}
-            className={`d4-mode-btn ${mode === 'lst' ? 'active' : ''}`}
+            className={`d4-mode-seg-btn ${mode === 'lst' ? 'active' : ''}`}
             onClick={() => handleModeSwitch('lst')}
           >
-            <Zap size={16} />
-            <div>
-              <strong>New LST</strong>
-              <small>SOL-backed floor</small>
-            </div>
+            <Zap size={14} /> New Token
           </button>
           <button
             type="button"
             role="tab"
             aria-selected={mode === 'wrap'}
-            className={`d4-mode-btn ${mode === 'wrap' ? 'active' : ''}`}
+            className={`d4-mode-seg-btn ${mode === 'wrap' ? 'active' : ''}`}
             onClick={() => handleModeSwitch('wrap')}
           >
-            <Shield size={16} />
-            <div>
-              <strong>Shield Wrap</strong>
-              <small>Stack shields x2+</small>
-            </div>
+            <Shield size={14} /> Wrap Existing
           </button>
         </div>
 
-        {/* Recursive PR #694 Shield Stacking Picker (only when Wrap mode selected) */}
+        {/* Clean Token Picker (only when Wrap mode selected) */}
         {mode === 'wrap' && (
           <div className="d4-wrap-picker">
-            <div className="d4-shield-banner">
-              <div className="d4-shield-nodes">
-                <span className="d4-shield-pill">SHIELD x1</span>
-                <ArrowRight size={12} style={{ color: 'var(--cyan)' }} />
-                <span className="d4-shield-pill over">OVER-SHIELD x2</span>
-                <ArrowRight size={12} style={{ color: 'var(--gold)' }} />
-                <span className="d4-shield-pill prestige">PRESTIGE xN</span>
-              </div>
-              <div className="d4-shield-copy">
-                Wrap any coin. Even wrap a wrap. <strong>Base Floor x Wrap Floor</strong>.
-              </div>
-            </div>
-
             <div className="d4-chip-row">
-              {dynamicWrapCandidates.map((p) => (
+              {dynamicWrapCandidates.slice(0, 6).map((p) => (
                 <button
                   key={p.mint}
                   type="button"
@@ -516,13 +485,7 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
                   onClick={() => {
                     setUnderlyingMint(p.mint)
                     const cleanSym = p.symbol.replace(/^w/i, '')
-                    setName(
-                      p.nextDepth >= 3
-                        ? `Prestige x${p.nextDepth} ${p.symbol}`
-                        : p.nextDepth === 2
-                          ? `Over-Shield ${p.symbol}`
-                          : `Shield ${p.symbol}`,
-                    )
+                    setName(`Wrapped ${p.symbol}`)
                     setSymbol(`w${cleanSym}`.slice(0, 10))
                     onSyncQuery({ underlying: p.mint })
                   }}
@@ -545,7 +508,7 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
                 setUnderlyingMint(e.target.value)
                 if (isLikelyPubkey(e.target.value)) onSyncQuery({ underlying: e.target.value.trim() })
               }}
-              placeholder="Wrap any token or wrap mint..."
+              placeholder="Paste token mint address..."
               aria-label="Underlying token mint"
             />
           </div>
@@ -647,123 +610,39 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
           </div>
         )}
 
-        {/* S8 + #1001 Fee Regime Presets: T22 Transfer + StakePool SolDeposit / SolWithdrawal */}
-        <div style={{ display: 'grid', gap: 6 }}>
-          <div className="d4-adv-label" style={{ marginTop: 0 }}>FEE REGIME (T22 + MINT/EXIT BOUNDS)</div>
-          <div className="d4-adv-3col" data-testid="fee-regime-presets">
-            {(
-              [
-                {
-                  key: 'composable' as const,
-                  aggroKey: 'Chill' as AggroPresetKey,
-                  title: 'Composable',
-                  range: '10-50bp T22',
-                  sub: '15bp Mint · 25bp Exit',
-                  depBps: 15,
-                  wdBps: 25,
-                  accent: '#00e5ff',
-                },
-                {
-                  key: 'balanced' as const,
-                  aggroKey: 'Balanced' as AggroPresetKey,
-                  title: 'Balanced',
-                  range: '100-150bp T22',
-                  sub: '35bp Mint · 50bp Exit',
-                  depBps: 35,
-                  wdBps: 50,
-                  accent: '#00ff94',
-                },
-                {
-                  key: 'burn-engine' as const,
-                  aggroKey: 'MostAggro' as AggroPresetKey,
-                  title: 'Burn-Engine',
-                  range: '200-300bp T22',
-                  sub: '75bp Mint · 100bp Exit',
-                  depBps: 75,
-                  wdBps: 100,
-                  accent: '#ffb800',
-                },
-              ]
-            ).map((r) => {
-              const active = feeRegime === r.key
-              return (
-                <button
-                  key={r.key}
-                  type="button"
-                  className={`d4-mini-choice ${active ? 'active' : ''}`}
-                  style={{ borderColor: active ? r.accent : undefined }}
-                  onClick={() => {
-                    setFeeRegime(r.key)
-                    setAggro(r.aggroKey)
-                    setSolDepositFeeBps(r.depBps)
-                    setSolWithdrawalFeeBps(r.wdBps)
-                    onSyncQuery({ aggro: aggroPresetToSlug(r.aggroKey) })
-                  }}
-                >
-                  <strong style={{ color: r.accent }}>{r.title}</strong>
-                  <small>{r.range}</small>
-                  <small style={{ opacity: 0.78, fontSize: 10 }}>{r.sub}</small>
-                </button>
-              )
-            })}
-          </div>
+        {/* ONE QUIET DEFAULT SUMMARY LINE */}
+        <div className="d4-micro-note" style={{ textAlign: 'left' }}>
+          {mode === 'wrap'
+            ? '0% wrap fee · trading fees burn supply · editable in Advanced'
+            : '100% SOL-backed · automatic burn floor & liquidity · editable in Advanced'}
         </div>
 
-        {/* Live Animated 60% Burn / 40% LP Visual Infographic */}
-        <div className="d4-split-visual">
-          <div className="d4-split-top">
-            <span style={{ color: presetSpec.accent }}>
-              <Flame size={13} style={{ display: 'inline', verticalAlign: '-2px', marginRight: 4 }} />
-              {presetSpec.title} Autopilot
-            </span>
-            <span className="muted">Mandatory {symbol || 'ASSET'} / toroSOL Pool</span>
-          </div>
-          <div className="d4-split-bar">
-            <div className="d4-seg sink" style={{ width: `${waterfall.protocolSinkPct}%` }}>
-              <span>{waterfall.protocolSinkPct.toFixed(0)}%</span>
-            </div>
-            <div className="d4-seg burn" style={{ width: `${waterfall.burnToNavPct}%` }}>
-              <span>60% Burn Floor</span>
-            </div>
-            <div className="d4-seg lp" style={{ width: `${waterfall.addPolLiqPct}%` }}>
-              <span>40% Auto-LP</span>
-            </div>
-          </div>
-          <div className="d4-split-legend">
-            <span><i style={{ background: '#ff1e42' }} /> toroSOL Sink</span>
-            <span><i style={{ background: '#ffb800' }} /> Burns Supply</span>
-            <span><i style={{ background: '#00ff94' }} /> Deepens LP</span>
-          </div>
-        </div>
-
-        {/* ONE BIG GLOWING PRIMARY CTA */}
+        {/* ONE BIG PRIMARY CTA */}
         <button
           type="button"
-          className="cta-primary d4-cta-glow d4-launch-cta"
+          className="cta-primary d4-launch-cta"
           disabled={launching || uploading}
           onClick={() => void handleLaunch()}
         >
           {walletConnected ? <Rocket size={17} /> : <Wallet size={17} />}
           {launching
-            ? launchStatus || 'Launching on Solana...'
+            ? launchStatus || 'Launching...'
             : walletConnected
-              ? mode === 'wrap'
-                ? `Launch ${symbol || 'Wrap'} in 1 Tx`
-                : `Launch ${symbol || 'LST'} on Mainnet`
-              : 'Connect Wallet to Launch'}
+              ? `Launch ${symbol || 'Token'}`
+              : 'Connect to Launch'}
         </button>
 
         {launchErr && <div className="sim-box bad">{launchErr}</div>}
 
         {launchOutcome && (
-          <div className="sim-box ok d4-confirm-glow">
+          <div className="sim-box ok">
             <div style={{ fontWeight: 700, marginBottom: 6 }}>{launchOutcome.note}</div>
             <div style={{ fontSize: 12, opacity: 0.85, marginBottom: 8, wordBreak: 'break-all' }}>
               Mint: <code>{launchOutcome.mint}</code>
               {launchOutcome.whirlpool && (
                 <>
                   <br />
-                  toroSOL Pool: <code>{launchOutcome.whirlpool}</code>
+                  Pool: <code>{launchOutcome.whirlpool}</code>
                 </>
               )}
               {launchOutcome.signatures.length > 0 && (
@@ -776,24 +655,24 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
                     rel="noreferrer"
                     style={{ color: 'var(--emerald)', textDecoration: 'underline' }}
                   >
-                    View Tx on Solscan
+                    Solscan
                   </a>
                 </>
               )}
             </div>
             <div className="v2-dock-btn-row">
               <button type="button" className="cta-sec" onClick={() => onNavigateToken(launchOutcome.mint, { action: 'trade' })}>
-                Open Chart <ArrowRight size={13} />
+                Open Token <ArrowRight size={13} />
               </button>
               <button type="button" className="cta-sec" onClick={() => copyText('share', shareUrl)}>
                 {copiedKey === 'share' ? <Check size={13} /> : <Copy size={13} />}
-                {copiedKey === 'share' ? 'Copied' : 'Share Link'}
+                {copiedKey === 'share' ? 'Copied' : 'Share'}
               </button>
             </div>
           </div>
         )}
 
-        {/* COLLAPSED ADVANCED DRAWER (CLOSED BY DEFAULT!) */}
+        {/* COLLAPSED ADVANCED DRAWER (CLOSED BY DEFAULT) */}
         <div className="d4-drawer">
           <button
             type="button"
@@ -806,33 +685,90 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
           </button>
           {advOpen && (
           <div className="d4-drawer-body">
-            {/* 3-Tier AggroPreset Picker */}
-            <div className="d4-adv-label">SPEED PRESET</div>
-            <div className="d4-adv-3col">
-              {AGGRO_PRESET_ORDER.map((k) => {
-                const p = AGGRO_PRESETS[k]
-                const active = aggro === k
+            {/* Fee Regime Presets (moved here from above the fold) */}
+            <div className="d4-adv-label" style={{ marginTop: 0 }}>FEE PRESET</div>
+            <div className="d4-adv-3col" data-testid="fee-regime-presets">
+              {(
+                [
+                  {
+                    key: 'composable' as const,
+                    aggroKey: 'Chill' as AggroPresetKey,
+                    title: 'Low Fee',
+                    range: '0.1%-0.5%',
+                    sub: '0.15% in · 0.25% out',
+                    depBps: 15,
+                    wdBps: 25,
+                    accent: '#00e5ff',
+                  },
+                  {
+                    key: 'balanced' as const,
+                    aggroKey: 'Balanced' as AggroPresetKey,
+                    title: 'Balanced',
+                    range: '1%-1.5%',
+                    sub: '0.35% in · 0.5% out',
+                    depBps: 35,
+                    wdBps: 50,
+                    accent: '#00ff94',
+                  },
+                  {
+                    key: 'burn-engine' as const,
+                    aggroKey: 'MostAggro' as AggroPresetKey,
+                    title: 'Fast Burn',
+                    range: '2%-3%',
+                    sub: '0.75% in · 1% out',
+                    depBps: 75,
+                    wdBps: 100,
+                    accent: '#ffb800',
+                  },
+                ]
+              ).map((r) => {
+                const active = feeRegime === r.key
                 return (
                   <button
-                    key={k}
+                    key={r.key}
                     type="button"
                     className={`d4-mini-choice ${active ? 'active' : ''}`}
-                    style={{ borderColor: active ? p.accent : undefined }}
+                    style={{ borderColor: active ? r.accent : undefined }}
                     onClick={() => {
-                      setAggro(k)
-                      setFeeRegime(k === 'Chill' ? 'composable' : k === 'Balanced' ? 'balanced' : 'burn-engine')
-                      onSyncQuery({ aggro: aggroPresetToSlug(k) })
+                      setFeeRegime(r.key)
+                      setAggro(r.aggroKey)
+                      setSolDepositFeeBps(r.depBps)
+                      setSolWithdrawalFeeBps(r.wdBps)
+                      onSyncQuery({ aggro: aggroPresetToSlug(r.aggroKey) })
                     }}
                   >
-                    <strong style={{ color: p.accent }}>{p.title}</strong>
-                    <small>{p.t22MinBps}..{p.t22MaxBps}bp</small>
+                    <strong style={{ color: r.accent }}>{r.title}</strong>
+                    <small>{r.range}</small>
+                    <small style={{ opacity: 0.78, fontSize: 10 }}>{r.sub}</small>
                   </button>
                 )
               })}
             </div>
 
-            {/* Fee Lever Mode */}
-            <div className="d4-adv-label">FEE LEVER</div>
+            {/* 60% Burn / 40% LP Split Visual */}
+            <div className="d4-split-visual">
+              <div className="d4-split-top">
+                <span style={{ color: presetSpec.accent }}>
+                  <Flame size={13} style={{ display: 'inline', verticalAlign: '-2px', marginRight: 4 }} />
+                  Fee Split
+                </span>
+                <span className="muted">{symbol || 'Token'} / toroSOL Pool</span>
+              </div>
+              <div className="d4-split-bar">
+                <div className="d4-seg sink" style={{ width: `${waterfall.protocolSinkPct}%` }}>
+                  <span>{waterfall.protocolSinkPct.toFixed(0)}%</span>
+                </div>
+                <div className="d4-seg burn" style={{ width: `${waterfall.burnToNavPct}%` }}>
+                  <span>60% Burn</span>
+                </div>
+                <div className="d4-seg lp" style={{ width: `${waterfall.addPolLiqPct}%` }}>
+                  <span>40% Liquidity</span>
+                </div>
+              </div>
+            </div>
+
+            {/* Fee Adjustment Mode */}
+            <div className="d4-adv-label">FEE MODE</div>
             <div className="d4-adv-3col">
               {FEE_LEVER_MODES.map((m) => (
                 <button
@@ -841,12 +777,12 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
                   className={`d4-mini-choice ${feeMode === m.key ? 'active' : ''}`}
                   onClick={() => setFeeMode(m.key)}
                 >
-                  <strong>{m.key}</strong>
+                  <strong>{m.key === 'AutoTwap' ? 'Automatic' : m.key === 'CreatorSet' ? 'Fixed' : 'Hybrid'}</strong>
                 </button>
               ))}
             </div>
 
-            {/* PR #1508 Bot Tax Toggle + Slider */}
+            {/* Bot Protection Toggle + Slider */}
             <div className="d4-adv-row">
               <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
                 <input
@@ -854,9 +790,9 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
                   checked={slotRefEnabled}
                   onChange={(e) => setSlotRefEnabled(e.target.checked)}
                 />
-                <span>Anti-Bot Ratchet (PR #1508)</span>
+                <span>Bot Protection</span>
               </label>
-              <strong className="pos">Humans 0bp · Bots {slotRefEnabled ? `${botPreview.fastBps}bp` : 'OFF'}</strong>
+              <strong className="pos">Humans 0% · Bots {slotRefEnabled ? `${(botPreview.fastBps / 100).toFixed(2)}%` : 'OFF'}</strong>
             </div>
             {slotRefEnabled && (
               <input
@@ -869,11 +805,11 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
               />
             )}
 
-            {/* StakePool Mint / Exit Fee Rails (auto-burned to NAV via LaunchedLst PDA ATA) */}
+            {/* Mint / Redeem Fee Sliders */}
             {mode === 'lst' && (
               <>
                 <div className="d4-adv-row">
-                  <span>Mint / SolDeposit Fee: {(solDepositFeeBps / 100).toFixed(2)}% ({solDepositFeeBps}bp)</span>
+                  <span>Mint Fee: {(solDepositFeeBps / 100).toFixed(2)}%</span>
                   <input
                     type="range"
                     min={0}
@@ -884,7 +820,7 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
                   />
                 </div>
                 <div className="d4-adv-row">
-                  <span>Exit / SolWithdraw Fee: {(solWithdrawalFeeBps / 100).toFixed(2)}% ({solWithdrawalFeeBps}bp)</span>
+                  <span>Redeem Fee: {(solWithdrawalFeeBps / 100).toFixed(2)}%</span>
                   <input
                     type="range"
                     min={0}
@@ -899,7 +835,7 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
 
             {/* Creator Referral & Harvest */}
             <div className="d4-adv-row">
-              <span>Creator Referral: {(referralBps / 100).toFixed(2)}%</span>
+              <span>Referral Share: {(referralBps / 100).toFixed(2)}%</span>
               <input
                 type="range"
                 min={0}
@@ -910,7 +846,7 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
               />
             </div>
             <div className="d4-adv-row">
-              <span>Creator Harvest Share: {(creatorHarvestBps / 100).toFixed(1)}% (max 10%)</span>
+              <span>Creator Fee Share: {(creatorHarvestBps / 100).toFixed(1)}%</span>
               <input
                 type="range"
                 min={0}
@@ -928,23 +864,23 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
                   checked={enableTransferHook}
                   onChange={(e) => setEnableTransferHook(e.target.checked)}
                 />
-                <span>Transfer Hook Extension</span>
+                <span>Custom Transfer Hook</span>
               </label>
               <strong className={enableTransferHook ? 'muted' : 'pos'}>
-                {enableTransferHook ? 'Custom Hook ON' : 'OFF (DEX-Safe)'}
+                {enableTransferHook ? 'Enabled' : 'Off (DEX Compatible)'}
               </strong>
             </div>
 
-            {/* 12Nqk2jy Config Selector */}
+            {/* Pool Fee Preset */}
             <div className="d4-adv-row">
-              <span>Orca Pool Config</span>
+              <span>Pool Config</span>
               <div className="d4-chip-row">
                 <button
                   type="button"
                   className={`copy-mini ${whirlpoolConfigMode === 'empire-proto25' ? 'pos' : ''}`}
                   onClick={() => setWhirlpoolConfigMode('empire-proto25')}
                 >
-                  12N Empire (25%)
+                  Standard
                 </button>
                 <button
                   type="button"
@@ -961,18 +897,18 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
                 className="v2-input"
                 value={customConfigAddr}
                 onChange={(e) => setCustomConfigAddr(e.target.value)}
-                placeholder="WhirlpoolsConfig pubkey"
+                placeholder="Custom pool config address"
               />
             )}
 
-            {/* Exact 0x81 TxV1 Wire Budget */}
+            {/* Tx Size */}
             <div className="d4-tiny-meta">
               <span>
                 <ShieldCheck size={12} style={{ display: 'inline', verticalAlign: '-2px', color: 'var(--emerald)', marginRight: 4 }} />
-                0x{V1_VERSION_PREFIX.toString(16)} TxV1 · {v1Packet?.totalBytes ?? 831} / {V1_MAX_TX_BYTES} B
+                Tx size: {v1Packet?.totalBytes ?? 831} / {V1_MAX_TX_BYTES} B
               </span>
               <button type="button" className="copy-mini" onClick={onNavigateExplore}>
-                Explore All
+                View Tokens
               </button>
             </div>
           </div>

@@ -14,7 +14,7 @@ npx wrangler d1 create torosol-indexer
 npx wrangler d1 execute torosol-indexer --remote --file=./migrations/0001_toro_indexer.sql
 ```
 
-## 2. Create Cloudflare R2 Bucket (`TOROSOL_MEDIA`, optional — D1 fallback works automatically)
+## 2. Create Cloudflare R2 Bucket (`TOROSOL_MEDIA`, optional - D1 fallback works automatically)
 
 ```bash
 npx wrangler r2 bucket create torosol-media
@@ -86,3 +86,39 @@ Point Helius Enhanced Webhook (`transactionTypes: ["ANY"]`, `webhookType: "enhan
   - `3X1zrKG6mkWPrbKNuBckNEwUKeQkEB3FEcbSAUdzzAfp` (`toroSOL` StakePool)
   - `3m5V1UfeYiFUiMRQxvdZQv6kktUcSCHzbMa4HsVSt2Up` (`SOL/toroSOL` Flagship Whirlpool)
   - `toroWtvp7DNVwSBp3RiYf3g8yydrmRUgmmvfHkwBbqG` (`toro-protocol` Anchor v2 program)
+
+## 7. Allow Token Indexers (`Python-urllib` / Cloudflare Error 1010 Fix)
+
+Live probes confirmed `torosol.fun` Cloudflare Zone Browser Integrity Check (`bic`) returns `HTTP 403` (`error code: 1010`) to `User-Agent: Python-urllib/*` before requests reach the Worker or Static Assets (`python-requests`, `Go-http-client`, `node-fetch`, and `Solscan-Bot` already receive `HTTP 200`).
+
+Before updating on-chain Token-2022 metadata URI to `https://torosol.fun/toro.json`, deploy the Worker + Static Assets (`public/toro.json`, `public/toro-logo.png`, `public/_headers`) and add a Cloudflare Zone Configuration Rule (`http_config_settings`) setting `bic: false` on public metadata, image, Blink, and agent discovery routes:
+
+```bash
+curl -sS -X PUT \
+  "https://api.cloudflare.com/client/v4/zones/${CF_ZONE_ID}/rulesets/phases/http_config_settings/entrypoint" \
+  -H "Authorization: Bearer ${CF_API_TOKEN}" \
+  -H "Content-Type: application/json" \
+  --data '{
+    "rules": [
+      {
+        "description": "Allow Python-urllib and token indexers on torosol.fun metadata, media, and discovery paths",
+        "expression": "http.request.uri.path eq \"/toro.json\" or http.request.uri.path eq \"/toro-logo.png\" or starts_with(http.request.uri.path, \"/api/meta/\") or starts_with(http.request.uri.path, \"/api/img/\") or starts_with(http.request.uri.path, \"/api/media/\") or http.request.uri.path eq \"/actions.json\" or starts_with(http.request.uri.path, \"/.well-known/\") or http.request.uri.path eq \"/llms.txt\" or http.request.uri.path eq \"/llms-full.txt\" or http.request.uri.path eq \"/openapi.json\" or http.request.uri.path eq \"/mcp\"",
+        "action": "set_config",
+        "action_parameters": {
+          "bic": false
+        }
+      }
+    ]
+  }'
+```
+
+(Note: if the zone already has `http_config_settings` rules, fetch the existing entrypoint first and append this rule instead of overwriting existing rules, or disable Browser Integrity Check via Dashboard -> Rules -> Configuration Rules.)
+
+Verify BEFORE running `src/10_update_metadata.ts --uri https://torosol.fun/toro.json --execute`:
+
+```bash
+curl -i -A "Python-urllib/3.11" https://torosol.fun/toro.json
+curl -i -A "Python-urllib/3.11" https://torosol.fun/toro-logo.png
+curl -i -A "Python-urllib/3.11" https://torosol.fun/api/meta/0000000000000000000000000000000000000000000000000000000000000000
+# Expected: HTTP 200 (application/json), HTTP 200 (image/png), and HTTP 404 JSON (never HTTP 403 error code 1010)
+```

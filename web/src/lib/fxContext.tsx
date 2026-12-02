@@ -9,35 +9,12 @@ function syncHtmlFxAttr(enabled: boolean): void {
 }
 
 export function getInitialFxEnabled(): boolean {
-  if (typeof window === 'undefined') return true
-  let enabled = true
-  let foundSaved = false
-  try {
-    const saved = window.localStorage.getItem(FX_STORAGE_KEY)
-    if (saved === '0') {
-      enabled = false
-      foundSaved = true
-    } else if (saved === '1') {
-      enabled = true
-      foundSaved = true
-    }
-  } catch {
-    // Ignore storage access errors (private browsing / sandboxed iframes)
-  }
-  if (!foundSaved) {
-    try {
-      if (typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-        enabled = false
-      }
-    } catch {
-      // Ignore matchMedia errors
-    }
-  }
-  syncHtmlFxAttr(enabled)
-  return enabled
+  if (typeof window === 'undefined') return false
+  syncHtmlFxAttr(false)
+  return false
 }
 
-export const FxContext = createContext<boolean>(true)
+export const FxContext = createContext<boolean>(false)
 
 export function useFxEnabled(): boolean {
   return useContext(FxContext)

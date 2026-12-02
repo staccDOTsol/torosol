@@ -2,6 +2,7 @@
 // Guarantees ZERO KV writes on reads or indexer updates.
 
 import { ADDR, type WorkerEnv } from './_shared'
+import { CANONICAL_TOROSOL_AVATAR_URL, CANONICAL_TOROSOL_METADATA_URL } from './_mediaStore'
 
 export type CandleTf = '1m' | '5m' | '15m' | '1h' | '4h' | '1d'
 
@@ -153,8 +154,8 @@ export const INITIAL_TOROSOL_ASSET: StoredLaunchedAsset = {
   totalToroSolBurned: 1.62,
   creator: ADDR.OPERATOR,
   createdSlot: 0,
-  imageUrl: 'https://i.imgur.com/vAs7XNs.jpeg',
-  metadataUrl: 'https://raw.githubusercontent.com/staccDOTsol/torosol/main/toro.json',
+  imageUrl: CANONICAL_TOROSOL_AVATAR_URL,
+  metadataUrl: CANONICAL_TOROSOL_METADATA_URL,
   liveOnChain: true,
   updatedAt: '2026-11-30T22:45:00.000Z',
 }

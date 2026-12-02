@@ -69,7 +69,7 @@ describe('Remote Stateless MCP, AI-Agent Discovery & Live Searcher Bounties (0 K
     expect(xml).toContain('<urlset')
     expect(xml).toContain('https://torosol.fun/llms.txt')
 
-    for (const mcpPath of ['/.well-known/mcp.json', '/api/mcp', '/mcp']) {
+    for (const mcpPath of ['/.well-known/mcp.json', '/api/mcp']) {
       const res = await worker.fetch(new Request(`https://torosol.fun${mcpPath}`), env, makeCtx())
       expect(res.status).toBe(200)
       const json = (await res.json()) as any
@@ -79,6 +79,10 @@ describe('Remote Stateless MCP, AI-Agent Discovery & Live Searcher Bounties (0 K
       expect(json.toolCount).toBe(MCP_TOOLS.length)
       expect(json.toolCount).toBe(15)
     }
+    // Streamable HTTP: stateless server offers no GET SSE stream -> 405 + Allow: POST, OPTIONS
+    const getMcp = await worker.fetch(new Request('https://torosol.fun/mcp'), env, makeCtx())
+    expect(getMcp.status).toBe(405)
+    expect(getMcp.headers.get('Allow')).toBe('POST, OPTIONS')
   }, 20_000)
 
   test('2. POST /mcp Streamable HTTP JSON-RPC 2.0 handles initialize, tools/list, resources, prompts & OPTIONS CORS', async () => {

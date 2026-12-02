@@ -13,42 +13,54 @@ function extractMetaHash(request: Request, params?: Record<string, string | stri
 }
 
 export const onRequestGet: PagesFunction<WorkerEnv> = async ({ request, env, params, waitUntil }) => {
+  const isHead = request.method === 'HEAD'
   const hash = extractMetaHash(request, params as Record<string, string>)
   if (!HASH_HEX_RE.test(hash)) {
-    return jsonResponse({ error: 'Invalid metadata hash' }, 400)
+    const errRes = jsonResponse({ error: 'Invalid metadata hash' }, 400)
+    return isHead ? new Response(null, { status: 400, headers: errRes.headers }) : errRes
   }
 
   // Serve directly from Cloudflare Edge Cache (0 DB / 0 DO reads after first hit!)
   const cfCache = typeof caches !== 'undefined' ? (caches as unknown as { default?: Cache }).default : null
-  const cacheReq = new Request(`https://torosol.fun/__immutable_meta_v1/${hash}.json`)
+  const cacheReq = new Request(`https://torosol.fun/__immutable_meta_v2/${hash}.json`)
   if (cfCache) {
     try {
       const edgeHit = await cfCache.match(cacheReq)
-      if (edgeHit) return edgeHit
+      if (edgeHit) {
+        return isHead ? new Response(null, { status: edgeHit.status, headers: edgeHit.headers }) : edgeHit
+      }
     } catch {}
   }
 
   const record = await loadHostedMetadata(env, hash, waitUntil)
   if (!record) {
-    return jsonResponse({ error: 'Metadata not found' }, 404)
+    const notFound = jsonResponse({ error: 'Metadata not found' }, 404)
+    return isHead ? new Response(null, { status: 404, headers: notFound.headers }) : notFound
   }
 
-  const resp = new Response(record.rawJson, {
-    status: 200,
-    headers: {
-      'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': 'public, max-age=31536000, immutable',
-      'X-Content-Type-Options': 'nosniff',
-      'Access-Control-Allow-Origin': '*',
-      ETag: `"${record.hash}"`,
-    },
-  })
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'public, max-age=31536000, immutable',
+    'X-Content-Type-Options': 'nosniff',
+    'Cross-Origin-Resource-Policy': 'cross-origin',
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Accept',
+    ETag: `"${record.hash}"`,
+  }
+  const resp = new Response(record.rawJson, { status: 200, headers })
   if (cfCache) {
     try {
       await cfCache.put(cacheReq, resp.clone())
     } catch {}
   }
-  return resp
+  return isHead ? new Response(null, { status: 200, headers }) : resp
 }
 
-export const onRequestOptions: PagesFunction = async () => jsonResponse({}, 204)
+export const onRequestHead: PagesFunction<WorkerEnv> = onRequestGet
+
+export const onRequestOptions: PagesFunction = async () =>
+  jsonResponse({}, 204, {
+    'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Accept',
+  })

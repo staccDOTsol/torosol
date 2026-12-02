@@ -195,12 +195,11 @@ export async function handleMetadataUpload(
     (mint ? `${origin}/token/${mint}` : `${origin}/explore`)
   const twitter = cleanSafeHttpsUrl(fields.twitter)
   const telegram = cleanSafeHttpsUrl(fields.telegram)
-  const website = cleanSafeHttpsUrl(fields.website)
+  const website = cleanSafeHttpsUrl(fields.website) || externalUrl
 
-  const extensions: Record<string, string> = {}
+  const extensions: Record<string, string> = { website }
   if (twitter) extensions.twitter = twitter
   if (telegram) extensions.telegram = telegram
-  if (website) extensions.website = website
 
   const metadata: TokenMetadataJson = {
     name,
@@ -209,6 +208,7 @@ export async function handleMetadataUpload(
       description ||
       `${name} (${symbol}) launched on torosol.fun with PDA-owned 60/40 POL paired with toroSOL.`,
     image: imageUrl,
+    website,
     external_url: externalUrl,
     attributes: [
       {

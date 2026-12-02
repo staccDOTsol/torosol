@@ -13,7 +13,7 @@ import { handleLpPools } from './lp-pools'
 import { handleGetBounties } from './bounties'
 import { handlePrepareRoute } from './prepare-route'
 import { handlePrepareMint } from './prepare-mint'
-import { handlePrepareBurn } from './prepare-burn'
+import { handlePrepareBurn, type PrepareBurnRequest } from './prepare-burn'
 import { handlePrepareCrank, type CrankActionKind } from './prepare-crank'
 import { handlePrepareCreate } from './prepare-create'
 import { buildLlmsTxt } from './agentDiscovery'
@@ -145,14 +145,16 @@ export const MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: 'quote_exit',
-    description: 'Quote instant StakePool / Sanctum SOL exit for toroSOL or a launched LST (read-only).',
+    description: 'Quote instant StakePool / Sanctum SOL exit for toroSOL (read-only).',
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     inputSchema: {
       type: 'object',
       required: ['amount'],
       properties: {
-        mint: { type: 'string', description: 'LST mint (defaults to toroSOL)' },
-        amount: { type: 'number', description: 'LST amount to redeem' },
+        amount: { type: 'number', description: 'toroSOL amount to redeem (alias: toroAmount)' },
+        toroAmount: { type: 'number', description: 'Alias for amount' },
+        mint: { type: 'string', description: 'Optional; toroSOL only for instant exit quotes' },
+        payer: { type: 'string', description: 'Optional wallet for balance-aware quotes' },
       },
       additionalProperties: false,
     },
@@ -202,7 +204,9 @@ export const MCP_TOOLS: McpToolDef[] = [
         payer: { type: 'string' },
         mode: { type: 'string', enum: ['burn', 'redeem', 'sink'], default: 'burn' },
         mint: { type: 'string' },
-        amount: { type: 'number' },
+        amount: { type: 'number', description: 'toroSOL amount for burn/redeem, or SOL amount for sink' },
+        toroAmount: { type: 'number', description: 'Alias for amount (burn/redeem)' },
+        solAmount: { type: 'number', description: 'Alias for amount (sink)' },
       },
       additionalProperties: false,
     },
@@ -308,6 +312,36 @@ function mcpJson(payload: unknown, status = 200): Response {
   })
 }
 
+/**
+ * Maps MCP `quote_exit` / `prepare_burn_or_redeem` arguments onto the exact `PrepareBurnRequest`
+ * contract (`toroAmount` / `solAmount`, NOT `amount`). Accepts `amount` and `toroAmount` aliases.
+ * MCP `mode: "sink"` maps to `burn_sol` (SOL -> burnt-toroSOL sink, disc 3).
+ */
+export function buildMcpBurnRequest(
+  args: Record<string, any>,
+  tool: 'quote_exit' | 'prepare_burn_or_redeem',
+): PrepareBurnRequest {
+  const rawAmount = args.toroAmount ?? args.amount ?? args.solAmount
+  const amount = rawAmount !== undefined && rawAmount !== null && rawAmount !== '' ? Number(rawAmount) : NaN
+  if (tool === 'quote_exit') {
+    return {
+      payer: args.payer ? String(args.payer) : ADDR.OPERATOR,
+      mode: 'redeem',
+      toroAmount: amount,
+      quoteOnly: true,
+    }
+  }
+  const rawMode = String(args.mode || 'burn').toLowerCase()
+  const mode: 'burn' | 'burn_sol' | 'redeem' =
+    rawMode === 'redeem' ? 'redeem' : rawMode === 'sink' || rawMode === 'burn_sol' ? 'burn_sol' : 'burn'
+  return {
+    payer: String(args.payer || ''),
+    mode,
+    ...(mode === 'burn_sol' ? { solAmount: amount } : { toroAmount: amount }),
+    ...(args.quoteOnly === true ? { quoteOnly: true } : {}),
+  }
+}
+
 async function executeMcpTool(env: WorkerEnv, name: string, args: Record<string, any>): Promise<unknown> {
   switch (name) {
     case 'get_protocol_state':
@@ -342,13 +376,7 @@ async function executeMcpTool(env: WorkerEnv, name: string, args: Record<string,
         quoteOnly: true,
       })
     case 'quote_exit':
-      return handlePrepareBurn(env, {
-        payer: ADDR.OPERATOR,
-        mode: 'redeem',
-        mint: args.mint ? String(args.mint) : ADDR.TORO_MINT,
-        amount: Number(args.amount),
-        quoteOnly: true,
-      } as any)
+      return handlePrepareBurn(env, buildMcpBurnRequest(args, 'quote_exit'))
     case 'prepare_route':
       return handlePrepareRoute(env, {
         payer: String(args.payer || ''),
@@ -366,12 +394,7 @@ async function executeMcpTool(env: WorkerEnv, name: string, args: Record<string,
         referrer: args.referrer ? String(args.referrer) : undefined,
       })
     case 'prepare_burn_or_redeem':
-      return handlePrepareBurn(env, {
-        payer: String(args.payer || ''),
-        mode: args.mode ? String(args.mode) : 'burn',
-        mint: args.mint ? String(args.mint) : ADDR.TORO_MINT,
-        amount: args.amount !== undefined ? Number(args.amount) : undefined,
-      } as any)
+      return handlePrepareBurn(env, buildMcpBurnRequest(args, 'prepare_burn_or_redeem'))
     case 'prepare_crank':
       return handlePrepareCrank(env, {
         payer: String(args.payer || ''),
@@ -579,6 +602,81 @@ export function buildMcpManifest(origin = 'https://torosol.fun') {
   }
 }
 
+/** SEP-1649 style static MCP server card (`/.well-known/mcp/server-card.json`). */
+export function buildMcpServerCard(origin = 'https://torosol.fun') {
+  return {
+    $schema: 'https://static.modelcontextprotocol.io/schemas/mcp-server-card/v1.json',
+    version: '1.0',
+    protocolVersion: MCP_PROTOCOL_VERSION,
+    serverInfo: {
+      name: MCP_SERVER_INFO.name,
+      title: 'torosol.fun toroSOL MCP',
+      version: MCP_SERVER_INFO.version,
+    },
+    description:
+      'Non-custodial Solana mainnet MCP for toroSOL and toro-protocol: live NAV, candles, events, bounties, quotes, and unsigned transaction builders.',
+    websiteUrl: origin,
+    transport: { type: 'streamable-http', endpoint: `${origin}/mcp` },
+    authentication: { required: false, schemes: [] },
+    capabilities: { tools: { listChanged: false }, resources: { listChanged: false }, prompts: { listChanged: false } },
+    tools: MCP_TOOLS.map((t) => ({ name: t.name, description: t.description, annotations: t.annotations })),
+    resources: MCP_RESOURCES.map((r) => r.uri),
+    prompts: MCP_PROMPTS.map((p) => p.name),
+  }
+}
+
+function wellKnownJson(request: Request, payload: unknown, status = 200, maxAge = 300): Response {
+  return new Response(request.method === 'HEAD' || status === 204 ? null : JSON.stringify(payload), {
+    status,
+    headers: {
+      ...(status === 204 ? {} : { 'Content-Type': 'application/json; charset=utf-8' }),
+      'Cache-Control': status === 200 ? `public, max-age=${maxAge}, s-maxage=${maxAge}` : 'public, max-age=60',
+      'X-Content-Type-Options': 'nosniff',
+      ...MCP_CORS_HEADERS,
+    },
+  })
+}
+
+/**
+ * Handles every `/.well-known/*` path not already routed (`actions.json`, `mcp.json`):
+ * serves `/.well-known/mcp/server-card.json` + `/.well-known/glama.json`, and returns a strict
+ * `404 application/json` for everything else (never SPA HTML), so RFC 9728 OAuth probes
+ * (`oauth-protected-resource`, `oauth-authorization-server`) cleanly detect "no auth required".
+ */
+export function handleWellKnownDiscovery(request: Request, env: WorkerEnv, pathname: string): Response {
+  if (request.method === 'OPTIONS') return wellKnownJson(request, null, 204)
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return wellKnownJson(request, { error: `Method ${request.method} not allowed` }, 405)
+  }
+  const origin = env.PUBLIC_ORIGIN ? env.PUBLIC_ORIGIN.replace(/\/$/, '') : 'https://torosol.fun'
+  const path = pathname.replace(/\/+$/, '')
+
+  if (path === '/.well-known/mcp/server-card.json' || path === '/.well-known/mcp/server-card') {
+    return wellKnownJson(request, buildMcpServerCard(origin))
+  }
+  if (path === '/.well-known/glama.json') {
+    const maintainerEmail = String((env as WorkerEnv & { GLAMA_MAINTAINER_EMAIL?: string }).GLAMA_MAINTAINER_EMAIL || '').trim()
+    return wellKnownJson(request, {
+      $schema: 'https://glama.ai/mcp/schemas/connector.json',
+      ...(maintainerEmail ? { maintainers: [{ email: maintainerEmail }] } : {}),
+      name: MCP_SERVER_INFO.name,
+      url: `${origin}/mcp`,
+      transport: 'streamable-http',
+      repository: 'https://github.com/staccDOTsol/torosol',
+    })
+  }
+  return wellKnownJson(
+    request,
+    {
+      error: 'Not Found',
+      path,
+      hint:
+        'No OAuth: torosol.fun MCP is public and unauthenticated. See /.well-known/mcp.json, /.well-known/mcp/server-card.json, /.well-known/actions.json',
+    },
+    404,
+  )
+}
+
 export function handleWellKnownMcp(request: Request, env: WorkerEnv): Response {
   if (request.method === 'OPTIONS') return mcpJson(null, 204)
   const origin = env.PUBLIC_ORIGIN ? env.PUBLIC_ORIGIN.replace(/\/$/, '') : 'https://torosol.fun'
@@ -597,7 +695,32 @@ export function handleWellKnownMcp(request: Request, env: WorkerEnv): Response {
 export async function handleMcpEndpoint(request: Request, env: WorkerEnv): Promise<Response> {
   if (request.method === 'OPTIONS') return mcpJson(null, 204)
   if (request.method === 'GET' || request.method === 'HEAD') {
-    return handleWellKnownMcp(request, env)
+    // Streamable HTTP spec: this stateless server offers no server-initiated SSE stream, so
+    // GET /mcp MUST return 405 (clients then fall back to POST). Discovery JSON stays at
+    // /.well-known/mcp.json and /api/mcp.
+    const origin = env.PUBLIC_ORIGIN ? env.PUBLIC_ORIGIN.replace(/\/$/, '') : 'https://torosol.fun'
+    return new Response(
+      request.method === 'HEAD'
+        ? null
+        : JSON.stringify({
+            jsonrpc: '2.0',
+            id: null,
+            error: {
+              code: -32000,
+              message: 'Method Not Allowed: use POST for JSON-RPC. Server manifest at /.well-known/mcp.json',
+            },
+            manifest: `${origin}/.well-known/mcp.json`,
+          }),
+      {
+        status: 405,
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          Allow: 'POST, OPTIONS',
+          'Cache-Control': 'no-store',
+          ...MCP_CORS_HEADERS,
+        },
+      },
+    )
   }
   if (request.method !== 'POST') {
     return mcpJson({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Method not allowed' } }, 405)

@@ -1455,3 +1455,114 @@ export async function renderLaunchpadOrRouterOgPng(data: LaunchpadOgData): Promi
 
   return encodePngRgba(s.data)
 }
+
+// ---------------------------------------------------------------------------
+// 1:1 640x640 Solana Actions v2.2 / Dialect Blink Card (logo + headline metric + action label)
+// ---------------------------------------------------------------------------
+
+export const BLINK_CARD_SIZE = 640
+
+export interface BlinkCardData {
+  accentRgb: readonly [number, number, number]
+  sparkline: readonly number[]
+  /** Big headline, e.g. `toroSOL` or a launched token symbol. */
+  title: string
+  /** Action label rendered as a top-right pill and bottom CTA bar, e.g. `BUY`, `SWAP`, `CRANK`, `LAUNCH`. */
+  actionLabel: string
+  /** Live floor gain percent vs 1.0 SOL genesis (e.g. 147.2). Omit to hide the gain metric. */
+  gainPct?: number
+  /** Secondary metric line, e.g. `FLOOR 2.4721 SOL`. */
+  subline?: string
+  /** Short CTA caption under the action bar, e.g. `0% MINT FEE`. */
+  caption?: string
+}
+
+export async function renderBlinkCardPng(data: BlinkCardData): Promise<Uint8Array> {
+  const W = BLINK_CARD_SIZE
+  const H = BLINK_CARD_SIZE
+  const [ar, ag, ab] = data.accentRgb
+  const accent: RGBA = [ar, ag, ab, 255]
+  const s = new Surface(W, H)
+  // Compact backdrop: dark base + one soft accent glow quantized into 4-level bands (long runs keep
+  // the DEFLATE stream small so the 640x640 card stays < 100 KB) + subtle 64px grid.
+  {
+    const d = s.data
+    const gx = W * 0.82
+    const gy = H * 0.18
+    for (let y = 0; y < H; y += 1) {
+      const dy = (y - gy) / 520
+      const gridY = y % 64 === 0
+      for (let x = 0; x < W; x += 1) {
+        const dx = (x - gx) / 560
+        const d2 = dx * dx + dy * dy
+        const glow = d2 < 1 ? Math.round((1 - d2) * (1 - d2) * 16) / 16 * 0.26 : 0
+        const grid = gridY || x % 64 === 0 ? 6 : 0
+        const i = (y * W + x) * 4
+        d[i] = Math.min(255, Math.round(C_BG[0] + ar * glow + grid))
+        d[i + 1] = Math.min(255, Math.round(C_BG[1] + ag * glow + grid))
+        d[i + 2] = Math.min(255, Math.round(C_BG[2] + ab * glow + grid + 2))
+        d[i + 3] = 255
+      }
+    }
+  }
+
+  // Top bar: bull mark + wordmark + action pill
+  drawBullMark(s, 36, 34, 56)
+  drawText(s, 'torosol.fun', 106, 50, 24, C_WHITE, { weight: 0.12, letterSpacing: 0.05 })
+  const action = sanitizeText(data.actionLabel).toUpperCase().slice(0, 12) || 'OPEN'
+  drawPill(s, W - 36, 44, action, accent, { fontSize: 18, height: 38, padX: 16, align: 'right', dot: true })
+
+  // Headline title (auto-shrinks to fit 568px)
+  const title = sanitizeText(data.title).slice(0, 18) || 'toroSOL'
+  let titleSize = 64
+  while (titleSize > 30 && measureTextWidth(title, titleSize, 0.04) > W - 72) titleSize -= 2
+  drawText(s, title, 38, 128, titleSize, C_WHITE, { weight: 0.135, letterSpacing: 0.04 })
+
+  // Headline metric: live floor gain
+  let metricBottom = 128 + titleSize + 12
+  if (typeof data.gainPct === 'number' && Number.isFinite(data.gainPct)) {
+    drawText(s, 'FLOOR GAIN', 40, metricBottom + 6, 16, C_SLATE, { weight: 0.11, letterSpacing: 0.12 })
+    const gainText = fmtGain(data.gainPct)
+    let gainSize = 92
+    while (gainSize > 44 && measureTextWidth(gainText, gainSize, 0.03) > W - 76) gainSize -= 2
+    drawText(s, gainText, 36, metricBottom + 32, gainSize, C_MINT, {
+      weight: 0.135,
+      letterSpacing: 0.03,
+      glow: true,
+    })
+    metricBottom += 32 + gainSize + 10
+  }
+  if (data.subline) {
+    drawText(s, sanitizeText(data.subline).slice(0, 34), 40, metricBottom + 4, 22, C_WHITE, {
+      weight: 0.1,
+      letterSpacing: 0.04,
+    })
+  }
+
+  // Live floor sparkline
+  drawFloorChart(s, 36, 404, W - 72, 110, [...data.sparkline], accent, { mini: true })
+
+  // Bottom CTA bar
+  s.fillRoundedRect(36, 532, W - 72, 72, 18, [ar, ag, ab, 64], [ar, ag, ab, 36], [ar, ag, ab, 170], 1.6)
+  drawText(s, action, W * 0.5, 546, 30, C_WHITE, { align: 'center', weight: 0.14, letterSpacing: 0.12 })
+  if (data.caption) {
+    drawText(s, sanitizeText(data.caption).toUpperCase().slice(0, 40), W * 0.5, 582, 13, C_SLATE, {
+      align: 'center',
+      weight: 0.1,
+      letterSpacing: 0.1,
+    })
+  }
+
+  // Posterize RGB to 64 levels/channel (visually lossless on this dark palette) so smooth gradients
+  // collapse into long DEFLATE runs, keeping every Blink card comfortably < 100 KB.
+  {
+    const d = s.data
+    for (let i = 0; i < d.length; i += 4) {
+      d[i] = d[i]! & 0xfc
+      d[i + 1] = d[i + 1]! & 0xfc
+      d[i + 2] = d[i + 2]! & 0xfc
+    }
+  }
+
+  return encodePngRgba(s.data, W, H)
+}

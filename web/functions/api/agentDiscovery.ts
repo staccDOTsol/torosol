@@ -61,6 +61,7 @@ export async function buildLlmsTxt(env: WorkerEnv, full = false): Promise<string
 - MCP Manifest: https://torosol.fun/.well-known/mcp.json (also https://torosol.fun/api/mcp)
 - OpenAPI 3.1 Spec: https://torosol.fun/openapi.json
 - Solana Actions v2.2 / Blinks: https://torosol.fun/actions.json
+- toroSOL Token Metadata JSON: https://torosol.fun/toro.json
 - Live Searcher Bounty Feed: https://torosol.fun/api/bounties
 - Full Reference: https://torosol.fun/llms-full.txt
 
@@ -93,7 +94,7 @@ ${liveList || `- toroSOL (${ADDR.TORO_MINT}): kind=TOROSOL, floor=${navSol}, cur
 {
   "mcpServers": {
     "torosol": { "type": "http", "url": "https://torosol.fun/mcp" },
-    "xgas": { "type": "http", "url": "https://xgas.dev/mcp" }
+    "xgas": { "command": "npx", "args": ["-y", "xgas-mcp"] }
   }
 }
 \`\`\`
@@ -463,6 +464,7 @@ export async function handleSitemapRoute(request: Request, env: WorkerEnv): Prom
     { path: '/llms.txt', priority: '0.8', freq: 'hourly' },
     { path: '/openapi.json', priority: '0.8', freq: 'daily' },
     { path: '/actions.json', priority: '0.8', freq: 'daily' },
+    { path: '/toro.json', priority: '0.8', freq: 'daily' },
   ]
   const tokenUrls = (assetsRes?.assets ?? []).map((a) => ({
     path: `/token/${encodeURIComponent(a.mint)}`,

@@ -60,7 +60,7 @@ import {
   handleRobotsRoute,
   handleSitemapRoute,
 } from '../functions/api/agentDiscovery'
-import { handleMcpEndpoint, handleWellKnownMcp } from '../functions/api/mcp'
+import { handleMcpEndpoint, handleWellKnownDiscovery, handleWellKnownMcp } from '../functions/api/mcp'
 
 export interface Env extends WorkerEnv {
   ASSETS: Fetcher
@@ -869,21 +869,54 @@ async function handleOgPngRoute(
     const assetsRes = await withTimeout(assets.handleGetAssets(env), 2_200, null)
     const toro = assetsRes?.assets.find((a) => a.mint === ADDR.TORO_MINT || a.kind === 'TOROSOL')
     const toroSpark = buildMonotonicSparkline(toro?.sparkline, toro?.navFloorSol || 2.36)
+    const toroGain = toro?.navFloorSol ? (toro.navFloorSol - 1) * 100 : undefined
+    const toroCard = { title: 'toroSOL', ...(toroGain !== undefined ? { gainPct: toroGain } : {}) }
     if (normalized === '/api/og/blink/mint.png') {
-      png = await renderBlinkSquareIconPng({ accentRgb: [16, 185, 129], sparkline: toroSpark })
+      png = await renderBlinkSquareIconPng({
+        accentRgb: [16, 185, 129],
+        sparkline: toroSpark,
+        ...toroCard,
+        actionLabel: 'BUY',
+        caption: '0% mint fee, 100% SOL-backed',
+      })
     } else if (normalized === '/api/og/blink/swap.png') {
-      png = await renderBlinkSquareIconPng({ accentRgb: [6, 182, 212], sparkline: toroSpark })
+      png = await renderBlinkSquareIconPng({
+        accentRgb: [6, 182, 212],
+        sparkline: toroSpark,
+        ...toroCard,
+        actionLabel: 'SWAP',
+        caption: 'Exact quotes, unsigned tx',
+      })
     } else if (normalized === '/api/og/blink/crank.png') {
-      png = await renderBlinkSquareIconPng({ accentRgb: [245, 158, 11], sparkline: toroSpark })
+      png = await renderBlinkSquareIconPng({
+        accentRgb: [245, 158, 11],
+        sparkline: toroSpark,
+        ...toroCard,
+        actionLabel: 'CRANK',
+        caption: 'Burn fees, earn the caller tip',
+      })
     } else if (normalized === '/api/og/blink/launch.png') {
-      png = await renderBlinkSquareIconPng({ accentRgb: [255, 30, 66], sparkline: toroSpark })
+      png = await renderBlinkSquareIconPng({
+        accentRgb: [255, 30, 66],
+        sparkline: toroSpark,
+        ...toroCard,
+        actionLabel: 'LAUNCH',
+        caption: 'Launch a token paired with toroSOL',
+      })
     } else if (normalized.startsWith('/api/og/blink/token/')) {
       const mint = safeDecode(normalized.slice('/api/og/blink/token/'.length, -'.png'.length))
       const found = assetsRes?.assets.find((a) => a.mint === mint)
       const spark = buildMonotonicSparkline(found?.sparkline, found?.navFloorSol || 1.05)
       const accent: readonly [number, number, number] =
         found?.kind === 'WRAPPED_SPL_T22' ? [245, 158, 11] : [16, 185, 129]
-      png = await renderBlinkSquareIconPng({ accentRgb: accent, sparkline: spark })
+      png = await renderBlinkSquareIconPng({
+        accentRgb: accent,
+        sparkline: spark,
+        title: found?.symbol || (mint ? `${mint.slice(0, 4)}...${mint.slice(-4)}` : 'toroSOL'),
+        ...(found?.navFloorSol ? { gainPct: (found.navFloorSol - 1) * 100 } : {}),
+        actionLabel: 'BUY',
+        caption: 'Mint at floor on torosol.fun',
+      })
     }
   } else if (normalized === '/api/og/arena.png') {
     const [assetsRes, liveSnap] = await Promise.all([
@@ -1243,6 +1276,12 @@ export default {
     }
     if (pathname === '/mcp') {
       return handleMcpEndpoint(request, env)
+    }
+
+    // Remaining /.well-known/* discovery docs: MCP server card, Glama connector, and strict JSON 404s
+    // (never SPA HTML) so RFC 9728 OAuth probes and MCP registries get machine-readable answers.
+    if (pathname.startsWith('/.well-known/')) {
+      return handleWellKnownDiscovery(request, env, pathname)
     }
 
     // AI-Agent Discovery & Search Engine Specs (0 KV writes)

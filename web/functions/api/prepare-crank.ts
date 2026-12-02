@@ -79,6 +79,18 @@ const ZERO_PK = new PublicKey('11111111111111111111111111111111')
 
 const utf8 = (s: string) => new TextEncoder().encode(s)
 const PROTOCOL_CONFIG_PK = PublicKey.findProgramAddressSync([utf8('protocol-config')], TORO_PROGRAM_PK)[0]
+
+// Exact ProtocolConfig byte offsets (programs/toro-protocol/src/state.rs):
+// 8B disc + torosol_mint/stake_pool/stake_pool_program/authority (4x32B) + 6x u64 = 184.
+export const PROTOCOL_CONFIG_FEE_BPS_OFFSET = 184
+export const PROTOCOL_CONFIG_CRANK_TIP_BPS_OFFSET = 186
+
+/** Reads a u16 bps field from raw ProtocolConfig bytes; falls back on short/absent data or values > 10,000 bps. */
+export function readProtocolConfigBps(buf: Uint8Array | null | undefined, offset: number, fallback: number): number {
+  if (!buf || buf.length < offset + 2) return fallback
+  const v = readU16LE(buf, offset)
+  return v <= 10_000 ? v : fallback
+}
 const ROUTER_CONFIG_PK = PublicKey.findProgramAddressSync([utf8('router-config')], TORO_PROGRAM_PK)[0]
 const ROUTER_FEE_VAULT_PK = PublicKey.findProgramAddressSync([utf8('router-fee-vault')], TORO_PROGRAM_PK)[0]
 const TOROSOL_SINK_PK = PublicKey.findProgramAddressSync([utf8('torosol-sink')], TORO_PROGRAM_PK)[0]
@@ -297,8 +309,10 @@ export async function handlePrepareCrank(env: WorkerEnv, body: PrepareCrankReque
     [TORO_STAKE_POOL_PK.toBytes(), utf8('withdraw')],
     TORO_STAKE_POOL_PROGRAM_PK,
   )
-  const protocolFeeBps = cfgBuf && cfgBuf.length >= 134 ? readU16LE(cfgBuf, 130) : 1000
-  const protocolCrankTipBps = cfgBuf && cfgBuf.length >= 134 ? readU16LE(cfgBuf, 132) : 150
+  // ProtocolConfig layout (state.rs): 8B Anchor disc + 4x32B pubkeys (136) + 6x u64 (184)
+  // -> protocol_fee_bps @184, crank_tip_bps @186 (matches _protocolDiscovery.ts).
+  const protocolFeeBps = readProtocolConfigBps(cfgBuf, PROTOCOL_CONFIG_FEE_BPS_OFFSET, 1000)
+  const protocolCrankTipBps = readProtocolConfigBps(cfgBuf, PROTOCOL_CONFIG_CRANK_TIP_BPS_OFFSET, 150)
 
   const buildToroSyncIfStale = (): TransactionInstruction[] => {
     if (toroSp.lastUpdateEpoch >= curEpoch || !toroVlBuf) return []

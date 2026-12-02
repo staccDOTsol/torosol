@@ -57,7 +57,7 @@ export const LINKS = {
   GITHUB: 'https://github.com/staccDOTsol/torosol',
   GITHUB_PROTOCOL: 'https://github.com/staccDOTsol/toro-protocol',
   RECEIPTS: 'https://github.com/staccDOTsol/torosol/blob/main/RECEIPTS.md',
-  TOKEN_IMAGE: 'https://i.imgur.com/vAs7XNs.jpeg',
+  TOKEN_IMAGE: '/toro-logo.png',
   AICHAT: 'https://aichat.fyi',
   AGAVE: 'https://github.com/staccdotsol/agave',
 } as const

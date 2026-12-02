@@ -16,7 +16,7 @@ import { handlePrepareRoute } from './prepare-route'
 import { handlePrepareCrank, type CrankActionKind } from './prepare-crank'
 import { handlePrepareCreate } from './prepare-create'
 import { handleGetAssets, type AssetScreenerItem } from './assets'
-import { encodePngRgba } from '../../src/lib/ogImage'
+import { renderBlinkCardPng } from '../../src/lib/ogImage'
 
 // ---------------------------------------------------------------------------
 // 1. Solana Actions Spec v2.2 Constants, Headers & Strict Types (0 npm deps)
@@ -1085,55 +1085,36 @@ export async function handleActionsLaunch(
 
 export const BLINK_ICON_SIZE = 640
 
-export async function renderBlinkSquareIconPng(args: {
+export interface BlinkIconArgs {
   accentRgb: readonly [number, number, number]
   sparkline: readonly number[]
-}): Promise<Uint8Array> {
-  const w = BLINK_ICON_SIZE
-  const h = BLINK_ICON_SIZE
-  const rgba = new Uint8Array(w * h * 4)
-  const [ar, ag, ab] = args.accentRgb
+  /** Headline title (defaults to `toroSOL`). */
+  title?: string
+  /** Action label (defaults to `BUY`). */
+  actionLabel?: string
+  /** Live floor gain percent vs 1.0 SOL genesis; derived from the sparkline tip when omitted. */
+  gainPct?: number
+  subline?: string
+  caption?: string
+}
 
-  for (let y = 0; y < h; y++) {
-    const dy = (y - h * 0.25) / (h * 0.7)
-    const gridY = y % 40 === 0
-    const row = y * w * 4
-    for (let x = 0; x < w; x++) {
-      const dx = (x - w * 0.75) / (w * 0.7)
-      const d2 = dx * dx + dy * dy
-      const glow = d2 < 1 ? (1 - d2) * (1 - d2) * 0.28 : 0
-      const grid = gridY || x % 40 === 0 ? 5 : 0
-      const i = row + x * 4
-      rgba[i] = Math.min(255, Math.round(8 + ar * glow + grid))
-      rgba[i + 1] = Math.min(255, Math.round(10 + ag * glow + grid))
-      rgba[i + 2] = Math.min(255, Math.round(16 + ab * glow + grid + 2))
-      rgba[i + 3] = 255
-    }
-  }
-
-  const pts = args.sparkline.length >= 2 ? args.sparkline : [1.0, 1.35, 1.85, 2.362]
-  const minV = Math.min(...pts)
-  const maxV = Math.max(...pts)
-  const span = Math.max(1e-6, maxV - minV)
-  const x0 = 56
-  const x1 = w - 56
-  const yTop = 360
-  const yBot = 576
-  for (let px = x0; px <= x1; px++) {
-    const u = ((px - x0) / (x1 - x0)) * (pts.length - 1)
-    const idx = Math.max(0, Math.min(pts.length - 2, Math.floor(u)))
-    const frac = u - idx
-    const v = pts[idx]! + (pts[idx + 1]! - pts[idx]!) * frac
-    const cy = Math.round(yBot - ((v - minV) / span) * (yBot - yTop))
-    for (let py = cy; py <= yBot; py++) {
-      const depth = (py - cy) / Math.max(1, yBot - cy)
-      const alpha = py <= cy + 3 ? 0.95 : (1 - depth) * (1 - depth) * 0.35
-      const idxPx = (py * w + px) * 4
-      rgba[idxPx] = Math.round(ar * alpha + rgba[idxPx]! * (1 - alpha))
-      rgba[idxPx + 1] = Math.round(ag * alpha + rgba[idxPx + 1]! * (1 - alpha))
-      rgba[idxPx + 2] = Math.round(ab * alpha + rgba[idxPx + 2]! * (1 - alpha))
-    }
-  }
-
-  return encodePngRgba(rgba, w, h)
+/**
+ * Renders a crisp 640x640 Blink card (bull logo + headline + live floor-gain metric + action label +
+ * sparkline + CTA bar) via the shared zero-dep SDF typography in `src/lib/ogImage.ts`. < 100 KB PNG.
+ */
+export async function renderBlinkSquareIconPng(args: BlinkIconArgs): Promise<Uint8Array> {
+  const pts = args.sparkline.filter((n) => Number.isFinite(n) && n > 0)
+  const tip = pts.length > 0 ? pts[pts.length - 1]! : 0
+  const derivedGain = tip > 0 ? (tip - 1) * 100 : undefined
+  const gainPct =
+    typeof args.gainPct === 'number' && Number.isFinite(args.gainPct) ? args.gainPct : derivedGain
+  return renderBlinkCardPng({
+    accentRgb: args.accentRgb,
+    sparkline: pts.length >= 2 ? pts : [1.0, 1.35, 1.85, 2.362],
+    title: String(args.title || 'toroSOL').replace(/[\u2014\u2013]/g, '-'),
+    actionLabel: String(args.actionLabel || 'BUY').replace(/[\u2014\u2013]/g, '-'),
+    ...(gainPct !== undefined ? { gainPct } : {}),
+    subline: args.subline ?? (tip > 0 ? `FLOOR ${tip.toFixed(4)} SOL` : undefined),
+    caption: args.caption,
+  })
 }

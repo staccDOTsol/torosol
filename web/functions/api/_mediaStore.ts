@@ -9,7 +9,8 @@ import { sha256Sync } from './_sol'
 
 export const MAX_IMAGE_BYTES = 1_572_864 // 1.5 MiB exact
 export const HASH_HEX_RE = /^[a-f0-9]{64}$/
-export const CANONICAL_TOROSOL_AVATAR_URL = 'https://i.imgur.com/vAs7XNs.jpeg'
+export const CANONICAL_TOROSOL_AVATAR_URL = 'https://torosol.fun/toro-logo.png'
+export const CANONICAL_TOROSOL_METADATA_URL = 'https://torosol.fun/toro.json'
 
 export type AllowedImageMime = 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'
 
@@ -26,6 +27,7 @@ export interface TokenMetadataJson {
   symbol: string
   description: string
   image: string
+  website?: string
   external_url: string
   attributes: Array<{ trait_type: string; value: string | number }>
   extensions?: Record<string, string>
@@ -636,6 +638,7 @@ export async function loadHostedMetadataByMint(
 // ---------------------------------------------------------------------------
 
 const DIRECT_IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif)(\?.*)?$/i
+const CANONICAL_TORO_META_RE = /^(?:https:\/\/torosol\.fun)?\/toro\.json(?:[?#].*)?$/i
 const SAME_ORIGIN_META_RE = /\/api\/meta\/([a-f0-9]{64})(?:\.json)?(?:[?#].*)?$/i
 const SAME_ORIGIN_IMG_RE = /\/api\/(?:img|media)\/([a-f0-9]{64})(?:\.(?:png|jpe?g|webp|gif))?(?:[?#].*)?$/i
 const OG_BANNER_PATH_RE = /(?:^|\/)(?:og-torosol\.png|api\/og\/)/i
@@ -801,6 +804,11 @@ export async function resolveImageUrlFromMetadataUri(
   const trimmed = String(metadataUri ?? '').trim()
 
   if (trimmed) {
+    // 0. Zero-hop canonical self-hosted flagship toroSOL metadata URI (`/toro.json`)
+    if (CANONICAL_TORO_META_RE.test(trimmed)) {
+      return CANONICAL_TOROSOL_AVATAR_URL
+    }
+
     // 1. Direct hosted image route or direct raster image URL
     if (SAME_ORIGIN_IMG_RE.test(trimmed) || DIRECT_IMAGE_EXT_RE.test(trimmed)) {
       const safe = sanitizeTokenAvatarUrl(trimmed, mint)
