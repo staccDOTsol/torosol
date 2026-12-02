@@ -33,9 +33,9 @@ export interface SolReplenishPolicyDecision {
 }
 
 export const REPLENISH_KEEP_WALLET_TORO_ATOMS = 10_000_000n // 0.010 toroSOL
-export const REPLENISH_MIN_STEP_TORO_ATOMS = 15_000_000n // 0.015 toroSOL
+export const REPLENISH_MIN_STEP_TORO_ATOMS = 10_000_000n // 0.010 toroSOL (~0.0235 SOL, >4000x tx fee)
 export const REPLENISH_COMPACT_ASK_MIN_TORO_ATOMS = 120_000_000n // 0.120 toroSOL (disjoint from Tier-1A < 0.120)
-export const REPLENISH_EMERGENCY_ASK_MIN_TORO_ATOMS = 80_000_000n // 0.080 toroSOL (only when native post-redeem capped < 0.37 SOL)
+export const REPLENISH_EMERGENCY_ASK_MIN_TORO_ATOMS = 40_000_000n // 0.040 toroSOL (matches watchdog ask floor; L=49.5B, 25t ask span at 0.08 SOL bid; post-native capped <= 0.37 SOL)
 export const REPLENISH_EMERGENCY_NATIVE_CAP_BUFFER_LAM = 30_000_000n // keep compact emergency post-native <= 0.370 SOL (< 0.400 Tier-1A floor)
 export const ANTI_PINGPONG_CROSS_COOLDOWN_MS = 120_000 // 120s cooldown between WithdrawSol replenish and DepositSol ask-restock
 
@@ -81,7 +81,7 @@ export function computeSolReplenishPolicy(input: SolReplenishPolicyInput): SolRe
           : REPLENISH_COMPACT_ASK_MIN_TORO_ATOMS
 
   const minToroForReplenish = compactEmergency
-    ? 100_000_000n
+    ? 55_000_000n
     : criticallyStarved
       ? 135_000_000n
       : moderatelyTight
@@ -91,7 +91,7 @@ export function computeSolReplenishPolicy(input: SolReplenishPolicyInput): SolRe
   const walletOnlyRelief =
     criticallyStarved &&
     walletExcessToro >= REPLENISH_MIN_STEP_TORO_ATOMS &&
-    availToroInventory >= 95_000_000n
+    availToroInventory >= 50_000_000n
 
   const baseFail = (reason: string): SolReplenishPolicyDecision => ({
     eligible: false,

@@ -75,6 +75,7 @@ import { computeKeeperBandBounds, computeKeeperSurgeThresholdsPct } from './lib/
 import {
   ANTI_PINGPONG_CROSS_COOLDOWN_MS,
   computeSolReplenishPolicy,
+  REPLENISH_MIN_STEP_TORO_ATOMS,
   shouldRunCompactAskRestock,
 } from './lib/keeper_inventory_math'
 import {
@@ -2334,10 +2335,10 @@ async function main() {
       } = replenishPlan
 
       // Case 1: wallet alone covers the replenish (or LP is already at minAskToro floor — zero Orca touch needed!)
-      if ((needFromLp === 0n || wantFromLp < 15_000_000n) && walletExcessToro >= 15_000_000n) {
+      if ((needFromLp === 0n || wantFromLp < REPLENISH_MIN_STEP_TORO_ATOMS) && walletExcessToro >= REPLENISH_MIN_STEP_TORO_ATOMS) {
         const rawRedeem = walletExcessToro < needToroTotal ? walletExcessToro : needToroTotal
         const redeemTokens = rawRedeem < maxResTokens ? rawRedeem : maxResTokens
-        if (redeemTokens >= 15_000_000n) {
+        if (redeemTokens >= REPLENISH_MIN_STEP_TORO_ATOMS) {
           const redeemedSol = (redeemTokens * poolState.totalLamports) / poolState.poolTokenSupply
           const postNativeSol = (Number(nativeNow + redeemedSol) / 1e9).toFixed(4)
           log(
@@ -2370,7 +2371,7 @@ async function main() {
       }
 
       // Case 2: pull excess toroSOL from Flagship LP + recover 100% own T22 fee + fee-waived WithdrawSol in 1 atomic tx!
-      if (pos.liquidity > 0n && wantFromLp >= 15_000_000n) {
+      if (pos.liquidity > 0n && wantFromLp >= REPLENISH_MIN_STEP_TORO_ATOMS) {
         const maxAskTick = Math.min(
           alignTickFloor(wp.tickCurrentIndex - tickSpacing, tickSpacing),
           pos.tickUpperIndex - tickSpacing,
@@ -2406,7 +2407,7 @@ async function main() {
         const rawRedeem =
           safeWithdrawn + walletExcessToro < needToroTotal ? safeWithdrawn + walletExcessToro : needToroTotal
         const redeemTokens = rawRedeem < maxResTokens ? rawRedeem : maxResTokens
-        if (withdrawnToro >= 15_000_000n && redeemTokens >= 15_000_000n && (newTickLow > pos.tickLowerIndex || newL < pos.liquidity)) {
+        if (withdrawnToro >= REPLENISH_MIN_STEP_TORO_ATOMS && redeemTokens >= REPLENISH_MIN_STEP_TORO_ATOMS && (newTickLow > pos.tickLowerIndex || newL < pos.liquidity)) {
           const newLowSt = getStartTickIndex(newTickLow, tickSpacing)
           const exLowSt = getStartTickIndex(pos.tickLowerIndex, tickSpacing)
           const exHighSt = getStartTickIndex(pos.tickUpperIndex, tickSpacing)

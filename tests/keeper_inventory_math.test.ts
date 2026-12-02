@@ -109,18 +109,18 @@ describe('keeper_inventory_math (anti-deadlock & zero ping-pong)', () => {
     expect(tier1aAfterCooldown.reason).toBe('ask_inventory_sufficient')
   })
 
-  test('compact emergency mode unblocks lpToro=0.125, walletToro=0.010, availSol=0.015 while capping postNative <= 0.370 < 0.400', () => {
+  test('compact emergency mode unblocks lpToro=0.0949 & 0.060 while capping postNative <= 0.370 < 0.400', () => {
     const res = computeSolReplenishPolicy({
       solIsA: true,
       epochFreshForWithdraw: true,
       nowMs: BASE_NOW,
       lastSolReplenishMs: 0,
       solReplenishCooldownMs: 45_000,
-      nativeNowLam: 252_000_000n,
-      lpSolLam: 15_000_000n,
-      lpToroAtoms: 125_000_000n,
+      nativeNowLam: 253_000_000n,
+      lpSolLam: 15_500_000n,
+      lpToroAtoms: 94_900_000n,
       walletToroAtoms: 10_000_000n,
-      estMuletaSolAvailLam: 15_000_000n,
+      estMuletaSolAvailLam: 15_500_000n,
       minWaveSolBidLam: 10_000_000n,
       solReplenishTargetLam: 650_000_000n,
       compactAskMinNativeLam: 400_000_000n,
@@ -131,13 +131,34 @@ describe('keeper_inventory_math (anti-deadlock & zero ping-pong)', () => {
 
     expect(res.eligible).toBe(true)
     expect(res.compactEmergency).toBe(true)
-    expect(res.minAskToro).toBe(80_000_000n)
+    expect(res.minAskToro).toBe(40_000_000n)
     expect(res.targetSolLam).toBe(370_000_000n)
-    expect(res.wantFromLp).toBe(45_000_000n)
+    expect(res.wantFromLp).toBeGreaterThanOrEqual(50_000_000n)
 
     const redeemedSol = (res.wantFromLp * NAV_TOTAL_LAM) / NAV_SUPPLY
-    const postNative = 252_000_000n + redeemedSol // ~0.3569 SOL < 0.400 SOL
+    const postNative = 253_000_000n + redeemedSol
     expect(postNative).toBeLessThan(400_000_000n)
+
+    const deeper = computeSolReplenishPolicy({
+      solIsA: true,
+      epochFreshForWithdraw: true,
+      nowMs: BASE_NOW,
+      lastSolReplenishMs: 0,
+      solReplenishCooldownMs: 45_000,
+      nativeNowLam: 253_000_000n,
+      lpSolLam: 14_000_000n,
+      lpToroAtoms: 60_000_000n,
+      walletToroAtoms: 10_000_000n,
+      estMuletaSolAvailLam: 14_000_000n,
+      minWaveSolBidLam: 10_000_000n,
+      solReplenishTargetLam: 650_000_000n,
+      compactAskMinNativeLam: 400_000_000n,
+      maxResTokens: 7_250_000_000n,
+      totalLamports: NAV_TOTAL_LAM,
+      poolTokenSupply: NAV_SUPPLY,
+    })
+    expect(deeper.eligible).toBe(true)
+    expect(deeper.wantFromLp).toBe(20_000_000n)
 
     const tier1aAfterCooldown = shouldRunCompactAskRestock({
       solIsA: true,
@@ -148,7 +169,7 @@ describe('keeper_inventory_math (anti-deadlock & zero ping-pong)', () => {
       compactAskCooldownMs: 45_000,
       nativeNowLam: postNative,
       compactAskMinNativeLam: 400_000_000n,
-      availToroInventoryAtoms: 90_000_000n,
+      availToroInventoryAtoms: 50_000_000n,
       compactAskMinToroAtoms: 120_000_000n,
       totalLamports: NAV_TOTAL_LAM,
       poolTokenSupply: NAV_SUPPLY,
@@ -166,7 +187,7 @@ describe('keeper_inventory_math (anti-deadlock & zero ping-pong)', () => {
       solReplenishCooldownMs: 45_000,
       nativeNowLam: 252_000_000n,
       lpSolLam: 12_000_000n,
-      lpToroAtoms: 80_000_000n,
+      lpToroAtoms: 40_000_000n,
       walletToroAtoms: 30_000_000n,
       estMuletaSolAvailLam: 12_000_000n,
       minWaveSolBidLam: 10_000_000n,
