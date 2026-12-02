@@ -410,7 +410,7 @@ export async function handleLlmsRoute(
   full = false,
 ): Promise<Response> {
   if (request.method === 'OPTIONS') return textResponse('', 'text/plain; charset=utf-8', 'OPTIONS', 300)
-  const cacheUrl = `https://torosol.fun/__internal_cache/${full ? 'llms_full_v1' : 'llms_txt_v1'}`
+  const cacheUrl = `https://torosol.fun/__internal_cache/${full ? 'llms_full_v2' : 'llms_txt_v2'}`
   const cached = await matchEdgeCache<{ text: string; at: number }>(cacheUrl)
   if (cached && cached.text && Date.now() - cached.at < DISCOVERY_EDGE_TTL_S * 1000) {
     return textResponse(cached.text, 'text/plain; charset=utf-8', request.method)
