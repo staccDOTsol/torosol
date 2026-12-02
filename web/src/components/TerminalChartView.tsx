@@ -31,6 +31,7 @@ import {
 } from 'lucide-react'
 import { CHAIN, FORMAL_PROOFS, LINKS, formatUsd, timeAgo } from '../lib/constants'
 import { AGGRO_PRESETS, calcCrankWaterfall } from '../lib/protocolMath'
+import { simulateDeltaNeutralTorosolLp } from '../lib/blenderInteropMath'
 import { buildRouterTokenCatalog, resolveFallbackTokenOption } from '../lib/protocolTx'
 import { buildAbsoluteShareUrl, buildTokenPath } from '../lib/router'
 import { TokenAvatar } from './TokenAvatar'
@@ -155,6 +156,7 @@ export function TerminalChartView({
   const [creatorBusy, setCreatorBusy] = useState(false)
   const [creatorMsg, setCreatorMsg] = useState<{ ok: boolean; text: string; sig?: string } | null>(null)
   const [confirmRenounce, setConfirmRenounce] = useState(false)
+  const [blenderPreset, setBlenderPreset] = useState<'cc' | 'dn' | 'hybrid'>('hybrid')
 
   useEffect(() => {
     setCreatorFeeDraft(asset.currentFeeBps || 200)
@@ -1122,6 +1124,124 @@ export function TerminalChartView({
               </div>
             </div>
 
+            {(() => {
+              const presetCfg =
+                blenderPreset === 'cc'
+                  ? {
+                      mode: 'cash_and_carry' as const,
+                      leverage: 1,
+                      label: '1x Cash & Carry',
+                      hedgeLabel: '100% Spot + Perp Short',
+                    }
+                  : blenderPreset === 'dn'
+                    ? {
+                        mode: 'clmm_delta_neutral' as const,
+                        leverage: 2,
+                        label: '2x CLMM DN',
+                        hedgeLabel: 'AutoFlip Bidirectional',
+                      }
+                    : {
+                        mode: 'marginfi_hybrid_gamma' as const,
+                        leverage: 3,
+                        label: '3x Marginfi Hybrid',
+                        hedgeLabel: 'Marginfi v2 + OUT_OF_RANGE Binary',
+                      }
+              const sim = simulateDeltaNeutralTorosolLp({
+                mode: presetCfg.mode,
+                equityAmount: 10,
+                leverage: presetCfg.leverage,
+                torosolT22FeeBps: asset.currentFeeBps || 200,
+                lpFeeAprPct: 42,
+                fundingAprPct: 11,
+                marginfiBorrowAprPct: 6.5,
+                outOfRangeHedgeBps: 150,
+              })
+              return (
+                <div className="d4-details-panel" style={{ marginTop: 10 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <div className="d4-details-h" style={{ margin: 0 }}>
+                      Delta-Neutral Vaults (BlenderVaults x Marginfi v2)
+                    </div>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      {(
+                        [
+                          ['cc', '1x Cash & Carry'],
+                          ['dn', '2x CLMM DN'],
+                          ['hybrid', '3x Marginfi Hybrid'],
+                        ] as const
+                      ).map(([id, label]) => (
+                        <button
+                          key={id}
+                          type="button"
+                          className="copy-mini"
+                          onClick={() => setBlenderPreset(id)}
+                          style={{
+                            fontSize: 11,
+                            borderColor: blenderPreset === id ? 'var(--gold)' : undefined,
+                            color: blenderPreset === id ? 'var(--gold)' : undefined,
+                          }}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))',
+                      gap: 8,
+                      marginTop: 8,
+                      fontSize: 11.5,
+                    }}
+                  >
+                    <div>
+                      <div style={{ color: 'var(--muted)' }}>LP / Perp / Borrow</div>
+                      <div style={{ fontWeight: 600 }}>
+                        {sim.fLpPct.toFixed(1)}% / {sim.fPerpPct.toFixed(1)}% /{' '}
+                        {sim.marginfiBorrowAmount.toFixed(1)} SOL
+                      </div>
+                    </div>
+                    <div>
+                      <div style={{ color: 'var(--muted)' }}>Net Delta</div>
+                      <div className="pos" style={{ fontWeight: 600 }}>
+                        {sim.netDeltaBps} bps (Neutral)
+                      </div>
+                    </div>
+                    <div>
+                      <div style={{ color: 'var(--muted)' }}>Projected Net APR</div>
+                      <div className="gold" style={{ fontWeight: 600 }}>
+                        {sim.projectedNetAprPct.toFixed(2)}%
+                      </div>
+                    </div>
+                    <div>
+                      <div style={{ color: 'var(--muted)' }}>Gamma Protection</div>
+                      <div style={{ fontWeight: 600 }}>{presetCfg.hedgeLabel}</div>
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginTop: 8, fontSize: 11 }}>
+                    <span style={{ color: 'var(--muted)' }}>
+                      10 SOL ref · T22 fee {(asset.currentFeeBps || 200) / 100}% · {sim.effectiveLpExposurePct.toFixed(1)}% effective LP exposure
+                    </span>
+                    <div style={{ display: 'flex', gap: 10 }}>
+                      <a href={LINKS.BLENDER_VAULTS} target="_blank" rel="noreferrer" className="gold" style={{ textDecoration: 'none' }}>
+                        blender-vaults <ExternalLink size={10} />
+                      </a>
+                      <a
+                        href="https://github.com/staccDOTsol/torosol/blob/main/formal/ToroFormal/BlenderInterop.lean"
+                        target="_blank"
+                        rel="noreferrer"
+                        className="pos"
+                        style={{ textDecoration: 'none' }}
+                      >
+                        BlenderInterop.lean <ExternalLink size={10} />
+                      </a>
+                    </div>
+                  </div>
+                </div>
+              )
+            })()}
+
             <div className="d4-details-panel" style={{ marginTop: 10 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                 <div className="d4-details-h" style={{ margin: 0 }}>
@@ -1133,6 +1253,9 @@ export function TerminalChartView({
                   </a>
                   <a href={LINKS.LEAN_TOROSOL} target="_blank" rel="noreferrer" className="gold" style={{ textDecoration: 'none' }}>
                     torosol/formal <ExternalLink size={10} />
+                  </a>
+                  <a href={LINKS.LEAN_BLENDER} target="_blank" rel="noreferrer" className="pos" style={{ textDecoration: 'none' }}>
+                    blender-vaults/formal <ExternalLink size={10} />
                   </a>
                 </div>
               </div>

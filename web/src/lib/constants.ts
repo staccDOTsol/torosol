@@ -58,6 +58,8 @@ export const LINKS = {
   GITHUB_PROTOCOL: 'https://github.com/staccDOTsol/toro-protocol',
   LEAN_TOROSOL: 'https://github.com/staccDOTsol/torosol/tree/main/formal',
   LEAN_PROTOCOL: 'https://github.com/staccDOTsol/toro-protocol/tree/main/formal',
+  BLENDER_VAULTS: 'https://github.com/staccDOTsol/blender-vaults',
+  LEAN_BLENDER: 'https://github.com/staccDOTsol/blender-vaults/tree/main/formal',
   RECEIPTS: 'https://github.com/staccDOTsol/torosol/blob/main/RECEIPTS.md',
   TOKEN_IMAGE: '/toro-logo.png',
   AICHAT: 'https://aichat.fyi',
@@ -65,7 +67,7 @@ export const LINKS = {
 } as const
 
 export const FORMAL_PROOFS = {
-  totalTheorems: 186,
+  totalTheorems: 194,
   protocol: [
     { name: 'LeanSvmProgram (sBPF v3)', url: 'https://github.com/staccDOTsol/toro-protocol/blob/main/formal/ToroFormal/LeanSvmProgram.lean' },
     { name: 'V23Hardening', url: 'https://github.com/staccDOTsol/toro-protocol/blob/main/formal/ToroFormal/V23Hardening.lean' },
@@ -85,6 +87,7 @@ export const FORMAL_PROOFS = {
     { name: 'T22Flywheel', url: 'https://github.com/staccDOTsol/torosol/blob/main/formal/ToroFormal/T22Flywheel.lean' },
     { name: 'SanctumAndRedTeam', url: 'https://github.com/staccDOTsol/torosol/blob/main/formal/ToroFormal/SanctumAndRedTeam.lean' },
     { name: 'RatHelpers', url: 'https://github.com/staccDOTsol/torosol/blob/main/formal/ToroFormal/RatHelpers.lean' },
+    { name: 'BlenderInterop', url: 'https://github.com/staccDOTsol/torosol/blob/main/formal/ToroFormal/BlenderInterop.lean' },
   ],
 } as const
 

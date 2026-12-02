@@ -17,6 +17,7 @@ import { handlePrepareBurn, type PrepareBurnRequest } from './prepare-burn'
 import { handlePrepareCrank, type CrankActionKind } from './prepare-crank'
 import { handlePrepareCreate } from './prepare-create'
 import { buildLlmsTxt } from './agentDiscovery'
+import { simulateDeltaNeutralTorosolLp, type BlenderTorosolMode } from '../../src/lib/blenderInteropMath'
 
 export const MCP_PROTOCOL_VERSION = '2025-03-26'
 export const MCP_SERVER_INFO = {
@@ -259,6 +260,30 @@ export const MCP_TOOLS: McpToolDef[] = [
       additionalProperties: false,
     },
   },
+  {
+    name: 'simulate_delta_neutral_torosol_lp',
+    description:
+      'Simulate a Lean-verified BlenderVaults x toroSOL Delta-Neutral strategy (Cash & Carry, CLMM DN, or Marginfi v2 HybridBorrowLpGamma with f_LP > 100%, T22 net fee delta, and OUT_OF_RANGE binary gamma hedge).',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      required: ['equityAmount'],
+      properties: {
+        equityAmount: { type: 'number', description: 'Deposit equity in SOL or USD equivalent (> 0)' },
+        leverage: { type: 'number', description: 'Perp hedge leverage multiplier (1..20, default 2)' },
+        mode: {
+          type: 'string',
+          enum: ['cash_and_carry', 'clmm_delta_neutral', 'marginfi_hybrid_gamma'],
+          default: 'clmm_delta_neutral',
+        },
+        wbBps: { type: 'number', description: 'Optional CLMM base weight in bps (0..10000)' },
+        marginfiBorrowBps: { type: 'number', description: 'Marginfi v2 borrow ratio in bps for hybrid mode (default 4000)' },
+        torosolT22FeeBps: { type: 'number', description: 'Live toroSOL T22 fee in bps (200 in Epoch 1103, 100 in Epoch 1104)' },
+        fundingAprPct: { type: 'number', description: 'Perp funding APR pct (negative triggers AutoFlip reverse carry)' },
+      },
+      additionalProperties: false,
+    },
+  },
 ]
 
 const MCP_RESOURCES = [
@@ -412,6 +437,16 @@ async function executeMcpTool(env: WorkerEnv, name: string, args: Record<string,
         seedSol: args.seedSol !== undefined ? Number(args.seedSol) : undefined,
         bootstrapPool: typeof args.bootstrapPool === 'boolean' ? args.bootstrapPool : undefined,
         nonceHex: args.nonceHex ? String(args.nonceHex) : undefined,
+      })
+    case 'simulate_delta_neutral_torosol_lp':
+      return simulateDeltaNeutralTorosolLp({
+        equityAmount: Number(args.equityAmount ?? 10),
+        leverage: args.leverage !== undefined ? Number(args.leverage) : 2,
+        mode: (args.mode as BlenderTorosolMode | undefined) ?? 'clmm_delta_neutral',
+        wbBps: args.wbBps !== undefined ? Number(args.wbBps) : undefined,
+        marginfiBorrowBps: args.marginfiBorrowBps !== undefined ? Number(args.marginfiBorrowBps) : undefined,
+        torosolT22FeeBps: args.torosolT22FeeBps !== undefined ? Number(args.torosolT22FeeBps) : undefined,
+        fundingAprPct: args.fundingAprPct !== undefined ? Number(args.fundingAprPct) : undefined,
       })
     default:
       throw new Error(`Unknown MCP tool: ${name}`)

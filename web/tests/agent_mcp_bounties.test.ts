@@ -77,7 +77,7 @@ describe('Remote Stateless MCP, AI-Agent Discovery & Live Searcher Bounties (0 K
       expect(json.custody).toBe('non-custodial')
       expect(json.kvWrites).toBe(0)
       expect(json.toolCount).toBe(MCP_TOOLS.length)
-      expect(json.toolCount).toBe(15)
+      expect(json.toolCount).toBe(16)
     }
     // Streamable HTTP: stateless server offers no GET SSE stream -> 405 + Allow: POST, OPTIONS
     const getMcp = await worker.fetch(new Request('https://torosol.fun/mcp'), env, makeCtx())
@@ -118,9 +118,36 @@ describe('Remote Stateless MCP, AI-Agent Discovery & Live Searcher Bounties (0 K
     const listText = await listRes.text()
     expect(listText).not.toContain('\u2014')
     const listJson = JSON.parse(listText)
-    expect(listJson.result.tools.length).toBe(15)
+    expect(listJson.result.tools.length).toBe(16)
     expect(listJson.result.tools.some((t: any) => t.name === 'list_bounties')).toBe(true)
     expect(listJson.result.tools.some((t: any) => t.name === 'prepare_route')).toBe(true)
+    expect(listJson.result.tools.some((t: any) => t.name === 'simulate_delta_neutral_torosol_lp')).toBe(true)
+
+    const simRes = await worker.fetch(
+      new Request('https://torosol.fun/mcp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 21,
+          method: 'tools/call',
+          params: {
+            name: 'simulate_delta_neutral_torosol_lp',
+            arguments: { equityAmount: 10, leverage: 3, mode: 'marginfi_hybrid_gamma' },
+          },
+        }),
+      }),
+      env,
+      makeCtx(),
+    )
+    expect(simRes.status).toBe(200)
+    const simText = await simRes.text()
+    expect(simText).not.toContain('\u2014')
+    const simJson = JSON.parse(simText)
+    const parsedSim = JSON.parse(simJson.result.content[0].text)
+    expect(parsedSim.netDeltaBps).toBe(0)
+    expect(parsedSim.fLpPct).toBeGreaterThan(0)
+    expect(parsedSim.programs.blenderVaults).toBe('AQeDeGx8Q6q8UBNXT5KjN88DTxHUb3Ema7UxMD4KDw86')
 
     const resRead = await worker.fetch(
       new Request('https://torosol.fun/mcp', {
