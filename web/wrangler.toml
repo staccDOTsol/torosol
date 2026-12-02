@@ -54,27 +54,19 @@ run_worker_first = [
 binding = "TOROSOL_KV"
 id = "d5f32eb393e54c80a03b806e836ee4a3"
 
-# Optional persistent v2 storage bindings (see migrations/DEPLOY_MANIFEST.md for 1-command provisioning):
-# [[d1_databases]]
-# binding = "TORO_DB"
-# database_name = "torosol-indexer"
-# database_id = "<D1_DATABASE_ID>"
-# migrations_dir = "migrations"
-#
-# [[r2_buckets]]
-# binding = "TOROSOL_MEDIA"
-# bucket_name = "torosol-media"
-#
-# [[durable_objects.bindings]]
-# name = "TORO_INDEXER_DO"
-# class_name = "ToroIndexerDO"
-#
-# [[migrations]]
-# tag = "v1"
-# new_sqlite_classes = ["ToroIndexerDO"]
-#
-# [triggers]
-# crons = ["*/1 * * * *"]
+# Live persistent v2 storage bindings (keep active so `npx wrangler deploy` never drops them!)
+[[d1_databases]]
+binding = "TORO_DB"
+database_name = "torosol-indexer"
+database_id = "fdf42817-0799-43fe-8146-db49a4db6502"
+migrations_dir = "migrations"
+
+[[durable_objects.bindings]]
+name = "TORO_INDEXER_DO"
+class_name = "ToroIndexerDO"
+
+[triggers]
+crons = ["*/1 * * * *"]
 
 # Live Cloudflare Worker secrets (preserved via keep_bindings = ["secret_text"]):
 # HELIUS_RPC_URL        = "https://mainnet.helius-rpc.com/?api-key=..."
