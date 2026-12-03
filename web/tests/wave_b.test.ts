@@ -219,7 +219,7 @@ describe('Wave B + #978 Final Spec Lock: Full Live Mainnet Verification', () => 
         payer: OPERATOR,
         inMint: STACC_MINT,
         outMint: ADDR.WSOL_MINT,
-        amount: 0.01,
+        amount: 0.002,
       })
       expect(r4.ok).toBe(true)
       expect(r4.txVersion).toBe('v0')
@@ -619,7 +619,7 @@ describe('Wave B + #978 Final Spec Lock: Full Live Mainnet Verification', () => 
         payer: OPERATOR,
         inMint: STACC_MINT,
         outMint: ADDR.USDC_MINT,
-        amount: 0.01,
+        amount: 0.002,
       })
       expect(exitUsdc.ok).toBe(true)
       expect(exitUsdc.quote.routeKind).toBe('STAKEPOOL_LST_TO_USDC')

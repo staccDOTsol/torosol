@@ -218,7 +218,7 @@ const EVENT_DECODERS: Record<string, EventFieldDecoder> = {
       navAfter: 1.0,
       feeBps: transferFeeBps,
       label: `LST LAUNCHED (${aggroName})`,
-      detail: `T22 LST ${mint.slice(0, 8)} paired w/ toroSOL, ${transferFeeBps}bp fee, burned ${toroBurned.toFixed(4)} toroSOL`,
+      detail: `T22 LST ${mint.slice(0, 8)} paired w/ toroSOL, ${transferFeeBps}bp fee${toroBurned > 0 ? `, burned ${fmtCleanQty(toroBurned)} toroSOL` : ''}`,
       fields: {
         mint,
         stakePool,
@@ -278,7 +278,11 @@ const EVENT_DECODERS: Record<string, EventFieldDecoder> = {
       navAfter,
       feeBps: 0,
       label: '60/40 LST CRANK + BURN',
-      detail: `Burned ${u64ToSol(burnedLst).toFixed(4)} LST + ${toroBurned.toFixed(4)} toroSOL sink, +${u64ToSol(addLiqLst).toFixed(4)} POL`,
+      detail: [
+        burnedLst > 0n ? `Burned ${fmtCleanQty(u64ToSol(burnedLst))} LST` : '',
+        toroBurned > 0 ? `+ ${fmtCleanQty(toroBurned)} toroSOL sink` : '',
+        addLiqLst > 0n ? `+${fmtCleanQty(u64ToSol(addLiqLst))} POL` : '',
+      ].filter(Boolean).join(', ') || `Harvested ${fmtCleanQty(u64ToSol(harvested))} LST fees`,
       fields: {
         mint,
         cranker,
@@ -313,7 +317,7 @@ const EVENT_DECODERS: Record<string, EventFieldDecoder> = {
       navAfter: 0,
       feeBps: 0,
       label: 'BURNT-TOROSOL SINK',
-      detail: `Sink burned ${toroBurned.toFixed(6)} toroSOL (${solIn.toFixed(4)} SOL, cum ${u64ToSol(totalTorosolBurnedRaw).toFixed(4)})`,
+      detail: `Sink burned ${fmtCleanQty(toroBurned)} toroSOL (${fmtCleanQty(solIn)} SOL, cum ${fmtCleanQty(u64ToSol(totalTorosolBurnedRaw))})`,
       fields: {
         funder,
         solLamports: solLamports.toString(),
@@ -577,7 +581,7 @@ const EVENT_DECODERS: Record<string, EventFieldDecoder> = {
       navAfter: 0,
       feeBps: slotRefFeeBps,
       label: aToB ? 'MANAGED POOL SWAP A->B' : 'MANAGED POOL SWAP B->A',
-      detail: `${u64ToSol(amountIn).toFixed(4)} -> ${u64ToSol(amountOut).toFixed(4)} (PR #1508 fee ${slotRefFeeBps}bp)`,
+      detail: `${fmtCleanQty(u64ToSol(amountIn))} -> ${fmtCleanQty(u64ToSol(amountOut))} (PR #1508 fee ${slotRefFeeBps}bp)`,
       fields: {
         managedPair,
         actor,
@@ -625,7 +629,7 @@ const EVENT_DECODERS: Record<string, EventFieldDecoder> = {
       navAfter: 0,
       feeBps: 0,
       label: direction === 0 ? 'PDA INVENTORY REBALANCE' : 'INVENTORY REBALANCE REV',
-      detail: `Converted ${u64ToSol(assetConverted).toFixed(4)} -> ${u64ToSol(torosolReceived).toFixed(4)} toroSOL (bounty ${u64ToSol(keeperBountyPaid).toFixed(6)})`,
+      detail: `Converted ${fmtCleanQty(u64ToSol(assetConverted))} -> ${fmtCleanQty(u64ToSol(torosolReceived))} toroSOL${keeperBountyPaid > 0n ? ` (bounty ${fmtCleanQty(u64ToSol(keeperBountyPaid))})` : ''}`,
       fields: {
         managedPair,
         assetConverted: assetConverted.toString(),
@@ -660,7 +664,7 @@ const EVENT_DECODERS: Record<string, EventFieldDecoder> = {
       navAfter: 0,
       feeBps: 0,
       label: `50/50 GRAPH ${modeLabel} (${tierLabel})`,
-      detail: `Routed ${u64ToSol(amountRouted).toFixed(4)} to ${targetWhirlpool.slice(0, 8)} (edges=${bridgeEdgesCount}, bounty=${u64ToSol(keeperBounty).toFixed(6)})`,
+      detail: `Routed ${fmtCleanQty(u64ToSol(amountRouted))} to ${targetWhirlpool.slice(0, 8)} (edges=${bridgeEdgesCount}${keeperBounty > 0n ? `, bounty=${fmtCleanQty(u64ToSol(keeperBounty))}` : ''})`,
       fields: {
         managedPair,
         targetWhirlpool,
@@ -767,7 +771,7 @@ const EVENT_DECODERS: Record<string, EventFieldDecoder> = {
       navAfter,
       feeBps: 0,
       label: 'PR #694 WRAP DEPOSIT',
-      detail: `Wrapped ${u64ToSol(actualIn).toFixed(4)} -> ${u64ToSol(userWrappedOut).toFixed(4)} (floor ratio ${navAfter.toFixed(6)})`,
+      detail: `Wrapped ${fmtCleanQty(u64ToSol(actualIn))} -> ${fmtCleanQty(u64ToSol(userWrappedOut))} (floor ratio ${navAfter.toFixed(6)})`,
       fields: {
         wrapVault,
         wrappedMint,
@@ -806,7 +810,7 @@ const EVENT_DECODERS: Record<string, EventFieldDecoder> = {
       navAfter,
       feeBps: slotRefFeeBps,
       label: 'PR #694 UNWRAP REDEEM',
-      detail: `Unwrapped ${u64ToSol(wrappedBurned).toFixed(4)} -> ${u64ToSol(actualUnwrappedOut).toFixed(4)} (floor ${navAfter.toFixed(6)})`,
+      detail: `Unwrapped ${fmtCleanQty(u64ToSol(wrappedBurned))} -> ${fmtCleanQty(u64ToSol(actualUnwrappedOut))} (floor ${navAfter.toFixed(6)})`,
       fields: {
         wrapVault,
         wrappedMint,
@@ -847,7 +851,12 @@ const EVENT_DECODERS: Record<string, EventFieldDecoder> = {
       navAfter,
       feeBps: 0,
       label: 'WRAP FEES HARVEST + BURN',
-      detail: `Burned ${u64ToSol(burnedWrapped).toFixed(4)} wrapped + ${toroBurned.toFixed(4)} toroSOL (floor ${navAfter.toFixed(6)})`,
+      detail: burnedWrapped > 0n || toroBurned > 0
+        ? `Burned ${[
+            burnedWrapped > 0n ? `${fmtCleanQty(u64ToSol(burnedWrapped))} wrapped` : '',
+            toroBurned > 0 ? `${fmtCleanQty(toroBurned)} toroSOL` : '',
+          ].filter(Boolean).join(' + ')} (floor ${navAfter.toFixed(6)})`
+        : `Harvested ${fmtCleanQty(u64ToSol(harvestedWrapped))} wrapped fees (floor ${navAfter.toFixed(6)})`,
       fields: {
         wrapVault,
         wrappedMint,
@@ -882,7 +891,7 @@ const EVENT_DECODERS: Record<string, EventFieldDecoder> = {
       navAfter: 0,
       feeBps: 0,
       label: 'WRAP WSOL -> BURNT-TOROSOL',
-      detail: `Flushed ${u64ToSol(wsolFlushed).toFixed(4)} wSOL -> burned ${toroBurned.toFixed(6)} toroSOL`,
+      detail: `Flushed ${fmtCleanQty(u64ToSol(wsolFlushed))} wSOL -> burned ${fmtCleanQty(toroBurned)} toroSOL`,
       fields: {
         wrapVault,
         cranker,
@@ -913,7 +922,7 @@ const EVENT_DECODERS: Record<string, EventFieldDecoder> = {
       navAfter: 0,
       feeBps: 0,
       label: 'DUTCH AUCTION -> BURNT-TOROSOL',
-      detail: `Auction burned ${toroBurned.toFixed(6)} toroSOL for ${u64ToSol(tokensClaimed).toFixed(4)} fees`,
+      detail: `Auction burned ${fmtCleanQty(toroBurned)} toroSOL for ${fmtCleanQty(u64ToSol(tokensClaimed))} fees`,
       fields: {
         wrapVault,
         unwrappedMint,
@@ -1031,7 +1040,7 @@ const EVENT_DECODERS: Record<string, EventFieldDecoder> = {
       navAfter: 0,
       feeBps: slotRefBps,
       label: `ROUTER SWAP (KIND #${routeKind})`,
-      detail: `${u64ToSol(amountIn).toFixed(4)} -> ${u64ToSol(amountOut).toFixed(4)} (burned ${toroBurned.toFixed(6)} toroSOL, PR #1508 ${slotRefBps}bp)`,
+      detail: `${fmtCleanQty(u64ToSol(amountIn))} -> ${fmtCleanQty(u64ToSol(amountOut))} (${toroBurned > 0 ? `burned ${fmtCleanQty(toroBurned)} toroSOL, ` : ''}PR #1508 ${slotRefBps}bp)`,
       fields: {
         routeKind,
         actor,
@@ -1084,7 +1093,7 @@ const EVENT_DECODERS: Record<string, EventFieldDecoder> = {
       navAfter: 0,
       feeBps: 0,
       label: 'ROUTER SINK -> BURNT-TOROSOL',
-      detail: `Router sink deposited ${u64ToSol(solDeposited).toFixed(4)} SOL -> burned ${toroBurned.toFixed(6)} toroSOL`,
+      detail: `Router sink deposited ${fmtCleanQty(u64ToSol(solDeposited))} SOL -> burned ${fmtCleanQty(toroBurned)} toroSOL`,
       fields: {
         solDeposited: solDeposited.toString(),
         torosolBurned: torosolBurnedRaw.toString(),
@@ -1110,7 +1119,7 @@ const EVENT_DECODERS: Record<string, EventFieldDecoder> = {
       navAfter: 0,
       feeBps: 0,
       label: `ROUTER QUOTE (KIND #${routeKind})`,
-      detail: `Quoted ${u64ToSol(amountIn).toFixed(4)} -> ${u64ToSol(quotedOut).toFixed(4)}`,
+      detail: `Quoted ${fmtCleanQty(u64ToSol(amountIn))} -> ${fmtCleanQty(u64ToSol(quotedOut))}`,
       fields: {
         routeKind,
         amountIn: amountIn.toString(),

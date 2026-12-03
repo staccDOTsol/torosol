@@ -134,6 +134,12 @@ const VERIFIED_TOROSOL_NAV_ANCHORS: readonly NavAnchor[] = [
   { ts: Math.floor(Date.parse('2026-11-30T16:03:43.000Z') / 1000), navSol: 1.339217 },
   { ts: Math.floor(Date.parse('2026-11-30T18:10:00.000Z') / 1000), navSol: 1.811 },
   { ts: Math.floor(Date.parse('2026-11-30T19:16:52.000Z') / 1000), navSol: 2.04162 },
+  { ts: Math.floor(Date.parse('2026-12-01T07:45:00.000Z') / 1000), navSol: 2.212657 },
+  { ts: Math.floor(Date.parse('2026-12-02T07:50:07.000Z') / 1000), navSol: 2.600141 },
+  { ts: Math.floor(Date.parse('2026-12-02T17:50:51.000Z') / 1000), navSol: 2.700589 },
+  { ts: Math.floor(Date.parse('2026-12-02T20:42:25.000Z') / 1000), navSol: 2.8126 },
+  { ts: Math.floor(Date.parse('2026-12-03T00:29:15.000Z') / 1000), navSol: 2.863209 },
+  { ts: Math.floor(Date.parse('2026-12-03T06:04:00.000Z') / 1000), navSol: 2.903257 },
 ]
 
 export function interpolateMonotonicNavFloor(
@@ -664,29 +670,65 @@ export async function fetchAndBackfillCandles(
   const maxSaneFloor = !isToro && liveAssetFloor > 0 ? liveAssetFloor * 1.15 : Infinity
   const maxSaneSpot = !isToro && liveAssetFloor > 0 ? liveAssetFloor * 1.5 : Infinity
   const existingByTs = new Map<number, StoredCandle>(existing.map((c) => [c.bucketTs, c]))
+  const sanitizeToroBar = (c: StoredCandle): { bar: StoredCandle; changed: boolean } => {
+    const toroBarRef = Math.max(
+      1.0,
+      Math.min(
+        liveSnap.navSol,
+        Math.max(
+          c.navFloor,
+          interpolateMonotonicNavFloor(c.bucketTs, liveSnap.navSol, liveSnap.nowSec, eventAnchors),
+        ),
+      ),
+    )
+    const toroMaxSpot = toroBarRef * 1.35
+    const toroMinSpot = Math.max(0.85, toroBarRef * 0.85)
+    const poisoned =
+      c.high > toroMaxSpot || c.close > toroMaxSpot || c.open > toroMaxSpot || c.low < toroMinSpot
+    if (!poisoned) return { bar: c, changed: false }
+    const cleanOpen = c.open >= toroMinSpot && c.open <= toroMaxSpot ? c.open : toroBarRef
+    const cleanClose = c.close >= toroMinSpot && c.close <= toroMaxSpot ? c.close : toroBarRef
+    const cleanLow =
+      c.low >= toroMinSpot && c.low <= Math.min(cleanOpen, cleanClose)
+        ? c.low
+        : Math.min(cleanOpen, cleanClose)
+    const cleanHigh = Math.min(
+      toroMaxSpot,
+      Math.max(cleanOpen, cleanClose, c.high <= toroMaxSpot ? c.high : toroBarRef),
+    )
+    return {
+      changed: true,
+      bar: {
+        ...c,
+        open: roundNum(cleanOpen, 8),
+        high: roundNum(cleanHigh, 8),
+        low: roundNum(cleanLow, 8),
+        close: roundNum(cleanClose, 8),
+        navFloor: roundNum(Math.min(liveSnap.navSol, Math.max(c.navFloor, toroBarRef)), 8),
+      },
+    }
+  }
+
   let repairedAny = false
   const mergedMap = new Map<number, StoredCandle>()
   for (const c of backfilled) {
-    if (!isToro && liveAssetFloor > 0 && c.navFloor > liveAssetFloor) {
+    if (isToro) {
+      const sanitized = sanitizeToroBar(c)
+      if (sanitized.changed) repairedAny = true
+      mergedMap.set(c.bucketTs, sanitized.bar)
+    } else if (liveAssetFloor > 0 && c.navFloor > liveAssetFloor) {
       mergedMap.set(c.bucketTs, { ...c, navFloor: roundNum(liveAssetFloor, 8) })
     } else {
       mergedMap.set(c.bucketTs, c)
     }
   }
   for (const c of existing) {
-    const toroBarRef = isToro
-      ? Math.max(
-          1.0,
-          Math.min(liveSnap.navSol, Math.max(c.navFloor, interpolateMonotonicNavFloor(c.bucketTs, liveSnap.navSol, liveSnap.nowSec, eventAnchors))),
-        )
-      : 0
-    const toroMaxSpot = isToro ? toroBarRef * 1.35 : Infinity
-    const isToroPoisoned =
-      isToro && (c.high > toroMaxSpot || c.close > toroMaxSpot || c.open > toroMaxSpot || c.low < 0.85)
+    const toroCheck = isToro ? sanitizeToroBar(c) : null
+    const isToroPoisoned = Boolean(toroCheck?.changed)
     const isNonToroPoisoned =
       !isToro && (c.navFloor > maxSaneFloor || c.high > maxSaneSpot || c.close > maxSaneSpot)
     const prev = mergedMap.get(c.bucketTs)
-    if (isToroPoisoned) {
+    if (isToroPoisoned && toroCheck) {
       repairedAny = true
       if (prev) {
         // Prefer clean Jupiter/Gecko OHLC while preserving accumulated burns/swaps
@@ -696,18 +738,7 @@ export async function fetchAndBackfillCandles(
           swapsCount: Math.max(prev.swapsCount, c.swapsCount),
         })
       } else {
-        const cleanOpen = c.open >= 0.85 && c.open <= toroMaxSpot ? c.open : toroBarRef
-        const cleanClose = c.close >= 0.85 && c.close <= toroMaxSpot ? c.close : toroBarRef
-        const cleanLow = c.low >= 0.85 && c.low <= Math.min(cleanOpen, cleanClose) ? c.low : Math.min(cleanOpen, cleanClose)
-        const cleanHigh = Math.max(cleanOpen, cleanClose, toroBarRef)
-        mergedMap.set(c.bucketTs, {
-          ...c,
-          open: roundNum(cleanOpen, 8),
-          high: roundNum(cleanHigh, 8),
-          low: roundNum(cleanLow, 8),
-          close: roundNum(cleanClose, 8),
-          navFloor: roundNum(Math.min(liveSnap.navSol, Math.max(c.navFloor, toroBarRef)), 8),
-        })
+        mergedMap.set(c.bucketTs, toroCheck.bar)
       }
       continue
     }

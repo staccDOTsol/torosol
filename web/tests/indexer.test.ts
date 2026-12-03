@@ -50,7 +50,7 @@ import {
 } from '../functions/api/_mediaStore'
 import { injectOgTagsIntoHtml, resolveDynamicOgTags } from '../functions/api/_ogInject'
 import { handleGetCandles, resetCandlesCacheForTest } from '../functions/api/candles'
-import { handleGetEvents, resetEventsCacheForTest } from '../functions/api/events'
+import { cleanEventForDisplay, handleGetEvents, resetEventsCacheForTest } from '../functions/api/events'
 import { handleGetAssets, resetAssetsCacheForTest } from '../functions/api/assets'
 import { resetProtocolDiscoveryCacheForTest } from '../functions/api/_protocolDiscovery'
 import { handleGetPortfolio, onRequestGet as portfolioGet, resetPortfolioCacheForTest } from '../functions/api/portfolio'
@@ -1167,6 +1167,7 @@ describe('Live Mainnet toroSOL Backfill & Read APIs (0 NaN, 0 Infinity, 0 KV wri
     const nowSec = Math.floor(Date.now() / 1000)
     const staleBucket = bucketTimestamp(nowSec - 72_000, '15m')
     const toroSpikeBucket = bucketTimestamp(nowSec - 3_600, '15m')
+    const toroDownWickBucket = bucketTimestamp(nowSec - 5_400, '15m')
 
     await store.upsertCandles(
       [
@@ -1184,12 +1185,27 @@ describe('Live Mainnet toroSOL Backfill & Read APIs (0 NaN, 0 Infinity, 0 KV wri
           burnsCount: 42,
           swapsCount: 15,
         },
+        {
+          mint: ADDR.TORO_MINT,
+          tf: '15m',
+          bucketTs: toroDownWickBucket,
+          open: 2.203,
+          high: 2.262,
+          low: 1.1553,
+          close: 2.212,
+          navFloor: 2.212657,
+          volSol: 10.8,
+          volUsd: 791,
+          burnsCount: 5,
+          swapsCount: 12,
+        },
       ],
       'replace',
     )
     const toroRes = await fetchAndBackfillCandles(env, store, ADDR.TORO_MINT, '15m', 200, ADDR.ORCA_SOL_POOL)
     for (const bar of toroRes.candles) {
       expect(bar.high).toBeLessThan(bar.navFloor * 1.36)
+      expect(bar.low).toBeGreaterThanOrEqual(bar.navFloor * 0.84)
     }
     const markers = extractBurnMarkers([], '15m', toroRes.candles[0]!.bucketTs, toroRes.candles[toroRes.candles.length - 1]!.bucketTs, toroRes.candles)
     expect(markers.some((m) => m.time === toroSpikeBucket && m.label === '42 BURNS')).toBe(true)
@@ -1302,5 +1318,91 @@ describe('Live Mainnet toroSOL Backfill & Read APIs (0 NaN, 0 Infinity, 0 KV wri
     const res503 = await handleHeliusWebhook(reqWithFleetToken, envOnlyFleet)
     expect(res503.status).toBe(503)
     expect(trap.writes).toBe(0)
+  })
+
+  test('small nonzero emit_cpi amounts & legacy D1 GraphHandled/WrapBurn rows never collapse to 0.0000', () => {
+    const pairPk = new PublicKey('8uKf8dLQKbcdKobTD1DZ7Eb5eEWDk3wFbKcsPsdbnWjK').toBytes()
+    const poolPk = new PublicKey('BDVSAJqjW9d3w6Q8Z5q6J9p7xN7eM1k2L3m4N5p6Q7r8').toBytes()
+    const graphBody = concatBytes(
+      pairPk,
+      poolPk,
+      Uint8Array.from([0, 0]), // mode=0 depth, edgeTier=0 member
+      writeU64LE(15_480n), // amountRouted = 0.00001548
+      writeU64LE(15_480n), // depthTotal
+      writeU64LE(0n), // widthTotal
+      u16LE(0), // bridgeEdgesCount
+      writeU64LE(0n), // keeperBounty = 0
+    )
+    const graphEvent = decodeSelfCpiInstructionBytes(buildSelfCpiInstructionData('GraphHandled', graphBody))
+    expect(graphEvent).not.toBeNull()
+    expect(graphEvent!.detail).toContain('0.000015')
+    expect(graphEvent!.detail).not.toMatch(/\b0\.0000\b/)
+    expect(graphEvent!.detail).not.toContain('bounty=0')
+
+    const vaultPk = new PublicKey('3Sa4PBbWekqtzRZ4ks8zXAyjtgR2fANCFY8nFwWkzKde').toBytes()
+    const mintPk = new PublicKey('3Sa4PBbWekqtzRZ4ks8zXAyjtgR2fANCFY8nFwWkzKde').toBytes()
+    const crankerPk = new PublicKey('12Nqk2jyA3XNe3rPxAaLFixytmohnMrBfCsdwrCfWNm2').toBytes()
+    const wrapBurnBody = concatBytes(
+      vaultPk,
+      mintPk,
+      crankerPk,
+      writeU64LE(9_130n), // harvestedWrapped
+      writeU64LE(4_030n), // burnedWrapped = 0.00000403
+      writeU64LE(0n), // protocolUnwrapped
+      writeU64LE(0n), // torosolBurned = 0
+      writeU64LE(0n), // crankTipWrapped
+      writeU64LE(0n), // creatorWrapped
+      writeU64LE(105_196_836n), // escrowAfter
+      writeU64LE(100_000_000n), // supplyAfter
+    )
+    const wrapBurnEvent = decodeSelfCpiInstructionBytes(
+      buildSelfCpiInstructionData('WrappedFeesHarvestedAndBurned', wrapBurnBody),
+    )
+    expect(wrapBurnEvent).not.toBeNull()
+    expect(wrapBurnEvent!.detail).toBe('Burned 0.000004 wrapped (floor 1.051968)')
+    expect(wrapBurnEvent!.detail).not.toMatch(/\b0\.0000\b/)
+
+    // Legacy D1 rows stored with pre-fix .toFixed(4) strings are rewritten cleanly on read
+    const cleanedGraph = cleanEventForDisplay({
+      sig: 'sig-graph',
+      ixIndex: 0,
+      slot: 476849706,
+      blockTime: 1796274854,
+      kind: 'GRAPH_HANDLED',
+      decodeSource: 'emit_cpi',
+      mint: ADDR.TORO_MINT,
+      symbol: 'toroSOL',
+      actor: '8uKf8dLQKbcdKobTD1DZ7Eb5eEWDk3wFbKcsPsdbnWjK',
+      amountIn: 0.00001548,
+      amountOut: 0,
+      toroBurned: 0,
+      navAfter: 2.903197,
+      feeBps: 0,
+      label: '50/50 GRAPH DEPTH COMPOUND (member)',
+      detail: 'Routed 0.0000 to BDVSAJqj (edges=0, bounty=0.000000)',
+    })
+    expect(cleanedGraph).not.toBeNull()
+    expect(cleanedGraph!.detail).toBe('Routed 0.000015 to BDVSAJqj (edges=0)')
+
+    const cleanedWrap = cleanEventForDisplay({
+      sig: 'sig-wrap',
+      ixIndex: 0,
+      slot: 476849659,
+      blockTime: 1796274845,
+      kind: 'CRANK_60_40',
+      decodeSource: 'emit_cpi',
+      mint: '3Sa4PBbWekqtzRZ4ks8zXAyjtgR2fANCFY8nFwWkzKde',
+      symbol: '3Sa4PB',
+      actor: '12Nqk2jyA3XNe3rPxAaLFixytmohnMrBfCsdwrCfWNm2',
+      amountIn: 0.00000913,
+      amountOut: 0.00000403,
+      toroBurned: 0,
+      navAfter: 1.05196836,
+      feeBps: 0,
+      label: 'WRAP FEES HARVEST + BURN',
+      detail: 'Burned 0.0000 wrapped + 0.0000 toroSOL (floor 1.051968)',
+    })
+    expect(cleanedWrap).not.toBeNull()
+    expect(cleanedWrap!.detail).toBe('Burned 0.000004 wrapped (floor 1.051968)')
   })
 })

@@ -425,7 +425,7 @@ describe('Remote Stateless MCP, AI-Agent Discovery & Live Searcher Bounties (0 K
       expect(Array.isArray(getJson.links.actions)).toBe(true)
 
       const postRes = await worker.fetch(
-        new Request(`https://torosol.fun/api/actions/${kind}?amount=0.1`, {
+        new Request(`https://torosol.fun/api/actions/${kind}?amount=1`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ account: ADDR.OPERATOR }),
@@ -440,5 +440,17 @@ describe('Remote Stateless MCP, AI-Agent Discovery & Live Searcher Bounties (0 K
       expect(typeof postJson.transaction).toBe('string')
       expect(postJson.transaction.length).toBeGreaterThan(100)
     }
+
+    // BinaryMarket #1 enforces unit_collateral = 1.00 USDC on mainnet; < 1 USDC must return clean HTTP 400
+    const subUnitHedge = await worker.fetch(
+      new Request('https://torosol.fun/api/actions/hedge?amount=0.1', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ account: ADDR.OPERATOR }),
+      }),
+      env,
+      makeCtx(),
+    )
+    expect(subUnitHedge.status).toBe(400)
   }, 20_000)
 })

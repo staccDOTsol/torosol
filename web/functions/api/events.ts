@@ -92,6 +92,32 @@ export function cleanEventForDisplay(ev: StoredProtocolEvent): StoredProtocolEve
     detail = `${fmtFeedQty(toroAmt)} toroSOL swap`
   }
 
+  // Rewrite legacy "0.0000" emit_cpi GraphHandled rows using their real numeric amountIn / amountOut
+  const legacyGraph = /^Routed\s+([0-9.]+)\s+to\s+([A-Za-z0-9]+)\s+\(edges=(\d+)(?:,\s*bounty=([0-9.]+))?\)$/i.exec(detail)
+  if (legacyGraph) {
+    const routedAmt = ev.amountIn > 0 ? ev.amountIn : Number(legacyGraph[1])
+    const bountyAmt = ev.amountOut > 0 ? ev.amountOut : Number(legacyGraph[4] || 0)
+    if (routedAmt <= 0 && bountyAmt <= 0) return null
+    detail = `Routed ${fmtFeedQty(routedAmt)} to ${legacyGraph[2]} (edges=${legacyGraph[3]}${bountyAmt > 0 ? `, bounty=${fmtFeedQty(bountyAmt)}` : ''})`
+  }
+
+  // Rewrite legacy "Burned 0.0000 wrapped + 0.0000 toroSOL (floor X)" rows using real numeric fields
+  const legacyWrapBurn = /^Burned\s+([0-9.]+)\s+wrapped\s+\+\s+([0-9.]+)\s+toroSOL\s+\(floor\s+([0-9.]+)\)$/i.exec(detail)
+  if (legacyWrapBurn) {
+    const burnedWrapped = ev.amountOut > 0 ? ev.amountOut : Number(legacyWrapBurn[1])
+    const burnedToro = ev.toroBurned > 0 ? ev.toroBurned : Number(legacyWrapBurn[2])
+    const floorStr = ev.navAfter > 0 ? ev.navAfter.toFixed(6) : legacyWrapBurn[3]
+    if (burnedWrapped <= 0 && burnedToro <= 0 && ev.amountIn <= 0) return null
+    if (burnedWrapped > 0 || burnedToro > 0) {
+      const parts: string[] = []
+      if (burnedWrapped > 0) parts.push(`${fmtFeedQty(burnedWrapped)} wrapped`)
+      if (burnedToro > 0) parts.push(`${fmtFeedQty(burnedToro)} toroSOL`)
+      detail = `Burned ${parts.join(' + ')} (floor ${floorStr})`
+    } else {
+      detail = `Harvested ${fmtFeedQty(ev.amountIn)} wrapped fees (floor ${floorStr})`
+    }
+  }
+
   // Drop pure 0.0000 transfer/burn/crank noise rows
   if (/^0\.0+\s+toroSOL(?:\s+transfer.*)?$/i.test(detail)) return null
   if (/^Burned\s+0\.0+\s+toroSOL/i.test(detail) && ev.toroBurned <= 0 && ev.amountIn <= 0 && ev.amountOut <= 0) {
@@ -226,7 +252,7 @@ export async function handleGetEvents(
     return memHit.data
   }
 
-  const edgeUrl = `https://torosol.fun/__internal_cache/events_v25/${encodeURIComponent(mint ?? 'all')}/${encodeURIComponent(kind ?? 'all')}/${limit}`
+  const edgeUrl = `https://torosol.fun/__internal_cache/events_v26/${encodeURIComponent(mint ?? 'all')}/${encodeURIComponent(kind ?? 'all')}/${limit}`
   const edgeHit = await matchEdgeCache<EventsApiResponse>(edgeUrl)
   if (edgeHit && edgeHit.updatedAt && now - Date.parse(edgeHit.updatedAt) < EVENTS_EDGE_TTL_MS) {
     isolateEventsCache.set(cacheKey, { data: edgeHit, at: now })

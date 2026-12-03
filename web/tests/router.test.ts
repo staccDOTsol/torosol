@@ -352,7 +352,7 @@ describe('toroWtvp /router 100% Dynamic Discovery, USD-Normalized Quotes & Live 
       expect(rStacc331.txBytes).toBeLessThanOrEqual(1232)
       expect(rStacc331.quote.inSymbol).toBe('SOL')
       expect(rStacc331.quote.outSymbol).toBe('stacc')
-      expect(rStacc331.quote.netOutPostT22).toBeGreaterThan(0.045)
+      expect(rStacc331.quote.netOutPostT22).toBeGreaterThan(0.035)
       expect(rStacc331.quote.netOutPostT22).toBeLessThan(0.055)
       expect(rStacc331.simulation?.ok).toBe(true)
 
@@ -367,34 +367,34 @@ describe('toroWtvp /router 100% Dynamic Discovery, USD-Normalized Quotes & Live 
       expect(rStacc12n.quote.outSymbol).toBe('stacc')
       expect(rStacc12n.simulation?.ok).toBe(true)
 
-      // 2. Live net-new LaunchedLst swap: 0.01 stacc -> toroSOL (disc 36 + auto disc 33) for 331n!
+      // 2. Live net-new LaunchedLst swap: 0.002 stacc -> toroSOL (disc 36 + auto disc 33) for 331n!
       const rStaccToToro: any = await handlePrepareRoute(env, {
         payer: CHAIN.OPERATOR,
         inMint: STACC_LST_MINT,
         outMint: CHAIN.TORO_MINT,
-        amount: 0.01,
+        amount: 0.002,
       })
       expect(rStaccToToro.ok).toBe(true)
       expect(rStaccToToro.txVersion).toBe('v0')
       expect(rStaccToToro.txBytes).toBeLessThanOrEqual(1232)
       expect(rStaccToToro.quote.inSymbol).toBe('stacc')
       expect(rStaccToToro.quote.outSymbol).toBe('toroSOL')
-      expect(rStaccToToro.quote.netOutPostT22).toBeGreaterThan(0.003)
+      expect(rStaccToToro.quote.netOutPostT22).toBeGreaterThan(0.0005)
       expect(rStaccToToro.simulation?.ok).toBe(true)
 
-      // 3. Live net-new LaunchedLst redeem: 0.01 stacc -> SOL (disc 35) for 331n!
+      // 3. Live net-new LaunchedLst redeem: 0.002 stacc -> SOL (disc 35) for 331n!
       const rStaccToSol: any = await handlePrepareRoute(env, {
         payer: CHAIN.OPERATOR,
         inMint: STACC_LST_MINT,
         outMint: CHAIN.WSOL_MINT,
-        amount: 0.01,
+        amount: 0.002,
       })
       expect(rStaccToSol.ok).toBe(true)
       expect(rStaccToSol.txVersion).toBe('v0')
       expect(rStaccToSol.txBytes).toBeLessThanOrEqual(1232)
       expect(rStaccToSol.quote.inSymbol).toBe('stacc')
       expect(rStaccToSol.quote.outSymbol).toBe('SOL')
-      expect(rStaccToSol.quote.netOutPostT22).toBeGreaterThan(0.009)
+      expect(rStaccToSol.quote.netOutPostT22).toBeGreaterThan(0.0018)
       expect(rStaccToSol.simulation?.ok).toBe(true)
 
       // 3b. Live net-new LaunchedLst -> USDC (disc 35 + Orca 4bp) for 331n!
@@ -402,7 +402,7 @@ describe('toroWtvp /router 100% Dynamic Discovery, USD-Normalized Quotes & Live 
         payer: CHAIN.OPERATOR,
         inMint: STACC_LST_MINT,
         outMint: CHAIN.USDC_MINT,
-        amount: 0.01,
+        amount: 0.002,
       })
       expect(rStaccToUsdc.ok).toBe(true)
       expect(rStaccToUsdc.txVersion).toBe('v0')

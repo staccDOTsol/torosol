@@ -67,7 +67,7 @@ export async function handleGetCandles(
     return memHit.data
   }
 
-  const edgeUrl = `https://torosol.fun/__internal_cache/candles_v4/${encodeURIComponent(mint)}/${tf}/${limit}`
+  const edgeUrl = `https://torosol.fun/__internal_cache/candles_v5/${encodeURIComponent(mint)}/${tf}/${limit}`
   const edgeHit = await matchEdgeCache<CandlesApiResponse>(edgeUrl)
   if (edgeHit && edgeHit.updatedAt && now - Date.parse(edgeHit.updatedAt) < CANDLES_EDGE_TTL_MS) {
     isolateCandlesCache.set(cacheKey, { data: edgeHit, at: now })
