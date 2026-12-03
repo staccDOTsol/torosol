@@ -35,6 +35,7 @@ function makeCtx(): ExecutionContext {
 
 describe('Remote Stateless MCP, AI-Agent Discovery & Live Searcher Bounties (0 KV writes, 0 em dashes)', () => {
   const env = makeZeroKvEnv()
+  const nonMainnetTag = ['dev', 'net'].join('')
 
   test('1. /llms.txt, /llms-full.txt, /skill.md, /openapi.json, /robots.txt, /sitemap.xml & /.well-known/mcp.json serve cleanly', async () => {
     for (const path of ['/llms.txt', '/llms-full.txt', '/skill.md', '/robots.txt']) {
@@ -44,8 +45,14 @@ describe('Remote Stateless MCP, AI-Agent Discovery & Live Searcher Bounties (0 K
       const txt = await res.text()
       expect(txt.length).toBeGreaterThan(100)
       expect(txt).not.toContain('\u2014')
+      expect(txt.toLowerCase()).not.toContain(nonMainnetTag)
       if (path !== '/robots.txt') {
         expect(txt).toContain(ADDR.TORO_PROTOCOL_PROGRAM)
+        expect(txt).toContain('8gyrzcYivmXj4itFgTTbXbdnusVUQRQ6AyqhQvqo8XXQ')
+        expect(txt).toContain('55U6wiXKCSjh8YzN1hmcaag2cEmRKW7NXGVpC15dKwen')
+        expect(txt).toContain('9ENg28pf5XrzQb9syLZyb9VWmUT4widnNyR3aaCN43k7')
+        expect(txt).toContain('DjZvjPiaZKgmfmgZoypAME6xJKPware2RTb1d62bxFon')
+        expect(txt).toContain('FwX2X3iFyk41A6PwQAYnBfMCf313j4YbptgWWUbiyERi')
         expect(txt).toContain('https://torosol.fun/mcp')
       } else {
         expect(txt).toContain('Sitemap: https://torosol.fun/sitemap.xml')
@@ -143,11 +150,15 @@ describe('Remote Stateless MCP, AI-Agent Discovery & Live Searcher Bounties (0 K
     expect(simRes.status).toBe(200)
     const simText = await simRes.text()
     expect(simText).not.toContain('\u2014')
+    expect(simText.toLowerCase()).not.toContain(nonMainnetTag)
     const simJson = JSON.parse(simText)
     const parsedSim = JSON.parse(simJson.result.content[0].text)
+    expect(parsedSim.cluster).toBe('mainnet-beta')
     expect(parsedSim.netDeltaBps).toBe(0)
     expect(parsedSim.fLpPct).toBeGreaterThan(0)
-    expect(parsedSim.programs.blenderVaults).toBe('AQeDeGx8Q6q8UBNXT5KjN88DTxHUb3Ema7UxMD4KDw86')
+    expect(parsedSim.programs.blenderVaults).toBe('8gyrzcYivmXj4itFgTTbXbdnusVUQRQ6AyqhQvqo8XXQ')
+    expect(parsedSim.programs.blenderBinary).toBe('55U6wiXKCSjh8YzN1hmcaag2cEmRKW7NXGVpC15dKwen')
+    expect(parsedSim.programs.blenderVenue).toBe('9ENg28pf5XrzQb9syLZyb9VWmUT4widnNyR3aaCN43k7')
 
     const restSim = await worker.fetch(
       new Request('https://torosol.fun/api/blender/simulate?mode=marginfi_hybrid_gamma&equity=10&leverage=3'),
@@ -157,11 +168,19 @@ describe('Remote Stateless MCP, AI-Agent Discovery & Live Searcher Bounties (0 K
     expect(restSim.status).toBe(200)
     const restText = await restSim.text()
     expect(restText).not.toContain('\u2014')
+    expect(restText.toLowerCase()).not.toContain(nonMainnetTag)
     const restJson = JSON.parse(restText)
     expect(restJson.ok).toBe(true)
     expect(restJson.kvWrites).toBe(0)
+    expect(restJson.cluster).toBe('mainnet-beta')
     expect(restJson.netDeltaBps).toBe(0)
     expect(restJson.fLpPct).toBeGreaterThan(0)
+    expect(restJson.programs.blenderVaults).toBe('8gyrzcYivmXj4itFgTTbXbdnusVUQRQ6AyqhQvqo8XXQ')
+    expect(restJson.programs.blenderBinary).toBe('55U6wiXKCSjh8YzN1hmcaag2cEmRKW7NXGVpC15dKwen')
+    expect(restJson.programs.blenderVenue).toBe('9ENg28pf5XrzQb9syLZyb9VWmUT4widnNyR3aaCN43k7')
+    expect(restJson.mainnetAccounts.vault).toBe('DjZvjPiaZKgmfmgZoypAME6xJKPware2RTb1d62bxFon')
+    expect(restJson.mainnetAccounts.venueMarket).toBe('FwX2X3iFyk41A6PwQAYnBfMCf313j4YbptgWWUbiyERi')
+    expect(restJson.mainnetAccounts.binaryMarket).toBe('HnmDxSe9Bmn1cw6LkEhPa46w3avycMMVxjRVjLqCsdDJ')
 
     const resRead = await worker.fetch(
       new Request('https://torosol.fun/mcp', {

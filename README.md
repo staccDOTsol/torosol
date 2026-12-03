@@ -15,6 +15,10 @@
 | **Secondary Orca Whirlpool (`USDC / toroSOL`, `ts=64`, dynamic fee)** | [`559rsvoXtSiwdXZJX6rYhvanz7frfrCb7V1HHSfEXAd3`](https://www.geckoterminal.com/solana/pools/559rsvoXtSiwdXZJX6rYhvanz7frfrCb7V1HHSfEXAd3) |
 | **Orca `WhirlpoolsConfig` (25% Protocol Fee Rake)** | [`2JFwRaPCGHEaMKBqHWzAx4bZS8ZRQ9GohUzG3fKYB52Z`](https://solscan.io/account/2JFwRaPCGHEaMKBqHWzAx4bZS8ZRQ9GohUzG3fKYB52Z) |
 | **Launchpad & Wrapper Program (`toro-protocol`, Anchor v2 Beta)** | [`toroWtvp7DNVwSBp3RiYf3g8yydrmRUgmmvfHkwBbqG`](https://solscan.io/account/toroWtvp7DNVwSBp3RiYf3g8yydrmRUgmmvfHkwBbqG) ([Repo](https://github.com/staccDOTsol/toro-protocol)) |
+| **BlenderVaults Program (Delta-Neutral Vaults, Solana Mainnet)** | [`8gyrzcYivmXj4itFgTTbXbdnusVUQRQ6AyqhQvqo8XXQ`](https://solscan.io/account/8gyrzcYivmXj4itFgTTbXbdnusVUQRQ6AyqhQvqo8XXQ) ([Repo](https://github.com/staccDOTsol/blender-vaults)) |
+| **BlenderVenue Program (Perp + CLMM Venue, Solana Mainnet)** | [`9ENg28pf5XrzQb9syLZyb9VWmUT4widnNyR3aaCN43k7`](https://solscan.io/account/9ENg28pf5XrzQb9syLZyb9VWmUT4widnNyR3aaCN43k7) |
+| **BlenderBinary Program (Gamma Shield, Solana Mainnet)** | [`55U6wiXKCSjh8YzN1hmcaag2cEmRKW7NXGVpC15dKwen`](https://solscan.io/account/55U6wiXKCSjh8YzN1hmcaag2cEmRKW7NXGVpC15dKwen) |
+| **BlenderVaults `toroSOL/USDC` Mainnet Vault (id=1)** | [`DjZvjPiaZKgmfmgZoypAME6xJKPware2RTb1d62bxFon`](https://solscan.io/account/DjZvjPiaZKgmfmgZoypAME6xJKPware2RTb1d62bxFon) (ShortPool [`Gnsbrqxu...`](https://solscan.io/account/GnsbrqxuWD2bgAow7DYxJAdnbEBFANmt2jjKBK7zWDJP), VenueMarket [`FwX2X3iF...`](https://solscan.io/account/FwX2X3iFyk41A6PwQAYnBfMCf313j4YbptgWWUbiyERi), VenueBank [`DeNZ5P3o...`](https://solscan.io/account/DeNZ5P3ohEDJ4YjRKEMfTPYtDLVVF2BSyLrAYGQu3xuh), BinaryMarket [`HnmDxSe9...`](https://solscan.io/account/HnmDxSe9Bmn1cw6LkEhPa46w3avycMMVxjRVjLqCsdDJ)) |
 
 - **Live App & Explorer**: [https://torosol.fun](https://torosol.fun)
 - **Live On-Chain Receipts**: [`RECEIPTS.md`](./RECEIPTS.md) · [`receipts.json`](./receipts.json) (verifiable slot, NAV, validator stake accounts, burn totals & Solscan tx proofs)

@@ -263,7 +263,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   {
     name: 'simulate_delta_neutral_torosol_lp',
     description:
-      'Simulate a Lean-verified BlenderVaults x toroSOL Delta-Neutral strategy (Cash & Carry, CLMM DN, or Marginfi v2 HybridBorrowLpGamma with f_LP > 100%, T22 net fee delta, and OUT_OF_RANGE binary gamma hedge).',
+      'Simulate a Lean-verified Solana Mainnet BlenderVaults (8gyrzcYivmXj4itFgTTbXbdnusVUQRQ6AyqhQvqo8XXQ, toroSOL/USDC vault DjZvjPiaZKgmfmgZoypAME6xJKPware2RTb1d62bxFon) x toroSOL Delta-Neutral strategy (Cash & Carry, CLMM DN, or Marginfi v2 HybridBorrowLpGamma with f_LP > 100%, T22 net fee delta, BlenderVenue 9ENg28pf5XrzQb9syLZyb9VWmUT4widnNyR3aaCN43k7, and BlenderBinary 55U6wiXKCSjh8YzN1hmcaag2cEmRKW7NXGVpC15dKwen OUT_OF_RANGE gamma hedge).',
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     inputSchema: {
       type: 'object',

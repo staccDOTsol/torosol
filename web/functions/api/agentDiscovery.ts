@@ -4,6 +4,12 @@
 import { ADDR, jsonResponse, type WorkerEnv } from './_shared'
 import { matchEdgeCache, putEdgeCache } from './_indexerStore'
 import { handleGetAssets, type AssetsApiResponse } from './assets'
+import {
+  BLENDER_BINARY_PROGRAM_ID,
+  BLENDER_MAINNET_ACCOUNTS,
+  BLENDER_VAULTS_PROGRAM_ID,
+  BLENDER_VENUE_PROGRAM_ID,
+} from '../../src/lib/blenderInteropMath'
 
 const DISCOVERY_EDGE_TTL_S = 60
 
@@ -72,6 +78,14 @@ export async function buildLlmsTxt(env: WorkerEnv, full = false): Promise<string
 - toroSOL Mint (Token-2022 TransferFee): ${ADDR.TORO_MINT}
 - toroSOL Sanctum StakePool: ${ADDR.STAKE_POOL} (program ${ADDR.STAKE_POOL_PROGRAM})
 - Flagship Orca SOL/toroSOL Pool: ${ADDR.ORCA_SOL_POOL}
+- BlenderVaults Program (Delta-Neutral Vaults, Solana Mainnet): ${BLENDER_VAULTS_PROGRAM_ID} (https://solscan.io/account/${BLENDER_VAULTS_PROGRAM_ID})
+- BlenderBinary Program (OUT_OF_RANGE / FUNDING_NEG Gamma Shield, Solana Mainnet): ${BLENDER_BINARY_PROGRAM_ID} (https://solscan.io/account/${BLENDER_BINARY_PROGRAM_ID})
+- BlenderVenue Program (Perp + CLMM Venue, Solana Mainnet): ${BLENDER_VENUE_PROGRAM_ID} (https://solscan.io/account/${BLENDER_VENUE_PROGRAM_ID})
+- BlenderVaults Mainnet toroSOL/USDC Vault (id=1): ${BLENDER_MAINNET_ACCOUNTS.vault} (https://solscan.io/account/${BLENDER_MAINNET_ACCOUNTS.vault})
+- BlenderVaults Mainnet toroSOL/USDC ShortPool (bSHORT-3x, id=1): ${BLENDER_MAINNET_ACCOUNTS.shortPool} (https://solscan.io/account/${BLENDER_MAINNET_ACCOUNTS.shortPool})
+- BlenderVenue Mainnet toroSOL/USDC VenueMarket: ${BLENDER_MAINNET_ACCOUNTS.venueMarket} (https://solscan.io/account/${BLENDER_MAINNET_ACCOUNTS.venueMarket})
+- BlenderVenue Mainnet toroSOL Lending Bank: ${BLENDER_MAINNET_ACCOUNTS.venueBank} (https://solscan.io/account/${BLENDER_MAINNET_ACCOUNTS.venueBank})
+- BlenderBinary Mainnet FundingRegime BinaryMarket (id=1): ${BLENDER_MAINNET_ACCOUNTS.binaryMarket} (https://solscan.io/account/${BLENDER_MAINNET_ACCOUNTS.binaryMarket})
 - Operator / Upgrade Authority: ${ADDR.OPERATOR} (active mainnet beta; unaudited; T22 transfer fees are dynamic and epoch-scheduled)
 
 ## Live Discovered On-Chain Assets
@@ -377,8 +391,8 @@ export function buildOpenApiSpec(origin = 'https://torosol.fun') {
       '/api/blender/simulate': {
         get: {
           operationId: 'simulateDeltaNeutralTorosolLp',
-          summary: 'Lean-verified BlenderVaults x Marginfi v2 delta-neutral toroSOL LP simulator (0 KV writes)',
-          responses: { '200': { description: 'Delta-neutral allocation, Marginfi borrow, net delta (0 bps), and APR breakdown' } },
+          summary: 'Lean-verified BlenderVaults x Marginfi v2 delta-neutral toroSOL LP simulator on Solana Mainnet (0 KV writes)',
+          responses: { '200': { description: 'Solana Mainnet delta-neutral allocation, Marginfi borrow, net delta (0 bps), live mainnet program IDs, and APR breakdown' } },
         },
       },
       '/mcp': {
@@ -410,7 +424,7 @@ export async function handleLlmsRoute(
   full = false,
 ): Promise<Response> {
   if (request.method === 'OPTIONS') return textResponse('', 'text/plain; charset=utf-8', 'OPTIONS', 300)
-  const cacheUrl = `https://torosol.fun/__internal_cache/${full ? 'llms_full_v2' : 'llms_txt_v2'}`
+  const cacheUrl = `https://torosol.fun/__internal_cache/${full ? 'llms_full_v3' : 'llms_txt_v3'}`
   const cached = await matchEdgeCache<{ text: string; at: number }>(cacheUrl)
   if (cached && cached.text && Date.now() - cached.at < DISCOVERY_EDGE_TTL_S * 1000) {
     return textResponse(cached.text, 'text/plain; charset=utf-8', request.method)

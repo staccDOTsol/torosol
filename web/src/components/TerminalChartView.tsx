@@ -1263,14 +1263,17 @@ export function TerminalChartView({
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginTop: 10, fontSize: 11 }}>
               <span style={{ color: 'var(--muted)' }}>
-                10 SOL ref · T22 fee {(asset.currentFeeBps || 200) / 100}% · {sim.effectiveLpExposurePct.toFixed(1)}% effective LP · Devnet live
+                10 SOL ref · T22 fee {(asset.currentFeeBps || 200) / 100}% · {sim.effectiveLpExposurePct.toFixed(1)}% effective LP · Mainnet live
               </span>
               <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
                 <a href={simApiUrl} target="_blank" rel="noreferrer" className="pos" style={{ textDecoration: 'none' }}>
                   JSON API <ExternalLink size={10} />
                 </a>
-                <a href="https://solscan.io/account/8gyrzcYivmXj4itFgTTbXbdnusVUQRQ6AyqhQvqo8XXQ?cluster=devnet" target="_blank" rel="noreferrer" className="gold" style={{ textDecoration: 'none' }}>
-                  Devnet Program <ExternalLink size={10} />
+                <a href={LINKS.SOLSCAN_BLENDER_VAULTS} target="_blank" rel="noreferrer" className="gold" style={{ textDecoration: 'none' }}>
+                  Mainnet Program <ExternalLink size={10} />
+                </a>
+                <a href={LINKS.SOLSCAN_BLENDER_VAULT_MAINNET} target="_blank" rel="noreferrer" className="pos" style={{ textDecoration: 'none' }}>
+                  Mainnet Vault <ExternalLink size={10} />
                 </a>
                 <a href={LINKS.BLENDER_VAULTS} target="_blank" rel="noreferrer" className="gold" style={{ textDecoration: 'none' }}>
                   blender-vaults <ExternalLink size={10} />
