@@ -87,6 +87,15 @@ export function classifyTransaction(signature: string, tx: any): ParsedEvent {
   const postBal = Number(tx?.meta?.postBalances?.[0] ?? 0) / 1e9
   const solDelta = postBal - preBal
   const toroDelta = actorToroDelta !== 0 ? actorToroDelta : maxToroDelta
+  const absToro = Math.abs(toroDelta)
+  const absSol = Math.abs(solDelta)
+  const fmtQty = (n: number): string => {
+    const a = Math.abs(n)
+    if (!Number.isFinite(a) || a === 0) return '0'
+    if (a >= 0.0001) return a.toFixed(4)
+    if (a >= 0.000001) return a.toFixed(6).replace(/0+$/, '')
+    return a.toFixed(8).replace(/0+$/, '')
+  }
 
   const hasBurn = logStr.includes('Instruction: Burn') || logStr.includes('BurnChecked')
   const hasWithheld = logStr.includes('WithdrawWithheld') || logStr.includes('HarvestWithheld')
@@ -101,20 +110,34 @@ export function classifyTransaction(signature: string, tx: any): ParsedEvent {
 
   let kind = 'TRANSFER'
   let label = 'MAINNET PULSE'
-  let detail = `${Math.abs(toroDelta).toFixed(4)} toroSOL transfer`
+  let detail = absToro >= 0.000001 ? `${fmtQty(absToro)} toroSOL transfer` : 'toroSOL mainnet pulse'
 
   if (hasWithdraw && hasWithheld) {
     kind = 'REDEEM_NAV'
     label = 'REDEEM + FEE SWEEP'
-    detail = `${Math.abs(toroDelta).toFixed(4)} toroSOL -> ${Math.abs(solDelta).toFixed(4)} SOL (+ T22 fee sweep)`
+    detail =
+      absToro >= 0.0001 && absSol >= 0.0001
+        ? `${fmtQty(absToro)} toroSOL -> ${fmtQty(absSol)} SOL (+ T22 fee sweep)`
+        : absSol >= 0.0001
+          ? `Swept withheld fees -> ${fmtQty(absSol)} SOL`
+          : absToro >= 0.000001
+            ? `Swept ${fmtQty(absToro)} toroSOL fees`
+            : 'T22 fee sweep + StakePool redeem'
   } else if (hasWithdraw) {
     kind = 'REDEEM_NAV'
     label = 'NATIVE STAKE REDEEM'
-    detail = `${Math.abs(toroDelta).toFixed(4)} toroSOL -> ${Math.abs(solDelta).toFixed(4)} SOL`
-  } else if (hasBurn && hasStakeCrank && !hasWithheld && Math.abs(toroDelta) > 0.0001) {
+    detail =
+      absToro >= 0.0001 && absSol >= 0.0001
+        ? `${fmtQty(absToro)} toroSOL -> ${fmtQty(absSol)} SOL`
+        : absSol >= 0.0001
+          ? `Redeemed ${fmtQty(absSol)} SOL`
+          : absToro >= 0.000001
+            ? `Redeemed ${fmtQty(absToro)} toroSOL`
+            : 'Native StakePool redeem'
+  } else if (hasBurn && hasStakeCrank && !hasWithheld && absToro > 0.0001) {
     kind = 'BURN_TO_NAV'
     label = 'BURN TO NAV FLOOR ↑'
-    detail = `Burned ${Math.abs(toroDelta).toFixed(4)} toroSOL permanently (+crank)`
+    detail = `Burned ${fmtQty(absToro)} toroSOL permanently (+crank)`
   } else if (hasBurn || hasWithheld) {
     kind = 'BURN_CRANK'
     label = 'T22 FEE BURN + NAV UP'
@@ -122,15 +145,29 @@ export function classifyTransaction(signature: string, tx: any): ParsedEvent {
   } else if (hasDepositSol) {
     kind = 'MINT_NAV'
     label = 'DIRECT 0% NAV MINT'
-    detail = `${Math.abs(solDelta).toFixed(4)} SOL -> ${Math.abs(toroDelta).toFixed(4)} toroSOL`
+    detail =
+      absSol >= 0.0001 && absToro >= 0.000001
+        ? `${fmtQty(absSol)} SOL -> ${fmtQty(absToro)} toroSOL`
+        : absToro >= 0.000001
+          ? `Minted ${fmtQty(absToro)} toroSOL (0% NAV)`
+          : absSol >= 0.0001
+            ? `Deposited ${fmtQty(absSol)} SOL (0% NAV)`
+            : 'Direct 0% NAV mint'
   } else if (hasSwap && actor !== ADDR.OPERATOR) {
     kind = toroDelta >= 0 ? 'ORCA_BUY' : 'ORCA_SELL'
     label = toroDelta >= 0 ? 'ATOMIC ARB SNIPE' : 'ORCA WHIRLPOOL SELL'
-    detail = `${Math.abs(toroDelta).toFixed(4)} toroSOL (${Math.abs(solDelta).toFixed(3)} SOL leg)`
+    detail =
+      absToro >= 0.0001 && absSol >= 0.0001
+        ? `${fmtQty(absToro)} toroSOL (${fmtQty(absSol)} SOL)`
+        : absSol >= 0.0001
+          ? `Orca swap (${fmtQty(absSol)} SOL)`
+          : absToro >= 0.000001
+            ? `${fmtQty(absToro)} toroSOL swap`
+            : 'Orca Whirlpool swap'
   } else if (hasLiquidity) {
     kind = 'LP_SHIFT'
     label = 'MULETA LP SHIFT'
-    detail = `CLMM range rebalance (${Math.abs(solDelta).toFixed(3)} SOL)`
+    detail = absSol >= 0.0001 ? `CLMM range rebalance (${fmtQty(absSol)} SOL)` : 'CLMM range rebalance'
   } else if (hasStakeCrank) {
     kind = 'STAKE_CRANK'
     label = 'SANCTUM EPOCH CRANK'

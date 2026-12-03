@@ -61,6 +61,12 @@ import {
   renderBlinkSquareIconPng,
 } from '../functions/api/_actions'
 import {
+  handleActionsBlenderDeposit,
+  handleActionsBlenderHedge,
+  handleActionsBlenderLong,
+  handleActionsBlenderShort,
+} from '../functions/api/_blenderActions'
+import {
   handleLlmsRoute,
   handleOpenApiRoute,
   handleRobotsRoute,
@@ -1382,6 +1388,18 @@ export default {
         ? safeDecode(pathname.slice('/api/actions/launch/'.length))
         : ''
       return handleActionsLaunch(request, env, sub)
+    }
+    if (pathname === '/api/actions/deposit') {
+      return handleActionsBlenderDeposit(request, env)
+    }
+    if (pathname === '/api/actions/short') {
+      return handleActionsBlenderShort(request, env)
+    }
+    if (pathname === '/api/actions/long') {
+      return handleActionsBlenderLong(request, env)
+    }
+    if (pathname === '/api/actions/hedge') {
+      return handleActionsBlenderHedge(request, env)
     }
 
     // Clean SVG favicon on /favicon.ico so browsers never receive SPA HTML

@@ -1,7 +1,12 @@
 import { describe, expect, test } from 'bun:test'
 import { ADDR } from '../functions/api/_shared'
 import { PublicKey } from '../functions/api/_sol'
-import { buildBlenderDepositIx, buildBlenderWithdrawIx, BLENDER_IX_DISCRIM } from '../functions/api/blender'
+import {
+  buildBlenderDepositIx,
+  buildBlenderWithdrawIx,
+  BLENDER_IX_DISCRIM,
+  decodeBlenderSimulationError,
+} from '../functions/api/blender'
 import { handleGetBounties, resetBountiesCacheForTest } from '../functions/api/bounties'
 import { cleanEventForDisplay } from '../functions/api/events'
 import { MCP_PROTOCOL_VERSION, MCP_TOOLS } from '../functions/api/mcp'
@@ -395,5 +400,45 @@ describe('Remote Stateless MCP, AI-Agent Discovery & Live Searcher Bounties (0 K
       detail: '0.0000 toroSOL (0.0946 SOL leg)',
     })
     expect(cleanSwap?.detail).toBe('Orca swap (0.0946 SOL)')
+
+    // 5. Human-readable VaultError & SPL simulation error decoder
+    expect(decodeBlenderSimulationError({ InstructionError: [1, { Custom: 12005 }] }, [], 'deposit')).toContain(
+      'oracle refresh',
+    )
+    expect(decodeBlenderSimulationError({ InstructionError: [1, { Custom: 1 }] }, [], 'deposit')).toContain(
+      'Insufficient USDC',
+    )
+    expect(decodeBlenderSimulationError('AccountNotFound', [], 'withdraw')).toContain('bVAULT')
   })
+
+  test('5. All 4 Blender Solana Actions v2.2 Blinks endpoints (/api/actions/{deposit,short,long,hedge}) serve GET & POST', async () => {
+    for (const kind of ['deposit', 'short', 'long', 'hedge'] as const) {
+      const getRes = await worker.fetch(new Request(`https://torosol.fun/api/actions/${kind}`), env, makeCtx())
+      expect(getRes.status).toBe(200)
+      expect(getRes.headers.get('X-Action-Version')).toBe('2.2')
+      expect(getRes.headers.get('X-Blockchain-Ids')).toBe('solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp')
+      const getText = await getRes.text()
+      expect(getText).not.toContain('\u2014')
+      expect(getText.toLowerCase()).not.toContain(nonMainnetTag)
+      const getJson = JSON.parse(getText)
+      expect(getJson.type).toBe('action')
+      expect(Array.isArray(getJson.links.actions)).toBe(true)
+
+      const postRes = await worker.fetch(
+        new Request(`https://torosol.fun/api/actions/${kind}?amount=0.1`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ account: ADDR.OPERATOR }),
+        }),
+        env,
+        makeCtx(),
+      )
+      expect(postRes.status).toBe(200)
+      expect(postRes.headers.get('X-Action-Version')).toBe('2.2')
+      const postJson = (await postRes.json()) as any
+      expect(postJson.type).toBe('transaction')
+      expect(typeof postJson.transaction).toBe('string')
+      expect(postJson.transaction.length).toBeGreaterThan(100)
+    }
+  }, 20_000)
 })

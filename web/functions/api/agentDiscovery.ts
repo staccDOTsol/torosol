@@ -154,6 +154,10 @@ ${liveList || `- toroSOL (${ADDR.TORO_MINT}): kind=TOROSOL, floor=${navSol}, cur
 - GET/POST /api/actions/swap (and /api/actions/swap/:pair)
 - GET/POST /api/actions/crank (and /api/actions/crank/:mint)
 - GET/POST /api/actions/launch (and POST /api/actions/launch/next)
+- GET/POST /api/actions/deposit (Mainnet BlenderVaults USDC -> bVAULT Blink)
+- GET/POST /api/actions/short (Mainnet BlenderVaults bSHORT-3x Blink)
+- GET/POST /api/actions/long (Mainnet BlenderVaults bLONG-3x Blink)
+- GET/POST /api/actions/hedge (Mainnet BlenderBinary Gaussian pm-AMM Blink)
 
 ## External Keeper & Searcher Quickstart
 \`\`\`bash
@@ -441,7 +445,7 @@ export async function handleLlmsRoute(
   full = false,
 ): Promise<Response> {
   if (request.method === 'OPTIONS') return textResponse('', 'text/plain; charset=utf-8', 'OPTIONS', 300)
-  const cacheUrl = `https://torosol.fun/__internal_cache/${full ? 'llms_full_v4' : 'llms_txt_v4'}`
+  const cacheUrl = `https://torosol.fun/__internal_cache/${full ? 'llms_full_v5' : 'llms_txt_v5'}`
   const cached = await matchEdgeCache<{ text: string; at: number }>(cacheUrl)
   if (cached && cached.text && Date.now() - cached.at < DISCOVERY_EDGE_TTL_S * 1000) {
     return textResponse(cached.text, 'text/plain; charset=utf-8', request.method)

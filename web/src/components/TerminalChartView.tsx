@@ -158,7 +158,8 @@ export function TerminalChartView({
   const [confirmRenounce, setConfirmRenounce] = useState(false)
   const [blenderPreset, setBlenderPreset] = useState<'cc' | 'dn' | 'hybrid'>('hybrid')
   const [blenderActionTab, setBlenderActionTab] = useState<'deposit' | 'withdraw'>('deposit')
-  const [blenderAmount, setBlenderAmount] = useState('10')
+  const [blenderAmount, setBlenderAmount] = useState('1')
+  const [blenderAmountDirty, setBlenderAmountDirty] = useState(false)
   const [blenderBusy, setBlenderBusy] = useState(false)
   const [blenderMsg, setBlenderMsg] = useState<{ ok: boolean; text: string; sig?: string } | null>(null)
   const [blenderVaultInfo, setBlenderVaultInfo] = useState<{
@@ -168,6 +169,11 @@ export function TerminalChartView({
     walletShareBalance: number
     walletShareRaw: string
   } | null>(null)
+
+  const formatMaxUsdc = (bal: number): string => {
+    const floored = Math.floor(bal * 100) / 100
+    return floored >= 0.01 ? floored.toFixed(2) : bal > 0 ? bal.toFixed(4) : '0'
+  }
 
   const refreshBlenderVault = async (walletAddr: string | null) => {
     try {
@@ -183,21 +189,39 @@ export function TerminalChartView({
         walletShareRaw?: string
       }
       if (!j.ok) return
-      setBlenderVaultInfo({
+      const nextInfo = {
         totalAssetsUsdc: Number(j.totalAssetsUsdc ?? 0),
         sharePriceUsdc: Number(j.sharePriceUsdc ?? 1),
         walletUsdcBalance: Number(j.walletUsdcBalance ?? 0),
         walletShareBalance: Number(j.walletShareBalance ?? 0),
         walletShareRaw: String(j.walletShareRaw ?? '0'),
-      })
+      }
+      setBlenderVaultInfo(nextInfo)
+      if (walletAddr && !blenderAmountDirty && blenderActionTab === 'deposit') {
+        if (nextInfo.walletUsdcBalance >= 0.01 && nextInfo.walletUsdcBalance < 1) {
+          setBlenderAmount(formatMaxUsdc(nextInfo.walletUsdcBalance))
+        } else if (nextInfo.walletUsdcBalance >= 10) {
+          setBlenderAmount('10')
+        } else if (nextInfo.walletUsdcBalance >= 1) {
+          setBlenderAmount('1')
+        }
+      }
     } catch {
       // Non-fatal background refresh
     }
   }
 
   useEffect(() => {
+    setBlenderAmountDirty(false)
     void refreshBlenderVault(connectedWallet)
   }, [connectedWallet])
+
+  const parsedBlenderAmt = Number(blenderAmount)
+  const blenderBalanceInsufficient =
+    Boolean(connectedWallet && blenderVaultInfo && Number.isFinite(parsedBlenderAmt) && parsedBlenderAmt > 0) &&
+    (blenderActionTab === 'deposit'
+      ? parsedBlenderAmt > (blenderVaultInfo?.walletUsdcBalance ?? 0) + 1e-6
+      : parsedBlenderAmt > (blenderVaultInfo?.walletShareBalance ?? 0) + 1e-9)
 
   const handleBlenderTx = async () => {
     setBlenderMsg(null)
@@ -216,6 +240,26 @@ export function TerminalChartView({
         text: blenderActionTab === 'deposit' ? 'Enter a USDC amount >= 0.01' : 'Enter a bVAULT share amount > 0',
       })
       return
+    }
+    if (blenderActionTab === 'deposit' && amt < 0.01) {
+      setBlenderMsg({ ok: false, text: 'Minimum deposit is 0.01 USDC' })
+      return
+    }
+    if (blenderVaultInfo) {
+      if (blenderActionTab === 'deposit' && amt > blenderVaultInfo.walletUsdcBalance + 1e-6) {
+        setBlenderMsg({
+          ok: false,
+          text: `Insufficient USDC (wallet has ${blenderVaultInfo.walletUsdcBalance.toFixed(2)} USDC). Click Use Max to adjust.`,
+        })
+        return
+      }
+      if (blenderActionTab === 'withdraw' && amt > blenderVaultInfo.walletShareBalance + 1e-9) {
+        setBlenderMsg({
+          ok: false,
+          text: `Insufficient bVAULT (wallet has ${blenderVaultInfo.walletShareBalance.toFixed(4)} bVAULT).`,
+        })
+        return
+      }
     }
     setBlenderBusy(true)
     try {
@@ -240,17 +284,17 @@ export function TerminalChartView({
         error?: string
         unsignedTxBase64?: string
         estimatedOut?: number
-        simulation?: { ok: boolean; err: unknown }
+        simulation?: { ok: boolean; err: unknown; errorMessage?: string | null }
       }
       if (!res.ok || !json.unsignedTxBase64) {
         throw new Error(json?.error || `BlenderVaults prepare failed (HTTP ${res.status})`)
       }
       if (json.simulation && !json.simulation.ok) {
-        const errTxt = typeof json.simulation.err === 'string' ? json.simulation.err : JSON.stringify(json.simulation.err)
         throw new Error(
-          blenderActionTab === 'deposit'
-            ? `Mainnet simulation failed (check USDC balance >= ${amt}): ${errTxt}`
-            : `Mainnet simulation failed (check bVAULT share balance): ${errTxt}`,
+          json.simulation.errorMessage ||
+            (blenderActionTab === 'deposit'
+              ? 'Mainnet deposit simulation failed - verify USDC and SOL balance and retry'
+              : 'Mainnet withdraw simulation failed - verify bVAULT and SOL balance and retry'),
         )
       }
       const sig = await onSignAndBroadcast(json.unsignedTxBase64)
@@ -1409,7 +1453,9 @@ export function TerminalChartView({
                     className="copy-mini"
                     onClick={() => {
                       setBlenderActionTab('deposit')
-                      setBlenderAmount('10')
+                      setBlenderAmountDirty(false)
+                      const bal = blenderVaultInfo?.walletUsdcBalance ?? 0
+                      setBlenderAmount(bal >= 0.01 && bal < 1 ? formatMaxUsdc(bal) : bal >= 10 ? '10' : '1')
                       setBlenderMsg(null)
                     }}
                     style={{
@@ -1426,10 +1472,11 @@ export function TerminalChartView({
                     className="copy-mini"
                     onClick={() => {
                       setBlenderActionTab('withdraw')
+                      setBlenderAmountDirty(false)
                       setBlenderAmount(
                         blenderVaultInfo && blenderVaultInfo.walletShareBalance > 0
                           ? blenderVaultInfo.walletShareBalance.toFixed(4)
-                          : '1',
+                          : '0',
                       )
                       setBlenderMsg(null)
                     }}
@@ -1456,9 +1503,13 @@ export function TerminalChartView({
                   min="0"
                   step="any"
                   value={blenderAmount}
-                  onChange={(e) => setBlenderAmount(e.target.value)}
+                  onChange={(e) => {
+                    setBlenderAmountDirty(true)
+                    setBlenderAmount(e.target.value)
+                    setBlenderMsg(null)
+                  }}
                   aria-label={blenderActionTab === 'deposit' ? 'USDC deposit amount' : 'bVAULT withdraw amount'}
-                  placeholder={blenderActionTab === 'deposit' ? '10 USDC' : '1.0 bVAULT'}
+                  placeholder={blenderActionTab === 'deposit' ? '0.10 USDC' : '1.0 bVAULT'}
                   style={{
                     flex: '1 1 110px',
                     minWidth: 96,
@@ -1473,12 +1524,16 @@ export function TerminalChartView({
                 />
                 <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
                   {blenderActionTab === 'deposit'
-                    ? (['1', '10', '25', '100'] as const).map((v) => (
+                    ? (['0.10', '1', '10', '25'] as const).map((v) => (
                         <button
                           key={v}
                           type="button"
                           className="copy-mini"
-                          onClick={() => setBlenderAmount(v)}
+                          onClick={() => {
+                            setBlenderAmountDirty(true)
+                            setBlenderAmount(v)
+                            setBlenderMsg(null)
+                          }}
                           style={{ fontSize: 11 }}
                         >
                           ${v}
@@ -1494,6 +1549,8 @@ export function TerminalChartView({
                           type="button"
                           className="copy-mini"
                           onClick={() => {
+                            setBlenderAmountDirty(true)
+                            setBlenderMsg(null)
                             const bal = blenderVaultInfo?.walletShareBalance ?? 0
                             setBlenderAmount(bal > 0 ? (bal * frac).toFixed(6).replace(/0+$/, '').replace(/\.$/, '') : '0')
                           }}
@@ -1502,12 +1559,16 @@ export function TerminalChartView({
                           {lbl}
                         </button>
                       ))}
-                  {blenderActionTab === 'deposit' && connectedWallet && (blenderVaultInfo?.walletUsdcBalance ?? 0) > 0 && (
+                  {blenderActionTab === 'deposit' && connectedWallet && (blenderVaultInfo?.walletUsdcBalance ?? 0) >= 0.01 && (
                     <button
                       type="button"
                       className="copy-mini"
-                      onClick={() => setBlenderAmount((blenderVaultInfo?.walletUsdcBalance ?? 0).toFixed(2))}
-                      style={{ fontSize: 11 }}
+                      onClick={() => {
+                        setBlenderAmountDirty(true)
+                        setBlenderMsg(null)
+                        setBlenderAmount(formatMaxUsdc(blenderVaultInfo?.walletUsdcBalance ?? 0))
+                      }}
+                      style={{ fontSize: 11, borderColor: 'rgba(0,255,148,0.45)', color: 'var(--emerald)' }}
                     >
                       Max
                     </button>
@@ -1529,6 +1590,44 @@ export function TerminalChartView({
                         : `Withdraw ${blenderAmount || '0'} bVAULT`}
                 </button>
               </div>
+
+              {blenderBalanceInsufficient && blenderVaultInfo && (
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 11.5, color: 'var(--gold)' }}>
+                  <span>
+                    {blenderActionTab === 'deposit'
+                      ? `Insufficient USDC (wallet has ${blenderVaultInfo.walletUsdcBalance.toFixed(2)} USDC)`
+                      : `Insufficient bVAULT (wallet has ${blenderVaultInfo.walletShareBalance.toFixed(4)} bVAULT)`}
+                  </span>
+                  {blenderActionTab === 'deposit' && blenderVaultInfo.walletUsdcBalance >= 0.01 && (
+                    <button
+                      type="button"
+                      className="copy-mini"
+                      onClick={() => {
+                        setBlenderAmountDirty(true)
+                        setBlenderMsg(null)
+                        setBlenderAmount(formatMaxUsdc(blenderVaultInfo.walletUsdcBalance))
+                      }}
+                      style={{ fontSize: 11, borderColor: 'var(--gold)', color: 'var(--gold)' }}
+                    >
+                      Use Max ({formatMaxUsdc(blenderVaultInfo.walletUsdcBalance)} USDC)
+                    </button>
+                  )}
+                  {blenderActionTab === 'withdraw' && blenderVaultInfo.walletShareBalance > 0 && (
+                    <button
+                      type="button"
+                      className="copy-mini"
+                      onClick={() => {
+                        setBlenderAmountDirty(true)
+                        setBlenderMsg(null)
+                        setBlenderAmount(blenderVaultInfo.walletShareBalance.toFixed(6).replace(/0+$/, '').replace(/\.$/, ''))
+                      }}
+                      style={{ fontSize: 11, borderColor: 'var(--gold)', color: 'var(--gold)' }}
+                    >
+                      Set Max
+                    </button>
+                  )}
+                </div>
+              )}
 
               {blenderMsg && (
                 <div className={`sim-box ${blenderMsg.ok ? 'ok' : 'bad'}`} style={{ fontSize: 11.5 }}>

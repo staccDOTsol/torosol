@@ -154,6 +154,10 @@ export const ACTIONS_JSON_PAYLOAD = {
     { pathPattern: '/launch', apiPath: '/api/actions/launch' },
     { pathPattern: '/launch/**', apiPath: '/api/actions/launch/**' },
     { pathPattern: '/create', apiPath: '/api/actions/launch' },
+    { pathPattern: '/deposit', apiPath: '/api/actions/deposit' },
+    { pathPattern: '/short', apiPath: '/api/actions/short' },
+    { pathPattern: '/long', apiPath: '/api/actions/long' },
+    { pathPattern: '/hedge', apiPath: '/api/actions/hedge' },
     { pathPattern: '/api/actions/**', apiPath: '/api/actions/**' },
   ],
 } as const

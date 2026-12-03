@@ -92,9 +92,18 @@ export function cleanEventForDisplay(ev: StoredProtocolEvent): StoredProtocolEve
     detail = `${fmtFeedQty(toroAmt)} toroSOL swap`
   }
 
-  // Drop pure 0.0000 transfer/burn noise rows
+  // Drop pure 0.0000 transfer/burn/crank noise rows
   if (/^0\.0+\s+toroSOL(?:\s+transfer.*)?$/i.test(detail)) return null
   if (/^Burned\s+0\.0+\s+toroSOL/i.test(detail) && ev.toroBurned <= 0 && ev.amountIn <= 0 && ev.amountOut <= 0) {
+    return null
+  }
+  if (
+    (ev.kind === 'CRANK_60_40' || ev.kind === 'BURN') &&
+    ev.toroBurned <= 0 &&
+    ev.amountIn <= 0 &&
+    ev.amountOut <= 0 &&
+    (detail === '60/40 Crank fee sweep' || detail.startsWith('Burn to NAV floor'))
+  ) {
     return null
   }
 
@@ -217,7 +226,7 @@ export async function handleGetEvents(
     return memHit.data
   }
 
-  const edgeUrl = `https://torosol.fun/__internal_cache/events_v24/${encodeURIComponent(mint ?? 'all')}/${encodeURIComponent(kind ?? 'all')}/${limit}`
+  const edgeUrl = `https://torosol.fun/__internal_cache/events_v25/${encodeURIComponent(mint ?? 'all')}/${encodeURIComponent(kind ?? 'all')}/${limit}`
   const edgeHit = await matchEdgeCache<EventsApiResponse>(edgeUrl)
   if (edgeHit && edgeHit.updatedAt && now - Date.parse(edgeHit.updatedAt) < EVENTS_EDGE_TTL_MS) {
     isolateEventsCache.set(cacheKey, { data: edgeHit, at: now })

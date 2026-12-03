@@ -54,6 +54,88 @@ export const BLENDER_IX_DISCRIM = {
   withdraw: 6,
 } as const
 
+const VAULT_ERROR_MESSAGES: Record<number, string> = {
+  6000: 'Unauthorized vault caller',
+  6001: 'Vault deposits are currently paused on-chain',
+  6002: 'Amount must be greater than zero',
+  6003: 'Amount is too small to mint shares',
+  6004: 'Slippage tolerance exceeded - please retry',
+  6005: 'Vault oracle refresh in progress - please retry in a few seconds',
+  6006: 'Oracle confidence interval too wide - please retry shortly',
+  6007: 'Mark price deviates too far from oracle - please retry shortly',
+  6008: 'Rebalance cooldown active',
+  6009: 'No rebalance trigger condition active',
+  6010: 'Post-rebalance slippage ceiling exceeded',
+  6011: 'Post-rebalance net delta exceeds tolerance',
+  6012: 'Post-rebalance margin ratio below safe floor',
+  6013: 'Parameter exceeds immutable hard protocol ceiling',
+  6014: 'Invalid strategy or risk configuration',
+  6015: 'Vault is insolvent',
+  6016: 'Binary hedge allocation exceeds budget cap',
+  6017: 'Reentrancy guard triggered',
+  6018: 'Invalid venue program or account binding',
+  6019: 'Unsupported token program',
+  6020: 'Aliased source and destination accounts',
+  6021: 'Arithmetic overflow or underflow',
+}
+
+export function decodeBlenderSimulationError(
+  err: unknown,
+  logs: string[] | undefined,
+  action: 'deposit' | 'withdraw',
+): string | null {
+  if (err === null || err === undefined) return null
+  const logJoined = (logs ?? []).join('\n').toLowerCase()
+  if (typeof err === 'string') {
+    if (err === 'AccountNotFound') {
+      return action === 'deposit'
+        ? 'No USDC balance or SOL fee account found in this wallet'
+        : 'No bVAULT share balance found in this wallet'
+    }
+    if (err === 'InsufficientFundsForRent') {
+      return 'Insufficient SOL balance for account rent and transaction fee'
+    }
+    return `Mainnet simulation rejected: ${err}`
+  }
+  const ixErr = (err as Record<string, unknown>)?.InstructionError
+  if (Array.isArray(ixErr) && ixErr.length >= 2) {
+    const inner = ixErr[1]
+    if (typeof inner === 'string') {
+      if (inner === 'InsufficientFunds') {
+        return action === 'deposit' ? 'Insufficient USDC or SOL balance' : 'Insufficient bVAULT or SOL balance'
+      }
+      if (inner === 'InvalidAccountData' || inner === 'UninitializedAccount') {
+        return action === 'deposit'
+          ? 'No USDC token account found in this wallet'
+          : 'No bVAULT share account found in this wallet'
+      }
+      return `Mainnet simulation rejected: ${inner}`
+    }
+    if (inner && typeof inner === 'object' && 'Custom' in inner) {
+      const code = Number((inner as Record<string, unknown>).Custom)
+      const normalized = code >= 12000 && code <= 12021 ? code - 6000 : code
+      if (normalized === 6003 && action === 'withdraw') {
+        return 'Insufficient bVAULT share balance for this withdrawal'
+      }
+      if (VAULT_ERROR_MESSAGES[normalized]) {
+        return VAULT_ERROR_MESSAGES[normalized]!
+      }
+      if (code === 1 || logJoined.includes('insufficient funds')) {
+        return action === 'deposit'
+          ? 'Insufficient USDC balance for this deposit'
+          : 'Insufficient bVAULT share balance for this withdrawal'
+      }
+      return `On-chain program error (code ${code})`
+    }
+  }
+  if (logJoined.includes('insufficient funds')) {
+    return action === 'deposit'
+      ? 'Insufficient USDC balance for this deposit'
+      : 'Insufficient bVAULT share balance for this withdrawal'
+  }
+  return 'Mainnet simulation failed - verify wallet balance and retry'
+}
+
 export interface DecodedMainnetBlenderVault {
   address: PublicKey
   venueProgram: PublicKey
@@ -425,6 +507,10 @@ export async function handlePrepareBlenderTx(
     [unsignedTxBase64, { encoding: 'base64', sigVerify: false, replaceRecentBlockhash: true, commitment: 'confirmed' }],
   )
 
+  const simErr = sim?.value?.err ?? null
+  const simLogs = sim?.value?.logs ?? []
+  const errorMessage = decodeBlenderSimulationError(simErr, simLogs, action)
+
   return {
     ok: true,
     kvWrites: 0,
@@ -439,10 +525,11 @@ export async function handlePrepareBlenderTx(
     minOutRaw: minOutRaw.toString(),
     unsignedTxBase64,
     simulation: {
-      ok: sim?.value?.err === null,
-      err: sim?.value?.err ?? null,
+      ok: simErr === null,
+      err: simErr,
+      errorMessage,
       unitsConsumed: Number(sim?.value?.unitsConsumed ?? 0),
-      logs: sim?.value?.logs ?? [],
+      logs: simLogs,
     },
   }
 }
