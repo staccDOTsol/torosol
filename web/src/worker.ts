@@ -1465,7 +1465,7 @@ export default {
       return res
     }
 
-    // Unified BlenderVaults 7-View Quant Terminal hosted at https://torosol.fun/blender/
+    // BlenderVaults Mainnet Vault UI hosted at https://torosol.fun/blender/
     if (url.pathname === '/blender') {
       const targetUrl = new URL(request.url)
       targetUrl.pathname = '/blender/'

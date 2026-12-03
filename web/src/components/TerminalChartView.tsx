@@ -31,7 +31,6 @@ import {
 } from 'lucide-react'
 import { CHAIN, FORMAL_PROOFS, LINKS, formatUsd, timeAgo } from '../lib/constants'
 import { AGGRO_PRESETS, calcCrankWaterfall } from '../lib/protocolMath'
-import { simulateDeltaNeutralTorosolLp } from '../lib/blenderInteropMath'
 import { buildRouterTokenCatalog, resolveFallbackTokenOption } from '../lib/protocolTx'
 import { buildAbsoluteShareUrl, buildTokenPath } from '../lib/router'
 import { TokenAvatar } from './TokenAvatar'
@@ -156,7 +155,6 @@ export function TerminalChartView({
   const [creatorBusy, setCreatorBusy] = useState(false)
   const [creatorMsg, setCreatorMsg] = useState<{ ok: boolean; text: string; sig?: string } | null>(null)
   const [confirmRenounce, setConfirmRenounce] = useState(false)
-  const [blenderPreset, setBlenderPreset] = useState<'cc' | 'dn' | 'hybrid'>('hybrid')
   const [blenderActionTab, setBlenderActionTab] = useState<'deposit' | 'withdraw'>('deposit')
   const [blenderAmount, setBlenderAmount] = useState('1')
   const [blenderAmountDirty, setBlenderAmountDirty] = useState(false)
@@ -165,6 +163,10 @@ export function TerminalChartView({
   const [blenderVaultInfo, setBlenderVaultInfo] = useState<{
     totalAssetsUsdc: number
     sharePriceUsdc: number
+    netDeltaBps: number
+    oraclePriceUsd: number | null
+    liveAprPct: number | null
+    torosolT22FeeBps: number | null
     walletUsdcBalance: number
     walletShareBalance: number
     walletShareRaw: string
@@ -178,20 +180,39 @@ export function TerminalChartView({
   const refreshBlenderVault = async (walletAddr: string | null) => {
     try {
       const qs = walletAddr ? `?wallet=${encodeURIComponent(walletAddr)}` : ''
-      const res = await fetch(`/api/blender/vault${qs}`)
-      if (!res.ok) return
-      const j = (await res.json()) as {
+      const [vaultRes, simRes] = await Promise.all([
+        fetch(`/api/blender/vault${qs}`),
+        fetch('/api/blender/simulate').catch(() => null),
+      ])
+      if (!vaultRes.ok) return
+      const j = (await vaultRes.json()) as {
         ok?: boolean
         totalAssetsUsdc?: number
         sharePriceUsdc?: number
+        netDeltaBps?: number
+        oraclePriceUsd?: number | null
         walletUsdcBalance?: number
         walletShareBalance?: number
         walletShareRaw?: string
       }
       if (!j.ok) return
+      const simJson =
+        simRes && simRes.ok
+          ? ((await simRes.json().catch(() => null)) as {
+              ok?: boolean
+              projectedNetAprPct?: number
+              torosolT22FeeBps?: number
+            } | null)
+          : null
       const nextInfo = {
         totalAssetsUsdc: Number(j.totalAssetsUsdc ?? 0),
         sharePriceUsdc: Number(j.sharePriceUsdc ?? 1),
+        netDeltaBps: Number(j.netDeltaBps ?? 0),
+        oraclePriceUsd: typeof j.oraclePriceUsd === 'number' && j.oraclePriceUsd > 0 ? j.oraclePriceUsd : null,
+        liveAprPct:
+          simJson?.ok && typeof simJson.projectedNetAprPct === 'number' ? simJson.projectedNetAprPct : null,
+        torosolT22FeeBps:
+          simJson?.ok && typeof simJson.torosolT22FeeBps === 'number' ? simJson.torosolT22FeeBps : null,
         walletUsdcBalance: Number(j.walletUsdcBalance ?? 0),
         walletShareBalance: Number(j.walletShareBalance ?? 0),
         walletShareRaw: String(j.walletShareRaw ?? '0'),
@@ -200,8 +221,8 @@ export function TerminalChartView({
       if (walletAddr && !blenderAmountDirty && blenderActionTab === 'deposit') {
         if (nextInfo.walletUsdcBalance >= 0.01 && nextInfo.walletUsdcBalance < 1) {
           setBlenderAmount(formatMaxUsdc(nextInfo.walletUsdcBalance))
-        } else if (nextInfo.walletUsdcBalance >= 10) {
-          setBlenderAmount('10')
+        } else if (nextInfo.walletUsdcBalance >= 5) {
+          setBlenderAmount('5')
         } else if (nextInfo.walletUsdcBalance >= 1) {
           setBlenderAmount('1')
         }
@@ -293,8 +314,8 @@ export function TerminalChartView({
         throw new Error(
           json.simulation.errorMessage ||
             (blenderActionTab === 'deposit'
-              ? 'Mainnet deposit simulation failed - verify USDC and SOL balance and retry'
-              : 'Mainnet withdraw simulation failed - verify bVAULT and SOL balance and retry'),
+              ? 'Mainnet deposit check failed. Verify USDC and SOL balance and retry.'
+              : 'Mainnet withdraw check failed. Verify bVAULT and SOL balance and retry.'),
         )
       }
       const sig = await onSignAndBroadcast(json.unsignedTxBase64)
@@ -1320,74 +1341,56 @@ export function TerminalChartView({
         )}
       </section>
 
-      {/* DELTA-NEUTRAL VAULTS (BLENDERVAULTS X MARGINFI V2) - TOP-LEVEL 1-CLICK PRESETS */}
+      {/* BLENDERVAULTS LIVE MAINNET VAULT CARD (ZERO CHOICE CLUTTER, MAINNET ONLY) */}
       {(() => {
-        const presetCfg =
-          blenderPreset === 'cc'
-            ? {
-                mode: 'cash_and_carry' as const,
-                leverage: 1,
-                label: '1x Cash & Carry',
-                hedgeLabel: '100% Spot + Perp Short',
-              }
-            : blenderPreset === 'dn'
-              ? {
-                  mode: 'clmm_delta_neutral' as const,
-                  leverage: 2,
-                  label: '2x CLMM DN',
-                  hedgeLabel: 'AutoFlip Bidirectional',
-                }
-              : {
-                  mode: 'marginfi_hybrid_gamma' as const,
-                  leverage: 3,
-                  label: '3x Marginfi Hybrid',
-                  hedgeLabel: 'Marginfi v2 + OUT_OF_RANGE Binary',
-                }
-        const liveTorosolT22FeeBps =
+        const liveT22FeeBps =
+          blenderVaultInfo?.torosolT22FeeBps ??
           (isToroSol && typeof asset.currentFeeBps === 'number' ? asset.currentFeeBps : undefined) ??
           (typeof state?.backing?.transferFeeBps === 'number' ? state.backing.transferFeeBps : undefined) ??
           500
-        const sim = simulateDeltaNeutralTorosolLp({
-          mode: presetCfg.mode,
-          equityAmount: 10,
-          leverage: presetCfg.leverage,
-          torosolT22FeeBps: liveTorosolT22FeeBps,
-          torosolNavApyPct: isToroSol && floorGainPct > 0 ? Number(floorGainPct.toFixed(2)) : undefined,
-          lpFeeAprPct: 42,
-          fundingAprPct: 11,
-          marginfiBorrowAprPct: 6.5,
-          outOfRangeHedgeBps: 150,
-        })
-        const simApiUrl = `/api/blender/simulate?mode=${presetCfg.mode}&equity=10&leverage=${presetCfg.leverage}&torosolT22FeeBps=${liveTorosolT22FeeBps}`
+        const liveOracleUsd =
+          blenderVaultInfo?.oraclePriceUsd ??
+          (typeof state?.prices?.navUsd === 'number' && state.prices.navUsd > 0 ? state.prices.navUsd : null)
+        const liveDeltaBps = blenderVaultInfo?.netDeltaBps ?? 0
+        const liveAprPct = blenderVaultInfo?.liveAprPct ?? null
+        const validPositiveAmt = Number.isFinite(parsedBlenderAmt) && parsedBlenderAmt > 0
+        const depositBelowMin = blenderActionTab === 'deposit' && validPositiveAmt && parsedBlenderAmt < 0.01
+        const blenderCtaDisabled =
+          blenderBusy ||
+          (Boolean(connectedWallet) && (!validPositiveAmt || depositBelowMin || blenderBalanceInsufficient))
+        const blenderCtaLabel = blenderBusy
+          ? 'Confirm in Wallet...'
+          : !connectedWallet
+            ? 'Connect Wallet'
+            : !validPositiveAmt
+              ? 'Enter amount'
+              : depositBelowMin
+                ? 'Min 0.01 USDC'
+                : blenderBalanceInsufficient && blenderVaultInfo
+                  ? blenderActionTab === 'deposit'
+                    ? `Insufficient USDC (have ${blenderVaultInfo.walletUsdcBalance.toFixed(2)})`
+                    : `Insufficient bVAULT (have ${blenderVaultInfo.walletShareBalance.toFixed(4)})`
+                  : blenderActionTab === 'deposit'
+                    ? `Deposit ${blenderAmount} USDC`
+                    : `Withdraw ${blenderAmount} bVAULT`
+
         return (
           <section className="card d4-activity-card">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
               <div className="d4-sec-h" style={{ margin: 0 }}>
                 <Shield size={15} style={{ color: 'var(--emerald)' }} />
-                <strong>Delta-Neutral Vaults (BlenderVaults x Marginfi v2)</strong>
+                <strong>BlenderVaults (toroSOL / USDC)</strong>
               </div>
-              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-                {(
-                  [
-                    ['cc', '1x Cash & Carry'],
-                    ['dn', '2x CLMM DN'],
-                    ['hybrid', '3x Marginfi Hybrid'],
-                  ] as const
-                ).map(([id, label]) => (
-                  <button
-                    key={id}
-                    type="button"
-                    className="copy-mini"
-                    onClick={() => setBlenderPreset(id)}
-                    style={{
-                      fontSize: 11.5,
-                      borderColor: blenderPreset === id ? 'var(--gold)' : undefined,
-                      color: blenderPreset === id ? 'var(--gold)' : undefined,
-                    }}
-                  >
-                    {label}
-                  </button>
-                ))}
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <a
+                  href={LINKS.SOLSCAN_BLENDER_VAULT_MAINNET}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="copy-mini"
+                  style={{ fontSize: 11.5, textDecoration: 'none' }}
+                >
+                  Vault <ExternalLink size={10} />
+                </a>
                 <a
                   href="/blender/"
                   className="copy-mini"
@@ -1400,44 +1403,44 @@ export function TerminalChartView({
                     background: 'rgba(0,255,148,0.08)',
                   }}
                 >
-                  Open 7-View Terminal -&gt;
+                  Open BlenderVaults -&gt;
                 </a>
               </div>
             </div>
+
             <div
               style={{
                 display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))',
+                gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
                 gap: 10,
                 marginTop: 10,
                 fontSize: 12,
               }}
             >
               <div>
-                <div style={{ color: 'var(--muted)', fontSize: 11 }}>LP / Perp / Borrow</div>
-                <div style={{ fontWeight: 600 }}>
-                  {sim.fLpPct.toFixed(1)}% / {sim.fPerpPct.toFixed(1)}% / {sim.marginfiBorrowAmount.toFixed(1)} SOL
+                <div style={{ color: 'var(--muted)', fontSize: 11 }}>Vault TVL</div>
+                <div style={{ fontWeight: 700 }}>
+                  {blenderVaultInfo ? `$${blenderVaultInfo.totalAssetsUsdc.toFixed(2)}` : '...'}
                 </div>
               </div>
               <div>
-                <div style={{ color: 'var(--muted)', fontSize: 11 }}>Net Delta</div>
-                <div className="pos" style={{ fontWeight: 600 }}>
-                  {sim.netDeltaBps} bps (Neutral)
+                <div style={{ color: 'var(--muted)', fontSize: 11 }}>Oracle Price</div>
+                <div style={{ fontWeight: 700 }}>
+                  {liveOracleUsd !== null ? `$${liveOracleUsd.toFixed(2)}` : '...'}
                 </div>
               </div>
               <div>
-                <div style={{ color: 'var(--muted)', fontSize: 11 }}>Projected Net APR</div>
-                <div className="gold" style={{ fontWeight: 600 }}>
-                  {sim.projectedNetAprPct.toFixed(2)}%
+                <div style={{ color: 'var(--muted)', fontSize: 11 }}>Mainnet Rate</div>
+                <div className="pos" style={{ fontWeight: 700 }}>
+                  {liveAprPct !== null ? `${liveAprPct.toFixed(1)}%` : '...'}{' '}
+                  <span style={{ color: 'var(--muted)', fontWeight: 500, fontSize: 11 }}>
+                    ({liveDeltaBps} bps · {(liveT22FeeBps / 100).toFixed(0)}% T22)
+                  </span>
                 </div>
-              </div>
-              <div>
-                <div style={{ color: 'var(--muted)', fontSize: 11 }}>Gamma Protection</div>
-                <div style={{ fontWeight: 600 }}>{presetCfg.hedgeLabel}</div>
               </div>
             </div>
 
-            {/* LIVE MAINNET DEPOSIT / WITHDRAW BAR (toroSOL/USDC BlenderVault DjZvjPia...) */}
+            {/* LIVE MAINNET DEPOSIT / WITHDRAW BAR */}
             <div
               style={{
                 marginTop: 12,
@@ -1459,7 +1462,7 @@ export function TerminalChartView({
                       setBlenderActionTab('deposit')
                       setBlenderAmountDirty(false)
                       const bal = blenderVaultInfo?.walletUsdcBalance ?? 0
-                      setBlenderAmount(bal >= 0.01 && bal < 1 ? formatMaxUsdc(bal) : bal >= 10 ? '10' : '1')
+                      setBlenderAmount(bal >= 0.01 && bal < 1 ? formatMaxUsdc(bal) : bal >= 5 ? '5' : '1')
                       setBlenderMsg(null)
                     }}
                     style={{
@@ -1469,7 +1472,7 @@ export function TerminalChartView({
                       color: blenderActionTab === 'deposit' ? 'var(--emerald)' : undefined,
                     }}
                   >
-                    Deposit USDC
+                    Deposit
                   </button>
                   <button
                     type="button"
@@ -1491,13 +1494,13 @@ export function TerminalChartView({
                       color: blenderActionTab === 'withdraw' ? 'var(--gold)' : undefined,
                     }}
                   >
-                    Withdraw bVAULT
+                    Withdraw
                   </button>
                 </div>
                 <span style={{ color: 'var(--muted)' }}>
                   {connectedWallet && blenderVaultInfo
-                    ? `Wallet: ${blenderVaultInfo.walletUsdcBalance.toFixed(2)} USDC · ${blenderVaultInfo.walletShareBalance.toFixed(4)} bVAULT (6gVze9WA...)`
-                    : `Live toroSOL/USDC Vault · bVAULT share 6gVze9WA... · TVL $${(blenderVaultInfo?.totalAssetsUsdc ?? 0).toFixed(2)}`}
+                    ? `${blenderVaultInfo.walletUsdcBalance.toFixed(2)} USDC · ${blenderVaultInfo.walletShareBalance.toFixed(4)} bVAULT`
+                    : 'Solana Mainnet · bVAULT'}
                 </span>
               </div>
 
@@ -1513,7 +1516,7 @@ export function TerminalChartView({
                     setBlenderMsg(null)
                   }}
                   aria-label={blenderActionTab === 'deposit' ? 'USDC deposit amount' : 'bVAULT withdraw amount'}
-                  placeholder={blenderActionTab === 'deposit' ? '0.10 USDC' : '1.0 bVAULT'}
+                  placeholder={blenderActionTab === 'deposit' ? '1.00 USDC' : '0.0000 bVAULT'}
                   style={{
                     flex: '1 1 110px',
                     minWidth: 96,
@@ -1528,7 +1531,7 @@ export function TerminalChartView({
                 />
                 <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
                   {blenderActionTab === 'deposit'
-                    ? (['0.10', '1', '10', '25'] as const).map((v) => (
+                    ? (['1', '5', '25'] as const).map((v) => (
                         <button
                           key={v}
                           type="button"
@@ -1563,10 +1566,11 @@ export function TerminalChartView({
                           {lbl}
                         </button>
                       ))}
-                  {blenderActionTab === 'deposit' && connectedWallet && (blenderVaultInfo?.walletUsdcBalance ?? 0) >= 0.01 && (
+                  {blenderActionTab === 'deposit' && (
                     <button
                       type="button"
                       className="copy-mini"
+                      disabled={!connectedWallet || (blenderVaultInfo?.walletUsdcBalance ?? 0) < 0.01}
                       onClick={() => {
                         setBlenderAmountDirty(true)
                         setBlenderMsg(null)
@@ -1581,57 +1585,18 @@ export function TerminalChartView({
                 <button
                   type="button"
                   className="cta-primary"
-                  disabled={blenderBusy}
+                  disabled={blenderCtaDisabled}
                   onClick={() => void handleBlenderTx()}
-                  style={{ padding: '7px 14px', fontSize: 12, whiteSpace: 'nowrap' }}
+                  style={{
+                    padding: '7px 14px',
+                    fontSize: 12,
+                    whiteSpace: 'nowrap',
+                    opacity: blenderCtaDisabled ? 0.55 : 1,
+                  }}
                 >
-                  {blenderBusy
-                    ? 'Building tx...'
-                    : !connectedWallet
-                      ? 'Connect Wallet to Deposit'
-                      : blenderActionTab === 'deposit'
-                        ? `Deposit ${blenderAmount || '0'} USDC`
-                        : `Withdraw ${blenderAmount || '0'} bVAULT`}
+                  {blenderCtaLabel}
                 </button>
               </div>
-
-              {blenderBalanceInsufficient && blenderVaultInfo && (
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 11.5, color: 'var(--gold)' }}>
-                  <span>
-                    {blenderActionTab === 'deposit'
-                      ? `Insufficient USDC (wallet has ${blenderVaultInfo.walletUsdcBalance.toFixed(2)} USDC)`
-                      : `Insufficient bVAULT (wallet has ${blenderVaultInfo.walletShareBalance.toFixed(4)} bVAULT)`}
-                  </span>
-                  {blenderActionTab === 'deposit' && blenderVaultInfo.walletUsdcBalance >= 0.01 && (
-                    <button
-                      type="button"
-                      className="copy-mini"
-                      onClick={() => {
-                        setBlenderAmountDirty(true)
-                        setBlenderMsg(null)
-                        setBlenderAmount(formatMaxUsdc(blenderVaultInfo.walletUsdcBalance))
-                      }}
-                      style={{ fontSize: 11, borderColor: 'var(--gold)', color: 'var(--gold)' }}
-                    >
-                      Use Max ({formatMaxUsdc(blenderVaultInfo.walletUsdcBalance)} USDC)
-                    </button>
-                  )}
-                  {blenderActionTab === 'withdraw' && blenderVaultInfo.walletShareBalance > 0 && (
-                    <button
-                      type="button"
-                      className="copy-mini"
-                      onClick={() => {
-                        setBlenderAmountDirty(true)
-                        setBlenderMsg(null)
-                        setBlenderAmount(blenderVaultInfo.walletShareBalance.toFixed(6).replace(/0+$/, '').replace(/\.$/, ''))
-                      }}
-                      style={{ fontSize: 11, borderColor: 'var(--gold)', color: 'var(--gold)' }}
-                    >
-                      Set Max
-                    </button>
-                  )}
-                </div>
-              )}
 
               {blenderMsg && (
                 <div className={`sim-box ${blenderMsg.ok ? 'ok' : 'bad'}`} style={{ fontSize: 11.5 }}>
@@ -1645,40 +1610,12 @@ export function TerminalChartView({
                         rel="noreferrer"
                         style={{ color: 'var(--emerald)', textDecoration: 'underline' }}
                       >
-                        View Solscan Tx
+                        Solscan
                       </a>
                     </>
                   )}
                 </div>
               )}
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginTop: 10, fontSize: 11 }}>
-              <span style={{ color: 'var(--muted)' }}>
-                10 SOL ref · T22 fee {liveTorosolT22FeeBps / 100}% · {sim.effectiveLpExposurePct.toFixed(1)}% effective LP · Mainnet live
-              </span>
-              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-                <a href={simApiUrl} target="_blank" rel="noreferrer" className="pos" style={{ textDecoration: 'none' }}>
-                  JSON API <ExternalLink size={10} />
-                </a>
-                <a href={LINKS.SOLSCAN_BLENDER_VAULTS} target="_blank" rel="noreferrer" className="gold" style={{ textDecoration: 'none' }}>
-                  Mainnet Program <ExternalLink size={10} />
-                </a>
-                <a href={LINKS.SOLSCAN_BLENDER_VAULT_MAINNET} target="_blank" rel="noreferrer" className="pos" style={{ textDecoration: 'none' }}>
-                  Mainnet Vault <ExternalLink size={10} />
-                </a>
-                <a href={LINKS.BLENDER_VAULTS} target="_blank" rel="noreferrer" className="gold" style={{ textDecoration: 'none' }}>
-                  blender-vaults <ExternalLink size={10} />
-                </a>
-                <a
-                  href="https://github.com/staccDOTsol/torosol/blob/main/formal/ToroFormal/BlenderInterop.lean"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="pos"
-                  style={{ textDecoration: 'none' }}
-                >
-                  BlenderInterop.lean <ExternalLink size={10} />
-                </a>
-              </div>
             </div>
           </section>
         )

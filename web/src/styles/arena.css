@@ -6083,6 +6083,100 @@ html[data-fx="off"] .d4-lightbox-img,
   cursor: pointer;
 }
 
+.d4-wallet-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  background: rgba(5, 5, 10, 0.78);
+  backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.d4-wallet-modal-card {
+  width: 400px;
+  max-width: calc(100vw - 32px);
+  max-height: 85vh;
+  overflow-y: auto;
+  margin: auto;
+  background: #111320;
+  border: 1px solid rgba(255, 184, 0, 0.38);
+  border-radius: 16px;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  box-shadow: 0 24px 72px rgba(0, 0, 0, 0.8);
+}
+
+.d4-wallet-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.d4-wallet-modal-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.d4-wallet-modal-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.d4-wallet-modal-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 13px;
+  border-radius: 11px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+  color: #f8fafc;
+  font-size: 13.5px;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.d4-wallet-modal-item:hover {
+  border-color: rgba(255, 184, 0, 0.55);
+  background: rgba(255, 184, 0, 0.08);
+}
+
+.d4-wallet-modal-item-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.d4-wallet-modal-icon {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+}
+
+.d4-wallet-modal-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--gold);
+}
+
 .d4-swap-modal-close:hover,
 .d4-swap-modal-close:focus-visible {
   border-color: var(--gold);

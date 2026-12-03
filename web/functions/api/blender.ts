@@ -42,7 +42,10 @@ const VAULT_OFF = {
   vaultId: 640,
   totalShares: 648,
   lastNavQuote: 656,
+  cumulativeRebalances: 688,
+  targetLeverageBps: 716,
   withdrawFeeBps: 764,
+  lastNetDeltaBps: 780,
   quoteDecimals: 786,
   baseDecimals: 787,
   shareDecimals: 788,
@@ -155,7 +158,10 @@ export interface DecodedMainnetBlenderVault {
   vaultId: bigint
   totalShares: bigint
   lastNavQuote: bigint
+  cumulativeRebalances?: bigint
+  targetLeverageBps?: number
   withdrawFeeBps: number
+  lastNetDeltaBps?: number
   quoteDecimals: number
   baseDecimals: number
   shareDecimals: number
@@ -168,6 +174,26 @@ function readPubkeyAt(bytes: Uint8Array, offset: number): PublicKey {
 
 function readU16At(bytes: Uint8Array, offset: number): number {
   return bytes[offset]! | (bytes[offset + 1]! << 8)
+}
+
+function readI16At(bytes: Uint8Array, offset: number): number {
+  const u = readU16At(bytes, offset)
+  return u >= 0x8000 ? u - 0x10000 : u
+}
+
+function readU32At(bytes: Uint8Array, offset: number): number {
+  return (
+    (bytes[offset]! |
+      (bytes[offset + 1]! << 8) |
+      (bytes[offset + 2]! << 16) |
+      (bytes[offset + 3]! << 24)) >>>
+    0
+  )
+}
+
+function readI64LE(bytes: Uint8Array, offset: number): bigint {
+  const u = readU64LE(bytes, offset)
+  return u >= 1n << 63n ? u - (1n << 64n) : u
 }
 
 function encodeDiscU64U64(disc: number, a: bigint, b: bigint): Uint8Array {
@@ -203,7 +229,10 @@ export function decodeMainnetBlenderVault(address: PublicKey, rawAccountBytes: U
     vaultId: readU64LE(p, VAULT_OFF.vaultId),
     totalShares: readU64LE(p, VAULT_OFF.totalShares),
     lastNavQuote: readU64LE(p, VAULT_OFF.lastNavQuote),
+    cumulativeRebalances: readU64LE(p, VAULT_OFF.cumulativeRebalances),
+    targetLeverageBps: readU32At(p, VAULT_OFF.targetLeverageBps),
     withdrawFeeBps: readU16At(p, VAULT_OFF.withdrawFeeBps),
+    lastNetDeltaBps: readI16At(p, VAULT_OFF.lastNetDeltaBps),
     quoteDecimals: p[VAULT_OFF.quoteDecimals]!,
     baseDecimals: p[VAULT_OFF.baseDecimals]!,
     shareDecimals: p[VAULT_OFF.shareDecimals]!,
@@ -333,16 +362,27 @@ export async function handleGetBlenderVault(env: WorkerEnv, walletStr?: string |
   if (!vaultRaw) throw new Error('Mainnet BlenderVault account not found')
   const vault = decodeMainnetBlenderVault(vaultPk, base64ToBytes(vaultRaw))
 
-  const keysToFetch = [vault.quoteVault.toBase58()]
+  const keysToFetch = [
+    vault.quoteVault.toBase58(),
+    vault.venueMarket.toBase58(),
+    vault.shortPool.toBase58(),
+    BLENDER_MAINNET_ACCOUNTS.binaryMarket,
+  ]
   let walletPk: PublicKey | null = null
   let walletQuoteAta: PublicKey | null = null
   let walletShareAta: PublicKey | null = null
+  let walletShortAta: PublicKey | null = null
 
   if (walletStr && walletStr.trim().length >= 32) {
     walletPk = new PublicKey(walletStr.trim())
     walletQuoteAta = deriveAta(walletPk, vault.quoteMint, vault.quoteTokenProgram)
     walletShareAta = deriveAta(walletPk, vault.shareMint, vault.shareTokenProgram)
-    keysToFetch.push(walletQuoteAta.toBase58(), walletShareAta.toBase58())
+    walletShortAta = deriveAta(
+      walletPk,
+      new PublicKey(BLENDER_MAINNET_ACCOUNTS.shortShareMint),
+      vault.shareTokenProgram,
+    )
+    keysToFetch.push(walletQuoteAta.toBase58(), walletShareAta.toBase58(), walletShortAta.toBase58())
   }
 
   const multiRes = await rpcCall<{ value: Array<{ data?: [string, string] } | null> }>(env, 'getMultipleAccounts', [
@@ -358,8 +398,56 @@ export async function handleGetBlenderVault(env: WorkerEnv, walletStr?: string |
   const sharePriceQuoteRaw = previewRedeem(oneShareRaw, totalAssetsRaw, vault.totalShares)
   const sharePriceUsdc = Number(sharePriceQuoteRaw) / quoteScale
 
-  const walletUsdcRaw = walletPk ? readSplTokenBalance(multiRes?.value?.[1]?.data?.[0]) : 0n
-  const walletShareRaw = walletPk ? readSplTokenBalance(multiRes?.value?.[2]?.data?.[0]) : 0n
+  // Live on-chain VenueMarket (FwX2X3...) oracle price & funding rate
+  let oraclePriceUsd: number | null = null
+  let oracleAgeSecs: number | null = null
+  let fundingBpsPerDay: number | null = null
+  const venueRawB64 = multiRes?.value?.[1]?.data?.[0]
+  if (venueRawB64) {
+    const venueBytes = base64ToBytes(venueRawB64)
+    if (venueBytes.length >= ANCHOR_DISC_SIZE + 456) {
+      const mp = venueBytes.subarray(ANCHOR_DISC_SIZE)
+      const oracleE6 = Number(readU64LE(mp, 288))
+      if (oracleE6 > 0) oraclePriceUsd = Number((oracleE6 / 1e6).toFixed(6))
+      const lastOracleTs = Number(readI64LE(mp, 304))
+      if (lastOracleTs > 0) oracleAgeSecs = Math.max(0, Math.floor(Date.now() / 1000) - lastOracleTs)
+      fundingBpsPerDay = Number(readI64LE(mp, 320))
+    }
+  }
+
+  // Live on-chain ShortPool (Gnsbrq...) NAV & leverage
+  let shortPoolNavUsdc = 0
+  let shortPoolLeverageX = 3
+  const shortRawB64 = multiRes?.value?.[2]?.data?.[0]
+  if (shortRawB64) {
+    const shortBytes = base64ToBytes(shortRawB64)
+    if (shortBytes.length >= ANCHOR_DISC_SIZE + 400) {
+      const sp = shortBytes.subarray(ANCHOR_DISC_SIZE)
+      shortPoolNavUsdc = Number(readU64LE(sp, 336)) / 1e6
+      const levBps = readU32At(sp, 360)
+      if (levBps > 0) shortPoolLeverageX = levBps / 10_000
+    }
+  }
+
+  // Live on-chain BinaryMarket #1 (HnmDxS...) unit collateral & supply
+  let binaryUnitUsdc = 1
+  let binaryCirculation = 0
+  let binarySettled = false
+  const binRawB64 = multiRes?.value?.[3]?.data?.[0]
+  if (binRawB64) {
+    const binBytes = base64ToBytes(binRawB64)
+    if (binBytes.length >= ANCHOR_DISC_SIZE + 496) {
+      const bp = binBytes.subarray(ANCHOR_DISC_SIZE)
+      const unitRaw = Number(readU64LE(bp, 360))
+      if (unitRaw > 0) binaryUnitUsdc = unitRaw / 1e6
+      binaryCirculation = Number(readU64LE(bp, 368))
+      binarySettled = bp[486]! !== 0
+    }
+  }
+
+  const walletUsdcRaw = walletPk ? readSplTokenBalance(multiRes?.value?.[4]?.data?.[0]) : 0n
+  const walletShareRaw = walletPk ? readSplTokenBalance(multiRes?.value?.[5]?.data?.[0]) : 0n
+  const walletShortRaw = walletPk ? readSplTokenBalance(multiRes?.value?.[6]?.data?.[0]) : 0n
 
   return {
     ok: true,
@@ -380,6 +468,17 @@ export async function handleGetBlenderVault(env: WorkerEnv, walletStr?: string |
     sharePriceUsdc: Number(sharePriceUsdc.toFixed(6)),
     withdrawFeeBps: vault.withdrawFeeBps,
     depositsPaused: vault.depositsPaused,
+    netDeltaBps: vault.lastNetDeltaBps ?? 0,
+    cumulativeRebalances: Number(vault.cumulativeRebalances ?? 0n),
+    targetLeverageX: vault.targetLeverageBps ? vault.targetLeverageBps / 10_000 : 3,
+    oraclePriceUsd,
+    oracleAgeSecs,
+    fundingBpsPerDay,
+    shortPoolNavUsdc,
+    shortPoolLeverageX,
+    binaryUnitUsdc,
+    binaryCirculation,
+    binarySettled,
     ...(walletPk
       ? {
           wallet: walletPk.toBase58(),
@@ -388,6 +487,7 @@ export async function handleGetBlenderVault(env: WorkerEnv, walletStr?: string |
           walletShareBalance: Number(walletShareRaw) / shareScale,
           walletShareRaw: walletShareRaw.toString(),
           walletShareAta: walletShareAta?.toBase58(),
+          walletShortBalance: Number(walletShortRaw) / shareScale,
         }
       : {}),
   }

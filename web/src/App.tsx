@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { createPortal } from 'react-dom'
 import {
   ArrowRightLeft,
   Check,
@@ -9,6 +10,7 @@ import {
   Rocket,
   ShieldCheck,
   Wallet,
+  X,
   Zap,
 } from 'lucide-react'
 import { CreateLaunchpadView } from './components/CreateLaunchpadView'
@@ -64,6 +66,15 @@ export function App() {
   const [redeemTx, setRedeemTx] = useState<string | null>(null)
 
   const [showWalletPicker, setShowWalletPicker] = useState(false)
+
+  useEffect(() => {
+    if (!showWalletPicker) return undefined
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowWalletPicker(false)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [showWalletPicker])
   const [swapModal, setSwapModal] = useState<{ open: boolean; inMint: string; outMint: string; amount: string }>({
     open: false,
     inMint: CHAIN.WSOL_MINT,
@@ -505,7 +516,7 @@ export function App() {
               <button
                 type="button"
                 className="hud-btn wallet-btn"
-                onClick={() => setShowWalletPicker((v) => !v)}
+                onClick={() => setShowWalletPicker(true)}
               >
                 <Wallet size={13} />
                 <span>Connect</span>
@@ -515,44 +526,6 @@ export function App() {
         </header>
 
         <main className="container">
-          {/* Global wallet picker modal/drawer when triggered from Header or Tab 2 */}
-          {showWalletPicker && !wallet.connected && (
-            <div className="wallet-picker" style={{ marginBottom: 16 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--gold)', fontWeight: 700 }}>
-                  SELECT SOLANA WALLET (WALLET STANDARD - PHANTOM / SOLFLARE / BACKPACK)
-                </div>
-                <button type="button" className="copy-mini" onClick={() => setShowWalletPicker(false)}>
-                  CLOSE
-                </button>
-              </div>
-              {wallet.wallets.length === 0 ? (
-                <div style={{ fontSize: 12, color: 'var(--muted)' }}>
-                  No Solana browser wallet detected. Install Phantom, Solflare, or Backpack, or use Jupiter / Orca links.
-                </div>
-              ) : (
-                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                  {wallet.wallets.map((w) => (
-                    <button
-                      key={w.name}
-                      type="button"
-                      className="cta-sec"
-                      style={{ justifyContent: 'flex-start' }}
-                      onClick={async () => {
-                        await wallet.connect(w)
-                        setShowWalletPicker(false)
-                      }}
-                    >
-                      {w.icon && <img src={w.icon} alt="" style={{ width: 16, height: 16, borderRadius: 4 }} />}
-                      <span>{w.name}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-              {wallet.error && <div style={{ fontSize: 11, color: '#ff7b91' }}>{wallet.error}</div>}
-            </div>
-          )}
-
           {live.error && (
             <div className="sim-box bad" style={{ marginBottom: 14 }}>
               Live RPC sync notice: {live.error}. Retrying automatically.
@@ -1167,6 +1140,93 @@ export function App() {
           indexer.refreshAll()
         }}
       />
+
+      {showWalletPicker &&
+        !wallet.connected &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="d4-wallet-modal-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Connect Solana Wallet"
+            onClick={() => setShowWalletPicker(false)}
+          >
+            <div className="d4-wallet-modal-card" onClick={(e) => e.stopPropagation()}>
+              <div className="d4-wallet-modal-head">
+                <div className="d4-wallet-modal-title">
+                  <Wallet size={16} style={{ color: 'var(--gold)' }} />
+                  <span>Connect Solana Wallet</span>
+                </div>
+                <button
+                  type="button"
+                  className="d4-swap-modal-close"
+                  aria-label="Close wallet dialog"
+                  onClick={() => setShowWalletPicker(false)}
+                >
+                  <X size={15} />
+                </button>
+              </div>
+
+              {wallet.wallets.length > 0 ? (
+                <div className="d4-wallet-modal-list">
+                  {wallet.wallets.map((w) => (
+                    <button
+                      key={w.name}
+                      type="button"
+                      className="d4-wallet-modal-item"
+                      onClick={async () => {
+                        await wallet.connect(w)
+                        setShowWalletPicker(false)
+                      }}
+                    >
+                      <span className="d4-wallet-modal-item-left">
+                        {w.icon ? (
+                          <img src={w.icon} alt="" className="d4-wallet-modal-icon" />
+                        ) : (
+                          <Wallet size={18} style={{ color: 'var(--gold)' }} />
+                        )}
+                        <span>{w.name}</span>
+                      </span>
+                      <span className="d4-wallet-modal-tag">Connect</span>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div className="d4-wallet-modal-list">
+                  {[
+                    { name: 'Solflare', url: 'https://solflare.com/download' },
+                    { name: 'Phantom', url: 'https://phantom.app/download' },
+                    { name: 'Backpack', url: 'https://backpack.app/downloads' },
+                  ].map((item) => (
+                    <a
+                      key={item.name}
+                      href={item.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="d4-wallet-modal-item"
+                    >
+                      <span className="d4-wallet-modal-item-left">
+                        <Wallet size={16} style={{ color: 'var(--gold)' }} />
+                        <span>{item.name}</span>
+                      </span>
+                      <span className="d4-wallet-modal-tag">
+                        Install <ExternalLink size={11} />
+                      </span>
+                    </a>
+                  ))}
+                </div>
+              )}
+
+              {wallet.error && (
+                <div className="sim-box bad" style={{ fontSize: 12 }}>
+                  {wallet.error}
+                </div>
+              )}
+            </div>
+          </div>,
+          document.body,
+        )}
       </SwapModalContext.Provider>
     </FxContext.Provider>
   )
