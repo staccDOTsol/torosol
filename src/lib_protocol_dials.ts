@@ -92,7 +92,33 @@ export const PROTECTED_FLAGSHIP_POSITION = '88MWfACMczt7nw7EVgWZbbamprqEkq8YQz6N
 export const MIN_SOL_FEE_DIAL_GUARD = 0.185
 export const MIN_SOL_RECENTER_GUARD = 0.24
 export const KEEPER_TORO_CUSHION_ATOMS = 20_000_000n // preserve >= 0.020 toroSOL for keeper waves
+export const RECENTER_SOL_WRAP_RESERVE_LAM = 1_500_000n // leave headroom for WSOL wrap cushion + fees
+export const RECENTER_SOL_TOPUP_CUSHION_LAM = 500_000n
 export const PRIO_FEE_MICRO_LAMPORTS = Number(process.env.PROTOCOL_DIALS_PRIO_FEE ?? '4000')
+
+export function computeRecenterToroBudgetBps(t22Bps: number): bigint {
+  const clamped = Math.max(0, Math.min(2_500, Math.round(t22Bps)))
+  return BigInt(Math.max(5_000, 10_000 - clamped - 300))
+}
+
+export function computeRecenterSolWrapPlan(params: {
+  neededSol: bigint
+  releasedSol: bigint
+  existingWsol: bigint
+  extraSolLam: bigint
+}): { rawShortfall: bigint; topUpLam: bigint; sufficient: boolean } {
+  const availWsol = params.releasedSol + params.existingWsol
+  const rawShortfall = params.neededSol > availWsol ? params.neededSol - availWsol : 0n
+  if (rawShortfall === 0n) {
+    return { rawShortfall: 0n, topUpLam: 0n, sufficient: true }
+  }
+  if (rawShortfall > params.extraSolLam) {
+    return { rawShortfall, topUpLam: 0n, sufficient: false }
+  }
+  const desired = rawShortfall + RECENTER_SOL_TOPUP_CUSHION_LAM
+  const topUpLam = desired <= params.extraSolLam ? desired : params.extraSolLam
+  return { rawShortfall, topUpLam, sufficient: true }
+}
 
 // 3-Tier Auto-TWAP Aggro Presets (default: 'most-aggro' for live toroSOL!)
 export type AggroPreset = 'chill' | 'balanced' | 'most-aggro'
@@ -1418,17 +1444,23 @@ export async function evaluateSideRigRecenterDial(args: {
     const extraSolLam = counterIsSol
       ? BigInt(Math.max(0, Math.floor((args.operatorSol - MIN_SOL_RECENTER_GUARD) * LAMPORTS_PER_SOL)))
       : 0n
-    const extraCounterAvail = (counterSpendable.get(counterMintStr) ?? 0n) + extraSolLam
+    const wrapSpendableSolLam =
+      extraSolLam > RECENTER_SOL_WRAP_RESERVE_LAM ? extraSolLam - RECENTER_SOL_WRAP_RESERVE_LAM : 0n
+    const extraCounterAvail = (counterSpendable.get(counterMintStr) ?? 0n) + wrapSpendableSolLam
 
-    // Released toroSOL loses 2% T22 on exit into wallet (recovered in-tx AFTER reposition), so conservative pre-recovery available:
-    const releasedA = toroIsA ? (oldAmts.reqA * BigInt(10_000 - args.t22Bps)) / 10_000n : oldAmts.reqA
-    const releasedB = toroIsA ? oldAmts.reqB : (oldAmts.reqB * BigInt(10_000 - args.t22Bps)) / 10_000n
-    const availA = releasedA + pos.feeOwedA + (toroIsA ? extraToroAvail : extraCounterAvail)
-    const availB = releasedB + pos.feeOwedB + (toroIsA ? extraCounterAvail : extraToroAvail)
+    // Released toroSOL (and collected toroSOL fees) lose t22Bps on exit into wallet (recovered in-tx AFTER reposition):
+    const t22NetFactor = BigInt(Math.max(0, 10_000 - args.t22Bps))
+    const releasedA = toroIsA ? (oldAmts.reqA * t22NetFactor) / 10_000n : oldAmts.reqA
+    const releasedB = toroIsA ? oldAmts.reqB : (oldAmts.reqB * t22NetFactor) / 10_000n
+    const netFeeA = toroIsA ? (pos.feeOwedA * t22NetFactor) / 10_000n : pos.feeOwedA
+    const netFeeB = toroIsA ? pos.feeOwedB : (pos.feeOwedB * t22NetFactor) / 10_000n
+    const availA = releasedA + netFeeA + (toroIsA ? extraToroAvail : extraCounterAvail)
+    const availB = releasedB + netFeeB + (toroIsA ? extraCounterAvail : extraToroAvail)
 
-    // Leave 5% headroom for T22 deposit fee + rounding so reposition never fails InsufficientFunds
-    const budgetA = (availA * 95n) / 100n
-    const budgetB = (availB * 95n) / 100n
+    // Leave dynamic T22-aware headroom on the toroSOL leg (e.g. 8% at 500bp T22) + 5% on counter leg
+    const toroBudgetBps = computeRecenterToroBudgetBps(args.t22Bps)
+    const budgetA = toroIsA ? (availA * toroBudgetBps) / 10_000n : (availA * 95n) / 100n
+    const budgetB = toroIsA ? (availB * 95n) / 100n : (availB * toroBudgetBps) / 10_000n
 
     let newLower = alignTickFloor(wp.tickCurrentIndex - Math.floor(oldSpan / 2), wp.tickSpacing)
     let newUpper = alignTickCeil(wp.tickCurrentIndex + Math.floor(oldSpan / 2), wp.tickSpacing)
@@ -1521,19 +1553,49 @@ export async function evaluateSideRigRecenterDial(args: {
       const neededSol = toroIsA ? newAmts.reqB : newAmts.reqA
       const releasedSol = toroIsA ? releasedB + pos.feeOwedB : releasedA + pos.feeOwedA
       const existingWsol = counterSpendable.get(counterMintStr) ?? 0n
-      if (neededSol + 500_000n > releasedSol + existingWsol) {
-        const topUpLam = neededSol + 1_000_000n - (releasedSol + existingWsol)
-        if (topUpLam > 0n && topUpLam <= extraSolLam) {
-          ixs.push(
-            SystemProgram.transfer({
-              fromPubkey: args.manager.publicKey,
-              toPubkey: counterAta,
-              lamports: Number(topUpLam),
-            }),
-            createSyncNativeInstruction(counterAta, TOKEN_PROGRAM),
-          )
-          wrappedSol = true
-        }
+      const wrapPlan = computeRecenterSolWrapPlan({
+        neededSol,
+        releasedSol,
+        existingWsol,
+        extraSolLam,
+      })
+      if (!wrapPlan.sufficient) {
+        rigEntries.push({
+          id: r.id,
+          rigKey: r.rigKey,
+          pair: r.pair,
+          whirlpool: r.whirlpool,
+          position: r.position,
+          tickSpacing: wp.tickSpacing,
+          tickLower: pos.tickLowerIndex,
+          tickUpper: pos.tickUpperIndex,
+          tickCurrent: wp.tickCurrentIndex,
+          inRange: health.inRange,
+          edgeMarginPct: health.edgeMarginPct,
+          rangeHealthPct: health.rangeHealthPct,
+          policy,
+          needsRecenter: true,
+          proposedTicks: [newLower, newUpper],
+          proposedLiquidity: newL.toString(),
+          action: 'needs_counter_liquidity',
+          reason: `SOL shortfall ${wrapPlan.rawShortfall} lam exceeds extraSolLam ${extraSolLam} lam - waiting for SOL balance before recenter`,
+          dryRun: args.dryRun,
+          simulated: false,
+          simOk: true,
+          lastRecenterMs,
+        })
+        continue
+      }
+      if (wrapPlan.topUpLam > 0n) {
+        ixs.push(
+          SystemProgram.transfer({
+            fromPubkey: args.manager.publicKey,
+            toPubkey: counterAta,
+            lamports: Number(wrapPlan.topUpLam),
+          }),
+          createSyncNativeInstruction(counterAta, TOKEN_PROGRAM),
+        )
+        wrappedSol = true
       }
     }
 

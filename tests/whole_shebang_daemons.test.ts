@@ -22,7 +22,11 @@ import {
   capEmergencyRedeemTokens,
   computeSolReplenishPolicy,
 } from '../src/lib/keeper_inventory_math'
-import { shouldHoldForPendingT22Activation } from '../src/lib_protocol_dials'
+import {
+  computeRecenterSolWrapPlan,
+  computeRecenterToroBudgetBps,
+  shouldHoldForPendingT22Activation,
+} from '../src/lib_protocol_dials'
 import {
   DEFAULT_HELIUS_REBATE_ADDRESS,
   buildHeliusRebateRpcUrl,
@@ -272,5 +276,55 @@ describe('Whole-Shebang TS Daemon Upgrades (#1092/#1145/#1149/#1151/#1155)', () 
     // Launch-Muleta monotonic fee-drop + post-wave ping skip
     expect(launchSrc).toContain('if (solWp.feeRate > targetSolFeeRate)')
     expect(launchSrc).toContain('Skipping bot-wakeup-ping: already sniped post-wave')
+  })
+
+  test('7. Side-rig recenter SOL wrap plan & dynamic T22 headroom prevent Custom:1 insufficient funds', () => {
+    // Regression: sol-toro-funnel needed 15.037M lam WSOL with 3.789M released & 12.039M extraSolLam.
+    // Old +1M topUpLam check overflowed extraSolLam and silently skipped wrapping, causing Custom:1.
+    const funnelPlan = computeRecenterSolWrapPlan({
+      neededSol: 15_036_726n,
+      releasedSol: 3_789_134n,
+      existingWsol: 0n,
+      extraSolLam: 12_039_047n,
+    })
+    expect(funnelPlan.sufficient).toBe(true)
+    expect(funnelPlan.rawShortfall).toBe(11_247_592n)
+    expect(funnelPlan.topUpLam).toBe(11_747_592n)
+    expect(funnelPlan.topUpLam).toBeLessThanOrEqual(12_039_047n)
+
+    // Tight headroom: rawShortfall fits inside extraSolLam, cushion capped cleanly to extraSolLam
+    const tightPlan = computeRecenterSolWrapPlan({
+      neededSol: 15_700_000n,
+      releasedSol: 3_789_134n,
+      existingWsol: 0n,
+      extraSolLam: 12_039_047n,
+    })
+    expect(tightPlan.sufficient).toBe(true)
+    expect(tightPlan.topUpLam).toBe(12_039_047n)
+
+    // Genuine shortfall: never emit an unbacked reposition tx
+    const shortPlan = computeRecenterSolWrapPlan({
+      neededSol: 20_000_000n,
+      releasedSol: 3_789_134n,
+      existingWsol: 0n,
+      extraSolLam: 12_039_047n,
+    })
+    expect(shortPlan.sufficient).toBe(false)
+    expect(shortPlan.topUpLam).toBe(0n)
+
+    // Zero shortfall: skip wrap cleanly
+    const zeroPlan = computeRecenterSolWrapPlan({
+      neededSol: 3_000_000n,
+      releasedSol: 3_789_134n,
+      existingWsol: 0n,
+      extraSolLam: 0n,
+    })
+    expect(zeroPlan.sufficient).toBe(true)
+    expect(zeroPlan.topUpLam).toBe(0n)
+
+    // Dynamic T22 headroom stays strictly below 10000 - t22Bps across 200bp, 500bp, and 1000bp
+    expect(computeRecenterToroBudgetBps(200)).toBe(9500n)
+    expect(computeRecenterToroBudgetBps(500)).toBe(9200n)
+    expect(computeRecenterToroBudgetBps(1000)).toBe(8700n)
   })
 })
