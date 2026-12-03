@@ -719,7 +719,7 @@ export async function handlePrepareRedeem(
       () => Number(LEGACY_STAKE_RENT_LAMPORTS),
     ),
     rpcCall<{ value: { blockhash: string } }>(env, 'getLatestBlockhash', [{ commitment: 'confirmed' }]),
-    fetchSolUsd(),
+    fetchSolUsd(env),
   ])
 
   const accs = multiAccs?.value ?? []

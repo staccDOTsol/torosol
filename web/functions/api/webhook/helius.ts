@@ -99,7 +99,7 @@ export async function handleHeliusWebhook(
 
   const store = getIndexerStore(env)
   const [solUsd, liveSnap] = await Promise.all([
-    fetchSolUsd().catch(() => 72.5),
+    fetchSolUsd(env).catch(() => 72.5),
     fetchLiveToroSpotAndNav(env).catch(() => ({
       navSol: 2.12,
       spotSol: 2.12,

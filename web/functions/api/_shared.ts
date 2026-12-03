@@ -1139,9 +1139,21 @@ export function getCachedInfPerSol(): number {
   return solUsdCache?.infPerSol ?? 1.44
 }
 
-export async function fetchSolUsd(): Promise<number> {
+const ORCA_MAINNET_SOL_USDC_4BP = 'Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE'
+
+export async function fetchSolUsd(env?: WorkerEnv): Promise<number> {
   const now = Date.now()
   if (solUsdCache && now - solUsdCache.at < 30_000) return solUsdCache.price
+  const setSolCache = (p: number, jito?: number, msol?: number, inf?: number): number => {
+    solUsdCache = {
+      price: p,
+      jitoPerSol: jito ?? (solUsdCache?.jitoPerSol ?? 1.314),
+      msolPerSol: msol ?? (solUsdCache?.msolPerSol ?? 1.42),
+      infPerSol: inf ?? (solUsdCache?.infPerSol ?? 1.44),
+      at: now,
+    }
+    return p
+  }
   try {
     const r = await fetch(
       `https://lite-api.jup.ag/price/v3?ids=${ADDR.WSOL_MINT},${ADDR.JITO_SOL_MINT},${ADDR.MSOL_MINT},${ADDR.INF_MINT}`,
@@ -1154,12 +1166,23 @@ export async function fetchSolUsd(): Promise<number> {
       const mp = Number(j[ADDR.MSOL_MINT]?.usdPrice ?? 0)
       const ip = Number(j[ADDR.INF_MINT]?.usdPrice ?? 0)
       if (Number.isFinite(p) && p > 1) {
-        const jitoPerSol = Number.isFinite(jp) && jp > 1 ? jp / p : (solUsdCache?.jitoPerSol ?? 1.314)
-        const msolPerSol = Number.isFinite(mp) && mp > 1 ? mp / p : (solUsdCache?.msolPerSol ?? 1.42)
-        const infPerSol = Number.isFinite(ip) && ip > 1 ? ip / p : (solUsdCache?.infPerSol ?? 1.44)
-        solUsdCache = { price: p, jitoPerSol, msolPerSol, infPerSol, at: now }
-        return p
+        return setSolCache(
+          p,
+          Number.isFinite(jp) && jp > 1 ? jp / p : undefined,
+          Number.isFinite(mp) && mp > 1 ? mp / p : undefined,
+          Number.isFinite(ip) && ip > 1 ? ip / p : undefined,
+        )
       }
+    }
+  } catch {}
+  try {
+    const r = await fetch('https://api.coinbase.com/v2/prices/SOL-USD/spot', {
+      signal: AbortSignal.timeout(3500),
+    })
+    if (r.ok) {
+      const j = (await r.json()) as { data?: { amount?: string } }
+      const p = Number(j?.data?.amount ?? 0)
+      if (Number.isFinite(p) && p > 1) return setSolCache(p)
     }
   } catch {}
   try {
@@ -1170,17 +1193,22 @@ export async function fetchSolUsd(): Promise<number> {
     if (r.ok) {
       const j = (await r.json()) as { data?: { attributes?: { token_prices?: Record<string, string> } } }
       const p = Number(j.data?.attributes?.token_prices?.[ADDR.WSOL_MINT] ?? 0)
-      if (Number.isFinite(p) && p > 1) {
-        solUsdCache = {
-          price: p,
-          jitoPerSol: solUsdCache?.jitoPerSol ?? 1.314,
-          msolPerSol: solUsdCache?.msolPerSol ?? 1.42,
-          infPerSol: solUsdCache?.infPerSol ?? 1.44,
-          at: now,
-        }
-        return p
-      }
+      if (Number.isFinite(p) && p > 1) return setSolCache(p)
     }
   } catch {}
+  // Tier 4: 100% on-chain Orca SOL/USDC 4bp Whirlpool fallback via Solana Mainnet RPC
+  if (env) {
+    try {
+      const acc = await rpcCall<{ value: { data: [string, string] } | null }>(env, 'getAccountInfo', [
+        ORCA_MAINNET_SOL_USDC_4BP,
+        { encoding: 'base64', commitment: 'confirmed' },
+      ])
+      if (acc?.value?.data?.[0]) {
+        const wp = parseWhirlpoolBasic(base64ToBytes(acc.value.data[0]))
+        const p = sqrtPriceX64ToPrice(wp.sqrtPrice, 9, 6)
+        if (Number.isFinite(p) && p > 5 && p < 5000) return setSolCache(p)
+      }
+    } catch {}
+  }
   return solUsdCache?.price ?? 72.1
 }

@@ -141,7 +141,7 @@ export async function handlePrepareBurn(
         { encoding: 'base64', commitment: 'confirmed' },
       ]),
       rpcCall<{ value: { blockhash: string } }>(env, 'getLatestBlockhash', [{ commitment: 'confirmed' }]),
-      fetchSolUsd(),
+      fetchSolUsd(env),
     ])
     if (!spAcc?.value?.data?.[0]) throw new Error('StakePool account not found')
     const sp = parseStakePool(base64ToBytes(spAcc.value.data[0]))
@@ -224,7 +224,7 @@ export async function handlePrepareBurn(
     ]),
     rpcCall<{ epoch: number }>(env, 'getEpochInfo', [{ commitment: 'confirmed' }]),
     rpcCall<{ value: { blockhash: string } }>(env, 'getLatestBlockhash', [{ commitment: 'confirmed' }]),
-    fetchSolUsd(),
+    fetchSolUsd(env),
   ])
 
   const accs = multiAccs?.value ?? []

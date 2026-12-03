@@ -203,7 +203,7 @@ export async function fetchLiveToroSpotAndNav(env: WorkerEnv): Promise<LiveToroS
       [ADDR.STAKE_POOL, ADDR.ORCA_SOL_POOL],
       { encoding: 'base64', commitment: 'confirmed' },
     ]).catch(() => ({ value: [] })),
-    fetchSolUsd(),
+    fetchSolUsd(env),
   ])
 
   const spRaw = multi?.value?.[0]?.data?.[0]

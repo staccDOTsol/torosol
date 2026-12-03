@@ -195,7 +195,7 @@ export async function buildArenaState(env: WorkerEnv) {
       'getEpochInfo',
       [{ commitment: 'confirmed' }],
     ),
-    fetchSolUsd(),
+    fetchSolUsd(env),
     fetchDeterministicVol24h(env),
     loadLiveFleetSnapshot(env).catch(() => null),
     rpcCall<{ value: Array<{ data: [string, string]; lamports: number } | null> }>(
