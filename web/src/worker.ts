@@ -25,6 +25,7 @@ import {
   type BlenderTorosolMode,
 } from './lib/blenderInteropMath'
 import * as assets from '../functions/api/assets'
+import * as blenderApi from '../functions/api/blender'
 import * as bounties from '../functions/api/bounties'
 import * as candles from '../functions/api/candles'
 import * as events from '../functions/api/events'
@@ -43,6 +44,7 @@ import * as prepareCreatorAction from '../functions/api/prepare-creator-action'
 import * as prepareLp from '../functions/api/prepare-lp'
 import * as prepareMint from '../functions/api/prepare-mint'
 import * as prepareRoute from '../functions/api/prepare-route'
+import * as rpcProxy from '../functions/api/rpc'
 import * as sendTx from '../functions/api/send-tx'
 import * as state from '../functions/api/state'
 import * as stream from '../functions/api/stream'
@@ -115,6 +117,9 @@ const API_ROUTES: Record<string, RouteEntry> = {
   '/api/stream': { GET: stream.onRequestGet, OPTIONS: stream.onRequestOptions },
   '/api/webhook/helius': { POST: webhookHelius.onRequestPost, OPTIONS: webhookHelius.onRequestOptions },
   '/api/metadata/upload': { POST: metadataUpload.onRequestPost, OPTIONS: metadataUpload.onRequestOptions },
+  '/api/blender/vault': { GET: blenderApi.onRequestGetVault, OPTIONS: blenderApi.onRequestOptions },
+  '/api/blender/prepare-tx': { POST: blenderApi.onRequestPostPrepareTx, OPTIONS: blenderApi.onRequestOptions },
+  '/api/rpc': { POST: rpcProxy.onRequestPost, OPTIONS: rpcProxy.onRequestOptions },
 }
 
 // ---------------------------------------------------------------------------
@@ -1430,6 +1435,22 @@ export default {
         return new Response(null, { status: res.status, headers: res.headers })
       }
       return res
+    }
+
+    // Unified BlenderVaults 7-View Quant Terminal hosted at https://torosol.fun/blender/
+    if (url.pathname === '/blender') {
+      const targetUrl = new URL(request.url)
+      targetUrl.pathname = '/blender/'
+      return Response.redirect(targetUrl.toString(), 301)
+    }
+    if (url.pathname === '/blender/' || url.pathname.startsWith('/blender/')) {
+      const hasFileExt = /\.[a-z0-9]{1,8}$/i.test(url.pathname)
+      if (hasFileExt || url.pathname === '/blender/') {
+        return env.ASSETS.fetch(request)
+      }
+      const rootUrl = new URL(request.url)
+      rootUrl.pathname = '/blender/'
+      return env.ASSETS.fetch(new Request(rootUrl.toString(), request))
     }
 
     // Serve SPA asset + inject dynamic live OG / Twitter cards on `/` and all deep links

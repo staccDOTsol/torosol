@@ -46,7 +46,9 @@ run_worker_first = [
   "/router",
   "/fleet",
   "/portfolio",
-  "/portfolio/*"
+  "/portfolio/*",
+  "/blender",
+  "/blender/*"
 ]
 
 # Existing KV namespace (preserved strictly for legacy fleet-ingest read fallback; ZERO KV writes on reads or indexer!)

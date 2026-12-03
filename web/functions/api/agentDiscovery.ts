@@ -69,7 +69,9 @@ export async function buildLlmsTxt(env: WorkerEnv, full = false): Promise<string
 - Solana Actions v2.2 / Blinks: https://torosol.fun/actions.json
 - toroSOL Token Metadata JSON: https://torosol.fun/toro.json
 - Live Searcher Bounty Feed: https://torosol.fun/api/bounties
+- BlenderVaults 7-View Quant Terminal (Solana Mainnet UI): https://torosol.fun/blender/
 - BlenderVaults Delta-Neutral Simulator: https://torosol.fun/api/blender/simulate?mode=marginfi_hybrid_gamma&equity=10&leverage=3
+- BlenderVaults Live Vault State & Deposit/Withdraw Builder: GET https://torosol.fun/api/blender/vault & POST https://torosol.fun/api/blender/prepare-tx
 - Formal Verification (194 Lean 4 + lean-svm Proofs, 0 sorry, sBPF v3 Certified): https://github.com/staccDOTsol/toro-protocol/tree/main/formal , https://github.com/staccDOTsol/torosol/tree/main/formal , and https://github.com/staccDOTsol/blender-vaults/tree/main/formal
 - Full Reference: https://torosol.fun/llms-full.txt
 
@@ -395,6 +397,21 @@ export function buildOpenApiSpec(origin = 'https://torosol.fun') {
           responses: { '200': { description: 'Solana Mainnet delta-neutral allocation, Marginfi borrow, net delta (0 bps), live mainnet program IDs, and APR breakdown' } },
         },
       },
+      '/api/blender/vault': {
+        get: {
+          operationId: 'getBlenderVaultState',
+          summary: 'Read live Solana Mainnet BlenderVault (DjZvjPia...) TVL, bVAULT share price, and optional wallet USDC/bVAULT balances (0 KV writes)',
+          parameters: [{ name: 'wallet', in: 'query', schema: { type: 'string' } }],
+          responses: { '200': { description: 'Live mainnet BlenderVault state and optional wallet balances' } },
+        },
+      },
+      '/api/blender/prepare-tx': {
+        post: {
+          operationId: 'prepareBlenderVaultTx',
+          summary: 'Build & simulate non-custodial Solana Mainnet BlenderVault deposit (USDC -> bVAULT) or withdraw (bVAULT -> USDC) unsigned transaction',
+          responses: { '200': { description: 'Unsigned transaction base64 + mainnet simulation' } },
+        },
+      },
       '/mcp': {
         post: {
           operationId: 'mcpJsonRpc',
@@ -424,7 +441,7 @@ export async function handleLlmsRoute(
   full = false,
 ): Promise<Response> {
   if (request.method === 'OPTIONS') return textResponse('', 'text/plain; charset=utf-8', 'OPTIONS', 300)
-  const cacheUrl = `https://torosol.fun/__internal_cache/${full ? 'llms_full_v3' : 'llms_txt_v3'}`
+  const cacheUrl = `https://torosol.fun/__internal_cache/${full ? 'llms_full_v4' : 'llms_txt_v4'}`
   const cached = await matchEdgeCache<{ text: string; at: number }>(cacheUrl)
   if (cached && cached.text && Date.now() - cached.at < DISCOVERY_EDGE_TTL_S * 1000) {
     return textResponse(cached.text, 'text/plain; charset=utf-8', request.method)
@@ -483,6 +500,7 @@ export async function handleSitemapRoute(request: Request, env: WorkerEnv): Prom
     { path: '/router', priority: '0.9', freq: 'daily' },
     { path: '/create', priority: '0.9', freq: 'daily' },
     { path: '/fleet', priority: '0.8', freq: 'hourly' },
+    { path: '/blender/', priority: '0.95', freq: 'daily' },
     { path: '/portfolio', priority: '0.7', freq: 'daily' },
     { path: '/llms.txt', priority: '0.8', freq: 'hourly' },
     { path: '/openapi.json', priority: '0.8', freq: 'daily' },

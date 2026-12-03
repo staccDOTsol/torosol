@@ -1,6 +1,9 @@
 import { describe, expect, test } from 'bun:test'
 import { ADDR } from '../functions/api/_shared'
+import { PublicKey } from '../functions/api/_sol'
+import { buildBlenderDepositIx, buildBlenderWithdrawIx, BLENDER_IX_DISCRIM } from '../functions/api/blender'
 import { handleGetBounties, resetBountiesCacheForTest } from '../functions/api/bounties'
+import { cleanEventForDisplay } from '../functions/api/events'
 import { MCP_PROTOCOL_VERSION, MCP_TOOLS } from '../functions/api/mcp'
 import worker, { type Env } from '../src/worker'
 
@@ -266,4 +269,131 @@ describe('Remote Stateless MCP, AI-Agent Discovery & Live Searcher Bounties (0 K
     expect(callJson.result.structuredContent.ok).toBe(true)
     expect(callJson.result.structuredContent.quote.netOutPostT22).toBeGreaterThan(0)
   }, 30_000)
+
+  test('4. Unified /blender/ routing, /api/rpc allowlist, bit-exact deposit/withdraw ixs, and Recent Activity 0.0000 cleanup', async () => {
+    // 1. /blender redirects cleanly to /blender/ and /blender/ fetches /blender/index.html from ASSETS
+    const redir = await worker.fetch(new Request('https://torosol.fun/blender'), env, makeCtx())
+    expect(redir.status).toBe(301)
+    expect(redir.headers.get('Location')).toBe('https://torosol.fun/blender/')
+
+    const fetchedUrls: string[] = []
+    const blenderEnv: Env = {
+      ...env,
+      ASSETS: {
+        fetch: async (req: Request) => {
+          fetchedUrls.push(new URL(req.url).pathname)
+          return new Response('<html><body>blender-terminal</body></html>', {
+            headers: { 'Content-Type': 'text/html' },
+          })
+        },
+      } as unknown as Fetcher,
+    }
+    const blenderPage = await worker.fetch(new Request('https://torosol.fun/blender/'), blenderEnv, makeCtx())
+    expect(blenderPage.status).toBe(200)
+    expect(fetchedUrls[0]).toBe('/blender/')
+    const blenderSub = await worker.fetch(new Request('https://torosol.fun/blender/vaults'), blenderEnv, makeCtx())
+    expect(blenderSub.status).toBe(200)
+    expect(fetchedUrls[1]).toBe('/blender/')
+
+    // 2. /api/rpc rejects disallowed methods
+    const badRpc = await worker.fetch(
+      new Request('https://torosol.fun/api/rpc', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'requestAirdrop', params: [] }),
+      }),
+      env,
+      makeCtx(),
+    )
+    expect(badRpc.status).toBe(403)
+
+    // 3. Bit-exact Anchor v2 1-byte deposit (15 accounts, disc=5) and withdraw (24 accounts, disc=6)
+    const dummyVault = {
+      address: new PublicKey('DjZvjPiaZKgmfmgZoypAME6xJKPware2RTb1d62bxFon'),
+      venueProgram: new PublicKey('9ENg28pf5XrzQb9syLZyb9VWmUT4widnNyR3aaCN43k7'),
+      venueMarket: new PublicKey('FwX2X3iFyk41A6PwQAYnBfMCf313j4YbptgWWUbiyERi'),
+      quoteMint: new PublicKey(ADDR.USDC_MINT),
+      baseMint: new PublicKey(ADDR.TORO_MINT),
+      shareMint: new PublicKey('6gVze9WAr9e5qY8NQ2eZdw2BiGvLN7h3dFgJR7ZezkL6'),
+      quoteVault: new PublicKey(ADDR.ORCA_SOL_POOL),
+      baseVault: new PublicKey(ADDR.ORCA_USDC_POOL),
+      shortPool: new PublicKey('GnsbrqxuWD2bgAow7DYxJAdnbEBFANmt2jjKBK7zWDJP'),
+      shortReceiptVault: new PublicKey(ADDR.STAKE_POOL),
+      perpPosition: new PublicKey('5FwcY6KVbQBKw3Sxe5fvvsv1uZkuZSU9VSfHRXgUW8hd'),
+      lpPosition: new PublicKey('Gy6fq3NZErM1vVxwwwW6ZXzFpAyXgiXTk8aN9KtcgNS1'),
+      quoteTokenProgram: new PublicKey(ADDR.TOKEN_PROGRAM),
+      baseTokenProgram: new PublicKey(ADDR.TOKEN_2022_PROGRAM),
+      shareTokenProgram: new PublicKey(ADDR.TOKEN_2022_PROGRAM),
+      vaultId: 1n,
+      totalShares: 0n,
+      lastNavQuote: 0n,
+      withdrawFeeBps: 10,
+      quoteDecimals: 6,
+      baseDecimals: 9,
+      shareDecimals: 9,
+      depositsPaused: false,
+    }
+    const userPk = new PublicKey(ADDR.OPERATOR)
+    const depIx = buildBlenderDepositIx({
+      depositor: userPk,
+      vault: dummyVault,
+      depositorQuoteAccount: userPk,
+      depositorShareAccount: userPk,
+      quoteIn: 10_000_000n,
+      minSharesOut: 9_900_000_000n,
+    })
+    expect(depIx.programId.toBase58()).toBe('8gyrzcYivmXj4itFgTTbXbdnusVUQRQ6AyqhQvqo8XXQ')
+    expect(depIx.keys.length).toBe(15)
+    expect(depIx.data.length).toBe(17)
+    expect(depIx.data[0]).toBe(BLENDER_IX_DISCRIM.deposit)
+
+    const wdIx = buildBlenderWithdrawIx({
+      withdrawer: userPk,
+      vault: dummyVault,
+      withdrawerQuoteAccount: userPk,
+      withdrawerShareAccount: userPk,
+      sharesIn: 1_000_000_000n,
+      minQuoteOut: 990_000n,
+    })
+    expect(wdIx.programId.toBase58()).toBe('8gyrzcYivmXj4itFgTTbXbdnusVUQRQ6AyqhQvqo8XXQ')
+    expect(wdIx.keys.length).toBe(24)
+    expect(wdIx.data.length).toBe(17)
+    expect(wdIx.data[0]).toBe(BLENDER_IX_DISCRIM.withdraw)
+
+    // 4. Recent Activity 0.0000 noise filtering and rewriting
+    const baseEv = {
+      sig: 'test1',
+      ixIndex: 0,
+      slot: 1,
+      blockTime: 1,
+      kind: 'CRANK_60_40',
+      decodeSource: 'emit_cpi',
+      mint: ADDR.TORO_MINT,
+      symbol: 'toroSOL',
+      actor: ADDR.OPERATOR,
+      amountIn: 0,
+      amountOut: 0,
+      toroBurned: 0,
+      navAfter: 2.87,
+      feeBps: 200,
+      label: '60/40 CRANK',
+      detail: 'Burned 0.000000 toroSOL + 0.0000 asset, added POL delta 0',
+      rawJson: '{}',
+    }
+    expect(cleanEventForDisplay(baseEv)).toBeNull()
+    const cleanMint = cleanEventForDisplay({
+      ...baseEv,
+      kind: 'MINT',
+      amountOut: 0.0103,
+      detail: '0.0000 SOL -> 0.0103 toroSOL',
+    })
+    expect(cleanMint?.detail).toBe('Minted 0.0103 toroSOL (0% NAV)')
+    const cleanSwap = cleanEventForDisplay({
+      ...baseEv,
+      kind: 'SWAP',
+      amountIn: 0.0946,
+      detail: '0.0000 toroSOL (0.0946 SOL leg)',
+    })
+    expect(cleanSwap?.detail).toBe('Orca swap (0.0946 SOL)')
+  })
 })

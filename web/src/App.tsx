@@ -452,6 +452,14 @@ export function App() {
                 <Rocket size={13} />
                 Launch
               </button>
+              <a
+                href="/blender/"
+                className="site-nav-btn"
+                style={{ textDecoration: 'none' }}
+              >
+                <ShieldCheck size={13} />
+                Blender
+              </a>
             </nav>
           </div>
 

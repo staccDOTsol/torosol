@@ -140,6 +140,14 @@ function u64ToSol(v: bigint, dec = 9): number {
   return roundNum(Number(v) / 10 ** dec, 8)
 }
 
+function fmtCleanQty(n: number): string {
+  const a = Math.abs(n)
+  if (!Number.isFinite(a) || a === 0) return '0'
+  if (a >= 0.0001) return a.toFixed(4)
+  if (a >= 0.000001) return a.toFixed(6).replace(/0+$/, '')
+  return a.toFixed(8).replace(/0+$/, '')
+}
+
 function q64PartsToFloat(lo: bigint, hi: bigint): number {
   const full = (hi << 64n) | lo
   if (full <= 0n) return 0
@@ -455,18 +463,24 @@ const EVENT_DECODERS: Record<string, EventFieldDecoder> = {
     const protocolSinkAsset = r.u64()
     const burnBpsUsed = r.u16()
     const toroBurned = u64ToSol(torosolBurnedRaw)
+    const assetBurnedUi = u64ToSol(assetBurned)
+    const crankParts: string[] = []
+    if (toroBurned > 0) crankParts.push(`Burned ${fmtCleanQty(toroBurned)} toroSOL`)
+    if (assetBurnedUi > 0) crankParts.push(`${crankParts.length ? '+' : 'Burned'} ${fmtCleanQty(assetBurnedUi)} asset`)
+    if (liquidityDeltaLo > 0n) crankParts.push(`+POL ${liquidityDeltaLo.toString()}`)
+    const crankDetail = crankParts.length > 0 ? crankParts.join(' · ') : '60/40 Crank fee sweep'
     return {
       kind: 'CRANK_60_40',
       mint: ADDR.TORO_MINT,
       symbol: 'toroSOL',
       actor: managedPair,
-      amountIn: u64ToSol(assetBurned),
+      amountIn: assetBurnedUi,
       amountOut: u64ToSol(assetAddedLiq) + u64ToSol(torosolAddedLiq),
       toroBurned,
       navAfter: 0,
       feeBps: burnBpsUsed,
       label: `60/40 CRANK (${Math.round(burnBpsUsed / 100)}% BURN)`,
-      detail: `Burned ${toroBurned.toFixed(6)} toroSOL + ${u64ToSol(assetBurned).toFixed(4)} asset, added POL delta ${liquidityDeltaLo.toString()}`,
+      detail: crankDetail,
       fields: {
         managedPair,
         assetBurned: assetBurned.toString(),
@@ -1565,11 +1579,12 @@ function parseLiveToroSolMainnetFact(
   // Distinguish pure NAV-accreting top-level burns from SP12tWFx WithdrawSol inner redemption burns
   const hasDirectBurn = toroBurnedFromTopIx > 0 || (hasBurn && !hasWithdraw)
 
+  const absToro = Math.abs(toroDelta)
   let kind = 'SWAP'
   let label = 'MAINNET TOROSOL PULSE'
-  let detail = `${Math.abs(toroDelta).toFixed(4)} toroSOL`
+  let detail = absToro > 0 ? `${fmtCleanQty(absToro)} toroSOL` : 'toroSOL mainnet tx'
   let amountIn = solLeg
-  let amountOut = Math.abs(toroDelta)
+  let amountOut = absToro
   let toroBurned = 0
   let feeBps = 200
 
@@ -1580,16 +1595,16 @@ function parseLiveToroSolMainnetFact(
         ? toroBurnedFromTopIx
         : toroBurnedDirect > 0
           ? toroBurnedDirect
-          : Math.abs(toroDelta)
+          : absToro
     label = 'T22 FEE SWEEP + 60/40 BURN'
-    detail = `Burned ${toroBurned.toFixed(6)} toroSOL from withheld fees + NAV crank`
+    detail = toroBurned > 0 ? `Burned ${fmtCleanQty(toroBurned)} toroSOL from withheld fees + NAV crank` : 'Withheld T22 fee sweep + NAV crank'
     amountIn = toroBurned
     amountOut = solLeg
   } else if (hasWithheld && hasWithdraw) {
     kind = 'REDEEM'
     label = 'T22 FEE SWEEP -> SOL'
-    detail = `Swept withheld toroSOL fees -> ${solLeg.toFixed(4)} SOL (StakePool redeem)`
-    amountIn = Math.abs(toroDelta)
+    detail = solLeg >= 0.0001 ? `Swept withheld toroSOL fees -> ${fmtCleanQty(solLeg)} SOL (StakePool redeem)` : 'Swept withheld toroSOL fees (StakePool redeem)'
+    amountIn = absToro
     amountOut = solLeg
     feeBps = 50
   } else if (hasDirectBurn) {
@@ -1599,23 +1614,39 @@ function parseLiveToroSolMainnetFact(
         ? toroBurnedFromTopIx
         : toroBurnedDirect > 0
           ? toroBurnedDirect
-          : Math.abs(toroDelta)
+          : absToro
     label = 'BURN TO NAV FLOOR'
-    detail = `Permanently burned ${toroBurned.toFixed(6)} toroSOL${hasStakeCrank ? ' + StakePool crank' : ''}`
+    detail = toroBurned > 0
+      ? `Permanently burned ${fmtCleanQty(toroBurned)} toroSOL${hasStakeCrank ? ' + StakePool crank' : ''}`
+      : `Burn to NAV floor${hasStakeCrank ? ' + StakePool crank' : ''}`
     amountIn = toroBurned
     amountOut = 0
   } else if (hasDepositSol) {
     kind = 'MINT'
     label = 'DIRECT 0% NAV MINT'
-    detail = `${solLeg.toFixed(4)} SOL -> ${Math.abs(toroDelta).toFixed(4)} toroSOL`
+    detail =
+      solLeg >= 0.0001 && absToro >= 0.000001
+        ? `${fmtCleanQty(solLeg)} SOL -> ${fmtCleanQty(absToro)} toroSOL`
+        : absToro >= 0.000001
+          ? `Minted ${fmtCleanQty(absToro)} toroSOL (0% NAV)`
+          : solLeg >= 0.0001
+            ? `Deposited ${fmtCleanQty(solLeg)} SOL (0% NAV)`
+            : 'Direct 0% NAV mint'
     amountIn = solLeg
-    amountOut = Math.abs(toroDelta)
+    amountOut = absToro
     feeBps = 0
   } else if (hasWithdraw) {
     kind = 'REDEEM'
     label = 'NATIVE STAKE REDEEM'
-    detail = `${Math.abs(toroDelta).toFixed(4)} toroSOL -> ${solLeg.toFixed(4)} SOL`
-    amountIn = Math.abs(toroDelta)
+    detail =
+      absToro >= 0.000001 && solLeg >= 0.0001
+        ? `${fmtCleanQty(absToro)} toroSOL -> ${fmtCleanQty(solLeg)} SOL`
+        : solLeg >= 0.0001
+          ? `Redeemed ${fmtCleanQty(solLeg)} SOL`
+          : absToro >= 0.000001
+            ? `Redeemed ${fmtCleanQty(absToro)} toroSOL`
+            : 'Native StakePool redeem'
+    amountIn = absToro
     amountOut = solLeg
     feeBps = 50
   } else if (hasFeeLever) {
@@ -1627,9 +1658,17 @@ function parseLiveToroSolMainnetFact(
     kind = 'SWAP'
     const isBuy = toroDelta >= 0
     label = isBuy ? 'ORCA WHIRLPOOL BUY' : 'ORCA WHIRLPOOL SELL'
-    detail = `${Math.abs(toroDelta).toFixed(4)} toroSOL (${solLeg.toFixed(4)} SOL leg)`
-    amountIn = isBuy ? solLeg : Math.abs(toroDelta)
-    amountOut = isBuy ? Math.abs(toroDelta) : solLeg
+    if (absToro >= 0.0001 && solLeg >= 0.0001) {
+      detail = `${fmtCleanQty(absToro)} toroSOL (${fmtCleanQty(solLeg)} SOL)`
+    } else if (solLeg >= 0.0001) {
+      detail = `Orca swap (${fmtCleanQty(solLeg)} SOL)`
+    } else if (absToro >= 0.000001) {
+      detail = `${fmtCleanQty(absToro)} toroSOL swap`
+    } else {
+      return null
+    }
+    amountIn = isBuy ? solLeg : absToro
+    amountOut = isBuy ? absToro : solLeg
     feeBps = 30
   } else if (hasStakeCrank) {
     kind = 'CRANK_60_40'
@@ -1637,9 +1676,10 @@ function parseLiveToroSolMainnetFact(
     detail = 'Updated validator & StakePool NAV ledger'
     feeBps = 0
   } else {
+    if (absToro < 0.000001) return null
     kind = 'SWAP'
     label = 'TOROSOL TRANSFER'
-    detail = `${Math.abs(toroDelta).toFixed(4)} toroSOL transfer (T22 burn fee accrued)`
+    detail = `${fmtCleanQty(absToro)} toroSOL transfer (T22 burn fee accrued)`
   }
 
   // Implied spot SOL/toroSOL for pure swaps only (never multi-leg LP/sweep/mint/redeem txs!).
