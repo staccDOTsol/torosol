@@ -530,7 +530,7 @@ export async function handleActionsBlenderHedge(request: Request, env: WorkerEnv
             href: `/api/actions/hedge?side={side}&amount={amount}&${q}`,
             parameters: [
               { type: 'text', name: 'side', label: 'Side (FUNDING_NEG | OUT_OF_RANGE | FUNDING_POS)', required: true },
-              { type: 'number', name: 'amount', label: 'Collateral USDC', required: true, min: 0.01 },
+              { type: 'number', name: 'amount', label: 'Collateral USDC (min 1)', required: true, min: 1 },
             ],
           },
         ],
@@ -561,6 +561,9 @@ export async function handleActionsBlenderHedge(request: Request, env: WorkerEnv
       1,
       collateralDecimals,
     )
+    if (marketId === 1n && collateralMint.toBase58() === ADDR.USDC_MINT && collateralIn < 1_000_000n) {
+      return actionError('BinaryMarket #1 requires at least 1.00 USDC (unit collateral = 1 USDC)', 400)
+    }
     const minOutcomeOut = parseBigIntParam(url.searchParams.get('minOutcomeOut'), 1n, 'minOutcomeOut')
     const buyPass = side === 'FUNDING_POS' || side === 'IN_RANGE' || side === 'PASS' || side === 'YES'
 
