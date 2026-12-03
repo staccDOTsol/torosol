@@ -266,7 +266,7 @@ export interface SimulateDeltaNeutralTorosolInput {
   marginfiBorrowBps?: number
   /** Reserve buffer in bps (default 200 = 2%) */
   reserveBufferBps?: number
-  /** Live toroSOL T22 transfer fee in bps (200 in Epoch 1103, 100 in Epoch 1104) */
+  /** Live on-chain toroSOL Token-2022 transfer fee in bps (dynamic per epoch) */
   torosolT22FeeBps?: number
   /** Annualized toroSOL NAV yield in pct (e.g. 162.76) */
   torosolNavApyPct?: number
@@ -285,6 +285,7 @@ export interface SimulateDeltaNeutralTorosolResult {
   mode: BlenderTorosolMode
   regime: 'long_spot_short_perp' | 'auto_flip_reverse_carry'
   equityAmount: number
+  torosolT22FeeBps: number
   netDeployableAfterT22: number
   t22InboundFeeCost: number
   reserveAmount: number
@@ -342,7 +343,7 @@ export function simulateDeltaNeutralTorosolLp(
         ? 10_000
         : 5_000
   const reserveBufferBps = Math.max(0, Math.min(5_000, Math.round(input.reserveBufferBps ?? 200)))
-  const t22FeeBps = Math.max(0, Math.min(2_000, Math.round(input.torosolT22FeeBps ?? 200)))
+  const t22FeeBps = Math.max(0, Math.min(2_000, Math.round(input.torosolT22FeeBps ?? 500)))
   const marginfiBorrowBps =
     mode === 'marginfi_hybrid_gamma'
       ? Math.max(0, Math.min(7_500, Math.round(input.marginfiBorrowBps ?? 4_000)))
@@ -393,6 +394,7 @@ export function simulateDeltaNeutralTorosolLp(
     mode,
     regime,
     equityAmount: equity,
+    torosolT22FeeBps: t22FeeBps,
     netDeployableAfterT22: Math.max(0, Number(alloc.deployableEquity) / Number(scale) - t22InboundFeeCost),
     t22InboundFeeCost: Number(t22InboundFeeCost.toFixed(6)),
     reserveAmount: Number(reserveAmount.toFixed(6)),

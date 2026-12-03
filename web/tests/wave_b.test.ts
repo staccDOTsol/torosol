@@ -644,9 +644,17 @@ describe('Wave B + #978 Final Spec Lock: Full Live Mainnet Verification', () => 
       for (const pt of usdcAsset!.sparkline) {
         expect(pt).toBeLessThan(1.5)
       }
-      expect(stateRes.epoch.nextFeeEpoch).toBe(1104)
-      expect(stateRes.epoch.nextEpochFeeBps).toBeGreaterThan(0)
-      expect(stateRes.epoch.scheduledFeeEtaHours).toBeGreaterThan(0)
+      expect(stateRes.epoch.current).toBeGreaterThanOrEqual(1104)
+      expect(stateRes.backing.transferFeeBps).toBeGreaterThanOrEqual(0)
+      expect(stateRes.backing.transferFeeBps).toBeLessThanOrEqual(2000)
+      if (stateRes.epoch.nextFeeEpoch !== null) {
+        expect(stateRes.epoch.nextFeeEpoch).toBeGreaterThan(stateRes.epoch.current)
+        expect(stateRes.epoch.nextEpochFeeBps).toBeGreaterThanOrEqual(0)
+        expect(stateRes.epoch.scheduledFeeEtaHours).toBeGreaterThan(0)
+      } else {
+        expect(stateRes.epoch.nextEpochFeeBps).toBeNull()
+        expect(stateRes.epoch.scheduledFeeEtaHours).toBeNull()
+      }
       expect(solToStaccTight.ok).toBe(true)
       expect(solToStaccTight.simulation?.ok).toBe(true)
       expect(trap.writes).toBe(0)

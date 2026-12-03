@@ -622,6 +622,46 @@ export function parseMintT22(d: Uint8Array, curEpoch: number, epochMeta?: EpochP
   }
 }
 
+let cachedTorosolT22Fee: { bps: number; epoch: number; ts: number } | null = null
+const TOROSOL_T22_FEE_CACHE_MS = 60_000
+
+export function resetTorosolT22FeeCacheForTest() {
+  cachedTorosolT22Fee = null
+}
+
+/**
+ * Reads the live on-chain toroSOL Token-2022 transfer fee (bps) for the current Solana epoch.
+ * Cached in-isolate for 60s with 0 KV writes so simulator/MCP defaults stay bit-exact across epoch rollovers.
+ */
+export async function fetchLiveTorosolT22FeeBps(
+  env: WorkerEnv,
+): Promise<{ bps: number; epoch: number | null; source: 'onchain' | 'default' }> {
+  const now = Date.now()
+  if (cachedTorosolT22Fee && now - cachedTorosolT22Fee.ts < TOROSOL_T22_FEE_CACHE_MS) {
+    return { bps: cachedTorosolT22Fee.bps, epoch: cachedTorosolT22Fee.epoch, source: 'onchain' }
+  }
+  try {
+    const [epochInfo, mintAcc] = await Promise.all([
+      rpcCall<{ epoch: number }>(env, 'getEpochInfo', [{ commitment: 'confirmed' }]),
+      rpcCall<{ value: { data: [string, string] } | null }>(env, 'getAccountInfo', [
+        ADDR.TORO_MINT,
+        { encoding: 'base64', commitment: 'confirmed' },
+      ]),
+    ])
+    const raw = mintAcc?.value?.data?.[0]
+    if (raw && typeof epochInfo?.epoch === 'number') {
+      const parsed = parseMintT22(base64ToBytes(raw), epochInfo.epoch)
+      cachedTorosolT22Fee = { bps: parsed.transferFeeBps, epoch: epochInfo.epoch, ts: now }
+      return { bps: parsed.transferFeeBps, epoch: epochInfo.epoch, source: 'onchain' }
+    }
+  } catch {
+    if (cachedTorosolT22Fee) {
+      return { bps: cachedTorosolT22Fee.bps, epoch: cachedTorosolT22Fee.epoch, source: 'onchain' }
+    }
+  }
+  return { bps: 500, epoch: null, source: 'default' }
+}
+
 // ---------------------------------------------------------------------------
 // Sanctum & Token-2022 Instructions
 // ---------------------------------------------------------------------------

@@ -1,4 +1,4 @@
-import { ADDR, jsonResponse, type WorkerEnv } from '../functions/api/_shared'
+import { ADDR, fetchLiveTorosolT22FeeBps, jsonResponse, type WorkerEnv } from '../functions/api/_shared'
 import { escapeHtmlAttr, injectOgTagsIntoHtml, type OgMetaTags } from '../functions/api/_ogInject'
 import {
   getIndexerStore,
@@ -1343,6 +1343,12 @@ export default {
           const parsed = Number(v)
           return v !== undefined && v !== null && v !== '' && Number.isFinite(parsed) ? parsed : fallback
         }
+        const hasExplicitT22 =
+          (body.torosolT22FeeBps !== undefined && body.torosolT22FeeBps !== null && body.torosolT22FeeBps !== '') ||
+          (q.has('torosolT22FeeBps') && q.get('torosolT22FeeBps') !== '')
+        const liveT22 = hasExplicitT22 ? null : await fetchLiveTorosolT22FeeBps(env)
+        const resolvedT22Bps = hasExplicitT22 ? num('torosolT22FeeBps', 500) : liveT22!.bps
+        const torosolT22FeeSource = hasExplicitT22 ? 'override' : liveT22!.source
         const sim = simulateDeltaNeutralTorosolLp({
           mode,
           equityAmount: num('equityAmount', num('equity', 10)),
@@ -1352,13 +1358,17 @@ export default {
             body.marginfiBorrowBps !== undefined || q.has('marginfiBorrowBps')
               ? num('marginfiBorrowBps', 4000)
               : undefined,
-          torosolT22FeeBps: num('torosolT22FeeBps', 200),
+          torosolT22FeeBps: resolvedT22Bps,
           lpFeeAprPct: num('lpFeeAprPct', 42),
           fundingAprPct: num('fundingAprPct', 11),
           marginfiBorrowAprPct: num('marginfiBorrowAprPct', 6.5),
           outOfRangeHedgeBps: num('outOfRangeHedgeBps', 150),
         })
-        return jsonResponse({ ok: true, kvWrites: 0, ...sim }, 200, { 'Cache-Control': 'public, max-age=15' })
+        return jsonResponse(
+          { ok: true, kvWrites: 0, torosolT22FeeSource, ...sim },
+          200,
+          { 'Cache-Control': 'public, max-age=15' },
+        )
       } catch (err) {
         return jsonResponse({ ok: false, error: (err as Error).message }, 400)
       }

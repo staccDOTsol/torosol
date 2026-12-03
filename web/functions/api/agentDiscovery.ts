@@ -91,7 +91,7 @@ export async function buildLlmsTxt(env: WorkerEnv, full = false): Promise<string
 - Operator / Upgrade Authority: ${ADDR.OPERATOR} (active mainnet beta; unaudited; T22 transfer fees are dynamic and epoch-scheduled)
 
 ## Live Discovered On-Chain Assets
-${liveList || `- toroSOL (${ADDR.TORO_MINT}): kind=TOROSOL, floor=${navSol}, currentT22=200bp`}
+${liveList || `- toroSOL (${ADDR.TORO_MINT}): kind=TOROSOL, floor=${navSol}, currentT22=dynamic (query /api/assets)`}
 
 ## Core HTTP Endpoints
 - GET /api/state: Live epoch info (incl. nextFeeEpoch/nextEpochFeeBps), toroSOL NAV, TVL, 24h DEX volume, StakePool backing, Orca pools.
@@ -187,7 +187,7 @@ export function buildOpenApiSpec(origin = 'https://torosol.fun') {
       '/api/state': {
         get: {
           operationId: 'getProtocolState',
-          summary: 'Live toroSOL NAV, Epoch 1104 scheduled fee telemetry, StakePool backing, 24h DEX volume, and Orca pools',
+          summary: 'Live toroSOL NAV, epoch-scheduled fee telemetry, StakePool backing, 24h DEX volume, and Orca pools',
           responses: { '200': { description: 'Live protocol state JSON' } },
         },
       },

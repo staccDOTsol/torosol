@@ -3,7 +3,7 @@
 // 16 strictly non-custodial tools (reads + quotes + simulated unsigned Solana txs),
 // 3 resources, 2 prompts, ZERO npm deps, ZERO KV writes, ZERO server signing keys!
 
-import { ADDR, rpcCall, type WorkerEnv } from './_shared'
+import { ADDR, fetchLiveTorosolT22FeeBps, rpcCall, type WorkerEnv } from './_shared'
 import { buildArenaState } from './state'
 import { handleGetAssets } from './assets'
 import { handleGetCandles } from './candles'
@@ -49,7 +49,7 @@ interface McpToolDef {
 export const MCP_TOOLS: McpToolDef[] = [
   {
     name: 'get_protocol_state',
-    description: 'Fetch live toroSOL NAV, Epoch 1104 scheduled fee telemetry, StakePool backing, 24h DEX volume, and Orca pools.',
+    description: 'Fetch live toroSOL NAV, live epoch-scheduled fee telemetry, StakePool backing, 24h DEX volume, and Orca pools.',
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
@@ -278,7 +278,10 @@ export const MCP_TOOLS: McpToolDef[] = [
         },
         wbBps: { type: 'number', description: 'Optional CLMM base weight in bps (0..10000)' },
         marginfiBorrowBps: { type: 'number', description: 'Marginfi v2 borrow ratio in bps for hybrid mode (default 4000)' },
-        torosolT22FeeBps: { type: 'number', description: 'Live toroSOL T22 fee in bps (200 in Epoch 1103, 100 in Epoch 1104)' },
+        torosolT22FeeBps: {
+          type: 'number',
+          description: 'Optional override for toroSOL Token-2022 transfer fee in bps (defaults to live on-chain fee for the current epoch)',
+        },
         fundingAprPct: { type: 'number', description: 'Perp funding APR pct (negative triggers AutoFlip reverse carry)' },
       },
       additionalProperties: false,
@@ -290,7 +293,7 @@ const MCP_RESOURCES = [
   {
     uri: 'torosol://protocol/state',
     name: 'Live Protocol State',
-    description: 'Real-time toroSOL NAV, Epoch 1104 fee schedule, StakePool backing, and Orca pools.',
+    description: 'Real-time toroSOL NAV, live epoch-scheduled fee schedule, StakePool backing, and Orca pools.',
     mimeType: 'application/json',
   },
   {
@@ -310,7 +313,7 @@ const MCP_RESOURCES = [
 const MCP_PROMPTS = [
   {
     name: 'discover_best_toro_yield',
-    description: 'Compare live toroSOL, LaunchedLst, and recursive WrapVault floors, Epoch 1104 fees, and direct 0% mint quotes.',
+    description: 'Compare live toroSOL, LaunchedLst, and recursive WrapVault floors, live epoch-scheduled fees, and direct 0% mint quotes.',
     arguments: [
       { name: 'budgetSol', description: 'Optional SOL budget to quote', required: false },
     ],
@@ -438,16 +441,28 @@ async function executeMcpTool(env: WorkerEnv, name: string, args: Record<string,
         bootstrapPool: typeof args.bootstrapPool === 'boolean' ? args.bootstrapPool : undefined,
         nonceHex: args.nonceHex ? String(args.nonceHex) : undefined,
       })
-    case 'simulate_delta_neutral_torosol_lp':
-      return simulateDeltaNeutralTorosolLp({
-        equityAmount: Number(args.equityAmount ?? 10),
-        leverage: args.leverage !== undefined ? Number(args.leverage) : 2,
-        mode: (args.mode as BlenderTorosolMode | undefined) ?? 'clmm_delta_neutral',
-        wbBps: args.wbBps !== undefined ? Number(args.wbBps) : undefined,
-        marginfiBorrowBps: args.marginfiBorrowBps !== undefined ? Number(args.marginfiBorrowBps) : undefined,
-        torosolT22FeeBps: args.torosolT22FeeBps !== undefined ? Number(args.torosolT22FeeBps) : undefined,
-        fundingAprPct: args.fundingAprPct !== undefined ? Number(args.fundingAprPct) : undefined,
-      })
+    case 'simulate_delta_neutral_torosol_lp': {
+      const hasExplicitT22 =
+        args.torosolT22FeeBps !== undefined &&
+        args.torosolT22FeeBps !== null &&
+        args.torosolT22FeeBps !== '' &&
+        Number.isFinite(Number(args.torosolT22FeeBps))
+      const liveT22 = hasExplicitT22 ? null : await fetchLiveTorosolT22FeeBps(env)
+      const resolvedT22Bps = hasExplicitT22 ? Number(args.torosolT22FeeBps) : liveT22!.bps
+      const torosolT22FeeSource = hasExplicitT22 ? 'override' : liveT22!.source
+      return {
+        torosolT22FeeSource,
+        ...simulateDeltaNeutralTorosolLp({
+          equityAmount: Number(args.equityAmount ?? 10),
+          leverage: args.leverage !== undefined ? Number(args.leverage) : 2,
+          mode: (args.mode as BlenderTorosolMode | undefined) ?? 'clmm_delta_neutral',
+          wbBps: args.wbBps !== undefined ? Number(args.wbBps) : undefined,
+          marginfiBorrowBps: args.marginfiBorrowBps !== undefined ? Number(args.marginfiBorrowBps) : undefined,
+          torosolT22FeeBps: resolvedT22Bps,
+          fundingAprPct: args.fundingAprPct !== undefined ? Number(args.fundingAprPct) : undefined,
+        }),
+      }
+    }
     default:
       throw new Error(`Unknown MCP tool: ${name}`)
   }
@@ -553,7 +568,7 @@ async function handleSingleJsonRpc(
                   role: 'user',
                   content: {
                     type: 'text',
-                    text: `Call list_assets and get_protocol_state, compare live floor gain, Epoch 1104 scheduled fees, and call quote_route for ${budget} SOL into toroSOL and stacc.`,
+                    text: `Call list_assets and get_protocol_state, compare live floor gain, live epoch-scheduled fees, and call quote_route for ${budget} SOL into toroSOL and stacc.`,
                   },
                 },
               ],

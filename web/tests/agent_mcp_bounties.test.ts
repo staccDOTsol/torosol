@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { ADDR } from '../functions/api/_shared'
+import { ADDR, fetchLiveTorosolT22FeeBps, resetTorosolT22FeeCacheForTest } from '../functions/api/_shared'
 import { PublicKey } from '../functions/api/_sol'
 import {
   buildBlenderDepositIx,
@@ -137,6 +137,16 @@ describe('Remote Stateless MCP, AI-Agent Discovery & Live Searcher Bounties (0 K
     expect(listJson.result.tools.some((t: any) => t.name === 'list_bounties')).toBe(true)
     expect(listJson.result.tools.some((t: any) => t.name === 'prepare_route')).toBe(true)
     expect(listJson.result.tools.some((t: any) => t.name === 'simulate_delta_neutral_torosol_lp')).toBe(true)
+    expect(listText).not.toContain('100 in Epoch 1104')
+
+    resetTorosolT22FeeCacheForTest()
+    const liveFee = await fetchLiveTorosolT22FeeBps(env)
+    expect(liveFee.bps).toBeGreaterThanOrEqual(0)
+    expect(liveFee.bps).toBeLessThanOrEqual(2000)
+    if (PAID_RPC) {
+      expect(liveFee.source).toBe('onchain')
+      expect(liveFee.epoch).toBeGreaterThanOrEqual(1104)
+    }
 
     const simRes = await worker.fetch(
       new Request('https://torosol.fun/mcp', {
@@ -164,6 +174,8 @@ describe('Remote Stateless MCP, AI-Agent Discovery & Live Searcher Bounties (0 K
     expect(parsedSim.cluster).toBe('mainnet-beta')
     expect(parsedSim.netDeltaBps).toBe(0)
     expect(parsedSim.fLpPct).toBeGreaterThan(0)
+    expect(parsedSim.torosolT22FeeBps).toBe(liveFee.bps)
+    expect(parsedSim.torosolT22FeeSource).toBe(liveFee.source)
     expect(parsedSim.programs.blenderVaults).toBe('8gyrzcYivmXj4itFgTTbXbdnusVUQRQ6AyqhQvqo8XXQ')
     expect(parsedSim.programs.blenderBinary).toBe('55U6wiXKCSjh8YzN1hmcaag2cEmRKW7NXGVpC15dKwen')
     expect(parsedSim.programs.blenderVenue).toBe('9ENg28pf5XrzQb9syLZyb9VWmUT4widnNyR3aaCN43k7')
@@ -183,12 +195,36 @@ describe('Remote Stateless MCP, AI-Agent Discovery & Live Searcher Bounties (0 K
     expect(restJson.cluster).toBe('mainnet-beta')
     expect(restJson.netDeltaBps).toBe(0)
     expect(restJson.fLpPct).toBeGreaterThan(0)
+    expect(restJson.torosolT22FeeBps).toBe(liveFee.bps)
+    expect(restJson.torosolT22FeeSource).toBe(liveFee.source)
     expect(restJson.programs.blenderVaults).toBe('8gyrzcYivmXj4itFgTTbXbdnusVUQRQ6AyqhQvqo8XXQ')
     expect(restJson.programs.blenderBinary).toBe('55U6wiXKCSjh8YzN1hmcaag2cEmRKW7NXGVpC15dKwen')
     expect(restJson.programs.blenderVenue).toBe('9ENg28pf5XrzQb9syLZyb9VWmUT4widnNyR3aaCN43k7')
     expect(restJson.mainnetAccounts.vault).toBe('DjZvjPiaZKgmfmgZoypAME6xJKPware2RTb1d62bxFon')
     expect(restJson.mainnetAccounts.venueMarket).toBe('FwX2X3iFyk41A6PwQAYnBfMCf313j4YbptgWWUbiyERi')
     expect(restJson.mainnetAccounts.binaryMarket).toBe('HnmDxSe9Bmn1cw6LkEhPa46w3avycMMVxjRVjLqCsdDJ')
+
+    const overrideZeroSim = await worker.fetch(
+      new Request('https://torosol.fun/api/blender/simulate?mode=marginfi_hybrid_gamma&equity=10&leverage=3&torosolT22FeeBps=0'),
+      env,
+      makeCtx(),
+    )
+    expect(overrideZeroSim.status).toBe(200)
+    const overrideZeroJson = (await overrideZeroSim.json()) as any
+    expect(overrideZeroJson.torosolT22FeeBps).toBe(0)
+    expect(overrideZeroJson.torosolT22FeeSource).toBe('override')
+    expect(overrideZeroJson.t22InboundFeeCost).toBe(0)
+
+    const override100Sim = await worker.fetch(
+      new Request('https://torosol.fun/api/blender/simulate?mode=marginfi_hybrid_gamma&equity=10&leverage=3&torosolT22FeeBps=100'),
+      env,
+      makeCtx(),
+    )
+    expect(override100Sim.status).toBe(200)
+    const override100Json = (await override100Sim.json()) as any
+    expect(override100Json.torosolT22FeeBps).toBe(100)
+    expect(override100Json.torosolT22FeeSource).toBe('override')
+    expect(override100Json.t22InboundFeeCost).toBeCloseTo(0.042, 4)
 
     const resRead = await worker.fetch(
       new Request('https://torosol.fun/mcp', {

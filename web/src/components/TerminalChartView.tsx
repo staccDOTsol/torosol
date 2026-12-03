@@ -1343,18 +1343,22 @@ export function TerminalChartView({
                   label: '3x Marginfi Hybrid',
                   hedgeLabel: 'Marginfi v2 + OUT_OF_RANGE Binary',
                 }
+        const liveTorosolT22FeeBps =
+          (isToroSol && typeof asset.currentFeeBps === 'number' ? asset.currentFeeBps : undefined) ??
+          (typeof state?.backing?.transferFeeBps === 'number' ? state.backing.transferFeeBps : undefined) ??
+          500
         const sim = simulateDeltaNeutralTorosolLp({
           mode: presetCfg.mode,
           equityAmount: 10,
           leverage: presetCfg.leverage,
-          torosolT22FeeBps: asset.currentFeeBps || 200,
+          torosolT22FeeBps: liveTorosolT22FeeBps,
           torosolNavApyPct: isToroSol && floorGainPct > 0 ? Number(floorGainPct.toFixed(2)) : undefined,
           lpFeeAprPct: 42,
           fundingAprPct: 11,
           marginfiBorrowAprPct: 6.5,
           outOfRangeHedgeBps: 150,
         })
-        const simApiUrl = `/api/blender/simulate?mode=${presetCfg.mode}&equity=10&leverage=${presetCfg.leverage}&torosolT22FeeBps=${asset.currentFeeBps || 200}`
+        const simApiUrl = `/api/blender/simulate?mode=${presetCfg.mode}&equity=10&leverage=${presetCfg.leverage}&torosolT22FeeBps=${liveTorosolT22FeeBps}`
         return (
           <section className="card d4-activity-card">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -1650,7 +1654,7 @@ export function TerminalChartView({
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginTop: 10, fontSize: 11 }}>
               <span style={{ color: 'var(--muted)' }}>
-                10 SOL ref · T22 fee {(asset.currentFeeBps || 200) / 100}% · {sim.effectiveLpExposurePct.toFixed(1)}% effective LP · Mainnet live
+                10 SOL ref · T22 fee {liveTorosolT22FeeBps / 100}% · {sim.effectiveLpExposurePct.toFixed(1)}% effective LP · Mainnet live
               </span>
               <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
                 <a href={simApiUrl} target="_blank" rel="noreferrer" className="pos" style={{ textDecoration: 'none' }}>
