@@ -10,7 +10,11 @@ import {
   renderPortfolioOgPng,
   renderTokenOgPng,
 } from '../src/lib/ogImage'
-import worker, { type Env } from '../src/worker'
+import worker, { __resetOgNavCacheForTest, type Env } from '../src/worker'
+import { resetAssetsCacheForTest } from '../functions/api/assets'
+import { resetBackfillCooldownForTest } from '../functions/api/_candlesEngine'
+import { resetMemoryIndexerStoreForTest } from '../functions/api/_indexerStore'
+import { resetStateCacheForTest } from '../functions/api/state'
 import { ADDR } from '../functions/api/_shared'
 
 const PNG_MAGIC = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10])
@@ -326,6 +330,95 @@ describe('Worker Dynamic OG Routes & HTML Meta Injection', () => {
       expect(res.headers.get('Cache-Control')).toContain('max-age=60')
       const bytes = new Uint8Array(await res.arrayBuffer())
       assertValidPng1200x630(bytes)
+    }
+  })
+
+  test('renders live /api/state NAV in og:title and never emits stale 2.1703 fallback', async () => {
+    const origFetch = globalThis.fetch
+
+    // 1. Offline / failed RPC with cold caches: omit numbers instead of emitting 2.1703 SOL / +117.0%
+    __resetOgNavCacheForTest()
+    resetAssetsCacheForTest()
+    resetBackfillCooldownForTest()
+    resetMemoryIndexerStoreForTest()
+    resetStateCacheForTest()
+    globalThis.fetch = (async () => {
+      throw new Error('offline')
+    }) as unknown as typeof fetch
+    try {
+      const offlineEnv: Env = {
+        ...makeMockWorkerEnv(SAMPLE_HTML),
+        RPC_URL: 'http://127.0.0.1:1',
+      }
+      const offlineRes = await worker.fetch(new Request('https://torosol.fun/'), offlineEnv, MOCK_CTX)
+      expect(offlineRes.status).toBe(200)
+      const offlineHtml = await offlineRes.text()
+      expect(offlineHtml).not.toContain('2.1703')
+      expect(offlineHtml).not.toContain('+117.0%')
+      expect(offlineHtml).toContain('<meta property="og:title" content="toroSOL | Up-Only SOL Floor | torosol.fun" />')
+    } finally {
+      globalThis.fetch = origFetch
+    }
+
+    // 2. Live StakePool NAV returned via RPC (3.2822 SOL = +228.2%): og:title must show live values
+    __resetOgNavCacheForTest()
+    resetAssetsCacheForTest()
+    resetBackfillCooldownForTest()
+    resetMemoryIndexerStoreForTest()
+    resetStateCacheForTest()
+    const totalLamports = 23_637_536_904n
+    const poolTokenSupply = 7_201_834_674n
+    const stakePoolBuf = Buffer.alloc(360)
+    const dv = new DataView(stakePoolBuf.buffer, stakePoolBuf.byteOffset, stakePoolBuf.byteLength)
+    dv.setBigUint64(258, totalLamports, true)
+    dv.setBigUint64(266, poolTokenSupply, true)
+    dv.setBigUint64(274, 1112n, true)
+    const stakePoolB64 = stakePoolBuf.toString('base64')
+
+    const mockFetch: typeof fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.startsWith('http://mock-rpc.local')) {
+        const body = JSON.parse(String(init?.body || '{}')) as { method?: string; params?: unknown[] }
+        if (body.method === 'getEpochInfo') {
+          return new Response(
+            JSON.stringify({ jsonrpc: '2.0', id: 1, result: { epoch: 1112, absoluteSlot: 480770000, slotIndex: 386000, slotsInEpoch: 432000 } }),
+            { headers: { 'Content-Type': 'application/json' } },
+          )
+        }
+        if (body.method === 'getMultipleAccounts') {
+          const addrs = (body.params?.[0] as string[]) ?? []
+          const value = addrs.map((a) =>
+            a === ADDR.STAKE_POOL ? { data: [stakePoolB64, 'base64'], lamports: 1_000_000 } : null,
+          )
+          return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { value } }), {
+            headers: { 'Content-Type': 'application/json' },
+          })
+        }
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: [] }), {
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      return new Response('{}', { status: 404 })
+    }) as typeof fetch
+
+    globalThis.fetch = mockFetch
+    try {
+      const liveEnv: Env = {
+        ...makeMockWorkerEnv(SAMPLE_HTML),
+        RPC_URL: 'http://mock-rpc.local',
+      }
+      const liveRes = await worker.fetch(new Request('https://torosol.fun/'), liveEnv, MOCK_CTX)
+      expect(liveRes.status).toBe(200)
+      const liveHtml = await liveRes.text()
+      expect(liveHtml).toContain(
+        '<meta property="og:title" content="toroSOL (+228.2% Up-Only SOL Floor, 3.2822 SOL) | torosol.fun" />',
+      )
+      expect(liveHtml).toContain(
+        '<title>toroSOL (+228.2% Up-Only SOL Floor, 3.2822 SOL) | torosol.fun</title>',
+      )
+      expect(liveHtml).not.toContain('2.1703')
+    } finally {
+      globalThis.fetch = origFetch
     }
   })
 })
