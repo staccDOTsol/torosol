@@ -160,10 +160,11 @@ export function buildRpcRequestHeaders(
 ): Record<string, string> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' }
   if (isHolosolEndpoint(url, env)) {
-    const token = overrideBearer ?? getOrderedHolosolKeys(env)[0]?.key ?? ''
+    const token = (overrideBearer ?? getOrderedHolosolKeys(env)[0]?.key ?? '').trim()
     if (token) {
       headers['Authorization'] = `Bearer ${token}`
     }
+    headers['X-Holosol-App'] = 'torosol.fun'
   }
   return headers
 }
@@ -483,6 +484,12 @@ export async function fetchHolosolWsTicketUrl(env: WorkerEnv): Promise<string | 
   if (isWsTripped(cand.wsUrl)) return null
   await ensureHolosolInitialized(env)
   if (!holosolCache?.status.autoPromoted) return null
+  // Fleet token authenticates directly on wss://rpc.holosol.xyz/ws via Authorization: Bearer
+  // (no /x402/ws-ticket call, avoiding 402 ticket noise on holo-gw).
+  const fleetToken = (env.HOLOSOL_FLEET_TOKEN || '').trim()
+  if (fleetToken) {
+    return cand.wsUrl
+  }
   try {
     const ticketSignal = AbortSignal.timeout(3_500)
     let res = await fetchRpcWithHolosolReplicaRetry(env, cand.wsTicketUrl, '{}', ticketSignal)

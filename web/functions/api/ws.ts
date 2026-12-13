@@ -15,13 +15,19 @@ export const onRequestGet: PagesFunction<WorkerEnv> = async ({ request, env }) =
 
   let upstream: WebSocket | undefined
 
-  // 1. Primary: Holosol x402 v2 ticketed WebSocket when leaf healthy & HOLOSOL_API_KEY configured
+  // 1. Primary: Holosol WebSocket (direct fleet-token Bearer auth when HOLOSOL_FLEET_TOKEN is set, else x402 v2 ticket)
   const holosolTicketWs = await fetchHolosolWsTicketUrl(env)
   if (holosolTicketWs) {
     try {
       const httpUrl = holosolTicketWs.replace(/^wss:/i, 'https:').replace(/^ws:/i, 'http:')
+      const fleetToken = (env.HOLOSOL_FLEET_TOKEN || '').trim()
+      const wsHeaders: Record<string, string> = { Upgrade: 'websocket' }
+      if (fleetToken && !holosolTicketWs.includes('ticket=')) {
+        wsHeaders['Authorization'] = `Bearer ${fleetToken}`
+        wsHeaders['X-Holosol-App'] = 'torosol.fun'
+      }
       const upstreamRes = await fetch(httpUrl, {
-        headers: { Upgrade: 'websocket' },
+        headers: wsHeaders,
         redirect: 'manual',
         signal: AbortSignal.timeout(5_000),
       })
