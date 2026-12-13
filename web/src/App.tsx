@@ -29,6 +29,7 @@ import { useIndexerLive } from './hooks/useIndexerLive'
 import { useSolanaWallet } from './hooks/useSolanaWallet'
 import { CHAIN, LINKS, formatUsd, shortAddr } from './lib/constants'
 import { FxContext } from './lib/fxContext'
+import { resolveHypeBacklink } from './lib/hypeLink'
 import { parseRouteFromLocation, pushRoute } from './lib/router'
 import type {
   AppRoute,
@@ -47,6 +48,7 @@ function getInitialMintSubTab(): MintSubTab {
 }
 
 export function App() {
+  const hypeLink = useMemo(() => resolveHypeBacklink(), [])
   const [route, setRoute] = useState<AppRoute>(() => parseRouteFromLocation())
   const [mintSubTab, setMintSubTab] = useState<MintSubTab>(getInitialMintSubTab)
   const [walletMenuOpen, setWalletMenuOpen] = useState(false)
@@ -470,6 +472,16 @@ export function App() {
               >
                 <ShieldCheck size={13} />
                 Blender
+              </a>
+              <a
+                href={LINKS.STACCGOLDMINE}
+                target="_blank"
+                rel="noreferrer"
+                className="site-nav-btn"
+                style={{ textDecoration: 'none' }}
+              >
+                <Zap size={13} />
+                Goldmine
               </a>
             </nav>
           </div>
@@ -1081,7 +1093,62 @@ export function App() {
 
           {/* Quiet Single-Line Footer */}
           <footer className="footer-bar">
-            <span>toroSOL · SOL-backed on Solana</span>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                flexWrap: 'wrap',
+              }}
+            >
+              <span>toroSOL · SOL-backed on Solana</span>
+              <span aria-hidden="true" style={{ opacity: 0.35 }}>|</span>
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  padding: '2px 10px',
+                  borderRadius: 999,
+                  border: '1px solid rgba(16, 229, 160, 0.24)',
+                  background: 'rgba(10, 14, 16, 0.72)',
+                  color: '#cbd5e1',
+                  fontSize: 11,
+                }}
+              >
+                <span
+                  aria-hidden="true"
+                  style={{
+                    width: 6,
+                    height: 6,
+                    borderRadius: 999,
+                    background: '#10e5a0',
+                    display: 'inline-block',
+                    flexShrink: 0,
+                  }}
+                />
+                <span>
+                  Powered by{' '}
+                  <a
+                    href={LINKS.HOLOSOL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    style={{ color: '#10e5a0', fontWeight: 600 }}
+                  >
+                    Holosol Bare-Metal x402 RPC (holosol.xyz)
+                  </a>
+                  {' · Pay with USDC / SOL / '}
+                  <a
+                    href={LINKS.NOFLOWERS}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    style={{ color: '#f5c451', fontWeight: 600 }}
+                  >
+                    NOFLOWERS (noflowers.fyi)
+                  </a>
+                </span>
+              </span>
+            </div>
             <div className="footer-links">
               <a
                 href="/portfolio"
@@ -1101,11 +1168,45 @@ export function App() {
               >
                 Network
               </a>
+              <a href={LINKS.HOLOSOL} target="_blank" rel="noopener noreferrer">holosol.xyz</a>
+              <a href={LINKS.HOLOSOL_X402} target="_blank" rel="noopener noreferrer">x402.json</a>
               <a href={LINKS.GITHUB} target="_blank" rel="noreferrer">GitHub</a>
+              <a href={LINKS.STACCGOLDMINE} target="_blank" rel="noreferrer">staccgoldmine.fun</a>
+              <a href={LINKS.SOLSCAN_PROTOCOL} target="_blank" rel="noreferrer">62c8kgj1...AiHm</a>
               <a href={LINKS.GITHUB_PROTOCOL} target="_blank" rel="noreferrer">Protocol</a>
               <a href={LINKS.LEAN_PROTOCOL} target="_blank" rel="noreferrer">Proofs</a>
               <a href={LINKS.SOLSCAN_MINT} target="_blank" rel="noreferrer">Solscan</a>
               <a href="/llms.txt" target="_blank" rel="noreferrer">Docs</a>
+              {hypeLink && (
+                <a
+                  href={hypeLink.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title="No Flowers (NOFLOWERS) discovery funnel"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    padding: '2px 9px',
+                    borderRadius: 999,
+                    border: '1px solid rgba(255,255,255,0.16)',
+                    background: 'rgba(10,10,12,0.72)',
+                    color: '#e5e7eb',
+                  }}
+                >
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      width: 6,
+                      height: 6,
+                      borderRadius: 999,
+                      background: '#10e5a0',
+                      display: 'inline-block',
+                    }}
+                  />
+                  {hypeLink.label}
+                </a>
+              )}
             </div>
           </footer>
         </main>

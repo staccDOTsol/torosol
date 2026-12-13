@@ -48,7 +48,10 @@ export const FULL_RANGE_ONLY_TICK_SPACING_THRESHOLD = 32768
 export const Q64 = 1n << 64n
 export const BASE58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
 
-export const DEFAULT_PUBLIC_RPC = 'https://api.mainnet-beta.solana.com'
+export const DEFAULT_PUBLIC_RPC =
+  typeof window !== 'undefined' && window.location?.origin
+    ? `${window.location.origin}/api/rpc`
+    : 'https://solana-rpc.publicnode.com'
 
 // ============================================================================
 // Binary Encoding / Decoding Helpers (Browser + Edge Safe)

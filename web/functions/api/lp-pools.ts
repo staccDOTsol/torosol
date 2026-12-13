@@ -195,10 +195,59 @@ const SEED_POOLS: SeedSpec[] = [
     kingmakerRole: 'Raydium locked-CLMM cross-venue overlap on 100xbroker (auto 6.90% T22 fee handled)',
     gapBps: null,
   },
+  {
+    address: ADDR.ORCA_POL_WSOL_HQUD_POOL,
+    tier: 'FLEET',
+    ilRisk: 'HIGH VOL',
+    dualControl: true,
+    kingmakerRole: '62c8kgj1 6-Edge POL Hub (WSOL/HQUD, 2JFwRaPC ts=256, 100bp, 0% Orca DAO cut)',
+    highlightBadge: 'LIVE 62c8kgj1 POL MESH // WSOL / HQUD',
+    gapBps: null,
+  },
+  {
+    address: ADDR.ORCA_POL_USDC_HQUD_POOL,
+    tier: 'FLEET',
+    ilRisk: 'HIGH VOL',
+    dualControl: true,
+    kingmakerRole: '62c8kgj1 6-Edge POL Hub (USDC/HQUD, 2JFwRaPC ts=256, 100bp, closes 8Pnv6wtW triangle)',
+    gapBps: null,
+  },
+  {
+    address: ADDR.ORCA_POL_USDT_HQUD_POOL,
+    tier: 'FLEET',
+    ilRisk: 'HIGH VOL',
+    dualControl: true,
+    kingmakerRole: '62c8kgj1 6-Edge POL Hub (USDT/HQUD, 2JFwRaPC ts=256, 100bp, closes GMHYkP8i triangle)',
+    gapBps: null,
+  },
+  {
+    address: ADDR.ORCA_POL_JAR_HQUD_POOL,
+    tier: 'FLEET',
+    ilRisk: 'HIGH VOL',
+    dualControl: true,
+    kingmakerRole: '62c8kgj1 6-Edge POL Hub (JAR/HQUD, 2JFwRaPC ts=256, 100bp, closes HMbiYcA9 triangle)',
+    gapBps: null,
+  },
+  {
+    address: ADDR.ORCA_POL_TOROKSH_HQUD_POOL,
+    tier: 'FLEET',
+    ilRisk: 'HIGH VOL',
+    dualControl: true,
+    kingmakerRole: '62c8kgj1 6-Edge POL Hub (toro-kSH/HQUD, 2JFwRaPC ts=256, 100bp, Kash #1153 20bp T22)',
+    gapBps: null,
+  },
+  {
+    address: ADDR.ORCA_POL_BKSHPUMP_HQUD_POOL,
+    tier: 'FLEET',
+    ilRisk: 'HIGH VOL',
+    dualControl: true,
+    kingmakerRole: '62c8kgj1 6-Edge POL Hub (bKSH-PUMP/HQUD, 2JFwRaPC ts=256, 100bp, 12-leg Kash basket)',
+    gapBps: null,
+  },
 ]
 
 const LP_POOLS_TTL_MS = 30_000
-const LP_POOLS_EDGE_URL = 'https://torosol.fun/__internal_cache/lp_pools_v2'
+const LP_POOLS_EDGE_URL = 'https://torosol.fun/__internal_cache/lp_pools_v3_62c8kgj1'
 let cacheMem: { at: number; payload: unknown } | null = null
 
 export async function handleLpPools(env: WorkerEnv) {

@@ -1,4 +1,11 @@
-import { resolveWsEndpoint, type WorkerEnv } from './_shared'
+import {
+  HOLOSOL_DEFAULT_WS_URL,
+  fetchHolosolWsTicketUrl,
+  maybeTriggerHolosolHealthRefresh,
+  resolveWsEndpoints,
+  tripWsEndpoint,
+  type WorkerEnv,
+} from './_shared'
 
 export const onRequestGet: PagesFunction<WorkerEnv> = async ({ request, env }) => {
   const upgrade = request.headers.get('Upgrade')
@@ -6,12 +13,59 @@ export const onRequestGet: PagesFunction<WorkerEnv> = async ({ request, env }) =
     return new Response('Expected WebSocket upgrade', { status: 426 })
   }
 
-  const wsUrl = resolveWsEndpoint(env)
+  let upstream: WebSocket | undefined
 
-  const upstreamRes = await fetch(wsUrl.replace(/^wss:/, 'https:').replace(/^ws:/, 'http:'), {
-    headers: { Upgrade: 'websocket' },
-  })
-  const upstream = (upstreamRes as any).webSocket as WebSocket | undefined
+  // 1. Primary: Holosol x402 v2 ticketed WebSocket when leaf healthy & HOLOSOL_API_KEY configured
+  const holosolTicketWs = await fetchHolosolWsTicketUrl(env)
+  if (holosolTicketWs) {
+    try {
+      const httpUrl = holosolTicketWs.replace(/^wss:/i, 'https:').replace(/^ws:/i, 'http:')
+      const upstreamRes = await fetch(httpUrl, {
+        headers: { Upgrade: 'websocket' },
+        redirect: 'manual',
+        signal: AbortSignal.timeout(5_000),
+      })
+      const sock = (upstreamRes as any).webSocket as WebSocket | undefined
+      if (upstreamRes.status === 101 && sock) {
+        upstream = sock
+      } else {
+        tripWsEndpoint(HOLOSOL_DEFAULT_WS_URL, `WS HTTP ${upstreamRes.status}`, upstreamRes.status)
+        try {
+          await upstreamRes.body?.cancel()
+        } catch {}
+      }
+    } catch (e: any) {
+      tripWsEndpoint(HOLOSOL_DEFAULT_WS_URL, e?.message || 'Holosol WS connect failed')
+    }
+  }
+
+  // 2. Failover: non-default public WSS pool (wss://solana-rpc.publicnode.com -> last-resort fallback)
+  if (!upstream) {
+    maybeTriggerHolosolHealthRefresh(env)
+    const wsUrls = resolveWsEndpoints(env)
+    for (const wsUrl of wsUrls) {
+      try {
+        const httpUrl = wsUrl.replace(/^wss:/i, 'https:').replace(/^ws:/i, 'http:')
+        const upstreamRes = await fetch(httpUrl, {
+          headers: { Upgrade: 'websocket' },
+          redirect: 'manual',
+          signal: AbortSignal.timeout(5_000),
+        })
+        const sock = (upstreamRes as any).webSocket as WebSocket | undefined
+        if (upstreamRes.status === 101 && sock) {
+          upstream = sock
+          break
+        }
+        tripWsEndpoint(wsUrl, `WS HTTP ${upstreamRes.status}`, upstreamRes.status)
+        try {
+          await upstreamRes.body?.cancel()
+        } catch {}
+      } catch (e: any) {
+        tripWsEndpoint(wsUrl, e?.message || 'WS connect failed')
+      }
+    }
+  }
+
   if (!upstream) {
     return new Response('Upstream WebSocket unavailable', { status: 502 })
   }
@@ -23,7 +77,7 @@ export const onRequestGet: PagesFunction<WorkerEnv> = async ({ request, env }) =
 
   server.addEventListener('message', (ev) => {
     try {
-      upstream.send(ev.data as string)
+      upstream!.send(ev.data as string)
     } catch {}
   })
   upstream.addEventListener('message', (ev) => {
@@ -33,7 +87,7 @@ export const onRequestGet: PagesFunction<WorkerEnv> = async ({ request, env }) =
   })
   server.addEventListener('close', () => {
     try {
-      upstream.close()
+      upstream!.close()
     } catch {}
   })
   upstream.addEventListener('close', () => {

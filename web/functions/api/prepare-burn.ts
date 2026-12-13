@@ -16,6 +16,8 @@ import {
   deriveTransientStakeAccount,
   deriveValidatorStakeAccount,
   fetchSolUsd,
+  ixCreateAtaIdempotent,
+  ixDepositSol,
   ixUpdateStakePoolBalance,
   jsonResponse,
   parseMintT22,
@@ -39,6 +41,24 @@ export { handlePrepareRedeem, type InstantExitRoute, type PrepareRedeemRequest, 
 
 const TORO_PROTOCOL_PK = new PublicKey(ADDR.TORO_PROTOCOL_PROGRAM)
 const utf8 = (s: string) => new TextEncoder().encode(s)
+
+const ROUTER_CONFIG_PK = PublicKey.findProgramAddressSync([utf8('router-config')], TORO_PROTOCOL_PK)[0]
+
+function ixT22BurnChecked(args: {
+  authority: PublicKey
+  sourceTorosolAta: PublicKey
+  amount: bigint
+}): TransactionInstruction {
+  return new TransactionInstruction({
+    programId: new PublicKey(ADDR.TOKEN_2022_PROGRAM),
+    keys: [
+      { pubkey: args.sourceTorosolAta, isSigner: false, isWritable: true },
+      { pubkey: new PublicKey(ADDR.TORO_MINT), isSigner: false, isWritable: true },
+      { pubkey: args.authority, isSigner: true, isWritable: false },
+    ],
+    data: concatBytes(Uint8Array.of(15), writeU64LE(args.amount), Uint8Array.of(9)),
+  })
+}
 
 function ixBurnToroSolSink(args: {
   authority: PublicKey
@@ -125,7 +145,7 @@ export async function handlePrepareBurn(
     })
   }
 
-  // Direct SOL -> burnt-toroSOL protocol sink via toroWtvp::burn_to_torosol_sink (disc 3)
+  // Direct SOL -> burnt-toroSOL protocol sink via 62c8kgj1::burn_to_torosol_sink (disc 3)
   if (body.mode === 'burn_sol' || body.action === 'burn_sol') {
     const payerStr = String(body.payer || '').trim()
     const solAmt = Number(body.solAmount ?? body.toroAmount)
@@ -135,29 +155,59 @@ export async function handlePrepareBurn(
     }
     const payer = new PublicKey(payerStr)
     const lamports = BigInt(Math.round(solAmt * 1e9))
-    const [spAcc, bhRes, solUsd] = await Promise.all([
-      rpcCall<{ value: { data: [string, string] } | null }>(env, 'getAccountInfo', [
-        ADDR.STAKE_POOL,
+    const [multiBurnSol, bhRes, solUsd] = await Promise.all([
+      rpcCall<{ value: Array<{ data?: [string, string]; owner?: string } | null> }>(env, 'getMultipleAccounts', [
+        [ADDR.STAKE_POOL, ROUTER_CONFIG_PK.toBase58()],
         { encoding: 'base64', commitment: 'confirmed' },
       ]),
       rpcCall<{ value: { blockhash: string } }>(env, 'getLatestBlockhash', [{ commitment: 'confirmed' }]),
       fetchSolUsd(env),
     ])
-    if (!spAcc?.value?.data?.[0]) throw new Error('StakePool account not found')
-    const sp = parseStakePool(base64ToBytes(spAcc.value.data[0]))
+    const spRaw = multiBurnSol?.value?.[0]?.data?.[0]
+    if (!spRaw) throw new Error('StakePool account not found')
+    const routerCfgAcc = multiBurnSol?.value?.[1]
+    const routerCfgActive = Boolean(
+      routerCfgAcc && routerCfgAcc.owner === ADDR.TORO_PROTOCOL_PROGRAM && routerCfgAcc.data?.[0],
+    )
+    const sp = parseStakePool(base64ToBytes(spRaw))
     const estToroBurned = sp.navSol > 0 ? solAmt / sp.navSol : solAmt
     const tx = new Transaction({ feePayer: payer, recentBlockhash: bhRes.value.blockhash })
-    tx.add(
-      ComputeBudgetProgram.setComputeUnitLimit({ units: 200_000 }),
-      ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 4_000 }),
-      ixBurnSolToToroSolSink({
-        funder: payer,
-        reserveStake: sp.reserveStake,
-        managerFeeAccount: sp.managerFeeAccount,
-        lamports,
-        minTorosolBurned: 1n,
-      }),
-    )
+    if (routerCfgActive) {
+      tx.add(
+        ComputeBudgetProgram.setComputeUnitLimit({ units: 200_000 }),
+        ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 4_000 }),
+        ixBurnSolToToroSolSink({
+          funder: payer,
+          reserveStake: sp.reserveStake,
+          managerFeeAccount: sp.managerFeeAccount,
+          lamports,
+          minTorosolBurned: 1n,
+        }),
+      )
+    } else {
+      const stakePoolPk = new PublicKey(ADDR.STAKE_POOL)
+      const mintPk = new PublicKey(ADDR.TORO_MINT)
+      const token22Pk = new PublicKey(ADDR.TOKEN_2022_PROGRAM)
+      const userAta = deriveAta(payer, mintPk, token22Pk)
+      const mintedAtoms = sp.totalLamports > 0n ? (lamports * sp.poolTokenSupply) / sp.totalLamports : lamports
+      const safeBurnAtoms = (mintedAtoms * 9_950n) / 10_000n || 1n
+      tx.add(
+        ComputeBudgetProgram.setComputeUnitLimit({ units: 260_000 }),
+        ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 4_000 }),
+        ixCreateAtaIdempotent(payer, userAta, payer, mintPk, token22Pk),
+        ixDepositSol({
+          stakePool: stakePoolPk,
+          reserveStake: sp.reserveStake,
+          funder: payer,
+          destinationTokenAccount: userAta,
+          managerFeeAccount: sp.managerFeeAccount,
+          referrerTokenAccount: userAta,
+          poolMint: mintPk,
+          lamports,
+        }),
+        ixT22BurnChecked({ authority: payer, sourceTorosolAta: userAta, amount: safeBurnAtoms }),
+      )
+    }
     const legacyBytes = tx.serialize({ requireAllSignatures: false, verifySignatures: false })
     const unsignedTxLegacyBase64 = bytesToBase64(legacyBytes)
     const v1CoreIxs = tx.instructions.filter((ix) => !ix.programId.equals(ComputeBudgetProgram.programId))
@@ -198,7 +248,7 @@ export async function handlePrepareBurn(
     }
   }
 
-  // Default: Protocol-accounted Burn-to-NAV via toroWtvp::burn_torosol_sink (disc 4, emits ToroSolBurnedToSink!)
+  // Default: Protocol-accounted Burn-to-NAV via 62c8kgj1::burn_torosol_sink (disc 4, emits ToroSolBurnedToSink!)
   const payerStr = String(body.payer || '').trim()
   const toroAmount = Number(body.toroAmount)
   const includeCrank = body.includeCrank !== false
@@ -218,8 +268,8 @@ export async function handlePrepareBurn(
   const userAta = deriveAta(payer, mintPk, token22Pk)
 
   const [multiAccs, epochInfo, bhRes, solUsd] = await Promise.all([
-    rpcCall<{ value: Array<{ data: [string, string] } | null> }>(env, 'getMultipleAccounts', [
-      [ADDR.STAKE_POOL, ADDR.TORO_MINT, ADDR.VALIDATOR_LIST, userAta.toBase58()],
+    rpcCall<{ value: Array<{ data?: [string, string]; owner?: string } | null> }>(env, 'getMultipleAccounts', [
+      [ADDR.STAKE_POOL, ADDR.TORO_MINT, ADDR.VALIDATOR_LIST, userAta.toBase58(), ROUTER_CONFIG_PK.toBase58()],
       { encoding: 'base64', commitment: 'confirmed' },
     ]),
     rpcCall<{ epoch: number }>(env, 'getEpochInfo', [{ commitment: 'confirmed' }]),
@@ -270,11 +320,17 @@ export async function handlePrepareBurn(
   tx.add(
     ComputeBudgetProgram.setComputeUnitLimit({ units: 200_000 }),
     ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 4_000 }),
-    ixBurnToroSolSink({
-      authority: payer,
-      sourceTorosolAta: userAta,
-      amount: burnAtoms,
-    }),
+    (accs[4] && accs[4].owner === ADDR.TORO_PROTOCOL_PROGRAM && accs[4].data?.[0]
+      ? ixBurnToroSolSink({
+          authority: payer,
+          sourceTorosolAta: userAta,
+          amount: burnAtoms,
+        })
+      : ixT22BurnChecked({
+          authority: payer,
+          sourceTorosolAta: userAta,
+          amount: burnAtoms,
+        })),
   )
 
   if (includeCrank) {

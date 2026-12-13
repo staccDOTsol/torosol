@@ -117,8 +117,8 @@ beforeEach(() => {
 
 describe('Anchor v2 emit! & truncation-proof self-CPI emit_cpi! decoder', () => {
   test('pins canonical vanity mainnet toro-protocol program ID', () => {
-    expect(TORO_PROTOCOL_PROGRAM_ID).toBe('toroWtvp7DNVwSBp3RiYf3g8yydrmRUgmmvfHkwBbqG')
-    expect(ADDR.TORO_PROTOCOL_PROGRAM).toBe('toroWtvp7DNVwSBp3RiYf3g8yydrmRUgmmvfHkwBbqG')
+    expect(TORO_PROTOCOL_PROGRAM_ID).toBe('62c8kgj1MYxCsXqVkxBuTcdKZaBu5rwvkrH1uRpLAiHm')
+    expect(ADDR.TORO_PROTOCOL_PROGRAM).toBe('62c8kgj1MYxCsXqVkxBuTcdKZaBu5rwvkrH1uRpLAiHm')
   })
 
   test('decodes standard Anchor emit! Program data logs bit-for-bit', () => {

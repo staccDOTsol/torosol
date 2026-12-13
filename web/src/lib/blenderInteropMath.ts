@@ -13,7 +13,8 @@
 export const BLENDER_VAULTS_PROGRAM_ID = '8gyrzcYivmXj4itFgTTbXbdnusVUQRQ6AyqhQvqo8XXQ'
 export const BLENDER_BINARY_PROGRAM_ID = '55U6wiXKCSjh8YzN1hmcaag2cEmRKW7NXGVpC15dKwen'
 export const BLENDER_VENUE_PROGRAM_ID = '9ENg28pf5XrzQb9syLZyb9VWmUT4widnNyR3aaCN43k7'
-export const PREDICT_PM_AMM_PROGRAM_ID = 'EvWE8LGzzyZRDASKLnLBy9qZRuL8iaJYiPf2mRZh75yV'
+export const BLENDER_KERNEL_PROGRAM_ID = '2kCbCB4G2DZ4k6fCYTbVPAdAkDizsNgKrpAbQ7B356Xf'
+export const PREDICT_PM_AMM_PROGRAM_ID = 'GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y'
 
 export const BLENDER_MAINNET_ACCOUNTS = {
   vault: 'DjZvjPiaZKgmfmgZoypAME6xJKPware2RTb1d62bxFon',
@@ -310,6 +311,7 @@ export interface SimulateDeltaNeutralTorosolResult {
     blenderVaults: string
     blenderBinary: string
     blenderVenue: string
+    blenderKernel: string
     predictPmAmm: string
   }
   mainnetAccounts: {
@@ -419,6 +421,7 @@ export function simulateDeltaNeutralTorosolLp(
       blenderVaults: BLENDER_VAULTS_PROGRAM_ID,
       blenderBinary: BLENDER_BINARY_PROGRAM_ID,
       blenderVenue: BLENDER_VENUE_PROGRAM_ID,
+      blenderKernel: BLENDER_KERNEL_PROGRAM_ID,
       predictPmAmm: PREDICT_PM_AMM_PROGRAM_ID,
     },
     mainnetAccounts: { ...BLENDER_MAINNET_ACCOUNTS },

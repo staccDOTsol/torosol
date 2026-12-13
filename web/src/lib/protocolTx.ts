@@ -5,7 +5,7 @@ import { calcT22CeilingFee } from './protocolMath'
 import type { LaunchedAssetItem } from './types'
 
 // =============================================================================
-// Canonical Mainnet Addresses for `toroWtvp7DNVwSBp3RiYf3g8yydrmRUgmmvfHkwBbqG`
+// Canonical Mainnet Addresses for `62c8kgj1MYxCsXqVkxBuTcdKZaBu5rwvkrH1uRpLAiHm`
 // =============================================================================
 
 export const TORO_PROTOCOL_PROGRAM_PK = new PublicKey(CHAIN.TORO_PROTOCOL_PROGRAM)
@@ -32,7 +32,7 @@ export const IX_ORCA_SWAP_V2 = Uint8Array.from([43, 4, 237, 11, 26, 201, 30, 98]
 
 // =============================================================================
 // USD-Normalized Dynamic Token Catalog & Route Quote Engine
-// ZERO static tables of toroWtvp launches or WrapVaults: populated 100% from live on-chain discovery!
+// ZERO static tables of 62c8kgj1 launches or WrapVaults: populated 100% from live on-chain discovery!
 // =============================================================================
 
 export interface RouterTokenOption {
@@ -388,7 +388,7 @@ export function computeLocalRouteQuote(args: {
       curAmt = layer.floorInUnderlying > 0 ? afterFee / layer.floorInUnderlying : afterFee
       hops.push({
         label: layer.symbol,
-        detail: `toroWtvp Wrap (0% mint)`,
+        detail: `62c8kgj1 Wrap (0% mint)`,
         accent: i === wrapChain.length - 1 ? 'gold' : 'cyan',
       })
     }
@@ -400,7 +400,7 @@ export function computeLocalRouteQuote(args: {
       poolFeeBps: 0,
       burntToroSink: 0,
       routeKind: wrapChain.length > 1 ? 'RECURSIVE_WRAP_CHAIN' : 'DIRECT_WRAP',
-      routeLabel: wrapChain.length > 1 ? `toroWtvp ${wrapChain.length}-Layer Shield Wrap` : 'toroWtvp 0% Shield Wrap',
+      routeLabel: wrapChain.length > 1 ? `62c8kgj1 ${wrapChain.length}-Layer Shield Wrap` : '62c8kgj1 0% Shield Wrap',
       hops,
     }
   }
@@ -430,7 +430,7 @@ export function computeLocalRouteQuote(args: {
       curAmt = netUnderlying
       hops.push({
         label: nextTok.symbol,
-        detail: `toroWtvp Floor Unwrap`,
+        detail: `62c8kgj1 Floor Unwrap`,
         accent: i === unwrapChain.length - 1 ? 'green' : 'cyan',
       })
     }
@@ -442,7 +442,7 @@ export function computeLocalRouteQuote(args: {
       poolFeeBps: 0,
       burntToroSink: 0,
       routeKind: unwrapChain.length > 1 ? 'RECURSIVE_UNWRAP_CHAIN' : 'DIRECT_UNWRAP',
-      routeLabel: unwrapChain.length > 1 ? `toroWtvp ${unwrapChain.length}-Layer Floor Exit` : 'toroWtvp Floor Exit',
+      routeLabel: unwrapChain.length > 1 ? `62c8kgj1 ${unwrapChain.length}-Layer Floor Exit` : '62c8kgj1 Floor Exit',
       hops,
     }
   }
@@ -474,7 +474,7 @@ export function computeLocalRouteQuote(args: {
       curAmt = layer.floorInUnderlying > 0 ? afterFee / layer.floorInUnderlying : afterFee
       hops.push({
         label: layer.symbol,
-        detail: 'toroWtvp Wrap',
+        detail: '62c8kgj1 Wrap',
         accent: i === layers.length - 1 ? 'gold' : 'cyan',
       })
     }
@@ -486,7 +486,7 @@ export function computeLocalRouteQuote(args: {
       poolFeeBps,
       burntToroSink: 0,
       routeKind: 'SOL_TO_WRAPPED_USD',
-      routeLabel: `toroWtvp Atomic 1-Tx (${hops.map((h) => h.label).join(' -> ')})`,
+      routeLabel: `62c8kgj1 Atomic 1-Tx (${hops.map((h) => h.label).join(' -> ')})`,
       hops,
     }
   }
@@ -508,7 +508,7 @@ export function computeLocalRouteQuote(args: {
       totalT22Bps += nextFee
       hops.push({
         label: nextTok?.symbol ?? 'USDC',
-        detail: 'toroWtvp Unwrap',
+        detail: '62c8kgj1 Unwrap',
         accent: 'cyan',
       })
       if (USD_STABLE_MINTS.has(c.underlyingMint)) break
@@ -524,12 +524,12 @@ export function computeLocalRouteQuote(args: {
       poolFeeBps,
       burntToroSink: 0,
       routeKind: 'WRAPPED_USD_TO_SOL',
-      routeLabel: `toroWtvp Atomic 1-Tx (${hops.map((h) => h.label).join(' -> ')})`,
+      routeLabel: `62c8kgj1 Atomic 1-Tx (${hops.map((h) => h.label).join(' -> ')})`,
       hops,
     }
   }
 
-  // 6. LST_A <-> LST_B (atomic toroWtvp swap_lst_to_lst disc 36)
+  // 6. LST_A <-> LST_B (atomic 62c8kgj1 swap_lst_to_lst disc 36)
   if (
     (inTok.kind === 'LST' || inTok.kind === 'TOROSOL') &&
     (outTok.kind === 'LST' || outTok.kind === 'TOROSOL')
@@ -548,16 +548,16 @@ export function computeLocalRouteQuote(args: {
       poolFeeBps: routerFeeBps,
       burntToroSink,
       routeKind: 'SWAP_LST_TO_LST',
-      routeLabel: 'toroWtvp PR #4 LST-to-LST (disc 36)',
+      routeLabel: '62c8kgj1 PR #4 LST-to-LST (disc 36)',
       hops: [
         { label: inTok.symbol, detail: 'StakePool Withdraw' },
-        { label: 'toroWtvp', detail: 'disc 36 SOL Bridge', accent: 'gold' },
+        { label: '62c8kgj1', detail: 'disc 36 SOL Bridge', accent: 'gold' },
         { label: outTok.symbol, detail: '0% NAV Deposit', accent: 'green' },
       ],
     }
   }
 
-  // 7. General USD-normalized multi-hop route via toroSOL / Orca / toroWtvp
+  // 7. General USD-normalized multi-hop route via toroSOL / Orca / 62c8kgj1
   const poolFeeBps = inTok.mint === CHAIN.WSOL_MINT && outTok.mint === CHAIN.USDC_MINT ? 4 : 30
   const effectiveT22Bps = inTok.t22FeeBps + outTok.t22FeeBps
   const grossOut = outTok.usdPrice > 0 ? (inUsdValue * (1 - poolFeeBps / 10_000)) / outTok.usdPrice : 0
@@ -575,17 +575,17 @@ export function computeLocalRouteQuote(args: {
     poolFeeBps,
     burntToroSink,
     routeKind: 'TORO_PROTOCOL_ROUTE',
-    routeLabel: 'toroWtvp Atomic Route',
+    routeLabel: '62c8kgj1 Atomic Route',
     hops: [
       { label: inTok.symbol, detail: 'Input' },
-      { label: 'toroWtvp', detail: `${poolFeeBps}bp Pool`, accent: 'gold' },
+      { label: '62c8kgj1', detail: `${poolFeeBps}bp Pool`, accent: 'gold' },
       { label: outTok.symbol, detail: 'Output', accent: 'green' },
     ],
   }
 }
 
 // =============================================================================
-// Bit-Exact `toroWtvp7DNVwSBp3RiYf3g8yydrmRUgmmvfHkwBbqG` PDA & Ix Builders
+// Bit-Exact `62c8kgj1MYxCsXqVkxBuTcdKZaBu5rwvkrH1uRpLAiHm` PDA & Ix Builders
 // (Synced with `toro-launchpad-v2/scripts/mainnet_e2e_litany.ts` & `#878`)
 // =============================================================================
 

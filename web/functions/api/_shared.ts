@@ -15,6 +15,8 @@ export interface WorkerEnv {
   RPC_ENDPOINT?: string
   HELIUS_API_KEY?: string
   HELIUS_WEBHOOK_SECRET?: string
+  HOLOSOL_RPC_URL?: string
+  HOLOSOL_API_KEY?: string
   WS_RPC_URL?: string
   HELIUS_WS_URL?: string
   SOLANA_WS_URL?: string
@@ -27,35 +29,703 @@ export interface WorkerEnv {
   PUBLIC_ORIGIN?: string
 }
 
+export const PUBLIC_RPC_RACE_POOL = [
+  'https://solana-rpc.publicnode.com',
+  'https://solana.api.pocket.network',
+  'https://solana.leorpc.com/?api_key=FREE',
+] as const
+
+export const LAST_RESORT_DEFAULT_RPC = 'https://api.mainnet-beta.solana.com'
+
+export const PUBLIC_WS_FAILOVER_POOL = [
+  'wss://solana-rpc.publicnode.com',
+] as const
+
+export const LAST_RESORT_DEFAULT_WS = 'wss://api.mainnet-beta.solana.com'
+
+export const HOLOSOL_HEALTH_URL = 'https://rpc.holosol.xyz/health'
+export const HOLOSOL_DEFAULT_HTTP_URL = 'https://rpc.holosol.xyz/'
+export const HOLOSOL_WS_TICKET_URL = 'https://rpc.holosol.xyz/x402/ws-ticket'
+export const HOLOSOL_DEFAULT_WS_URL = 'wss://rpc.holosol.xyz/ws'
+export const HOLOSOL_HEALTH_TTL_MS = 30_000
+export const HOLOSOL_HEALTH_TIMEOUT_MS = 2_000
+
+export const DEFAULT_RPC = PUBLIC_RPC_RACE_POOL[0]
+export const RPC_COOLDOWN_MS = 120_000
+export const RPC_HEDGE_STAGGER_MS = 120
+
+interface EndpointCooldown {
+  untilMs: number
+  reason: string
+  status?: number
+  trippedAtMs: number
+}
+
+export interface HolosolStatus {
+  healthUrl: string
+  rpcUrl: string
+  wsUrl: string
+  authConfigured: boolean
+  leafHealthy: boolean
+  leafSlot: number
+  autoPromoted: boolean
+  plane?: string
+  mode: 'catching-up' | 'promoted-live' | 'promoted-auth' | 'x402-payment-required' | 'unreachable'
+  checkedAt: string
+}
+
+const rpcCooldownMap = new Map<string, EndpointCooldown>()
+const gpaCooldownMap = new Map<string, EndpointCooldown>()
+const wsCooldownMap = new Map<string, EndpointCooldown>()
+
+let holosolCache: { status: HolosolStatus; atMs: number } | null = null
+let holosolInFlight: Promise<HolosolStatus> | null = null
+let activeHolosolKeyIdx = 0
+
+export function resetRpcCircuitBreakersForTest(): void {
+  rpcCooldownMap.clear()
+  gpaCooldownMap.clear()
+  wsCooldownMap.clear()
+  holosolCache = null
+  holosolInFlight = null
+  activeHolosolKeyIdx = 0
+}
+
+export function getHolosolApiKeys(env: WorkerEnv): string[] {
+  const raw = String(env.HOLOSOL_API_KEY || '')
+  if (!raw.trim()) return []
+  return Array.from(
+    new Set(
+      raw
+        .split(/[\s,]+/)
+        .map((k) => k.trim())
+        .filter(Boolean),
+    ),
+  )
+}
+
+function getOrderedHolosolKeys(env: WorkerEnv): Array<{ idx: number; key: string }> {
+  const keys = getHolosolApiKeys(env)
+  if (keys.length === 0) return []
+  const start = activeHolosolKeyIdx % keys.length
+  const ordered: Array<{ idx: number; key: string }> = []
+  for (let i = 0; i < keys.length; i += 1) {
+    const idx = (start + i) % keys.length
+    ordered.push({ idx, key: keys[idx]! })
+  }
+  return ordered
+}
+
+export function resolveHolosolCandidateUrls(env: WorkerEnv): {
+  httpUrl: string
+  wsUrl: string
+  wsTicketUrl: string
+  hasAuth: boolean
+} {
+  const customHttp = (env.HOLOSOL_RPC_URL || '').trim()
+  const apiKey = getHolosolApiKeys(env)[0] || ''
+  const httpUrl = customHttp || HOLOSOL_DEFAULT_HTTP_URL
+  const wsUrl = customHttp
+    ? customHttp.replace(/^https:/i, 'wss:').replace(/^http:/i, 'ws:')
+    : HOLOSOL_DEFAULT_WS_URL
+  let wsTicketUrl = HOLOSOL_WS_TICKET_URL
+  if (customHttp) {
+    try {
+      const u = new URL(customHttp)
+      wsTicketUrl = `${u.protocol}//${u.host}/x402/ws-ticket`
+    } catch {}
+  }
+  return {
+    httpUrl,
+    wsUrl,
+    wsTicketUrl,
+    hasAuth: Boolean(apiKey),
+  }
+}
+
+export function isHolosolEndpoint(url: string, env: WorkerEnv): boolean {
+  const customHttp = (env.HOLOSOL_RPC_URL || '').trim()
+  if (customHttp && url === customHttp) return true
+  try {
+    const u = new URL(url)
+    return u.hostname === 'rpc.holosol.xyz'
+  } catch {
+    return false
+  }
+}
+
+export function buildRpcRequestHeaders(
+  env: WorkerEnv,
+  url: string,
+  overrideBearer?: string,
+): Record<string, string> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+  if (isHolosolEndpoint(url, env)) {
+    const token = overrideBearer ?? getOrderedHolosolKeys(env)[0]?.key ?? ''
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`
+    }
+  }
+  return headers
+}
+
+async function raceHolosolTokenWave(
+  env: WorkerEnv,
+  url: string,
+  entries: Array<{ idx: number; key: string }>,
+  body: string,
+  parentSignal: AbortSignal,
+): Promise<{ okRes?: Response; last402?: Response }> {
+  const controllers = entries.map(() => new AbortController())
+  const onParentAbort = () => {
+    for (const c of controllers) {
+      try {
+        c.abort()
+      } catch {}
+    }
+  }
+  if (parentSignal.aborted) {
+    onParentAbort()
+  } else {
+    parentSignal.addEventListener('abort', onParentAbort, { once: true })
+  }
+  try {
+    return await new Promise<{ okRes?: Response; last402?: Response }>((resolve, reject) => {
+      let settled = false
+      let remaining = entries.length
+      let last402: Response | undefined
+      let firstErr: unknown
+
+      entries.forEach((entry, idx) => {
+        fetch(url, {
+          method: 'POST',
+          headers: buildRpcRequestHeaders(env, url, entry.key),
+          body,
+          signal: controllers[idx]!.signal,
+        }).then(
+          (res) => {
+            if (settled) {
+              try {
+                void res.body?.cancel()
+              } catch {}
+              return
+            }
+            if (res.status !== 402) {
+              settled = true
+              if (res.ok) activeHolosolKeyIdx = entry.idx
+              controllers.forEach((c, j) => {
+                if (j !== idx) {
+                  try {
+                    c.abort()
+                  } catch {}
+                }
+              })
+              resolve({ okRes: res })
+              return
+            }
+            if (last402) {
+              try {
+                void last402.body?.cancel()
+              } catch {}
+            }
+            last402 = res
+            remaining -= 1
+            if (remaining === 0) {
+              settled = true
+              resolve({ last402 })
+            }
+          },
+          (err) => {
+            if (settled) return
+            if (!firstErr) firstErr = err
+            remaining -= 1
+            if (remaining === 0) {
+              settled = true
+              if (last402) resolve({ last402 })
+              else reject(firstErr)
+            }
+          },
+        )
+      })
+    })
+  } finally {
+    parentSignal.removeEventListener('abort', onParentAbort)
+  }
+}
+
+async function fetchRpcWithHolosolReplicaRetry(
+  env: WorkerEnv,
+  url: string,
+  body: string,
+  signal: AbortSignal,
+): Promise<Response> {
+  if (!isHolosolEndpoint(url, env)) {
+    return await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body,
+      signal,
+    })
+  }
+  const ordered = getOrderedHolosolKeys(env)
+  if (ordered.length <= 1) {
+    return await fetch(url, {
+      method: 'POST',
+      headers: buildRpcRequestHeaders(env, url, ordered[0]?.key),
+      body,
+      signal,
+    })
+  }
+  const isSendTx = body.includes('"sendTransaction"')
+  // Fast path: try pinned replica token first (1 request, 1 credit)
+  const first = ordered[0]!
+  const firstRes = await fetch(url, {
+    method: 'POST',
+    headers: buildRpcRequestHeaders(env, url, first.key),
+    body,
+    signal,
+  })
+  if (firstRes.status !== 402) {
+    if (firstRes.ok) activeHolosolKeyIdx = first.idx
+    return firstRes
+  }
+  try {
+    await firstRes.body?.cancel()
+  } catch {}
+
+  if (isSendTx) {
+    // Sequential 402-only retry for sendTransaction (HTTP 402 rejects before execution, zero double-send risk)
+    let lastRes: Response = firstRes
+    for (let round = 0; round < 3; round += 1) {
+      for (const entry of ordered) {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: buildRpcRequestHeaders(env, url, entry.key),
+          body,
+          signal,
+        })
+        if (res.status !== 402) {
+          if (res.ok) activeHolosolKeyIdx = entry.idx
+          return res
+        }
+        try {
+          await res.body?.cancel()
+        } catch {}
+        lastRes = res
+      }
+    }
+    return lastRes
+  }
+
+  // Concurrent multi-token waves handle 2-replica unsynced DNS round-robin cleanly (402 costs 0 credits)
+  let last402: Response = firstRes
+  for (let wave = 0; wave < 4; wave += 1) {
+    const waveEntries = wave % 2 === 0 ? [...ordered].reverse() : ordered
+    const out = await raceHolosolTokenWave(env, url, waveEntries, body, signal)
+    if (out.okRes) return out.okRes
+    if (out.last402) last402 = out.last402
+  }
+  return last402
+}
+
+export function isHolosolActivePrimary(env: WorkerEnv, now = Date.now()): boolean {
+  if (!holosolCache?.status.autoPromoted) return false
+  const cand = resolveHolosolCandidateUrls(env)
+  return !isRpcTripped(cand.httpUrl, now)
+}
+
+export function getCachedHolosolStatus(env: WorkerEnv): HolosolStatus {
+  if (holosolCache) return holosolCache.status
+  const cand = resolveHolosolCandidateUrls(env)
+  return {
+    healthUrl: HOLOSOL_HEALTH_URL,
+    rpcUrl: redactRpcUrl(cand.httpUrl),
+    wsUrl: redactRpcUrl(cand.wsUrl),
+    authConfigured: cand.hasAuth,
+    leafHealthy: false,
+    leafSlot: 0,
+    autoPromoted: false,
+    mode: 'catching-up',
+    checkedAt: new Date(0).toISOString(),
+  }
+}
+
+export async function refreshHolosolHealth(env: WorkerEnv, force = false): Promise<HolosolStatus> {
+  const now = Date.now()
+  if (!force && holosolCache && now - holosolCache.atMs < HOLOSOL_HEALTH_TTL_MS) {
+    return holosolCache.status
+  }
+  if (holosolInFlight) return holosolInFlight
+
+  const cand = resolveHolosolCandidateUrls(env)
+  holosolInFlight = (async (): Promise<HolosolStatus> => {
+    const checkedAt = new Date().toISOString()
+    try {
+      const res = await fetch(HOLOSOL_HEALTH_URL, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(HOLOSOL_HEALTH_TIMEOUT_MS),
+      })
+      if (!res.ok) {
+        const st: HolosolStatus = {
+          healthUrl: HOLOSOL_HEALTH_URL,
+          rpcUrl: redactRpcUrl(cand.httpUrl),
+          wsUrl: redactRpcUrl(cand.wsUrl),
+          authConfigured: cand.hasAuth,
+          leafHealthy: false,
+          leafSlot: 0,
+          autoPromoted: false,
+          mode: 'unreachable',
+          checkedAt,
+        }
+        holosolCache = { status: st, atMs: Date.now() }
+        return st
+      }
+      const data = (await res.json()) as {
+        leaves?: Array<{ healthy?: boolean; slot?: number; rttMs?: number }>
+      }
+      const leaves = Array.isArray(data?.leaves) ? data.leaves : []
+      const leafHealthy = leaves.some((l) => Boolean(l?.healthy) && Number(l?.slot || 0) > 0)
+      const leafSlot = leaves.reduce((mx, l) => Math.max(mx, Number(l?.slot || 0) || 0), 0)
+
+      let autoPromoted = false
+      let plane: string | undefined = undefined
+      let mode: HolosolStatus['mode'] = 'catching-up'
+
+      if (leafHealthy && leafSlot > 0) {
+        // Always verify HTTP 200 on getSlot (using Authorization: Bearer <HOLOSOL_API_KEY> when configured) before promoting
+        try {
+          const probe = await fetchRpcWithHolosolReplicaRetry(
+            env,
+            cand.httpUrl,
+            JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getSlot', params: [] }),
+            AbortSignal.timeout(HOLOSOL_HEALTH_TIMEOUT_MS),
+          )
+          const hdrPlane = probe.headers.get('X-Holosol-Plane') || probe.headers.get('x-holosol-plane')
+          if (hdrPlane) plane = hdrPlane
+          if (probe.status === 200) {
+            const pj = (await probe.json()) as { result?: number; error?: unknown }
+            if (!pj.error && typeof pj.result === 'number' && pj.result > 0) {
+              autoPromoted = true
+              mode = cand.hasAuth ? 'promoted-auth' : 'promoted-live'
+              rpcCooldownMap.delete(cand.httpUrl)
+            } else {
+              mode = 'unreachable'
+            }
+          } else if (probe.status === 402) {
+            mode = 'x402-payment-required'
+            tripRpcEndpoint(cand.httpUrl, 'HTTP 402', 402)
+          } else {
+            mode = 'unreachable'
+            if (isTripWorthyHttpStatus(probe.status)) {
+              tripRpcEndpoint(cand.httpUrl, `HTTP ${probe.status}`, probe.status)
+            }
+          }
+        } catch {
+          mode = 'unreachable'
+        }
+      }
+
+      const st: HolosolStatus = {
+        healthUrl: HOLOSOL_HEALTH_URL,
+        rpcUrl: redactRpcUrl(cand.httpUrl),
+        wsUrl: redactRpcUrl(cand.wsUrl),
+        authConfigured: cand.hasAuth,
+        leafHealthy,
+        leafSlot,
+        autoPromoted,
+        ...(plane ? { plane } : {}),
+        mode,
+        checkedAt,
+      }
+      holosolCache = { status: st, atMs: Date.now() }
+      return st
+    } catch {
+      const st: HolosolStatus = {
+        healthUrl: HOLOSOL_HEALTH_URL,
+        rpcUrl: redactRpcUrl(cand.httpUrl),
+        wsUrl: redactRpcUrl(cand.wsUrl),
+        authConfigured: cand.hasAuth,
+        leafHealthy: false,
+        leafSlot: 0,
+        autoPromoted: false,
+        mode: 'unreachable',
+        checkedAt,
+      }
+      holosolCache = { status: st, atMs: Date.now() }
+      return st
+    } finally {
+      holosolInFlight = null
+    }
+  })()
+
+  return holosolInFlight
+}
+
+export async function ensureHolosolInitialized(env: WorkerEnv): Promise<void> {
+  if (env.RPC_URL && !env.HOLOSOL_RPC_URL && !env.HOLOSOL_API_KEY) return
+  const apiKey = (env.HOLOSOL_API_KEY || '').trim()
+  if (!holosolCache && apiKey) {
+    try {
+      await refreshHolosolHealth(env, false)
+    } catch {}
+    return
+  }
+  maybeTriggerHolosolHealthRefresh(env)
+}
+
+export function maybeTriggerHolosolHealthRefresh(env: WorkerEnv): void {
+  // Do not fire background network probes when an explicit custom/test RPC_URL is pinned
+  if (env.RPC_URL && !env.HOLOSOL_RPC_URL && !env.HOLOSOL_API_KEY) return
+  const now = Date.now()
+  if (holosolInFlight) return
+  if (holosolCache && now - holosolCache.atMs < HOLOSOL_HEALTH_TTL_MS) return
+  void refreshHolosolHealth(env, false).catch(() => {})
+}
+
+export async function fetchHolosolWsTicketUrl(env: WorkerEnv): Promise<string | null> {
+  const ordered = getOrderedHolosolKeys(env)
+  if (ordered.length === 0) return null
+  const cand = resolveHolosolCandidateUrls(env)
+  if (isWsTripped(cand.wsUrl)) return null
+  await ensureHolosolInitialized(env)
+  if (!holosolCache?.status.autoPromoted) return null
+  try {
+    const ticketSignal = AbortSignal.timeout(3_500)
+    let res = await fetchRpcWithHolosolReplicaRetry(env, cand.wsTicketUrl, '{}', ticketSignal)
+    const lastStatus = res.status
+    if (res.ok) {
+      const json = (await res.json()) as { ticket?: string; wsUrl?: string; url?: string }
+      if (typeof json?.ticket === 'string' && json.ticket.length > 0) {
+        const sep = cand.wsUrl.includes('?') ? '&' : '?'
+        return `${cand.wsUrl}${sep}ticket=${encodeURIComponent(json.ticket)}`
+      }
+      const direct = typeof json?.wsUrl === 'string' ? json.wsUrl : typeof json?.url === 'string' ? json.url : ''
+      if (direct.startsWith('ws://') || direct.startsWith('wss://')) {
+        return direct
+      }
+      return null
+    }
+    if (isTripWorthyHttpStatus(lastStatus)) {
+      tripWsEndpoint(cand.wsUrl, `WS ticket HTTP ${lastStatus}`, lastStatus)
+    }
+    return null
+  } catch (e: any) {
+    tripWsEndpoint(cand.wsUrl, e?.message || 'WS ticket fetch failed')
+    return null
+  }
+}
+
+export function redactRpcUrl(raw: string): string {
+  try {
+    const u = new URL(raw)
+    const path = u.pathname && u.pathname !== '/' ? u.pathname : ''
+    return `${u.protocol}//${u.host}${path}`
+  } catch {
+    return 'custom-rpc'
+  }
+}
+
+export function isRpcTripped(url: string, now = Date.now()): boolean {
+  const rec = rpcCooldownMap.get(url)
+  if (!rec) return false
+  if (rec.untilMs <= now) {
+    rpcCooldownMap.delete(url)
+    return false
+  }
+  return true
+}
+
+export function tripRpcEndpoint(url: string, reason: string, status?: number, now = Date.now()): void {
+  rpcCooldownMap.set(url, {
+    untilMs: now + RPC_COOLDOWN_MS,
+    reason,
+    status,
+    trippedAtMs: now,
+  })
+  if (holosolCache && url.includes('rpc.holosol.xyz')) {
+    holosolCache = {
+      status: {
+        ...holosolCache.status,
+        autoPromoted: false,
+        mode: status === 402 ? 'x402-payment-required' : 'unreachable',
+      },
+      atMs: now,
+    }
+  }
+}
+
+export function getRpcCooldownRemainingMs(url: string, now = Date.now()): number {
+  const rec = rpcCooldownMap.get(url)
+  if (!rec) return 0
+  if (rec.untilMs <= now) {
+    rpcCooldownMap.delete(url)
+    return 0
+  }
+  return rec.untilMs - now
+}
+
+export function isGpaTripped(url: string, now = Date.now()): boolean {
+  const rec = gpaCooldownMap.get(url)
+  if (!rec) return false
+  if (rec.untilMs <= now) {
+    gpaCooldownMap.delete(url)
+    return false
+  }
+  return true
+}
+
+export function tripGpaEndpoint(url: string, reason: string, status?: number, now = Date.now()): void {
+  gpaCooldownMap.set(url, {
+    untilMs: now + RPC_COOLDOWN_MS,
+    reason,
+    status,
+    trippedAtMs: now,
+  })
+}
+
+export function resolveHealthyGpaEndpoints(env: WorkerEnv, now = Date.now()): string[] {
+  const all = resolveRpcEndpoints(env)
+  return all.filter((u) => !isRpcTripped(u, now) && !isGpaTripped(u, now))
+}
+
+export function isWsTripped(url: string, now = Date.now()): boolean {
+  const rec = wsCooldownMap.get(url)
+  if (!rec) return false
+  if (rec.untilMs <= now) {
+    wsCooldownMap.delete(url)
+    return false
+  }
+  return true
+}
+
+export function tripWsEndpoint(url: string, reason: string, status?: number, now = Date.now()): void {
+  wsCooldownMap.set(url, {
+    untilMs: now + RPC_COOLDOWN_MS,
+    reason,
+    status,
+    trippedAtMs: now,
+  })
+}
+
+function isTripWorthyHttpStatus(status: number): boolean {
+  return status === 401 || status === 402 || status === 403 || status === 429 || status >= 500
+}
+
+function isTripWorthyJsonRpcError(err: { code?: number; message?: string } | undefined | null): boolean {
+  if (!err) return false
+  const code = Number(err.code)
+  if (code === -32429 || code === -32005 || code === -32016 || code === 401 || code === 402 || code === 403 || code === 429) {
+    return true
+  }
+  const msg = String(err.message || '')
+  return /rate.?limit|too many requests|\b429\b|\b403\b|\b402\b|\b401\b|payment required|forbidden|unauthorized|api.?key|credit|quota|access denied|monthly limit|exceeded|usage limit/i.test(
+    msg,
+  )
+}
+
+function isMethodFailoverJsonRpcError(
+  method: string,
+  err: { code?: number; message?: string } | undefined | null,
+): boolean {
+  if (!err) return false
+  if (isTripWorthyJsonRpcError(err)) return true
+  const msg = String(err.message || '')
+  const code = Number(err.code)
+  if (
+    method === 'getProgramAccounts' &&
+    (code === -32601 ||
+      code === -32602 ||
+      code === -32004 ||
+      code === -32009 ||
+      code === -32010 ||
+      /excluded from account secondary indexes|deprioritized|scan aborted|disabled|not available|not allowed|too large|method not found|limit exceeded|timed? ?out/i.test(
+        msg,
+      ))
+  ) {
+    return true
+  }
+  if (
+    /node is behind|slot was skipped|block not available|internal error|temporarily unavailable|try again|timed? ?out|gateway/i.test(
+      msg,
+    )
+  ) {
+    return true
+  }
+  return false
+}
+
+export function resolvePrimaryRpcEndpoints(env: WorkerEnv, now = Date.now()): string[] {
+  const holosol = resolveHolosolCandidateUrls(env)
+  const holosolPromoted = Boolean(holosolCache?.status.autoPromoted) && !isRpcTripped(holosol.httpUrl, now)
+  const raw = [
+    ...(holosolPromoted ? [holosol.httpUrl] : []),
+    env.RPC_URL,
+    env.SOLANA_RPC_URL,
+    env.RPC_ENDPOINT,
+    env.RPC_URL_FALLBACK,
+    ...PUBLIC_RPC_RACE_POOL,
+  ]
+    .map((u) => (typeof u === 'string' ? u.trim() : ''))
+    .filter(Boolean)
+  return Array.from(new Set(raw))
+}
+
 export function resolveRpcEndpoints(env: WorkerEnv): string[] {
   const heliusFromKey = env.HELIUS_API_KEY
     ? `https://mainnet.helius-rpc.com/?api-key=${env.HELIUS_API_KEY}`
     : undefined
   const raw = [
-    env.RPC_URL,
+    ...resolvePrimaryRpcEndpoints(env),
     env.HELIUS_RPC_URL,
-    env.SOLANA_RPC_URL,
-    env.RPC_ENDPOINT,
     heliusFromKey,
-    env.RPC_URL_FALLBACK,
-    DEFAULT_RPC,
-  ].filter(Boolean) as string[]
+    LAST_RESORT_DEFAULT_RPC,
+  ]
+    .map((u) => (typeof u === 'string' ? u.trim() : ''))
+    .filter(Boolean)
   return Array.from(new Set(raw))
 }
 
+export function resolveHealthyRpcEndpoints(env: WorkerEnv, now = Date.now()): string[] {
+  const all = resolveRpcEndpoints(env)
+  const healthy = all.filter((u) => !isRpcTripped(u, now))
+  return healthy.length > 0 ? healthy : all
+}
+
+function httpToWsUrl(url: string): string {
+  return url.replace(/^https:/i, 'wss:').replace(/^http:/i, 'ws:')
+}
+
+export function resolveWsEndpoints(env: WorkerEnv, now = Date.now()): string[] {
+  const holosol = resolveHolosolCandidateUrls(env)
+  const holosolPromoted = Boolean(holosolCache?.status.autoPromoted) && !holosol.hasAuth && !isWsTripped(holosol.wsUrl, now)
+  const heliusFromKey = env.HELIUS_API_KEY
+    ? `wss://mainnet.helius-rpc.com/?api-key=${env.HELIUS_API_KEY}`
+    : undefined
+  const customHttpCandidates = [env.RPC_URL, env.SOLANA_RPC_URL, env.RPC_ENDPOINT, env.HELIUS_RPC_URL]
+    .map((u) => (typeof u === 'string' ? u.trim() : ''))
+    .filter(Boolean)
+    .map(httpToWsUrl)
+  const raw = [
+    ...(holosolPromoted ? [holosol.wsUrl] : []),
+    ...PUBLIC_WS_FAILOVER_POOL,
+    env.WS_RPC_URL,
+    env.SOLANA_WS_URL,
+    ...customHttpCandidates,
+    env.HELIUS_WS_URL,
+    heliusFromKey,
+    LAST_RESORT_DEFAULT_WS,
+  ]
+    .map((u) => (typeof u === 'string' ? u.trim() : ''))
+    .filter(Boolean)
+  const unique = Array.from(new Set(raw))
+  const healthy = unique.filter((u) => !isWsTripped(u, now))
+  const tripped = unique.filter((u) => isWsTripped(u, now))
+  return [...healthy, ...tripped]
+}
+
 export function resolveWsEndpoint(env: WorkerEnv): string {
-  if (env.WS_RPC_URL) return env.WS_RPC_URL
-  if (env.HELIUS_WS_URL) return env.HELIUS_WS_URL
-  if (env.SOLANA_WS_URL) return env.SOLANA_WS_URL
-  const primaryHttp =
-    env.RPC_URL ||
-    env.HELIUS_RPC_URL ||
-    env.SOLANA_RPC_URL ||
-    env.RPC_ENDPOINT ||
-    (env.HELIUS_API_KEY ? `https://mainnet.helius-rpc.com/?api-key=${env.HELIUS_API_KEY}` : undefined)
-  return primaryHttp
-    ? primaryHttp.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:')
-    : 'wss://api.mainnet-beta.solana.com'
+  return resolveWsEndpoints(env)[0] || PUBLIC_WS_FAILOVER_POOL[0]
 }
 
 export const ADDR = {
@@ -123,7 +793,26 @@ export const ADDR = {
   ORCA_DROPIN_PIPPIN_POOL: 'J3pu5nkJpw3v7rQvErV5gQuurkt69MGf8Y7mmpkndAtV',
   ORCA_DROPIN_AVA_POOL: '9HNZs7XTfdScbD2gSK6UuTLbafHvhTCr33JRhc2y7PD3',
   ORCA_DROPIN_ORE_POOL: 'Vc86AV7jHnkA9kG8vMc2R66BHZ46YYHvfzRFFcsAPZp',
-  TORO_PROTOCOL_PROGRAM: 'toroWtvp7DNVwSBp3RiYf3g8yydrmRUgmmvfHkwBbqG',
+  // Live 6-module Pinocchio monolith (0x043F: 0x01 wrap, 0x02 tranche, 0x03 lending, 0x04 perp, 0x05 bridge POL, 0x06 longtail, 0x07 toro_shim)
+  TORO_PROTOCOL_PROGRAM: '62c8kgj1MYxCsXqVkxBuTcdKZaBu5rwvkrH1uRpLAiHm',
+  TORO_PROTOCOL_PROGRAM_DATA: '5unAQ14P36XYearPrS4SMvmcYgGoy34q275RjRKuXkqv',
+  TORO_PROTOCOL_CONFIG: '3sfxQh1CJWFrxAGY9z5fVkS38xxMArPHq4aFgZQ6rKXs',
+  TORO_ORCA_CONFIG: '2JFwRaPCGHEaMKBqHWzAx4bZS8ZRQ9GohUzG3fKYB52Z',
+  // Live bootstrapped 62c8kgj1 assets
+  TORO_KSH_MINT: '8ahJ2D1VBGACB5y6JTenzDitQqMdGfUfUvZ7m4CV2Cnt',
+  TORO_KSH_VAULT: '7pPgetpi3mLJGYAyGZ9Fy98vNk7AGUHKXbFGjFZNgPP',
+  BKSH_PUMP_MINT: '84ox7hwf6UuVgLCzJY1rN2zDBhLP56xmSfrw4qiETRJf',
+  BKSH_PUMP_VAULT: 'M7TsrZLAQjY94JqAArqBsD8DvHXC7PCBKZZ1fk5HxTa',
+  COMPANION_POL_MINT: 'HQUDtkKdeQmdkhrLuygvMwu8fHfSqtmQKg5jX9EyAsoG',
+  COMPANION_POL_VAULT: '9wU9NJgsfBBoRHe1UbteLNd68fmjQWoVrc3hsHaz7Kpj',
+  JAR_MINT: 'Vc4ymSnz1zT9aW66ByAZiLv9F7CQs1SKpDfDz4tatpm',
+  // Live 6-edge 2JFwRaPC Orca POL Whirlpools (ts=256, 100bp, 0% Orca DAO cut)
+  ORCA_POL_WSOL_HQUD_POOL: '7freVYQieYQrnQMHDm5SqRPej7NGqmVwaKKdMdZZ1241',
+  ORCA_POL_USDC_HQUD_POOL: 'Be13HCKWjiLz3VYuQxaPGQz4ENeBFajWRuSDttBtzWh5',
+  ORCA_POL_USDT_HQUD_POOL: '5zbquAfKFYgFaPwms69ubxRHdFECfvaYpCxeeNLtdm41',
+  ORCA_POL_JAR_HQUD_POOL: 'BNezqt3ovFMhGTez7wL17f45U4TVgvEyQ3Ji3GpQY2Hk',
+  ORCA_POL_TOROKSH_HQUD_POOL: '39baqrJm3nTpoDbSQeP3P9bTPEgViyRy6TMPnatGCh23',
+  ORCA_POL_BKSHPUMP_HQUD_POOL: '7kdE6fSi31WqA1CFC7oV3PXxemu348L6Jcp9yzqStEaC',
   ORCA_PROGRAM: 'whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc',
   OPERATOR: '331nEBz4i3XjyaUHVyHnpw9xBoW7D6P1qMPnUPd76Mth',
   MANAGER_FEE_ATA: 'DruV37zLUcsTdDmPzMWZSw2jXKBrogcTo9BYCc2TQgLj',
@@ -138,7 +827,133 @@ export const ADDR = {
   INF_MINT: '5oVNBeEEQvYi1cX3ir8Dx5n1P7pdxydbGF2X4TxVusJm',
 } as const
 
-export const DEFAULT_RPC = 'https://api.mainnet-beta.solana.com'
+export const MONOLITH_CAPABILITIES = {
+  programId: ADDR.TORO_PROTOCOL_PROGRAM,
+  programData: ADDR.TORO_PROTOCOL_PROGRAM_DATA,
+  protocolConfig: ADDR.TORO_PROTOCOL_CONFIG,
+  moduleMask: 0x043f,
+  moduleMaskHex: '0x043F',
+  liveModuleCount: 6,
+  totalModuleCount: 10,
+  liveModules: [
+    '0x01 wrap',
+    '0x02 tranche',
+    '0x03 lending',
+    '0x04 perp',
+    '0x05 bridge (POL ix26/27)',
+    '0x06 longtail (bKSH-PUMP)',
+    '0x07 toro_shim (ProtocolConfig)',
+  ],
+  appUrl: 'https://staccgoldmine.fun',
+} as const
+
+export const ORCA_POL_MESH_POOLS = [
+  {
+    id: 'pol-wsol-hqud',
+    pair: 'WSOL / HQUD',
+    pool: ADDR.ORCA_POL_WSOL_HQUD_POOL,
+    quoteMint: ADDR.WSOL_MINT,
+    quoteSymbol: 'SOL',
+    baseMint: ADDR.COMPANION_POL_MINT,
+    feeBps: 100,
+    tickSpacing: 256,
+    config: ADDR.TORO_ORCA_CONFIG,
+  },
+  {
+    id: 'pol-usdc-hqud',
+    pair: 'USDC / HQUD',
+    pool: ADDR.ORCA_POL_USDC_HQUD_POOL,
+    quoteMint: ADDR.USDC_MINT,
+    quoteSymbol: 'USDC',
+    baseMint: ADDR.COMPANION_POL_MINT,
+    feeBps: 100,
+    tickSpacing: 256,
+    config: ADDR.TORO_ORCA_CONFIG,
+  },
+  {
+    id: 'pol-usdt-hqud',
+    pair: 'USDT / HQUD',
+    pool: ADDR.ORCA_POL_USDT_HQUD_POOL,
+    quoteMint: ADDR.USDT_MINT,
+    quoteSymbol: 'USDT',
+    baseMint: ADDR.COMPANION_POL_MINT,
+    feeBps: 100,
+    tickSpacing: 256,
+    config: ADDR.TORO_ORCA_CONFIG,
+  },
+  {
+    id: 'pol-jar-hqud',
+    pair: 'JAR / HQUD',
+    pool: ADDR.ORCA_POL_JAR_HQUD_POOL,
+    quoteMint: ADDR.JAR_MINT,
+    quoteSymbol: 'JAR',
+    baseMint: ADDR.COMPANION_POL_MINT,
+    feeBps: 100,
+    tickSpacing: 256,
+    config: ADDR.TORO_ORCA_CONFIG,
+  },
+  {
+    id: 'pol-toroksh-hqud',
+    pair: 'toro-kSH / HQUD',
+    pool: ADDR.ORCA_POL_TOROKSH_HQUD_POOL,
+    quoteMint: ADDR.TORO_KSH_MINT,
+    quoteSymbol: 'toro-kSH',
+    baseMint: ADDR.COMPANION_POL_MINT,
+    feeBps: 100,
+    tickSpacing: 256,
+    config: ADDR.TORO_ORCA_CONFIG,
+  },
+  {
+    id: 'pol-bkshpump-hqud',
+    pair: 'bKSH-PUMP / HQUD',
+    pool: ADDR.ORCA_POL_BKSHPUMP_HQUD_POOL,
+    quoteMint: ADDR.BKSH_PUMP_MINT,
+    quoteSymbol: 'bKSH-PUMP',
+    baseMint: ADDR.COMPANION_POL_MINT,
+    feeBps: 100,
+    tickSpacing: 256,
+    config: ADDR.TORO_ORCA_CONFIG,
+  },
+] as const
+
+export const MONOLITH_BOOTSTRAPPED_ASSETS = [
+  {
+    mint: ADDR.TORO_KSH_MINT,
+    vault: ADDR.TORO_KSH_VAULT,
+    symbol: 'toro-kSH',
+    name: 'toro-kSH (#1153 YES 20bp Wrap)',
+    underlyingMint: ADDR.USDC_MINT,
+    pool: ADDR.ORCA_POL_TOROKSH_HQUD_POOL,
+    feeBps: 20,
+    decimals: 6,
+    module: '0x01 wrap',
+    appUrl: 'https://staccgoldmine.fun',
+  },
+  {
+    mint: ADDR.BKSH_PUMP_MINT,
+    vault: ADDR.BKSH_PUMP_VAULT,
+    symbol: 'bKSH-PUMP',
+    name: 'bKSH-PUMP (12-Leg Kash Basket)',
+    underlyingMint: ADDR.USDC_MINT,
+    pool: ADDR.ORCA_POL_BKSHPUMP_HQUD_POOL,
+    feeBps: 0,
+    decimals: 6,
+    module: '0x06 longtail',
+    appUrl: 'https://staccgoldmine.fun',
+  },
+  {
+    mint: ADDR.COMPANION_POL_MINT,
+    vault: ADDR.COMPANION_POL_VAULT,
+    symbol: 'HQUD',
+    name: 'CompanionPolMint (1B Fixed 20bp POL)',
+    underlyingMint: ADDR.WSOL_MINT,
+    pool: ADDR.ORCA_POL_WSOL_HQUD_POOL,
+    feeBps: 20,
+    decimals: 6,
+    module: '0x05 bridge (ix26/27)',
+    appUrl: 'https://staccgoldmine.fun',
+  },
+] as const
 
 export const RESERVE_STAKE_SPACE = 200
 export const LEGACY_STAKE_RENT_LAMPORTS = 2_282_880n
@@ -178,39 +993,241 @@ export function jsonResponse(data: unknown, status = 200, extraHeaders: Record<s
   })
 }
 
-export async function rpcCall<T = any>(env: WorkerEnv, method: string, params: unknown[] = []): Promise<T> {
-  const endpoints = resolveRpcEndpoints(env)
-  let lastErr: Error | null = null
-  const attempt = async (url: string): Promise<T> => {
-    const r = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
-      signal: AbortSignal.timeout(12_000),
-    })
-    if (!r.ok) throw new Error(`RPC HTTP ${r.status}`)
-    const j = (await r.json()) as { result?: T; error?: { message?: string; code?: number } }
-    if (j.error) throw new Error(j.error.message || `RPC error ${j.error.code}`)
-    return j.result as T
+class RpcAttemptError extends Error {
+  readonly retriable: boolean
+  readonly tripEndpoint: boolean
+  readonly httpStatus?: number
+
+  constructor(message: string, opts: { retriable: boolean; tripEndpoint: boolean; httpStatus?: number }) {
+    super(message)
+    this.retriable = opts.retriable
+    this.tripEndpoint = opts.tripEndpoint
+    this.httpStatus = opts.httpStatus
   }
-  for (let i = 0; i < endpoints.length; i++) {
-    const url = endpoints[i]!
-    // Primary Helius/custom RPC gets 3 total attempts (1 initial + 2 retries w/ backoff)
-    // before falling back to public mainnet RPC so transient 429 bursts never trigger 502.
-    const maxAttempts = i === 0 && url !== DEFAULT_RPC ? 3 : 1
-    for (let r = 0; r < maxAttempts; r++) {
-      try {
-        return await attempt(url)
-      } catch (e: any) {
-        lastErr = e instanceof Error ? e : new Error(String(e))
-        if (r + 1 < maxAttempts) {
-          const backoffMs = r === 0 ? 350 : 850
-          await new Promise((res) => setTimeout(res, backoffMs))
-        }
+}
+
+async function runHedgedPair<T>(
+  urls: string[],
+  attempt: (url: string, signal: AbortSignal) => Promise<T>,
+  staggerMs = RPC_HEDGE_STAGGER_MS,
+): Promise<T> {
+  if (urls.length === 1) {
+    const ac = new AbortController()
+    return await attempt(urls[0]!, ac.signal)
+  }
+
+  return await new Promise<T>((resolve, reject) => {
+    const primaryUrl = urls[0]!
+    const secondaryUrl = urls[1]!
+    const ac1 = new AbortController()
+    const ac2 = new AbortController()
+    let settled = false
+    let secondaryStarted = false
+    let failures = 0
+    let lastErr: unknown = null
+    let timer: ReturnType<typeof setTimeout> | null = null
+
+    const finishSuccess = (val: T, loser: AbortController) => {
+      if (settled) return
+      settled = true
+      if (timer !== null) {
+        clearTimeout(timer)
+        timer = null
       }
+      try {
+        loser.abort()
+      } catch {}
+      resolve(val)
+    }
+
+    const handleFailure = (err: unknown, isPrimary: boolean) => {
+      if (settled) return
+      lastErr = err
+      if (err instanceof RpcAttemptError && !err.retriable) {
+        settled = true
+        if (timer !== null) {
+          clearTimeout(timer)
+          timer = null
+        }
+        try {
+          ;(isPrimary ? ac2 : ac1).abort()
+        } catch {}
+        reject(err)
+        return
+      }
+      failures += 1
+      if (isPrimary && !secondaryStarted) {
+        if (timer !== null) {
+          clearTimeout(timer)
+          timer = null
+        }
+        startSecondary()
+        return
+      }
+      if (failures >= 2) {
+        settled = true
+        if (timer !== null) {
+          clearTimeout(timer)
+          timer = null
+        }
+        reject(lastErr)
+      }
+    }
+
+    const startSecondary = () => {
+      if (settled || secondaryStarted) return
+      secondaryStarted = true
+      attempt(secondaryUrl, ac2.signal).then(
+        (val) => finishSuccess(val, ac1),
+        (err) => handleFailure(err, false),
+      )
+    }
+
+    attempt(primaryUrl, ac1.signal).then(
+      (val) => finishSuccess(val, ac2),
+      (err) => handleFailure(err, true),
+    )
+
+    timer = setTimeout(() => {
+      timer = null
+      startSecondary()
+    }, staggerMs)
+  })
+}
+
+async function executeAcrossRpcPool<T>(
+  env: WorkerEnv,
+  attempt: (url: string, signal: AbortSignal) => Promise<T>,
+  opts: { sequentialOnly?: boolean; isGpa?: boolean } = {},
+): Promise<T> {
+  await ensureHolosolInitialized(env)
+  const endpoints = opts.isGpa ? resolveHealthyGpaEndpoints(env) : resolveHealthyRpcEndpoints(env)
+  if (endpoints.length === 0) {
+    throw new Error('All getProgramAccounts RPC endpoints in cooldown')
+  }
+  let lastErr: Error | null = null
+
+  if (opts.sequentialOnly) {
+    for (const url of endpoints) {
+      const ac = new AbortController()
+      try {
+        return await attempt(url, ac.signal)
+      } catch (e: any) {
+        if (e instanceof RpcAttemptError && !e.retriable) throw e
+        lastErr = e instanceof Error ? e : new Error(String(e))
+      }
+    }
+    throw lastErr ?? new Error('All RPC endpoints failed')
+  }
+
+  for (let i = 0; i < endpoints.length; i += 2) {
+    const pair = endpoints.slice(i, i + 2)
+    try {
+      return await runHedgedPair(pair, attempt, RPC_HEDGE_STAGGER_MS)
+    } catch (e: any) {
+      if (e instanceof RpcAttemptError && !e.retriable) throw e
+      lastErr = e instanceof Error ? e : new Error(String(e))
     }
   }
   throw lastErr ?? new Error('All RPC endpoints failed')
+}
+
+function makeTimedSignal(parent: AbortSignal, timeoutMs: number): { signal: AbortSignal; cleanup: () => void } {
+  const controller = new AbortController()
+  const onParentAbort = () => controller.abort()
+  if (parent.aborted) {
+    controller.abort()
+  } else {
+    parent.addEventListener('abort', onParentAbort, { once: true })
+  }
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      clearTimeout(timer)
+      parent.removeEventListener('abort', onParentAbort)
+    },
+  }
+}
+
+export const MAX_GMA_CHUNK = 10
+
+export async function rpcCall<T = any>(env: WorkerEnv, method: string, params: unknown[] = []): Promise<T> {
+  // Public mainnet RPCs enforce tight getMultipleAccounts batch caps (publicnode: 10, pocket: 20).
+  // Transparently chunk >10 keys in parallel so every endpoint runs over 18ms publicnode with zero 403s!
+  if (method === 'getMultipleAccounts' && Array.isArray(params[0]) && params[0].length > MAX_GMA_CHUNK) {
+    const allKeys = params[0] as string[]
+    const opts = params[1]
+    const chunks: string[][] = []
+    for (let i = 0; i < allKeys.length; i += MAX_GMA_CHUNK) {
+      chunks.push(allKeys.slice(i, i + MAX_GMA_CHUNK))
+    }
+    const parts = await Promise.all(
+      chunks.map((chunk) =>
+        rpcCall<{ context?: unknown; value?: unknown[] }>(
+          env,
+          'getMultipleAccounts',
+          opts !== undefined ? [chunk, opts] : [chunk],
+        ),
+      ),
+    )
+    const merged: unknown[] = []
+    let context: unknown = undefined
+    for (const part of parts) {
+      if (context === undefined && part?.context !== undefined) context = part.context
+      if (Array.isArray(part?.value)) merged.push(...part.value)
+    }
+    return { context, value: merged } as T
+  }
+
+  const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method, params })
+  const isGpa = method === 'getProgramAccounts'
+  const timeoutMs = isGpa ? 3_200 : 10_000
+  const sequentialOnly = method === 'sendTransaction'
+  const tripFn = isGpa ? tripGpaEndpoint : tripRpcEndpoint
+
+  return await executeAcrossRpcPool<T>(
+    env,
+    async (url, parentSignal) => {
+      const { signal, cleanup } = makeTimedSignal(parentSignal, timeoutMs)
+      try {
+        const r = await fetchRpcWithHolosolReplicaRetry(env, url, body, signal)
+        if (!r.ok) {
+          const trip = isTripWorthyHttpStatus(r.status)
+          if (trip) tripFn(url, `HTTP ${r.status}`, r.status)
+          throw new RpcAttemptError(`RPC HTTP ${r.status}`, {
+            retriable: trip || r.status === 408 || r.status === 400,
+            tripEndpoint: trip,
+            httpStatus: r.status,
+          })
+        }
+        const j = (await r.json()) as { result?: T; error?: { message?: string; code?: number } }
+        if (j.error) {
+          const msg = j.error.message || `RPC error ${j.error.code}`
+          if (isTripWorthyJsonRpcError(j.error)) {
+            tripFn(url, msg, Number(j.error.code) || undefined)
+            throw new RpcAttemptError(msg, { retriable: true, tripEndpoint: true })
+          }
+          if (isMethodFailoverJsonRpcError(method, j.error)) {
+            if (isGpa) tripGpaEndpoint(url, msg, Number(j.error.code) || undefined)
+            throw new RpcAttemptError(msg, { retriable: true, tripEndpoint: isGpa })
+          }
+          throw new RpcAttemptError(msg, { retriable: false, tripEndpoint: false })
+        }
+        return j.result as T
+      } catch (e: any) {
+        if (e instanceof RpcAttemptError) throw e
+        const msg = e?.message || 'RPC fetch failed'
+        if (!parentSignal.aborted) {
+          tripFn(url, msg)
+        }
+        throw new RpcAttemptError(msg, { retriable: true, tripEndpoint: !parentSignal.aborted })
+      } finally {
+        cleanup()
+      }
+    },
+    { sequentialOnly, isGpa },
+  )
 }
 
 export async function rpcBatchCall<T = any>(
@@ -218,36 +1235,289 @@ export async function rpcBatchCall<T = any>(
   calls: Array<{ method: string; params: unknown[] }>,
 ): Promise<Array<T | null>> {
   if (calls.length === 0) return []
-  const endpoints = resolveRpcEndpoints(env)
   const payload = calls.map((c, idx) => ({
     jsonrpc: '2.0',
     id: idx + 1,
     method: c.method,
     params: c.params,
   }))
-  for (const url of endpoints) {
-    try {
-      const r = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(12_000),
-      })
-      if (!r.ok) continue
-      const arr = (await r.json()) as Array<{ id?: number; result?: T; error?: unknown }>
-      if (!Array.isArray(arr)) continue
-      const byId = new Map<number, T | null>()
-      for (const item of arr) {
-        if (typeof item?.id === 'number') {
-          byId.set(item.id, item.error ? null : (item.result ?? null))
+  const body = JSON.stringify(payload)
+
+  try {
+    return await executeAcrossRpcPool<Array<T | null>>(env, async (url, parentSignal) => {
+      const { signal, cleanup } = makeTimedSignal(parentSignal, 10_000)
+      try {
+        const r = await fetchRpcWithHolosolReplicaRetry(env, url, body, signal)
+        if (!r.ok) {
+          const trip = isTripWorthyHttpStatus(r.status)
+          if (trip) tripRpcEndpoint(url, `HTTP ${r.status}`, r.status)
+          throw new RpcAttemptError(`RPC HTTP ${r.status}`, { retriable: true, tripEndpoint: trip, httpStatus: r.status })
         }
+        const parsed = (await r.json()) as
+          | Array<{ id?: number; result?: T; error?: { code?: number; message?: string } }>
+          | { error?: { code?: number; message?: string } }
+        if (!Array.isArray(parsed)) {
+          const err = parsed && typeof parsed === 'object' ? parsed.error : undefined
+          if (isTripWorthyJsonRpcError(err)) {
+            tripRpcEndpoint(url, err?.message || 'Batch RPC rate-limited')
+          }
+          throw new RpcAttemptError(err?.message || 'Batch RPC unsupported or error', {
+            retriable: true,
+            tripEndpoint: isTripWorthyJsonRpcError(err),
+          })
+        }
+        const allRateLimited =
+          parsed.length > 0 && parsed.every((item) => Boolean(item?.error) && isTripWorthyJsonRpcError(item.error))
+        if (allRateLimited) {
+          const msg = parsed[0]?.error?.message || 'Batch RPC rate-limited'
+          tripRpcEndpoint(url, msg)
+          throw new RpcAttemptError(msg, { retriable: true, tripEndpoint: true })
+        }
+        const byId = new Map<number, T | null>()
+        for (const item of parsed) {
+          if (typeof item?.id === 'number') {
+            byId.set(item.id, item.error ? null : (item.result ?? null))
+          }
+        }
+        return calls.map((_, idx) => byId.get(idx + 1) ?? null)
+      } catch (e: any) {
+        if (e instanceof RpcAttemptError) throw e
+        const msg = e?.message || 'Batch RPC fetch failed'
+        if (!parentSignal.aborted) tripRpcEndpoint(url, msg)
+        throw new RpcAttemptError(msg, { retriable: true, tripEndpoint: !parentSignal.aborted })
+      } finally {
+        cleanup()
       }
-      return calls.map((_, idx) => byId.get(idx + 1) ?? null)
-    } catch {
-      // Try next endpoint
+    })
+  } catch {
+    return calls.map(() => null)
+  }
+}
+
+export async function proxyRpcRaw(
+  env: WorkerEnv,
+  rawText: string,
+  parsed: unknown,
+): Promise<{ status: number; text: string; endpoint: string; rttMs: number }> {
+  // Auto-chunk single getMultipleAccounts >10 keys in proxy so browser @solana/web3.js never hits publicnode's 10-key 403!
+  if (
+    !Array.isArray(parsed) &&
+    parsed &&
+    typeof parsed === 'object' &&
+    (parsed as Record<string, unknown>).method === 'getMultipleAccounts' &&
+    Array.isArray((parsed as Record<string, unknown>).params) &&
+    Array.isArray(((parsed as Record<string, unknown>).params as unknown[])[0]) &&
+    (((parsed as Record<string, unknown>).params as unknown[])[0] as unknown[]).length > MAX_GMA_CHUNK
+  ) {
+    const started = Date.now()
+    const reqObj = parsed as { id?: unknown; params: unknown[] }
+    const result = await rpcCall(env, 'getMultipleAccounts', reqObj.params)
+    return {
+      status: 200,
+      text: JSON.stringify({ jsonrpc: '2.0', id: reqObj.id ?? 1, result }),
+      endpoint: redactRpcUrl(resolveHealthyRpcEndpoints(env)[0] || DEFAULT_RPC),
+      rttMs: Math.max(0, Date.now() - started),
     }
   }
-  return calls.map(() => null)
+
+  const items = Array.isArray(parsed) ? parsed : [parsed]
+  const methods = items.map((it) => String((it as Record<string, unknown>)?.method || ''))
+  const sequentialOnly = methods.includes('sendTransaction')
+  const hasGpa = methods.includes('getProgramAccounts')
+  const primaryMethod = methods[0] || ''
+  const tripFn = hasGpa ? tripGpaEndpoint : tripRpcEndpoint
+
+  return await executeAcrossRpcPool(
+    env,
+    async (url, parentSignal) => {
+      const started = Date.now()
+      const { signal, cleanup } = makeTimedSignal(parentSignal, hasGpa ? 3_500 : 10_000)
+      try {
+        const upstream = await fetchRpcWithHolosolReplicaRetry(env, url, rawText, signal)
+        if (isTripWorthyHttpStatus(upstream.status)) {
+          tripFn(url, `HTTP ${upstream.status}`, upstream.status)
+          throw new RpcAttemptError(`RPC HTTP ${upstream.status}`, {
+            retriable: true,
+            tripEndpoint: true,
+            httpStatus: upstream.status,
+          })
+        }
+        const resText = await upstream.text()
+        try {
+          const decoded = JSON.parse(resText) as
+            | { error?: { code?: number; message?: string } }
+            | Array<{ error?: { code?: number; message?: string } }>
+          if (Array.isArray(decoded)) {
+            if (decoded.length > 0 && decoded.every((it) => Boolean(it?.error) && isTripWorthyJsonRpcError(it.error))) {
+              const msg = decoded[0]?.error?.message || 'RPC rate limited'
+              tripFn(url, msg)
+              throw new RpcAttemptError(msg, { retriable: true, tripEndpoint: true })
+            }
+          } else if (decoded && typeof decoded === 'object' && decoded.error) {
+            if (isTripWorthyJsonRpcError(decoded.error)) {
+              const msg = decoded.error.message || 'RPC rate limited'
+              tripFn(url, msg)
+              throw new RpcAttemptError(msg, { retriable: true, tripEndpoint: true })
+            }
+            if (isMethodFailoverJsonRpcError(primaryMethod, decoded.error)) {
+              if (hasGpa) tripGpaEndpoint(url, decoded.error.message || 'GPA rejected')
+              throw new RpcAttemptError(decoded.error.message || 'RPC method rejected', {
+                retriable: true,
+                tripEndpoint: hasGpa,
+              })
+            }
+          }
+        } catch (e) {
+          if (e instanceof RpcAttemptError) throw e
+        }
+        return {
+          status: upstream.status,
+          text: resText,
+          endpoint: redactRpcUrl(url),
+          rttMs: Math.max(0, Date.now() - started),
+        }
+      } catch (e: any) {
+        if (e instanceof RpcAttemptError) throw e
+        const msg = e?.message || 'RPC fetch failed'
+        if (!parentSignal.aborted) tripFn(url, msg)
+        throw new RpcAttemptError(msg, { retriable: true, tripEndpoint: !parentSignal.aborted })
+      } finally {
+        cleanup()
+      }
+    },
+    { sequentialOnly, isGpa: hasGpa },
+  )
+}
+
+export interface RpcEndpointHealthItem {
+  endpoint: string
+  ok: boolean
+  httpStatus: number | null
+  rttMs: number
+  slot: number | null
+  tripped: boolean
+  cooldownRemainingMs: number
+  error?: string
+}
+
+export async function probeRpcHealth(env: WorkerEnv): Promise<{
+  ok: boolean
+  checkedAt: string
+  healthyCount: number
+  totalCount: number
+  fastestEndpoint: string | null
+  fastestRttMs: number | null
+  cooldownMs: number
+  hedgeStaggerMs: number
+  lastResortFallback: string
+  holosol: HolosolStatus
+  wsEndpoints: string[]
+  endpoints: RpcEndpointHealthItem[]
+}> {
+  const holosol = await refreshHolosolHealth(env, true)
+  const endpoints = resolvePrimaryRpcEndpoints(env)
+  const payload = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getSlot', params: [{ commitment: 'confirmed' }] })
+
+  const results = await Promise.all(
+    endpoints.map(async (url): Promise<RpcEndpointHealthItem> => {
+      const started = Date.now()
+      const label = redactRpcUrl(url)
+      try {
+        const res = await fetchRpcWithHolosolReplicaRetry(env, url, payload, AbortSignal.timeout(3_500))
+        const rttMs = Math.max(0, Date.now() - started)
+        if (!res.ok) {
+          if (isTripWorthyHttpStatus(res.status)) {
+            tripRpcEndpoint(url, `HTTP ${res.status}`, res.status)
+          }
+          return {
+            endpoint: label,
+            ok: false,
+            httpStatus: res.status,
+            rttMs,
+            slot: null,
+            tripped: isRpcTripped(url),
+            cooldownRemainingMs: getRpcCooldownRemainingMs(url),
+            error: `HTTP ${res.status}`,
+          }
+        }
+        const json = (await res.json()) as { result?: number; error?: { code?: number; message?: string } }
+        if (json.error || typeof json.result !== 'number') {
+          const msg = json.error?.message || 'Invalid getSlot response'
+          if (isTripWorthyJsonRpcError(json.error)) {
+            tripRpcEndpoint(url, msg)
+          }
+          return {
+            endpoint: label,
+            ok: false,
+            httpStatus: res.status,
+            rttMs,
+            slot: null,
+            tripped: isRpcTripped(url),
+            cooldownRemainingMs: getRpcCooldownRemainingMs(url),
+            error: msg,
+          }
+        }
+        rpcCooldownMap.delete(url)
+        return {
+          endpoint: label,
+          ok: true,
+          httpStatus: res.status,
+          rttMs,
+          slot: json.result,
+          tripped: false,
+          cooldownRemainingMs: 0,
+        }
+      } catch (e: any) {
+        const rttMs = Math.max(0, Date.now() - started)
+        const msg = e?.message || 'Probe failed'
+        tripRpcEndpoint(url, msg)
+        return {
+          endpoint: label,
+          ok: false,
+          httpStatus: null,
+          rttMs,
+          slot: null,
+          tripped: isRpcTripped(url),
+          cooldownRemainingMs: getRpcCooldownRemainingMs(url),
+          error: msg,
+        }
+      }
+    }),
+  )
+
+  const healthy = results.filter((r) => r.ok).sort((a, b) => a.rttMs - b.rttMs)
+  const holosolProbeResult = results.find((r) => r.endpoint === holosol.rpcUrl)
+  let liveHolosol: HolosolStatus = getCachedHolosolStatus(env)
+  if (holosolProbeResult && !holosolProbeResult.ok) {
+    liveHolosol = {
+      ...liveHolosol,
+      autoPromoted: false,
+      mode: holosolProbeResult.httpStatus === 402 ? 'x402-payment-required' : 'unreachable',
+    }
+    holosolCache = { status: liveHolosol, atMs: Date.now() }
+  }
+  const primaryWs = Array.from(
+    new Set([
+      ...(liveHolosol.autoPromoted ? [liveHolosol.wsUrl] : []),
+      ...resolveWsEndpoints(env)
+        .filter((u) => u !== LAST_RESORT_DEFAULT_WS && (liveHolosol.autoPromoted || !u.includes('rpc.holosol.xyz')))
+        .map(redactRpcUrl),
+    ]),
+  )
+  return {
+    ok: healthy.length > 0,
+    checkedAt: new Date().toISOString(),
+    healthyCount: healthy.length,
+    totalCount: results.length,
+    fastestEndpoint: healthy[0]?.endpoint ?? null,
+    fastestRttMs: healthy[0]?.rttMs ?? null,
+    cooldownMs: RPC_COOLDOWN_MS,
+    hedgeStaggerMs: RPC_HEDGE_STAGGER_MS,
+    lastResortFallback: LAST_RESORT_DEFAULT_RPC,
+    holosol: liveHolosol,
+    wsEndpoints: primaryWs.length > 0 ? primaryWs : [LAST_RESORT_DEFAULT_WS],
+    endpoints: results,
+  }
 }
 
 export function base64ToBytes(b64: string): Uint8Array {
@@ -568,7 +1838,7 @@ export function parseMintT22(d: Uint8Array, curEpoch: number, epochMeta?: EpochP
   const supply = readU64LE(d, 36)
   const freezeAuthOpt = readU32LE(d, 46)
   const freezeAuthority = freezeAuthOpt === 1 ? new PublicKey(d.slice(50, 82)).toBase58() : null
-  let transferFeeBps = 200
+  let transferFeeBps = 0
   let nextEpochFeeBps: number | null = null
   let nextFeeEpoch: number | null = null
   let scheduledFeeEtaHours: number | null = null
@@ -582,7 +1852,8 @@ export function parseMintT22(d: Uint8Array, curEpoch: number, epochMeta?: EpochP
       const type = readU16LE(d, off)
       const len = readU16LE(d, off + 2)
       if (type === 0) break
-      if (type === 1 && off + 4 + 108 <= d.length) {
+      if (off + 4 + len > d.length || (type === 1 && len !== 108)) throw new Error('Invalid mint extension length')
+      if (type === 1) {
         const base = off + 4
         const cfgAuth = new PublicKey(d.slice(base, base + 32)).toBase58()
         const wdAuth = new PublicKey(d.slice(base + 32, base + 64)).toBase58()
@@ -622,44 +1893,25 @@ export function parseMintT22(d: Uint8Array, curEpoch: number, epochMeta?: EpochP
   }
 }
 
-let cachedTorosolT22Fee: { bps: number; epoch: number; ts: number } | null = null
-const TOROSOL_T22_FEE_CACHE_MS = 60_000
-
-export function resetTorosolT22FeeCacheForTest() {
-  cachedTorosolT22Fee = null
-}
-
-/**
- * Reads the live on-chain toroSOL Token-2022 transfer fee (bps) for the current Solana epoch.
- * Cached in-isolate for 60s with 0 KV writes so simulator/MCP defaults stay bit-exact across epoch rollovers.
- */
-export async function fetchLiveTorosolT22FeeBps(
-  env: WorkerEnv,
-): Promise<{ bps: number; epoch: number | null; source: 'onchain' | 'default' }> {
-  const now = Date.now()
-  if (cachedTorosolT22Fee && now - cachedTorosolT22Fee.ts < TOROSOL_T22_FEE_CACHE_MS) {
-    return { bps: cachedTorosolT22Fee.bps, epoch: cachedTorosolT22Fee.epoch, source: 'onchain' }
-  }
+/** Read the mint and epoch from the same confirmed bank. */
+export async function fetchLiveTorosolT22FeeBps(env: WorkerEnv) {
   try {
-    const [epochInfo, mintAcc] = await Promise.all([
-      rpcCall<{ epoch: number }>(env, 'getEpochInfo', [{ commitment: 'confirmed' }]),
-      rpcCall<{ value: { data: [string, string] } | null }>(env, 'getAccountInfo', [
-        ADDR.TORO_MINT,
-        { encoding: 'base64', commitment: 'confirmed' },
-      ]),
-    ])
-    const raw = mintAcc?.value?.data?.[0]
-    if (raw && typeof epochInfo?.epoch === 'number') {
-      const parsed = parseMintT22(base64ToBytes(raw), epochInfo.epoch)
-      cachedTorosolT22Fee = { bps: parsed.transferFeeBps, epoch: epochInfo.epoch, ts: now }
-      return { bps: parsed.transferFeeBps, epoch: epochInfo.epoch, source: 'onchain' }
-    }
+    type Account = { owner: string; data: [string, string] }
+    const result = await rpcCall<{context: {slot: number}; value: (Account | null)[]}>(
+      env, 'getMultipleAccounts', [[ADDR.TORO_MINT, SYSVAR_CLOCK_PUBKEY.toBase58()], { encoding: 'base64', commitment: 'confirmed' }],
+    )
+    const [mint, clock] = result.value
+    if (mint?.owner !== ADDR.TOKEN_2022_PROGRAM || clock?.owner !== 'Sysvar1111111111111111111111111111111111111') throw new Error('Invalid owner')
+    const m = base64ToBytes(mint.data[0])
+    const c = base64ToBytes(clock.data[0])
+    if (c.length !== 40 || m[45] !== 1 || !(m.length === 82 || (m.length >= 166 && m[165] === 1))) throw new Error('Invalid account')
+    const epoch = Number(readU64LE(c, 16))
+    const { transferFeeBps: bps } = parseMintT22(m, epoch)
+    if (bps > 10_000) throw new Error('Invalid transfer fee')
+    return { bps, epoch, slot: result.context.slot, source: 'onchain' as const }
   } catch {
-    if (cachedTorosolT22Fee) {
-      return { bps: cachedTorosolT22Fee.bps, epoch: cachedTorosolT22Fee.epoch, source: 'onchain' }
-    }
+    return { bps: null, epoch: null, slot: null, source: 'unavailable' as const }
   }
-  return { bps: 500, epoch: null, source: 'default' }
 }
 
 // ---------------------------------------------------------------------------

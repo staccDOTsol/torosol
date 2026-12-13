@@ -1,10 +1,12 @@
-// Live Mainnet `toro-protocol` (`toroWtvp7DNVwSBp3RiYf3g8yydrmRUgmmvfHkwBbqG`) On-Chain Discovery
+// Live Mainnet `toro-protocol` (`62c8kgj1MYxCsXqVkxBuTcdKZaBu5rwvkrH1uRpLAiHm`) On-Chain Discovery
 // Decodes `LaunchedLst`, `WrapVault` (PR #694), `ManagedPair`, and Token-2022 `TokenMetadata`
 // directly via read-only RPC (`getProgramAccounts` + batched `getMultipleAccounts`).
 // ZERO KV writes, 15s isolate TTL, bit-exact with `toro-protocol` Rust Pod layouts!
 
 import {
   ADDR,
+  MONOLITH_BOOTSTRAPPED_ASSETS,
+  ORCA_POL_MESH_POOLS,
   base64ToBytes,
   parseMintT22,
   parseStakePool,
@@ -54,9 +56,13 @@ const BASE_SOLANA_SYMBOLS: Record<string, string> = {
   [ADDR.JITO_SOL_MINT]: 'JitoSOL',
   [ADDR.MSOL_MINT]: 'mSOL',
   [ADDR.INF_MINT]: 'INF',
+  [ADDR.TORO_KSH_MINT]: 'toro-kSH',
+  [ADDR.BKSH_PUMP_MINT]: 'bKSH-PUMP',
+  [ADDR.COMPANION_POL_MINT]: 'HQUD',
+  [ADDR.JAR_MINT]: 'JAR',
 }
 
-// Dynamically learned toroWtvp PDAs (zero hardcoded launches/wraps/pairs!).
+// Dynamically learned 62c8kgj1 PDAs (zero hardcoded launches/wraps/pairs!).
 // Populated on every successful getProgramAccounts scan and mirrored in ToroIndexerDO SQLite.
 const dynamicDiscoveredPdas = new Set<string>()
 
@@ -177,7 +183,7 @@ export function resetProtocolDiscoveryCacheForTest(): void {
 }
 
 /**
- * Queries live Solana mainnet `toroWtvp7DNVwSBp3RiYf3g8yydrmRUgmmvfHkwBbqG` accounts,
+ * Queries live Solana mainnet `62c8kgj1MYxCsXqVkxBuTcdKZaBu5rwvkrH1uRpLAiHm` accounts,
  * computes exact on-chain floor NAVs (`StakePool totalLamports / supply` for LSTs and
  * PR #694 `escrow / wrappedSupply` for WrapVaults), reads T22 TokenMetadata, hydrates real
  * token `imageUrl` from metadata JSON (zero-hop DO/R2/D1 or fast HTTPS fetch), and upserts
@@ -290,12 +296,12 @@ export async function discoverLiveToroProtocolAssets(
       }
       rawAccounts = recovered
     } catch {
-      return { discoveredCount: 0, protocolTotalTorosolBurned: 0, assets: [] }
+      rawAccounts = []
     }
   }
 
-  if (!Array.isArray(rawAccounts) || rawAccounts.length === 0) {
-    return { discoveredCount: 0, protocolTotalTorosolBurned: 0, assets: [] }
+  if (!Array.isArray(rawAccounts)) {
+    rawAccounts = []
   }
 
   let protocolTotalTorosolBurned = 0
@@ -493,6 +499,14 @@ export async function discoverLiveToroProtocolAssets(
     addKey(wv.wrappedMint)
     addKey(wv.escrow)
     for (const v of vaultsByMint.get(wv.wrappedMint) ?? []) addKey(v)
+  }
+  for (const boot of MONOLITH_BOOTSTRAPPED_ASSETS) {
+    addKey(boot.mint)
+    addKey(boot.vault)
+    addKey(boot.pool)
+  }
+  for (const pol of ORCA_POL_MESH_POOLS) {
+    addKey(pol.pool)
   }
 
   const parseT22AcctWithheld = (buf: Uint8Array | null): bigint => {
@@ -787,6 +801,91 @@ export async function discoverLiveToroProtocolAssets(
     }
     await store.upsertAsset(patch)
     upserts.push(patch)
+  }
+
+  // 3. Always hydrate live bootstrapped 62c8kgj1 assets (toro-kSH, bKSH-PUMP, CompanionPolMint HQUD) via targeted getMultipleAccounts
+  const seenUpsertMints = new Set(upserts.map((u) => u.mint))
+  for (const boot of MONOLITH_BOOTSTRAPPED_ASSETS) {
+    if (seenUpsertMints.has(boot.mint)) continue
+    const mintBytes = getRaw(boot.mint)
+    const parsedMint = mintBytes ? parseMintT22(mintBytes, curEpoch, epochMeta) : null
+    const t22Meta = mintBytes ? parseT22TokenMetadata(mintBytes) : {}
+    const poolBytes = getRaw(boot.pool)
+    const poolHasLiq = Boolean(
+      poolBytes && poolBytes.length >= 65 && (readU64LE(poolBytes, 49) > 0n || readU64LE(poolBytes, 57) > 0n),
+    )
+    const feeBps = parsedMint?.transferFeeBps ?? boot.feeBps
+    const pendingWithheld = parsedMint?.withheldInMint ?? 0n
+    const bootSupply = parsedMint?.supply ?? 0n
+    const pendingLiftPct =
+      bootSupply > 0n && pendingWithheld > 0n
+        ? roundNum((Number(pendingWithheld) / Number(bootSupply)) * 100, 3)
+        : 0
+    const isPolCoin = boot.mint === ADDR.COMPANION_POL_MINT
+    const patch: Partial<StoredLaunchedAsset> & { mint: string } = {
+      mint: boot.mint,
+      symbol: t22Meta.symbol || boot.symbol,
+      name: t22Meta.name || boot.name,
+      kind: 'WRAPPED_SPL_T22',
+      underlyingMint: boot.underlyingMint,
+      torosolPool: boot.pool,
+      aggroPreset: isPolCoin || boot.mint === ADDR.BKSH_PUMP_MINT ? 'MostAggro' : 'Balanced',
+      feeMode: 'AutoTwap',
+      currentFeeBps: feeBps,
+      nextEpochFeeBps: parsedMint?.nextEpochFeeBps ?? null,
+      nextFeeEpoch: parsedMint?.nextFeeEpoch ?? null,
+      scheduledFeeEtaHours: parsedMint?.scheduledFeeEtaHours ?? null,
+      pendingWithheldAtoms: pendingWithheld.toString(),
+      pendingLiftPct,
+      authorities: {
+        mintAuthority: parsedMint?.mintAuthority ?? null,
+        freezeAuthority: parsedMint?.freezeAuthority ?? null,
+        transferFeeConfigAuthority: parsedMint?.transferFeeConfigAuthority || null,
+        withdrawWithheldAuthority: parsedMint?.withdrawWithheldAuthority || null,
+        feeAuthorityOwner: parsedMint?.withdrawWithheldAuthority ? ADDR.TORO_PROTOCOL_PROGRAM : null,
+        feeAuthorityKind: isPolCoin ? 'Revoked' : parsedMint?.mintAuthority ? 'Program PDA' : 'Revoked',
+      },
+      feeRails: {
+        transferFeeBps: feeBps,
+        nextEpochTransferFeeBps: parsedMint?.nextEpochFeeBps ?? null,
+        nextTransferFeeEpoch: parsedMint?.nextFeeEpoch ?? null,
+        scheduledFeeEtaHours: parsedMint?.scheduledFeeEtaHours ?? null,
+        solDepositFeeBps: 0,
+        solWithdrawalFeeBps: 0,
+        nextSolWithdrawalFeeBps: null,
+        wrapFeeBps: 0,
+        unwrapFeeBps: 0,
+        slotRefEnabled: protocolSlotRef?.enabled ?? true,
+        slotRefFloorBps: protocolSlotRef?.floorBps ?? 15,
+        slotRefCapBps: protocolSlotRef?.capBps ?? 2500,
+        slotRefSlowFloorBps: protocolSlotRef?.slowFloorBps ?? 5,
+        slotRefSlowCapBps: protocolSlotRef?.slowCapBps ?? 1000,
+      },
+      navFloor: 1.0,
+      spotPrice: 1.0,
+      tvlSol: 0,
+      totalBurned: 0,
+      totalToroSolBurned: 0,
+      creator: isPolCoin ? '' : ADDR.OPERATOR,
+      onChainCreator: isPolCoin ? '' : ADDR.OPERATOR,
+      creatorRenounced: isPolCoin,
+      createdSlot: 478821313,
+      imageUrl: '',
+      metadataUrl: t22Meta.uri || boot.appUrl,
+      liveOnChain: Boolean(mintBytes) || poolHasLiq,
+      updatedAt: nowIso,
+      protocolSinkBps: globalProtocolSinkBps,
+      crankTipBps: globalCrankTipBps,
+      creatorHarvestBps: 0,
+      burnShareBps: 6000,
+      addLiqShareBps: 4000,
+      managedPairPda: boot.vault,
+      hasManagedPair: poolHasLiq,
+      vaultId: boot.module,
+    }
+    await store.upsertAsset(patch)
+    upserts.push(patch)
+    seenUpsertMints.add(boot.mint)
   }
 
   const summary: DiscoveredProtocolSummary = {

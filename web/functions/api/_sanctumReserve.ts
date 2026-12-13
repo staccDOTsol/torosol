@@ -26,7 +26,6 @@ import {
   deriveWithdrawAuthority,
   fetchSolUsd,
   ixDepositSol,
-  ixUpdateStakePoolBalance,
   LEGACY_STAKE_RENT_LAMPORTS,
   parseStakePool,
   parseValidatorList,
@@ -82,6 +81,9 @@ export interface PoolFeeRatio {
 }
 
 export interface ParsedStakePoolFees {
+  preferredWithdrawValidator: PublicKey | null
+  solWithdrawAuthority: PublicKey | null
+  solDepositAuthority: PublicKey | null
   epochFee: PoolFeeRatio
   stakeDepositFee: PoolFeeRatio
   stakeWithdrawalFee: PoolFeeRatio
@@ -201,27 +203,32 @@ export function parseStakePoolFees(d: Uint8Array): ParsedStakePoolFees {
     const tag = d[off++] ?? 0
     if (tag !== 0) off += 16
   }
-  const skipOptPubkey = () => {
-    const tag = d[off++] ?? 0
-    if (tag !== 0) off += 32
+  const readOptPubkey = (): PublicKey | null => {
+    const tag = d[off++]
+    if (tag === 0) return null
+    if (tag !== 1) throw new Error('Invalid stake pool authority tag')
+    const value = new PublicKey(d.slice(off, off + 32))
+    off += 32
+    return value
   }
   skipFutureFee() // next_epoch_fee
-  skipOptPubkey() // preferred_deposit_validator
-  skipOptPubkey() // preferred_withdraw_validator
+  readOptPubkey() // preferred_deposit_validator
+  const preferredWithdrawValidator = readOptPubkey()
   const stakeDepositFee = readFee(off)
   off += 16
   const stakeWithdrawalFee = readFee(off)
   off += 16
   skipFutureFee() // next_stake_withdrawal_fee
   off += 1 // stake_referral_fee
-  skipOptPubkey() // sol_deposit_authority
+  const solDepositAuthority = readOptPubkey()
   const solDepositFee = readFee(off)
   off += 16
   off += 1 // sol_referral_fee
-  skipOptPubkey() // sol_withdraw_authority
+  const solWithdrawAuthority = readOptPubkey()
   const solWithdrawalFee = readFee(off)
 
   return {
+    solDepositAuthority, solWithdrawAuthority, preferredWithdrawValidator,
     epochFee,
     stakeDepositFee,
     stakeWithdrawalFee,
@@ -239,8 +246,7 @@ export function applyPoolFee(tokens: bigint, fee: PoolFeeRatio): { feeTokens: bi
   if (fee.denominator <= 0n || fee.numerator <= 0n) {
     return { feeTokens: 0n, afterFeeTokens: tokens }
   }
-  // Matches spl-stake-pool ceil/floor fee calculation closely
-  const feeTokens = (tokens * fee.numerator) / fee.denominator
+  const feeTokens = (tokens * fee.numerator + fee.denominator - 1n) / fee.denominator
   const afterFeeTokens = tokens > feeTokens ? tokens - feeTokens : 0n
   return { feeTokens, afterFeeTokens }
 }
@@ -299,29 +305,29 @@ export function parseSanctumReserveAccounts(args: {
 }
 
 /**
- * Exact Sanctum Reserve unstake fee estimation (verified to the single lamport on mainnet).
+ * Mirrors FeeEnum::apply and SPL PreciseNumber rounding at each operation.
  */
 export function estimateSanctumUnstakeFee(
   state: ParsedSanctumReserveState,
   stakeTotalLamports: bigint,
 ): { feeLamports: bigint; feeBps: number } {
   if (stakeTotalLamports <= 0n) return { feeLamports: 0n, feeBps: 0 }
-  const maxRatio = state.maxLiqDen > 0n ? Number(state.maxLiqNum) / Number(state.maxLiqDen) : 0.001
-  if (state.feeKind === 'flat') {
-    const feeLamports = BigInt(Math.ceil(Number(stakeTotalLamports) * maxRatio))
-    return { feeLamports, feeBps: maxRatio * 10_000 }
+  const one = 1_000_000_000_000n
+  const div = (x: bigint, y: bigint) => (x * one + one / 2n) / y
+  const mul = (x: bigint, y: bigint) => (x * y + one / 2n) / one
+  const maxRatio = div(state.maxLiqNum * one, state.maxLiqDen * one)
+  let ratio = maxRatio
+  if (state.feeKind === 'liquidity_linear') {
+    const zeroRatio = div(state.zeroLiqNum * one, state.zeroLiqDen * one)
+    const slopeNumerator = zeroRatio - maxRatio
+    if (slopeNumerator <= 0n) throw new Error('Invalid Sanctum liquidity fee slope')
+    const liquidity = (state.poolSolReservesLamports + state.incomingStakeLamports) * one
+    const numerator = div(mul(liquidity, maxRatio), slopeNumerator) + (state.incomingStakeLamports + stakeTotalLamports) * one
+    const denominator = div(liquidity, slopeNumerator) + stakeTotalLamports * one
+    ratio = div(numerator, denominator)
   }
-  const zeroRatio = state.zeroLiqDen > 0n ? Number(state.zeroLiqNum) / Number(state.zeroLiqDen) : 0.08
-  const totalPool = Number(state.poolSolReservesLamports + state.incomingStakeLamports)
-  if (totalPool <= 0) {
-    const feeLamports = BigInt(Math.ceil(Number(stakeTotalLamports) * zeroRatio))
-    return { feeLamports, feeBps: zeroRatio * 10_000 }
-  }
-  const solAfter = Math.max(0, Number(state.poolSolReservesLamports) - Number(stakeTotalLamports))
-  const utilization = Math.min(1, Math.max(0, 1 - solAfter / totalPool))
-  const ratio = maxRatio + (zeroRatio - maxRatio) * utilization
-  const feeLamports = BigInt(Math.ceil(Number(stakeTotalLamports) * ratio))
-  return { feeLamports, feeBps: ratio * 10_000 }
+  const feeLamports = (stakeTotalLamports * ratio + one - 1n) / one
+  return { feeLamports, feeBps: Number(ratio) * 10_000 / Number(one) }
 }
 
 // ---------------------------------------------------------------------------
@@ -532,9 +538,12 @@ interface StakeSourceCandidate {
   totalLamports: bigint
 }
 
-function selectWithdrawStakeSource(
+export function selectWithdrawStakeSource(
   stakePoolPk: PublicKey,
   validators: ParsedValidatorInfo[],
+  preferredVote: PublicKey | null,
+  lamportsPerToken: bigint,
+  currentRent: bigint,
 ): {
   bestSource: StakeSourceCandidate | null
   activeHolosolLamports: bigint
@@ -549,16 +558,24 @@ function selectWithdrawStakeSource(
   let bestActive: StakeSourceCandidate | null = null
   let bestTransient: StakeSourceCandidate | null = null
 
+  const rent = currentRent > LEGACY_STAKE_RENT_LAMPORTS ? currentRent : LEGACY_STAKE_RENT_LAMPORTS
+  const minimumStake = MIN_DELEGATION_LAMPORTS + rent
+  const threshold = minimumStake + lamportsPerToken
+  const hasActive = validators.some(v => v.activeStakeLamports > threshold)
+  const preferred = preferredVote && validators.find(v => v.voteAccount.equals(preferredVote))
   for (const v of validators) {
     if (v.voteAccount.toBase58() === ADDR.HOLOSOL_VOTE) {
       activeHolosolLamports += v.activeStakeLamports
       transientHolosolLamports += v.transientStakeLamports
     }
 
+    if (v.status !== 0 || (preferredVote && !preferred)) continue
+    if (preferred && preferred.activeStakeLamports > threshold && !v.voteAccount.equals(preferred.voteAccount)) continue
+
     // Active VSA can fund a WithdrawStake split only if it retains >= MIN_VALIDATOR_STAKE_LAMPORTS
     // AND can deliver >= MIN_DELEGATION_LAMPORTS to the destination stake account!
-    if (v.activeStakeLamports >= MIN_VALIDATOR_STAKE_LAMPORTS + MIN_DELEGATION_LAMPORTS) {
-      const withdrawable = v.activeStakeLamports - MIN_VALIDATOR_STAKE_LAMPORTS
+    if (v.activeStakeLamports >= minimumStake + MIN_DELEGATION_LAMPORTS) {
+      const withdrawable = v.activeStakeLamports - minimumStake
       if (!bestActive || withdrawable > bestActive.withdrawableLamports) {
         bestActive = {
           pubkey: deriveValidatorStakeAccount(v.voteAccount, stakePoolPk, v.validatorSeedSuffix),
@@ -570,8 +587,8 @@ function selectWithdrawStakeSource(
     }
 
     // Transient TSA can fund a WithdrawStake split when no active VSA qualifies
-    if (v.transientStakeLamports >= MIN_VALIDATOR_STAKE_LAMPORTS + MIN_DELEGATION_LAMPORTS) {
-      const withdrawable = v.transientStakeLamports - MIN_VALIDATOR_STAKE_LAMPORTS
+    if (v.transientStakeLamports >= minimumStake + MIN_DELEGATION_LAMPORTS) {
+      const withdrawable = v.transientStakeLamports - minimumStake
       if (!bestTransient || withdrawable > bestTransient.withdrawableLamports) {
         bestTransient = {
           pubkey: deriveTransientStakeAccount(v.voteAccount, stakePoolPk, v.transientSeedSuffix),
@@ -584,13 +601,27 @@ function selectWithdrawStakeSource(
   }
 
   // Matches spl-stake-pool exact priority: Active VSA first (if available), then Transient TSA!
-  const bestSource = bestActive ?? bestTransient
+  const bestSource = hasActive ? bestActive : bestTransient
   return {
     bestSource,
     activeHolosolLamports,
     transientHolosolLamports,
     withdrawableStakeLamports: bestSource?.withdrawableLamports ?? 0n,
   }
+}
+
+const REDEEM_UNIT_PRICE = 4_000
+const LIQUID_RESERVE_UNITS = 120_000
+const UNSTAKE_UNITS = 320_000
+
+function priorityFee(units: number): bigint {
+  return (BigInt(units) * BigInt(REDEEM_UNIT_PRICE) + 999_999n) / 1_000_000n
+}
+
+export function preferLiquidReserve(netLiquid: bigint | null, netUnstake: bigint | null): boolean {
+  // Both transactions require the same single base signature fee.
+  return netLiquid !== null && (netUnstake === null ||
+    netLiquid - priorityFee(LIQUID_RESERVE_UNITS) >= netUnstake - priorityFee(UNSTAKE_UNITS))
 }
 
 interface JupiterRouteQuote {
@@ -695,7 +726,7 @@ export async function handlePrepareRedeem(
   const token22Pk = new PublicKey(ADDR.TOKEN_2022_PROGRAM)
   const userAta = deriveAta(payer, mintPk, token22Pk)
 
-  const [multiAccs, epochInfo, stakeRentResp, bhRes, solUsd] = await Promise.all([
+  const [multiAccs, epochInfo, stakeRentResp, bhRes, solUsd, recordRentResp] = await Promise.all([
     rpcCall<{ value: Array<{ data: [string, string]; lamports: number } | null> }>(
       env,
       'getMultipleAccounts',
@@ -720,6 +751,7 @@ export async function handlePrepareRedeem(
     ),
     rpcCall<{ value: { blockhash: string } }>(env, 'getLatestBlockhash', [{ commitment: 'confirmed' }]),
     fetchSolUsd(env),
+    rpcCall<number>(env, 'getMinimumBalanceForRentExemption', [16]).catch(() => null),
   ])
 
   const accs = multiAccs?.value ?? []
@@ -730,7 +762,13 @@ export async function handlePrepareRedeem(
   const spBytes = base64ToBytes(accs[0].data[0])
   const sp: ParsedStakePool = parseStakePool(spBytes)
   const spFees = parseStakePoolFees(spBytes)
-  const validators = parseValidatorList(base64ToBytes(accs[1].data[0]))
+  const listBytes = base64ToBytes(accs[1].data[0])
+  if (spBytes[0] !== 1 || listBytes.length < 9 || listBytes[0] !== 2 ||
+      listBytes.length < 9 + readU32LE(listBytes, 5) * 73) throw new Error('Incomplete stake pool snapshot')
+  const validators = parseValidatorList(listBytes)
+  if (sp.lastUpdateEpoch !== epochInfo.epoch || validators.some(v => v.lastUpdateEpoch !== BigInt(epochInfo.epoch))) {
+    throw new Error('Stake pool balances need an epoch refresh before this exit can be quoted')
+  }
 
   const currentStakeRent = BigInt(Math.max(1_000_000, Math.round(Number(stakeRentResp))))
   const reserveBytes = accs[2].data?.[0] ? base64ToBytes(accs[2].data[0]) : null
@@ -748,15 +786,24 @@ export async function handlePrepareRedeem(
   }
 
   // Parse Sanctum Reserve live liquidity & fee curve
+  const feeData = accs[6]?.data?.[0] ? base64ToBytes(accs[6].data[0]) : null
+  const poolData = accs[4]?.data?.[0] ? base64ToBytes(accs[4].data[0]) : null
+  const protocolFeeData = accs[7]?.data?.[0] ? base64ToBytes(accs[7].data[0]) : null
+  const feeDataPresent = !!feeData && ((feeData[8] === 0 && feeData.length >= 25) ||
+    (feeData[8] === 1 && feeData.length >= 41))
+  const reserveReady = !!poolData && poolData.length >= 80 && !!protocolFeeData &&
+    protocolFeeData.length >= 88 && feeDataPresent && !!accs[5] && recordRentResp !== null
+  const reserveBalance = BigInt(accs[5]?.lamports ?? 0)
+  const recordRent = BigInt(recordRentResp ?? 0)
+  const spendableReserve = reserveBalance > recordRent ? reserveBalance - recordRent : 0n
   const sanctumState = parseSanctumReserveAccounts({
-    poolData: accs[4]?.data?.[0] ? base64ToBytes(accs[4].data[0]) : null,
-    reservesLamports: BigInt(Math.round(Number(accs[5]?.lamports ?? 0))),
-    feeData: accs[6]?.data?.[0] ? base64ToBytes(accs[6].data[0]) : null,
-    protocolFeeData: accs[7]?.data?.[0] ? base64ToBytes(accs[7].data[0]) : null,
+    poolData, reservesLamports: spendableReserve, feeData, protocolFeeData,
   })
 
   // Select best SPL StakePool WithdrawStake source (VSA active first, then TSA transient)
-  const stakeSources = selectWithdrawStakeSource(stakePoolPk, validators)
+  if (sp.poolTokenSupply === 0n || sp.totalLamports === 0n) throw new Error('Empty stake pool')
+  const lamportsPerToken = (sp.totalLamports + sp.poolTokenSupply - 1n) / sp.poolTokenSupply
+  const stakeSources = selectWithdrawStakeSource(stakePoolPk, validators, spFees.preferredWithdrawValidator, lamportsPerToken, currentStakeRent)
 
   const navSol = sp.navSol
   const grossSolLamports =
@@ -764,18 +811,25 @@ export async function handlePrepareRedeem(
   const grossSol = Number(grossSolLamports) / 1e9
 
   // Compute Route A (WithdrawSol) post-fee SOL out
-  const solWdFeeBps = feeRatioToBps(spFees.solWithdrawalFee)
-  const { afterFeeTokens: afterSolFeeTokens } = applyPoolFee(toroAtoms, spFees.solWithdrawalFee)
+  const managerFeeWaived = payerStr.length > 0 && userAta.equals(sp.managerFeeAccount)
+  const solWdFeeBps = managerFeeWaived ? 0 : feeRatioToBps(spFees.solWithdrawalFee)
+  const afterSolFeeTokens = managerFeeWaived ? toroAtoms : applyPoolFee(toroAtoms, spFees.solWithdrawalFee).afterFeeTokens
   const routeASolOutLamports =
     sp.poolTokenSupply > 0n ? (afterSolFeeTokens * sp.totalLamports) / sp.poolTokenSupply : afterSolFeeTokens
 
   // Compute Route B (WithdrawStake + SanctumReserve::Unstake) post-fee SOL out
-  const stakeWdFeeBps = feeRatioToBps(spFees.stakeWithdrawalFee)
-  const { afterFeeTokens: afterStakeFeeTokens } = applyPoolFee(toroAtoms, spFees.stakeWithdrawalFee)
+  const stakeWdFeeBps = managerFeeWaived ? 0 : feeRatioToBps(spFees.stakeWithdrawalFee)
+  const afterStakeFeeTokens = managerFeeWaived ? toroAtoms : applyPoolFee(toroAtoms, spFees.stakeWithdrawalFee).afterFeeTokens
   const routeBStakeLamports =
     sp.poolTokenSupply > 0n ? (afterStakeFeeTokens * sp.totalLamports) / sp.poolTokenSupply : afterStakeFeeTokens
   const stakeAccountTotalForUnstake = routeBStakeLamports + currentStakeRent
-  const sanctumFee = estimateSanctumUnstakeFee(sanctumState, stakeAccountTotalForUnstake)
+  const sanctumFee = reserveReady ? estimateSanctumUnstakeFee(sanctumState, stakeAccountTotalForUnstake) :
+    { feeLamports: 0n, feeBps: 0 }
+  const routeBNet = routeBStakeLamports - sanctumFee.feeLamports
+  const protocolFeeDenominator = reserveReady ? readU64LE(protocolFeeData!, 80) : 0n
+  const protocolFee = protocolFeeDenominator > 0n
+    ? sanctumFee.feeLamports * readU64LE(protocolFeeData!, 72) / protocolFeeDenominator : 0n
+  const reserveDebit = stakeAccountTotalForUnstake - sanctumFee.feeLamports + protocolFee
 
   // Live capacity figures (note: Sanctum Reserve caps Route B only if pool > 620k SOL!)
   const availableReserveSol = Number(availableReserveLamports) / 1e9
@@ -788,14 +842,17 @@ export async function handlePrepareRedeem(
   const withdrawableStakeSol = Number(routeBCapLamports) / 1e9
   const instantExitCapSol = availableReserveSol + withdrawableStakeSol
 
-  const canUseRouteA = routeASolOutLamports > 0n && routeASolOutLamports <= availableReserveLamports
+  const canUseRouteA = spFees.solWithdrawAuthority === null && routeASolOutLamports > 0n && routeASolOutLamports <= availableReserveLamports
   const canUseRouteB =
+    reserveReady && protocolFeeDenominator > 0n && routeBNet > 0n && reserveDebit <= spendableReserve &&
+    (!payerStr || payerSolLamports >= currentStakeRent + 5_000n + priorityFee(UNSTAKE_UNITS)) &&
     stakeSources.bestSource !== null &&
     routeBStakeLamports >= ROUTE_B_MIN_SOL_OUT_LAMPORTS &&
-    routeBStakeLamports <= routeBCapLamports
+    routeBStakeLamports <= stakeSources.withdrawableStakeLamports
   const isMidSizeGap =
-    routeASolOutLamports > availableReserveLamports && routeBStakeLamports < ROUTE_B_MIN_SOL_OUT_LAMPORTS
+    !canUseRouteA && routeBStakeLamports < ROUTE_B_MIN_SOL_OUT_LAMPORTS
   const canUseBridgeRouteC2 =
+    reserveReady && spFees.solDepositAuthority === null && ROUTE_C_BRIDGE_TARGET_GROSS_LAMPORTS + currentStakeRent <= spendableReserve &&
     stakeSources.bestSource !== null &&
     routeBCapLamports >= ROUTE_C_BRIDGE_TARGET_GROSS_LAMPORTS &&
     grossSolLamports > 0n &&
@@ -840,6 +897,7 @@ export async function handlePrepareRedeem(
 
   if (preferredRoute === 'reserve_stake') {
     if (!canUseRouteA) {
+      if (spFees.solWithdrawAuthority) throw new Error('The pool requires an additional authority for WithdrawSol')
       throw new Error(
         `Requested ${(Number(routeASolOutLamports) / 1e9).toFixed(4)} SOL exceeds liquid ReserveStake (${availableReserveSol.toFixed(4)} SOL). Switch to auto routing for 1-click instant exit.`,
       )
@@ -872,8 +930,8 @@ export async function handlePrepareRedeem(
     routeLabel = 'ROUTE C · SANCTUM 1-TX BRIDGE (MID-SIZE)'
     routeReason = '1-tx atomic DepositSol + WithdrawStake + Sanctum Reserve Unstake (preferred)'
   } else {
-    // Auto routing: Route A -> Route B -> Route C1 (Orca/Jup) -> Route C2 (Sanctum 1-tx Bridge)
-    if (canUseRouteA) {
+    // Compare the user's proceeds after pool and unstake fees; the temporary stake rent is returned.
+    if (preferLiquidReserve(canUseRouteA ? routeASolOutLamports : null, canUseRouteB ? routeBNet : null)) {
       chosenRoute = 'reserve_stake'
       routeLabel = 'RESERVE STAKE (INSTANT)'
       routeReason = `Fits inside liquid ReserveStake (${availableReserveSol.toFixed(4)} SOL available) -> zero Sanctum unstake fee`
@@ -906,7 +964,6 @@ export async function handlePrepareRedeem(
     }
   }
 
-  const needsEpochCrank = sp.lastUpdateEpoch < epochInfo.epoch
 
   // Fast return for Route C1 (Jupiter/Orca VersionedTransaction - already built & simulated!)
   if (chosenRoute === 'orca_jup_instant' && preparedJup) {
@@ -966,47 +1023,11 @@ export async function handlePrepareRedeem(
 
   tx.add(
     ComputeBudgetProgram.setComputeUnitLimit({
-      units:
-        chosenRoute === 'sanctum_bridge_atomic'
-          ? needsEpochCrank
-            ? 420_000
-            : 360_000
-          : chosenRoute === 'sanctum_reserve_atomic'
-            ? 320_000
-            : needsEpochCrank
-              ? 220_000
-              : 120_000,
+      units: chosenRoute === 'sanctum_bridge_atomic' ? 360_000 :
+        chosenRoute === 'sanctum_reserve_atomic' ? UNSTAKE_UNITS : LIQUID_RESERVE_UNITS,
     }),
-    ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 4_000 }),
+    ComputeBudgetProgram.setComputeUnitPrice({ microLamports: REDEEM_UNIT_PRICE }),
   )
-
-  // Prepend full Epoch Crank if StakePool has not yet rolled over to the current epoch
-  if (needsEpochCrank) {
-    const valPairs = validators.map((v) => ({
-      validatorStake: deriveValidatorStakeAccount(v.voteAccount, stakePoolPk, v.validatorSeedSuffix),
-      transientStake: deriveTransientStakeAccount(v.voteAccount, stakePoolPk, v.transientSeedSuffix),
-    }))
-    tx.add(
-      ixUpdateValidatorListBalanceOpt({
-        stakePool: stakePoolPk,
-        validatorList: sp.validatorList,
-        reserveStake: sp.reserveStake,
-        noMerge: false,
-        validatorPairs: valPairs,
-      }),
-      ixUpdateStakePoolBalance({
-        stakePool: stakePoolPk,
-        validatorList: sp.validatorList,
-        reserveStake: sp.reserveStake,
-        managerFeeAccount: sp.managerFeeAccount,
-        poolMint: mintPk,
-      }),
-      ixCleanupRemovedValidatorEntries({
-        stakePool: stakePoolPk,
-        validatorList: sp.validatorList,
-      }),
-    )
-  }
 
   let stakeAccount: string | null = null
   let stakeAccountSeed: string | null = null
@@ -1074,7 +1095,7 @@ export async function handlePrepareRedeem(
     const totalWithdrawAtoms = toroAtoms + mintedTopUpAtoms
     const postDepositLamports = sp.totalLamports + topUpLamports
     const postDepositSupply = sp.poolTokenSupply + rawMintedTopUp
-    const { afterFeeTokens: afterBridgeFeeTokens } = applyPoolFee(totalWithdrawAtoms, spFees.stakeWithdrawalFee)
+    const afterBridgeFeeTokens = managerFeeWaived ? totalWithdrawAtoms : applyPoolFee(totalWithdrawAtoms, spFees.stakeWithdrawalFee).afterFeeTokens
     const bridgeStakeLamports =
       postDepositSupply > 0n ? (afterBridgeFeeTokens * postDepositLamports) / postDepositSupply : 0n
     const bridgeSanctumFee = estimateSanctumUnstakeFee(sanctumState, bridgeStakeLamports + currentStakeRent)
@@ -1249,7 +1270,7 @@ export async function handlePrepareRedeem(
     sourceStakeAccount,
     sourceStakeKind,
     signersRequired: 1,
-    needsEpochCrank,
+    needsEpochCrank: false,
     toroAmount,
     toroAtoms: toroAtoms.toString(),
     navSol,

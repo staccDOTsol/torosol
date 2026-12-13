@@ -1,5 +1,5 @@
 // GET /api/bounties
-// Live machine-readable Searcher & Keeper Bounty Feed for toroWtvp7DNVwSBp3RiYf3g8yydrmRUgmmvfHkwBbqG.
+// Live machine-readable Searcher & Keeper Bounty Feed for 62c8kgj1MYxCsXqVkxBuTcdKZaBu5rwvkrH1uRpLAiHm.
 // 5s Cloudflare caches.default edge cache, ZERO KV writes, ZERO custodial keys!
 // Points searchers directly to POST /api/prepare-crank and `npx @staccdot/toro-keeper`.
 

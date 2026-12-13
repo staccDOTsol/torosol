@@ -1,7 +1,7 @@
-// Allowlisted Solana Mainnet JSON-RPC 2.0 proxy for https://torosol.fun/blender/
-// Keeps Helius RPC API keys strictly server-side with ZERO KV writes and Mainnet-only routing.
+// Allowlisted Solana Mainnet JSON-RPC 2.0 hedged race proxy for https://torosol.fun
+// Races healthy mainnet RPCs with 120s per-isolate 401/403/429/5xx circuit-breaker and ZERO KV writes.
 
-import { jsonResponse, resolveRpcEndpoints, type WorkerEnv } from './_shared'
+import { jsonResponse, proxyRpcRaw, type WorkerEnv } from './_shared'
 
 const ALLOWED_RPC_METHODS = new Set([
   'getAccountInfo',
@@ -69,31 +69,19 @@ export const onRequestPost: PagesFunction<WorkerEnv> = async ({ request, env }) 
     return jsonResponse({ jsonrpc: '2.0', id: null, error: { code: -32601, message: errMsg } }, 403)
   }
 
-  const endpoints = resolveRpcEndpoints(env)
-  let lastErr = 'All mainnet RPC endpoints failed'
-  for (const endpoint of endpoints) {
-    try {
-      const upstream = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: rawText,
-      })
-      if (upstream.status === 429 || upstream.status >= 500) {
-        lastErr = `RPC HTTP ${upstream.status}`
-        continue
-      }
-      const resText = await upstream.text()
-      return new Response(resText, {
-        status: upstream.status,
-        headers: {
-          'Content-Type': 'application/json; charset=utf-8',
-          ...RPC_CORS_HEADERS,
-        },
-      })
-    } catch (e: any) {
-      lastErr = e?.message || 'RPC fetch failed'
-    }
+  try {
+    const out = await proxyRpcRaw(env, rawText, parsed)
+    return new Response(out.text, {
+      status: out.status,
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+        'X-RPC-Endpoint': out.endpoint,
+        'X-RPC-RTT-Ms': String(out.rttMs),
+        ...RPC_CORS_HEADERS,
+      },
+    })
+  } catch (e: any) {
+    const msg = e?.message || 'All mainnet RPC endpoints failed'
+    return jsonResponse({ jsonrpc: '2.0', id: null, error: { code: -32000, message: msg } }, 502)
   }
-
-  return jsonResponse({ jsonrpc: '2.0', id: null, error: { code: -32000, message: lastErr } }, 502)
 }

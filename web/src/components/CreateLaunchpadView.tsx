@@ -51,7 +51,7 @@ interface DynamicWrapCandidate {
   imageUrl?: string
 }
 
-// Canonical base Solana tokens only; all toroWtvp launches & wraps are derived dynamically from live `assets`!
+// Canonical base Solana tokens only; all 62c8kgj1 launches & wraps are derived dynamically from live `assets`!
 const BASE_WRAP_TOKENS: readonly DynamicWrapCandidate[] = [
   { symbol: 'wSOL', label: 'Wrap SOL', mint: CHAIN.WSOL_MINT, nextDepth: 1 },
   { symbol: 'USDC', label: 'Wrap USDC', mint: CHAIN.USDC_MINT, nextDepth: 1 },
@@ -130,7 +130,7 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
   const [previewFailed, setPreviewFailed] = useState(false)
   const [dragActive, setDragActive] = useState(false)
 
-  // Dynamically derive Shield Wrap chips from ALL live on-chain discovered toroWtvp launches & wraps
+  // Dynamically derive Shield Wrap chips from ALL live on-chain discovered 62c8kgj1 launches & wraps
   const dynamicWrapCandidates = useMemo<DynamicWrapCandidate[]>(() => {
     const out: DynamicWrapCandidate[] = []
     const seen = new Set<string>()

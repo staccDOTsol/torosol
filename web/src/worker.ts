@@ -1,4 +1,5 @@
-import { ADDR, fetchLiveTorosolT22FeeBps, jsonResponse, type WorkerEnv } from '../functions/api/_shared'
+import { blenderStream } from '../functions/api/_blenderStream'
+import { ADDR, jsonResponse, type WorkerEnv } from '../functions/api/_shared'
 import { escapeHtmlAttr, injectOgTagsIntoHtml, type OgMetaTags } from '../functions/api/_ogInject'
 import {
   getIndexerStore,
@@ -20,10 +21,7 @@ import {
   type ExploreOgAsset,
   type PortfolioOgHolding,
 } from './lib/ogImage'
-import {
-  simulateDeltaNeutralTorosolLp,
-  type BlenderTorosolMode,
-} from './lib/blenderInteropMath'
+import { blenderScenario } from '../functions/api/_blenderScenario'
 import * as assets from '../functions/api/assets'
 import * as blenderApi from '../functions/api/blender'
 import * as bounties from '../functions/api/bounties'
@@ -45,6 +43,7 @@ import * as prepareLp from '../functions/api/prepare-lp'
 import * as prepareMint from '../functions/api/prepare-mint'
 import * as prepareRoute from '../functions/api/prepare-route'
 import * as rpcProxy from '../functions/api/rpc'
+import * as rpcHealth from '../functions/api/rpc-health'
 import * as sendTx from '../functions/api/send-tx'
 import * as state from '../functions/api/state'
 import * as stream from '../functions/api/stream'
@@ -123,9 +122,11 @@ const API_ROUTES: Record<string, RouteEntry> = {
   '/api/stream': { GET: stream.onRequestGet, OPTIONS: stream.onRequestOptions },
   '/api/webhook/helius': { POST: webhookHelius.onRequestPost, OPTIONS: webhookHelius.onRequestOptions },
   '/api/metadata/upload': { POST: metadataUpload.onRequestPost, OPTIONS: metadataUpload.onRequestOptions },
+  '/api/blender/discover': { GET: blenderApi.onRequestGetDiscover, OPTIONS: blenderApi.onRequestOptions },
   '/api/blender/vault': { GET: blenderApi.onRequestGetVault, OPTIONS: blenderApi.onRequestOptions },
   '/api/blender/prepare-tx': { POST: blenderApi.onRequestPostPrepareTx, OPTIONS: blenderApi.onRequestOptions },
   '/api/rpc': { POST: rpcProxy.onRequestPost, OPTIONS: rpcProxy.onRequestOptions },
+  '/api/rpc/health': { GET: rpcHealth.onRequestGet, OPTIONS: rpcHealth.onRequestOptions },
 }
 
 // ---------------------------------------------------------------------------
@@ -498,7 +499,7 @@ export class ToroIndexerDO {
       }
     }
 
-    // Dynamic on-chain toroWtvp PDA cache (replaces static PDA tables for RPC-429 fallback)
+    // Dynamic on-chain 62c8kgj1 PDA cache (replaces static PDA tables for RPC-429 fallback)
     if (url.pathname === '/internal/pdas') {
       if (request.method === 'POST') {
         const body = (await request.json().catch(() => null)) as {
@@ -1020,7 +1021,7 @@ async function handleOgPngRoute(
       png = await renderTokenOgPng({
         mint: rawMint || ADDR.TORO_MINT,
         symbol: rawMint ? rawMint.slice(0, 8) : 'toroSOL',
-        name: 'toroWtvp Permissionless Asset',
+        name: '62c8kgj1 Permissionless Asset',
         badge: 'TORO PROTOCOL',
         badgeTone: 'emerald',
         floorText: '1.0000+ FLOOR',
@@ -1275,6 +1276,7 @@ function injectCompleteOgHtml(rawHtml: string, og: OgMetaTags): string {
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url)
+    if (url.pathname === '/api/blender/stream') return blenderStream(request, env)
     const pathname =
       url.pathname.length > 1 && url.pathname.endsWith('/')
         ? url.pathname.slice(0, -1)
@@ -1328,47 +1330,13 @@ export default {
         })
       }
       try {
-        const body =
-          request.method === 'POST'
-            ? ((await request.json().catch(() => ({}))) as Record<string, unknown>)
-            : {}
-        const q = url.searchParams
-        const rawMode = String(body.mode ?? q.get('mode') ?? 'marginfi_hybrid_gamma')
-        const mode: BlenderTorosolMode =
-          rawMode === 'cash_and_carry' || rawMode === 'clmm_delta_neutral'
-            ? rawMode
-            : 'marginfi_hybrid_gamma'
-        const num = (k: string, fallback: number): number => {
-          const v = body[k] ?? q.get(k)
-          const parsed = Number(v)
-          return v !== undefined && v !== null && v !== '' && Number.isFinite(parsed) ? parsed : fallback
-        }
-        const hasExplicitT22 =
-          (body.torosolT22FeeBps !== undefined && body.torosolT22FeeBps !== null && body.torosolT22FeeBps !== '') ||
-          (q.has('torosolT22FeeBps') && q.get('torosolT22FeeBps') !== '')
-        const liveT22 = hasExplicitT22 ? null : await fetchLiveTorosolT22FeeBps(env)
-        const resolvedT22Bps = hasExplicitT22 ? num('torosolT22FeeBps', 500) : liveT22!.bps
-        const torosolT22FeeSource = hasExplicitT22 ? 'override' : liveT22!.source
-        const sim = simulateDeltaNeutralTorosolLp({
-          mode,
-          equityAmount: num('equityAmount', num('equity', 10)),
-          leverage: num('leverage', mode === 'cash_and_carry' ? 1 : mode === 'clmm_delta_neutral' ? 2 : 3),
-          wbBps: body.wbBps !== undefined || q.has('wbBps') ? num('wbBps', 5000) : undefined,
-          marginfiBorrowBps:
-            body.marginfiBorrowBps !== undefined || q.has('marginfiBorrowBps')
-              ? num('marginfiBorrowBps', 4000)
-              : undefined,
-          torosolT22FeeBps: resolvedT22Bps,
-          lpFeeAprPct: num('lpFeeAprPct', 42),
-          fundingAprPct: num('fundingAprPct', 11),
-          marginfiBorrowAprPct: num('marginfiBorrowAprPct', 6.5),
-          outOfRangeHedgeBps: num('outOfRangeHedgeBps', 150),
-        })
-        return jsonResponse(
-          { ok: true, kvWrites: 0, torosolT22FeeSource, ...sim },
-          200,
-          { 'Cache-Control': 'public, max-age=15' },
-        )
+        if (!['GET', 'POST'].includes(request.method)) return jsonResponse({ ok: false, error: 'Method unavailable' }, 405)
+        const body = request.method === 'POST' ? await request.json() : {}
+        if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('Expected a JSON object')
+        const query: Record<string, string> = {}
+        url.searchParams.forEach((value, key) => { query[key] = value })
+        const result = await blenderScenario(env, { ...query, ...body })
+        return jsonResponse({ ok: true, kvWrites: 0, ...result }, 200, { 'Cache-Control': 'no-store' })
       } catch (err) {
         return jsonResponse({ ok: false, error: (err as Error).message }, 400)
       }

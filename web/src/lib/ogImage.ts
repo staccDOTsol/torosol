@@ -1425,7 +1425,7 @@ export async function renderLaunchpadOrRouterOgPng(data: LaunchpadOgData): Promi
 
   const nodes = isCreate
     ? [
-        { k: 'PROGRAM ID', v: 'toroWtvp...BbqG', c: C_GOLD },
+        { k: 'PROGRAM ID', v: '62c8kgj1...AiHm', c: C_GOLD },
         { k: 'TOP FLOOR ASSET', v: `${data.topSymbol} ${fmtGain(data.topFloorGainPct)}`, c: C_MINT },
         { k: 'WRAP MINT FEE', v: '0.00% (FREE)', c: C_CYAN },
         { k: 'AUTO-POL SPLIT', v: '60% BURN / 40% LP', c: C_CRIMSON },

@@ -24,9 +24,17 @@ import {
   BLENDER_VENUE_PROGRAM_ID,
 } from '../../src/lib/blenderInteropMath'
 
+import {
+  buildBlenderDepositIx,
+  classifyPoolKind,
+  decodeMainnetBinaryMarket,
+  decodeMainnetShortPool,
+  readBlenderAccount,
+  readBlenderVault,
+} from './blender'
+
 const VAULTS_DISCRIM = {
   mintShortReceipt: 1,
-  deposit: 5,
   mintLongReceipt: 14,
 } as const
 
@@ -59,61 +67,21 @@ function encodeBuyOutcomeAmm(collateralIn: bigint, buyPass: boolean, minOut: big
   return out
 }
 
-function parsePubkey(raw: string | null, fallback: string, label: string): PublicKey {
-  const s = (raw || '').trim()
-  if (!s) return new PublicKey(fallback)
-  try {
-    return new PublicKey(s)
-  } catch {
-    throw new Error(`Invalid ${label} pubkey`)
-  }
+const MAX_U64 = (1n << 64n) - 1n
+
+function u64Parameter(value: string, name: string): bigint {
+  if (!/^\d{1,20}$/.test(value) || BigInt(value) > MAX_U64) throw new Error(`Invalid ${name}`)
+  return BigInt(value)
 }
 
-function parseBigIntParam(raw: string | null, fallback: bigint, label: string): bigint {
-  const s = (raw || '').trim()
-  if (!s) return fallback
-  if (!/^\d+$/.test(s)) throw new Error(`Invalid ${label}: ${s}`)
-  return BigInt(s)
-}
-
-function parseTokenProgram(raw: string | null, defaultProg: string): PublicKey {
-  const s = (raw || '').trim()
-  if (!s) return new PublicKey(defaultProg)
-  const lo = s.toLowerCase()
-  if (lo === 'spl' || lo === 'legacy') return new PublicKey(ADDR.TOKEN_PROGRAM)
-  if (lo === 'token2022' || lo === 't22') return new PublicKey(ADDR.TOKEN_2022_PROGRAM)
-  return parsePubkey(s, defaultProg, 'tokenProgram')
-}
-
-function parsePositiveAmount(
-  raw: string | null,
-  fallbackUi: number,
-  decimals: number,
-): { uiAmount: number; atomic: bigint } {
-  const v = raw && raw.trim() !== '' ? Number(raw) : fallbackUi
-  if (!Number.isFinite(v) || v <= 0 || v > 1_000_000) {
-    throw new Error(`Amount must be between 0 and 1,000,000`)
-  }
-  const atomic = BigInt(Math.max(1, Math.floor(v * 10 ** decimals)))
-  return { uiAmount: v, atomic }
-}
-
-function defaultQuoteTokenProgram(quoteMint: PublicKey): string {
-  return quoteMint.toBase58() === ADDR.USDC_MINT || quoteMint.toBase58() === ADDR.WSOL_MINT
-    ? ADDR.TOKEN_PROGRAM
-    : ADDR.TOKEN_2022_PROGRAM
-}
-
-async function resolveBlockhash(env: WorkerEnv): Promise<string> {
-  try {
-    const res = await rpcCall<{ value: { blockhash: string } }>(env, 'getLatestBlockhash', [
-      { commitment: 'confirmed' },
-    ])
-    if (res?.value?.blockhash) return res.value.blockhash
-  } catch {
-    // Fallback only if RPC unreachable during offline test
-  }
-  return '11111111111111111111111111111111'
+function atomicAmount(value: string, decimals: number): bigint {
+  if (!/^\d{1,7}(\.\d+)?$/.test(value) || Number(value) > 1_000_000) throw new Error('Invalid collateral amount')
+  const [whole, fraction = ''] = value.split('.')
+  const significant = fraction.replace(/0+$/, '')
+  if (significant.length > decimals) throw new Error('Amount exceeds the decimals of the selected mint')
+  const amount = BigInt(whole! + significant.padEnd(decimals, '0'))
+  if (amount < 1n || amount > MAX_U64) throw new Error('Amount is outside the supported range')
+  return amount
 }
 
 async function parseAccountFromPost(request: Request): Promise<{ account: PublicKey; data: Record<string, string> }> {
@@ -136,487 +104,170 @@ function actionIcon(env: WorkerEnv): string {
   return `${origin}/toro-logo.png`
 }
 
-// ---------------------------------------------------------------------------
-// 1. GET/POST /api/actions/deposit (BlenderVaults deposit, disc=5, 15 accounts)
-// ---------------------------------------------------------------------------
+type BlenderAction = 'deposit' | 'short' | 'long' | 'hedge'
 
-export async function handleActionsBlenderDeposit(request: Request, env: WorkerEnv): Promise<Response> {
-  if (request.method === 'OPTIONS') return actionOptions()
-  const url = new URL(request.url)
+const actionTargets = {
+  deposit: { param: 'vault', label: 'Deposit into vault' },
+  short: { param: 'pool', label: 'Mint short receipt' },
+  long: { param: 'pool', label: 'Mint long receipt' },
+  hedge: { param: 'market', label: 'Buy binary outcome' },
+} as const
 
-  if (request.method === 'GET' || request.method === 'HEAD') {
-    const baseMint = url.searchParams.get('baseMint') || ADDR.TORO_MINT
-    const quoteMint = url.searchParams.get('quoteMint') || ADDR.USDC_MINT
-    const vaultId = url.searchParams.get('vaultId') || '1'
-    const q = `vaultId=${encodeURIComponent(vaultId)}&baseMint=${encodeURIComponent(baseMint)}&quoteMint=${encodeURIComponent(quoteMint)}`
-
-    const payload: ActionGetResponse = {
-      type: 'action',
-      icon: actionIcon(env),
-      title: 'BlenderVaults - Deposit into toroSOL/USDC Delta-Neutral Vault',
-      description:
-        '1-click Solana Mainnet ERC-4626 virtual-shares deposit into live BlenderVault (DjZvjPia...) minting Token-2022 bVAULT shares (6gVze9WA...).',
-      label: 'Deposit USDC',
-      links: {
-        actions: [
-          { type: 'transaction', label: 'Deposit $0.10 USDC', href: `/api/actions/deposit?amount=0.1&${q}` },
-          { type: 'transaction', label: 'Deposit $1 USDC', href: `/api/actions/deposit?amount=1&${q}` },
-          { type: 'transaction', label: 'Deposit $25 USDC', href: `/api/actions/deposit?amount=25&${q}` },
-          {
-            type: 'transaction',
-            label: 'Deposit Custom USDC',
-            href: `/api/actions/deposit?amount={amount}&${q}`,
-            parameters: [{ type: 'number', name: 'amount', label: 'USDC amount (e.g. 10)', required: true, min: 0.01 }],
-          },
-        ],
-      },
-    }
-    const res = actionJson(payload, 200, { 'Cache-Control': 'public, max-age=30' })
-    return request.method === 'HEAD' ? new Response(null, { status: 200, headers: res.headers }) : res
+function resolveTarget(kind: BlenderAction, query: URLSearchParams): PublicKey {
+  const param = actionTargets[kind].param
+  for (const key of ['vault', 'pool', 'market']) {
+    if (query.has(key) && key !== param) throw new Error(`Use ${param} to select the target for this action`)
   }
+  const explicit = query.get(param)
+  if (explicit !== null) return new PublicKey(explicit)
 
-  if (request.method !== 'POST') return actionError(`Method ${request.method} not allowed`, 405)
+  const enc = new TextEncoder()
+  if (kind === 'hedge') {
+    const id = u64Parameter(query.get('marketId') ?? '1', 'marketId')
+    return PublicKey.findProgramAddressSync([enc.encode('binary_market'), u64Le(id)], new PublicKey(BLENDER_BINARY_PROGRAM_ID))[0]
+  }
+  const base = new PublicKey(query.get('baseMint') ?? ADDR.TORO_MINT)
+  const quote = new PublicKey(query.get('quoteMint') ?? ADDR.USDC_MINT)
+  const idKey = kind === 'deposit' ? 'vaultId' : 'poolId'
+  const id = u64Parameter(query.get(idKey) ?? (kind === 'long' ? '2' : '1'), idKey)
+  const seed = kind === 'deposit' ? 'vault' : `${kind}_pool`
+  return PublicKey.findProgramAddressSync([enc.encode(seed), quote.toBytes(), base.toBytes(), u64Le(id)], new PublicKey(BLENDER_VAULTS_PROGRAM_ID))[0]
+}
 
-  try {
-    const { account: depositor, data } = await parseAccountFromPost(request)
-    const baseMint = parsePubkey(url.searchParams.get('baseMint') ?? data.baseMint ?? null, ADDR.TORO_MINT, 'baseMint')
-    const quoteMint = parsePubkey(url.searchParams.get('quoteMint') ?? data.quoteMint ?? null, ADDR.USDC_MINT, 'quoteMint')
-    const vaultId = parseBigIntParam(url.searchParams.get('vaultId') ?? data.vaultId ?? null, 1n, 'vaultId')
-    const shortPoolId = parseBigIntParam(url.searchParams.get('shortPoolId') ?? data.shortPoolId ?? null, 1n, 'shortPoolId')
-    const quoteDecimals = Math.max(0, Math.min(9, Number(url.searchParams.get('quoteDecimals') ?? '6') || 6))
-    const quoteTokenProgram = parseTokenProgram(
-      url.searchParams.get('quoteTokenProgram'),
-      defaultQuoteTokenProgram(quoteMint),
-    )
-    const shareTokenProgram = parseTokenProgram(url.searchParams.get('shareTokenProgram'), ADDR.TOKEN_2022_PROGRAM)
-    const { uiAmount, atomic: quoteIn } = parsePositiveAmount(
-      url.searchParams.get('amount') ?? data.amount ?? null,
-      1,
-      quoteDecimals,
-    )
-    const minSharesOut = parseBigIntParam(url.searchParams.get('minSharesOut'), 1n, 'minSharesOut')
-
-    const vaultsProg = new PublicKey(BLENDER_VAULTS_PROGRAM_ID)
-    const venueProg = new PublicKey(BLENDER_VENUE_PROGRAM_ID)
-    const enc = new TextEncoder()
-
-    const [vault] = PublicKey.findProgramAddressSync(
-      [enc.encode('vault'), quoteMint.toBytes(), baseMint.toBytes(), u64Le(vaultId)],
-      vaultsProg,
-    )
-    const [shareMint] = PublicKey.findProgramAddressSync([enc.encode('vault_mint'), vault.toBytes()], vaultsProg)
-    const [quoteVault] = PublicKey.findProgramAddressSync([enc.encode('vault_qvault'), vault.toBytes()], vaultsProg)
-    const [baseVault] = PublicKey.findProgramAddressSync([enc.encode('vault_bvault'), vault.toBytes()], vaultsProg)
-    const [shortReceiptVault] = PublicKey.findProgramAddressSync([enc.encode('vault_short_rcpt'), vault.toBytes()], vaultsProg)
-    const [shortPool] = PublicKey.findProgramAddressSync(
-      [enc.encode('short_pool'), quoteMint.toBytes(), baseMint.toBytes(), u64Le(shortPoolId)],
-      vaultsProg,
-    )
-    const [venueMarket] = PublicKey.findProgramAddressSync(
-      [enc.encode('venue_market'), baseMint.toBytes(), quoteMint.toBytes()],
-      venueProg,
-    )
-    const [perpPosition] = PublicKey.findProgramAddressSync(
-      [enc.encode('perp_pos'), venueMarket.toBytes(), vault.toBytes()],
-      venueProg,
-    )
-    const [lpPosition] = PublicKey.findProgramAddressSync(
-      [enc.encode('lp_pos'), venueMarket.toBytes(), vault.toBytes()],
-      venueProg,
-    )
-
-    const depositorQuoteAta = deriveAta(depositor, quoteMint, quoteTokenProgram)
-    const depositorShareAta = deriveAta(depositor, shareMint, shareTokenProgram)
-
-    const depositIx = new TransactionInstruction({
-      programId: vaultsProg,
-      keys: [
-        { pubkey: depositor, isSigner: true, isWritable: false },
-        { pubkey: vault, isSigner: false, isWritable: true },
-        { pubkey: shareMint, isSigner: false, isWritable: true },
-        { pubkey: quoteVault, isSigner: false, isWritable: true },
-        { pubkey: baseVault, isSigner: false, isWritable: false },
-        { pubkey: quoteMint, isSigner: false, isWritable: false },
-        { pubkey: depositorQuoteAta, isSigner: false, isWritable: true },
-        { pubkey: depositorShareAta, isSigner: false, isWritable: true },
-        { pubkey: venueMarket, isSigner: false, isWritable: false },
-        { pubkey: perpPosition, isSigner: false, isWritable: false },
-        { pubkey: lpPosition, isSigner: false, isWritable: false },
-        { pubkey: shortPool, isSigner: false, isWritable: false },
-        { pubkey: shortReceiptVault, isSigner: false, isWritable: false },
-        { pubkey: quoteTokenProgram, isSigner: false, isWritable: false },
-        { pubkey: shareTokenProgram, isSigner: false, isWritable: false },
-      ],
-      data: encodeDiscU64U64(VAULTS_DISCRIM.deposit, quoteIn, minSharesOut),
-    })
-
-    const tx = new Transaction({ feePayer: depositor, recentBlockhash: await resolveBlockhash(env) })
-    tx.add(ixCreateAtaIdempotent(depositor, depositorShareAta, depositor, shareMint, shareTokenProgram), depositIx)
-    const txB64 = bytesToBase64(tx.serialize({ requireAllSignatures: false, verifySignatures: false }))
-
-    return actionJson({
-      type: 'transaction',
-      transaction: txB64,
-      message: `Deposit ${uiAmount} USDC into Mainnet BlenderVault #${vaultId.toString()} (${vault.toBase58().slice(0, 8)}...)`,
-    })
-  } catch (e: any) {
-    return actionError(e?.message || 'Failed to build BlenderVault deposit Blink', 400)
+function actionCard(kind: BlenderAction, target: PublicKey, env: WorkerEnv, query: URLSearchParams): ActionGetResponse {
+  const { param, label } = actionTargets[kind]
+  const linkParams = new URLSearchParams({ [param]: target.toBase58() })
+  const limitKey = kind === 'hedge' ? 'minOutcomeOut' : 'minSharesOut'
+  const limit = query.get(limitKey)
+  if (limit !== null) linkParams.set(limitKey, u64Parameter(limit, limitKey).toString())
+  const href = `/api/actions/${kind}?${linkParams}`
+  const amountParam = { name: 'amount', type: 'number', label: 'Amount in collateral tokens', required: true } as const
+  return {
+    type: 'action', icon: actionIcon(env), title: label, label,
+    description: `Use collateral tokens in mainnet ${param} ${target.toBase58()}.`,
+    links: {
+      actions: kind === 'hedge'
+        ? [
+            { type: 'transaction', label: 'Buy PASS', href: `${href}&side=PASS&amount={amount}`, parameters: [amountParam] },
+            { type: 'transaction', label: 'Buy FAIL', href: `${href}&side=FAIL&amount={amount}`, parameters: [amountParam] },
+          ]
+        : [
+            { type: 'transaction', label: '1 token', href: `${href}&amount=1` },
+            { type: 'transaction', label: '25 tokens', href: `${href}&amount=25` },
+            { type: 'transaction', label, href: `${href}&amount={amount}`, parameters: [amountParam] },
+          ],
+    },
   }
 }
 
-// ---------------------------------------------------------------------------
-// 2. GET/POST /api/actions/short (bSHORT-3x mint_short_receipt, disc=1, 13 accounts)
-// ---------------------------------------------------------------------------
+function key(pubkey: PublicKey, isWritable = false, isSigner = false) {
+  return { pubkey, isWritable, isSigner }
+}
 
-export async function handleActionsBlenderShort(request: Request, env: WorkerEnv): Promise<Response> {
-  if (request.method === 'OPTIONS') return actionOptions()
-  const url = new URL(request.url)
-
-  if (request.method === 'GET' || request.method === 'HEAD') {
-    const baseMint = url.searchParams.get('baseMint') || ADDR.TORO_MINT
-    const quoteMint = url.searchParams.get('quoteMint') || ADDR.USDC_MINT
-    const poolId = url.searchParams.get('poolId') || '1'
-    const q = `poolId=${encodeURIComponent(poolId)}&baseMint=${encodeURIComponent(baseMint)}&quoteMint=${encodeURIComponent(quoteMint)}`
-
-    const payload: ActionGetResponse = {
-      type: 'action',
-      icon: actionIcon(env),
-      title: 'BlenderVaults - Mint Token-2022 bSHORT-3x Leveraged Short',
-      description:
-        '1-click Solana Mainnet Blink to mint composable Token-2022 bSHORT-3x receipts (Gnsbrqxu...) earning perp funding with zero freeze authority.',
-      label: 'Mint bSHORT-3x',
-      links: {
-        actions: [
-          { type: 'transaction', label: 'Mint $1 bSHORT-3x', href: `/api/actions/short?amount=1&${q}` },
-          { type: 'transaction', label: 'Mint $25 bSHORT-3x', href: `/api/actions/short?amount=25&${q}` },
-          {
-            type: 'transaction',
-            label: 'Custom bSHORT-3x',
-            href: `/api/actions/short?amount={amount}&${q}`,
-            parameters: [{ type: 'number', name: 'amount', label: 'Collateral USDC', required: true, min: 0.01 }],
-          },
-        ],
-      },
-    }
-    const res = actionJson(payload, 200, { 'Cache-Control': 'public, max-age=30' })
-    return request.method === 'HEAD' ? new Response(null, { status: 200, headers: res.headers }) : res
+async function receiptInstructions(
+  kind: 'deposit' | 'short' | 'long', target: PublicKey, payer: PublicKey,
+  amount: string, minSharesOut: bigint, env: WorkerEnv,
+) {
+  if (kind === 'deposit') {
+    const vault = await readBlenderVault(env, target.toBase58())
+    if (vault.depositsPaused) throw new Error('Deposits into the selected vault are paused')
+    const shares = deriveAta(payer, vault.shareMint, vault.shareTokenProgram)
+    return [
+      ixCreateAtaIdempotent(payer, shares, payer, vault.shareMint, vault.shareTokenProgram),
+      buildBlenderDepositIx({
+        depositor: payer, vault, depositorQuoteAccount: deriveAta(payer, vault.quoteMint, vault.quoteTokenProgram),
+        depositorShareAccount: shares, quoteIn: atomicAmount(amount, vault.quoteDecimals), minSharesOut,
+      }),
+    ]
   }
 
-  if (request.method !== 'POST') return actionError(`Method ${request.method} not allowed`, 405)
-
-  try {
-    const { account: depositor, data } = await parseAccountFromPost(request)
-    const baseMint = parsePubkey(url.searchParams.get('baseMint') ?? data.baseMint ?? null, ADDR.TORO_MINT, 'baseMint')
-    const quoteMint = parsePubkey(url.searchParams.get('quoteMint') ?? data.quoteMint ?? null, ADDR.USDC_MINT, 'quoteMint')
-    const poolId = parseBigIntParam(url.searchParams.get('poolId') ?? data.poolId ?? null, 1n, 'poolId')
-    const quoteDecimals = Math.max(0, Math.min(9, Number(url.searchParams.get('quoteDecimals') ?? '6') || 6))
-    const quoteTokenProgram = parseTokenProgram(
-      url.searchParams.get('quoteTokenProgram'),
-      defaultQuoteTokenProgram(quoteMint),
-    )
-    const shareTokenProgram = parseTokenProgram(url.searchParams.get('shareTokenProgram'), ADDR.TOKEN_2022_PROGRAM)
-    const { uiAmount, atomic: quoteIn } = parsePositiveAmount(
-      url.searchParams.get('amount') ?? data.amount ?? null,
-      1,
-      quoteDecimals,
-    )
-    const minSharesOut = parseBigIntParam(url.searchParams.get('minSharesOut'), 1n, 'minSharesOut')
-
-    const vaultsProg = new PublicKey(BLENDER_VAULTS_PROGRAM_ID)
-    const venueProg = new PublicKey(BLENDER_VENUE_PROGRAM_ID)
-    const enc = new TextEncoder()
-
-    const [shortPool] = PublicKey.findProgramAddressSync(
-      [enc.encode('short_pool'), quoteMint.toBytes(), baseMint.toBytes(), u64Le(poolId)],
-      vaultsProg,
-    )
-    const [shortShareMint] = PublicKey.findProgramAddressSync([enc.encode('short_mint'), shortPool.toBytes()], vaultsProg)
-    const [quoteVault] = PublicKey.findProgramAddressSync([enc.encode('short_qvault'), shortPool.toBytes()], vaultsProg)
-    const [venueMarket] = PublicKey.findProgramAddressSync(
-      [enc.encode('venue_market'), baseMint.toBytes(), quoteMint.toBytes()],
-      venueProg,
-    )
-    const [venuePerpVault] = PublicKey.findProgramAddressSync(
-      [enc.encode('venue_perp_vault'), venueMarket.toBytes()],
-      venueProg,
-    )
-    const [perpPosition] = PublicKey.findProgramAddressSync(
-      [enc.encode('perp_pos'), venueMarket.toBytes(), shortPool.toBytes()],
-      venueProg,
-    )
-
-    const depositorQuoteAta = deriveAta(depositor, quoteMint, quoteTokenProgram)
-    const depositorShareAta = deriveAta(depositor, shortShareMint, shareTokenProgram)
-
-    const shortIx = new TransactionInstruction({
-      programId: vaultsProg,
+  const programId = new PublicKey(BLENDER_VAULTS_PROGRAM_ID)
+  const pool = decodeMainnetShortPool(target, await readBlenderAccount(env, target, BLENDER_VAULTS_PROGRAM_ID))
+  if (classifyPoolKind(pool, programId) !== kind) throw new Error('Selected pool has the wrong direction')
+  if (pool.depositsPaused) throw new Error('Deposits into the selected pool are paused')
+  if (pool.venueProgram.toBase58() !== BLENDER_VENUE_PROGRAM_ID) throw new Error('Unsupported receipt pool venue')
+  const shares = deriveAta(payer, pool.shortShareMint, pool.shareTokenProgram)
+  const quote = deriveAta(payer, pool.quoteMint, pool.quoteTokenProgram)
+  const [perpVault] = PublicKey.findProgramAddressSync(
+    [new TextEncoder().encode('venue_perp_vault'), pool.venueMarket.toBytes()], pool.venueProgram,
+  )
+  return [
+    ixCreateAtaIdempotent(payer, shares, payer, pool.shortShareMint, pool.shareTokenProgram),
+    new TransactionInstruction({
+      programId,
       keys: [
-        { pubkey: depositor, isSigner: true, isWritable: false },
-        { pubkey: shortPool, isSigner: false, isWritable: true },
-        { pubkey: shortShareMint, isSigner: false, isWritable: true },
-        { pubkey: quoteVault, isSigner: false, isWritable: true },
-        { pubkey: quoteMint, isSigner: false, isWritable: false },
-        { pubkey: depositorQuoteAta, isSigner: false, isWritable: true },
-        { pubkey: depositorShareAta, isSigner: false, isWritable: true },
-        { pubkey: venueMarket, isSigner: false, isWritable: true },
-        { pubkey: perpPosition, isSigner: false, isWritable: true },
-        { pubkey: venuePerpVault, isSigner: false, isWritable: true },
-        { pubkey: venueProg, isSigner: false, isWritable: false },
-        { pubkey: quoteTokenProgram, isSigner: false, isWritable: false },
-        { pubkey: shareTokenProgram, isSigner: false, isWritable: false },
+        key(payer, false, true), key(target, true), key(pool.shortShareMint, true), key(pool.quoteVault, true),
+        key(pool.quoteMint), key(quote, true), key(shares, true), key(pool.venueMarket, true), key(pool.perpPosition, true),
+        key(perpVault, true), key(pool.venueProgram), key(pool.quoteTokenProgram), key(pool.shareTokenProgram),
       ],
-      data: encodeDiscU64U64(VAULTS_DISCRIM.mintShortReceipt, quoteIn, minSharesOut),
-    })
+      data: encodeDiscU64U64(
+        kind === 'long' ? VAULTS_DISCRIM.mintLongReceipt : VAULTS_DISCRIM.mintShortReceipt,
+        atomicAmount(amount, pool.quoteDecimals), minSharesOut,
+      ),
+    }),
+  ]
+}
 
-    const tx = new Transaction({ feePayer: depositor, recentBlockhash: await resolveBlockhash(env) })
-    tx.add(ixCreateAtaIdempotent(depositor, depositorShareAta, depositor, shortShareMint, shareTokenProgram), shortIx)
-    const txB64 = bytesToBase64(tx.serialize({ requireAllSignatures: false, verifySignatures: false }))
+async function binaryInstructions(
+  target: PublicKey, payer: PublicKey, amount: string, side: string, minOutcomeOut: bigint, env: WorkerEnv,
+) {
+  const pass = ['PASS', 'YES', 'FUNDING_POS', 'IN_RANGE'].includes(side)
+  if (!pass && !['FAIL', 'NO', 'FUNDING_NEG', 'OUT_OF_RANGE'].includes(side)) throw new Error('Unknown outcome side')
+  const market = decodeMainnetBinaryMarket(target, await readBlenderAccount(env, target, BLENDER_BINARY_PROGRAM_ID))
+  if (market.settled || market.decision !== 0) throw new Error('Selected binary market is closed')
+  const collateral = atomicAmount(amount, market.collateralDecimals)
+  if (collateral < market.unitCollateral) throw new Error('Amount is below one unit of market collateral')
+  const outcomeMint = pass ? market.passMint : market.failMint
+  const outcome = deriveAta(payer, outcomeMint, market.tokenProgram)
+  const input = deriveAta(payer, market.collateralMint, market.tokenProgram)
+  return [
+    ixCreateAtaIdempotent(payer, outcome, payer, outcomeMint, market.tokenProgram),
+    new TransactionInstruction({
+      programId: new PublicKey(BLENDER_BINARY_PROGRAM_ID),
+      keys: [
+        key(payer, false, true), key(target, true), key(market.collateralMint), key(market.collateralEscrow, true),
+        key(market.passMint, true), key(market.failMint, true), key(market.ammPassVault, true), key(market.ammFailVault, true),
+        key(input, true), key(outcome, true), key(market.tokenProgram),
+      ],
+      data: encodeBuyOutcomeAmm(collateral, pass, minOutcomeOut),
+    }),
+  ]
+}
 
+async function handleBlenderAction(kind: BlenderAction, request: Request, env: WorkerEnv): Promise<Response> {
+  if (request.method === 'OPTIONS') return actionOptions()
+  const { searchParams } = new URL(request.url)
+  try {
+    if (request.method === 'GET' || request.method === 'HEAD') {
+      const card = actionCard(kind, resolveTarget(kind, searchParams), env, searchParams)
+      const res = actionJson(card, 200, { 'Cache-Control': 'public, max-age=30' })
+      return request.method === 'HEAD' ? new Response(null, { headers: res.headers }) : res
+    }
+    if (request.method !== 'POST') return actionError(`Method ${request.method} not allowed`, 405)
+    const { account, data } = await parseAccountFromPost(request)
+    for (const [name, value] of Object.entries(data)) {
+      if (!searchParams.has(name)) searchParams.set(name, value)
+    }
+    const target = resolveTarget(kind, searchParams)
+    const amount = searchParams.get('amount') ?? '1'
+    const instructions = kind === 'hedge'
+      ? await binaryInstructions(target, account, amount, (searchParams.get('side') ?? 'FAIL').toUpperCase(),
+          u64Parameter(searchParams.get('minOutcomeOut') ?? '1', 'minOutcomeOut'), env)
+      : await receiptInstructions(kind, target, account, amount, u64Parameter(searchParams.get('minSharesOut') ?? '1', 'minSharesOut'), env)
+    const { value } = await rpcCall<{ value: { blockhash: string } }>(env, 'getLatestBlockhash', [{ commitment: 'confirmed' }])
+    if (!value?.blockhash) throw new Error('Mainnet blockhash unavailable')
+    const tx = new Transaction({ feePayer: account, recentBlockhash: value.blockhash }).add(...instructions)
     return actionJson({
       type: 'transaction',
-      transaction: txB64,
-      message: `Mint bSHORT-3x receipt with ${uiAmount} USDC on Mainnet ShortPool #${poolId.toString()}`,
+      transaction: bytesToBase64(tx.serialize({ requireAllSignatures: false, verifySignatures: false })),
+      message: `${actionTargets[kind].label} · ${amount} collateral tokens · ${target.toBase58()}`,
     })
-  } catch (e: any) {
-    return actionError(e?.message || 'Failed to build bSHORT Blink', 400)
+  } catch (error) {
+    return actionError(error instanceof Error ? error.message : 'Could not prepare mainnet action', 400)
   }
 }
 
-// ---------------------------------------------------------------------------
-// 3. GET/POST /api/actions/long (bLONG-3x mint_long_receipt, disc=14, 13 accounts)
-// ---------------------------------------------------------------------------
-
-export async function handleActionsBlenderLong(request: Request, env: WorkerEnv): Promise<Response> {
-  if (request.method === 'OPTIONS') return actionOptions()
-  const url = new URL(request.url)
-
-  if (request.method === 'GET' || request.method === 'HEAD') {
-    const baseMint = url.searchParams.get('baseMint') || ADDR.TORO_MINT
-    const quoteMint = url.searchParams.get('quoteMint') || ADDR.USDC_MINT
-    const poolId = url.searchParams.get('poolId') || '2'
-    const q = `poolId=${encodeURIComponent(poolId)}&baseMint=${encodeURIComponent(baseMint)}&quoteMint=${encodeURIComponent(quoteMint)}`
-
-    const payload: ActionGetResponse = {
-      type: 'action',
-      icon: actionIcon(env),
-      title: 'BlenderVaults - Mint Token-2022 bLONG-3x Leveraged Long',
-      description:
-        '1-click Solana Mainnet Blink to mint composable Token-2022 bLONG-3x receipts for negative-funding reverse carry or leveraged long exposure.',
-      label: 'Mint bLONG-3x',
-      links: {
-        actions: [
-          { type: 'transaction', label: 'Mint $1 bLONG-3x', href: `/api/actions/long?amount=1&${q}` },
-          { type: 'transaction', label: 'Mint $25 bLONG-3x', href: `/api/actions/long?amount=25&${q}` },
-          {
-            type: 'transaction',
-            label: 'Custom bLONG-3x',
-            href: `/api/actions/long?amount={amount}&${q}`,
-            parameters: [{ type: 'number', name: 'amount', label: 'Collateral USDC', required: true, min: 0.01 }],
-          },
-        ],
-      },
-    }
-    const res = actionJson(payload, 200, { 'Cache-Control': 'public, max-age=30' })
-    return request.method === 'HEAD' ? new Response(null, { status: 200, headers: res.headers }) : res
-  }
-
-  if (request.method !== 'POST') return actionError(`Method ${request.method} not allowed`, 405)
-
-  try {
-    const { account: depositor, data } = await parseAccountFromPost(request)
-    const baseMint = parsePubkey(url.searchParams.get('baseMint') ?? data.baseMint ?? null, ADDR.TORO_MINT, 'baseMint')
-    const quoteMint = parsePubkey(url.searchParams.get('quoteMint') ?? data.quoteMint ?? null, ADDR.USDC_MINT, 'quoteMint')
-    const poolId = parseBigIntParam(url.searchParams.get('poolId') ?? data.poolId ?? null, 2n, 'poolId')
-    const quoteDecimals = Math.max(0, Math.min(9, Number(url.searchParams.get('quoteDecimals') ?? '6') || 6))
-    const quoteTokenProgram = parseTokenProgram(
-      url.searchParams.get('quoteTokenProgram'),
-      defaultQuoteTokenProgram(quoteMint),
-    )
-    const shareTokenProgram = parseTokenProgram(url.searchParams.get('shareTokenProgram'), ADDR.TOKEN_2022_PROGRAM)
-    const { uiAmount, atomic: quoteIn } = parsePositiveAmount(
-      url.searchParams.get('amount') ?? data.amount ?? null,
-      1,
-      quoteDecimals,
-    )
-    const minSharesOut = parseBigIntParam(url.searchParams.get('minSharesOut'), 1n, 'minSharesOut')
-
-    const vaultsProg = new PublicKey(BLENDER_VAULTS_PROGRAM_ID)
-    const venueProg = new PublicKey(BLENDER_VENUE_PROGRAM_ID)
-    const enc = new TextEncoder()
-
-    const [longPool] = PublicKey.findProgramAddressSync(
-      [enc.encode('long_pool'), quoteMint.toBytes(), baseMint.toBytes(), u64Le(poolId)],
-      vaultsProg,
-    )
-    const [longShareMint] = PublicKey.findProgramAddressSync([enc.encode('long_mint'), longPool.toBytes()], vaultsProg)
-    const [quoteVault] = PublicKey.findProgramAddressSync([enc.encode('long_qvault'), longPool.toBytes()], vaultsProg)
-    const [venueMarket] = PublicKey.findProgramAddressSync(
-      [enc.encode('venue_market'), baseMint.toBytes(), quoteMint.toBytes()],
-      venueProg,
-    )
-    const [venuePerpVault] = PublicKey.findProgramAddressSync(
-      [enc.encode('venue_perp_vault'), venueMarket.toBytes()],
-      venueProg,
-    )
-    const [perpPosition] = PublicKey.findProgramAddressSync(
-      [enc.encode('perp_pos'), venueMarket.toBytes(), longPool.toBytes()],
-      venueProg,
-    )
-
-    const depositorQuoteAta = deriveAta(depositor, quoteMint, quoteTokenProgram)
-    const depositorShareAta = deriveAta(depositor, longShareMint, shareTokenProgram)
-
-    const longIx = new TransactionInstruction({
-      programId: vaultsProg,
-      keys: [
-        { pubkey: depositor, isSigner: true, isWritable: false },
-        { pubkey: longPool, isSigner: false, isWritable: true },
-        { pubkey: longShareMint, isSigner: false, isWritable: true },
-        { pubkey: quoteVault, isSigner: false, isWritable: true },
-        { pubkey: quoteMint, isSigner: false, isWritable: false },
-        { pubkey: depositorQuoteAta, isSigner: false, isWritable: true },
-        { pubkey: depositorShareAta, isSigner: false, isWritable: true },
-        { pubkey: venueMarket, isSigner: false, isWritable: true },
-        { pubkey: perpPosition, isSigner: false, isWritable: true },
-        { pubkey: venuePerpVault, isSigner: false, isWritable: true },
-        { pubkey: venueProg, isSigner: false, isWritable: false },
-        { pubkey: quoteTokenProgram, isSigner: false, isWritable: false },
-        { pubkey: shareTokenProgram, isSigner: false, isWritable: false },
-      ],
-      data: encodeDiscU64U64(VAULTS_DISCRIM.mintLongReceipt, quoteIn, minSharesOut),
-    })
-
-    const tx = new Transaction({ feePayer: depositor, recentBlockhash: await resolveBlockhash(env) })
-    tx.add(ixCreateAtaIdempotent(depositor, depositorShareAta, depositor, longShareMint, shareTokenProgram), longIx)
-    const txB64 = bytesToBase64(tx.serialize({ requireAllSignatures: false, verifySignatures: false }))
-
-    return actionJson({
-      type: 'transaction',
-      transaction: txB64,
-      message: `Mint bLONG-3x receipt with ${uiAmount} USDC on Mainnet LongPool #${poolId.toString()}`,
-    })
-  } catch (e: any) {
-    return actionError(e?.message || 'Failed to build bLONG Blink', 400)
-  }
-}
-
-// ---------------------------------------------------------------------------
-// 4. GET/POST /api/actions/hedge (blender_binary buy_outcome_amm, disc=5, 11 accounts)
-// ---------------------------------------------------------------------------
-
-export async function handleActionsBlenderHedge(request: Request, env: WorkerEnv): Promise<Response> {
-  if (request.method === 'OPTIONS') return actionOptions()
-  const url = new URL(request.url)
-
-  if (request.method === 'GET' || request.method === 'HEAD') {
-    const marketId = url.searchParams.get('marketId') || '1'
-    const collateralMint = url.searchParams.get('collateralMint') || ADDR.USDC_MINT
-    const q = `marketId=${encodeURIComponent(marketId)}&collateralMint=${encodeURIComponent(collateralMint)}`
-
-    const payload: ActionGetResponse = {
-      type: 'action',
-      icon: actionIcon(env),
-      title: 'BlenderBinary - Buy Binary Tail Hedge (Gaussian pm-AMM)',
-      description:
-        '1-click Solana Mainnet Blink on live BinaryMarket #1 (HnmDxSe9...) for FUNDING_NEG or OUT_OF_RANGE gamma tail protection.',
-      label: 'Buy Binary Hedge',
-      links: {
-        actions: [
-          { type: 'transaction', label: 'Buy $1 FUNDING_NEG', href: `/api/actions/hedge?side=FUNDING_NEG&amount=1&${q}` },
-          { type: 'transaction', label: 'Buy $10 OUT_OF_RANGE', href: `/api/actions/hedge?side=OUT_OF_RANGE&amount=10&${q}` },
-          {
-            type: 'transaction',
-            label: 'Custom Binary Hedge',
-            href: `/api/actions/hedge?side={side}&amount={amount}&${q}`,
-            parameters: [
-              { type: 'text', name: 'side', label: 'Side (FUNDING_NEG | OUT_OF_RANGE | FUNDING_POS)', required: true },
-              { type: 'number', name: 'amount', label: 'Collateral USDC (min 1)', required: true, min: 1 },
-            ],
-          },
-        ],
-      },
-    }
-    const res = actionJson(payload, 200, { 'Cache-Control': 'public, max-age=30' })
-    return request.method === 'HEAD' ? new Response(null, { status: 200, headers: res.headers }) : res
-  }
-
-  if (request.method !== 'POST') return actionError(`Method ${request.method} not allowed`, 405)
-
-  try {
-    const { account: trader, data } = await parseAccountFromPost(request)
-    const side = String(url.searchParams.get('side') ?? data.side ?? 'FUNDING_NEG').toUpperCase()
-    const marketId = parseBigIntParam(url.searchParams.get('marketId') ?? data.marketId ?? null, 1n, 'marketId')
-    const collateralMint = parsePubkey(
-      url.searchParams.get('collateralMint') ?? data.collateralMint ?? null,
-      ADDR.USDC_MINT,
-      'collateralMint',
-    )
-    const collateralDecimals = Math.max(0, Math.min(9, Number(url.searchParams.get('collateralDecimals') ?? '6') || 6))
-    const tokenProgram = parseTokenProgram(
-      url.searchParams.get('tokenProgram'),
-      defaultQuoteTokenProgram(collateralMint),
-    )
-    const { uiAmount, atomic: collateralIn } = parsePositiveAmount(
-      url.searchParams.get('amount') ?? data.amount ?? null,
-      1,
-      collateralDecimals,
-    )
-    if (marketId === 1n && collateralMint.toBase58() === ADDR.USDC_MINT && collateralIn < 1_000_000n) {
-      return actionError('BinaryMarket #1 requires at least 1.00 USDC (unit collateral = 1 USDC)', 400)
-    }
-    const minOutcomeOut = parseBigIntParam(url.searchParams.get('minOutcomeOut'), 1n, 'minOutcomeOut')
-    const buyPass = side === 'FUNDING_POS' || side === 'IN_RANGE' || side === 'PASS' || side === 'YES'
-
-    const binaryProg = new PublicKey(BLENDER_BINARY_PROGRAM_ID)
-    const enc = new TextEncoder()
-    const [binaryMarket] = PublicKey.findProgramAddressSync([enc.encode('binary_market'), u64Le(marketId)], binaryProg)
-    const [collateralEscrow] = PublicKey.findProgramAddressSync(
-      [enc.encode('binary_escrow'), binaryMarket.toBytes()],
-      binaryProg,
-    )
-    const [passMint] = PublicKey.findProgramAddressSync([enc.encode('binary_pass'), binaryMarket.toBytes()], binaryProg)
-    const [failMint] = PublicKey.findProgramAddressSync([enc.encode('binary_fail'), binaryMarket.toBytes()], binaryProg)
-    const [ammPassVault] = PublicKey.findProgramAddressSync(
-      [enc.encode('binary_amm_pass'), binaryMarket.toBytes()],
-      binaryProg,
-    )
-    const [ammFailVault] = PublicKey.findProgramAddressSync(
-      [enc.encode('binary_amm_fail'), binaryMarket.toBytes()],
-      binaryProg,
-    )
-
-    const outcomeMint = buyPass ? passMint : failMint
-    const traderCollateralAta = deriveAta(trader, collateralMint, tokenProgram)
-    const traderOutcomeAta = deriveAta(trader, outcomeMint, tokenProgram)
-
-    const hedgeIx = new TransactionInstruction({
-      programId: binaryProg,
-      keys: [
-        { pubkey: trader, isSigner: true, isWritable: false },
-        { pubkey: binaryMarket, isSigner: false, isWritable: true },
-        { pubkey: collateralMint, isSigner: false, isWritable: false },
-        { pubkey: collateralEscrow, isSigner: false, isWritable: true },
-        { pubkey: passMint, isSigner: false, isWritable: true },
-        { pubkey: failMint, isSigner: false, isWritable: true },
-        { pubkey: ammPassVault, isSigner: false, isWritable: true },
-        { pubkey: ammFailVault, isSigner: false, isWritable: true },
-        { pubkey: traderCollateralAta, isSigner: false, isWritable: true },
-        { pubkey: traderOutcomeAta, isSigner: false, isWritable: true },
-        { pubkey: tokenProgram, isSigner: false, isWritable: false },
-      ],
-      data: encodeBuyOutcomeAmm(collateralIn, buyPass, minOutcomeOut),
-    })
-
-    const tx = new Transaction({ feePayer: trader, recentBlockhash: await resolveBlockhash(env) })
-    tx.add(ixCreateAtaIdempotent(trader, traderOutcomeAta, trader, outcomeMint, tokenProgram), hedgeIx)
-    const txB64 = bytesToBase64(tx.serialize({ requireAllSignatures: false, verifySignatures: false }))
-
-    return actionJson({
-      type: 'transaction',
-      transaction: txB64,
-      message: `Buy ${side} binary tail hedge (${uiAmount} USDC) on Mainnet BinaryMarket #${marketId.toString()}`,
-    })
-  } catch (e: any) {
-    return actionError(e?.message || 'Failed to build Binary Hedge Blink', 400)
-  }
-}
+export const handleActionsBlenderDeposit = (request: Request, env: WorkerEnv) => handleBlenderAction('deposit', request, env)
+export const handleActionsBlenderShort = (request: Request, env: WorkerEnv) => handleBlenderAction('short', request, env)
+export const handleActionsBlenderLong = (request: Request, env: WorkerEnv) => handleBlenderAction('long', request, env)
+export const handleActionsBlenderHedge = (request: Request, env: WorkerEnv) => handleBlenderAction('hedge', request, env)

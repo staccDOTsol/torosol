@@ -1,11 +1,11 @@
 // POST /api/prepare-create
 // Builds real, bit-exact, live-mainnet-simulated launch transactions against
-// `toroWtvp7DNVwSBp3RiYf3g8yydrmRUgmmvfHkwBbqG` for ANY connected Solana wallet:
+// `62c8kgj1MYxCsXqVkxBuTcdKZaBu5rwvkrH1uRpLAiHm` for ANY connected Solana wallet:
 // - `mode: "lst"` (New SP12tWFx StakePool T22 LST + Mandatory `<SYM>/toroSOL` Orca Whirlpool +
 //   0-Custody `ManagedPair` Bootstrap `disc 20`):
 //   1/5 Create T22 TransferFee + MetadataPointer + TokenMetadata Mint + Creator ATA
 //   2/5 Deploy Canonical SP12t StakePool + ValidatorList + ReserveStake (honors `referralBps`)
-//   3/5 Register on `toroWtvp` (disc 1) + ActorRef + RouterReferral + Seed DepositSol (+ auto starter toroSOL)
+//   3/5 Register on `62c8kgj1` (disc 1) + ActorRef + RouterReferral + Seed DepositSol (+ auto starter toroSOL)
 //   4/5 Init Mandatory `<SYM>/toroSOL` Orca Whirlpool on `whirlpoolsConfig` (default `2JFwRaPC` proto25) + DTAs + Pair ATAs
 //   5/5 Seed 0-Custody Position NFT + Transfer to `ManagedPair` PDA + `bootstrap_mandatory_torosol_pool` (disc 20, 60/40)
 // - `mode: "wrap"` (PR #694 Shield Wrap / Dynamic Recursive Shield x2+ + Mandatory `<SYM>/toroSOL` Whirlpool +
@@ -307,7 +307,7 @@ function computeLiquidityForAmounts(
 }
 
 // ---------------------------------------------------------------------------
-// Token-2022, StakePool, Orca Whirlpool, and toroWtvp Instruction Builders
+// Token-2022, StakePool, Orca Whirlpool, and 62c8kgj1 Instruction Builders
 // ---------------------------------------------------------------------------
 
 function ixT22InitMetadataPointer(mint: PublicKey, authority: PublicKey, metadataAddress: PublicKey): TransactionInstruction {
@@ -929,7 +929,7 @@ function serializeLegacy(feePayer: PublicKey, recentBlockhash: string, instructi
 }
 
 /**
- * Dynamically discovers whether `underlyingMint` is itself a live `toroWtvp` WrapVault's `wrapped_mint`
+ * Dynamically discovers whether `underlyingMint` is itself a live `62c8kgj1` WrapVault's `wrapped_mint`
  * (offset 72) - ZERO hardcoded parent wrap tables (P0-5)!
  */
 async function discoverParentWrapVaultOnChain(env: WorkerEnv, underlyingMintStr: string): Promise<PublicKey | undefined> {
@@ -1570,7 +1570,7 @@ export async function handlePrepareCreate(env: WorkerEnv, body: PrepareCreateReq
       }),
     ]
 
-    // Tx 3: Register on toroWtvp (disc 1) + AcceptStakePoolManager (disc 56 -> PDA manager from block 0!)
+    // Tx 3: Register on 62c8kgj1 (disc 1) + AcceptStakePoolManager (disc 56 -> PDA manager from block 0!)
     // + ActorRef + RouterReferral + Seed DepositSol (+ starter toroSOL if needed)
     const tx3Ixs: TransactionInstruction[] = [
       ComputeBudgetProgram.setComputeUnitLimit({ units: 450_000 }),
@@ -1815,7 +1815,7 @@ export async function handlePrepareCreate(env: WorkerEnv, body: PrepareCreateReq
           bytes: ser6.bytes,
         },
       )
-      // Simulate full Mint + StakePool + toroWtvp Registration + Mandatory Orca Pool Init in 1 atomic V1 tx (< 64 CPIs!)
+      // Simulate full Mint + StakePool + 62c8kgj1 Registration + Mandatory Orca Pool Init in 1 atomic V1 tx (< 64 CPIs!)
       simInstructions.push(tx4Ixs[2]!, ...tx4Ixs.slice(3, 3 + uniqueTaStarts.length))
       poolBootstrapped = true
     }

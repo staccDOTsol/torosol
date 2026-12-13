@@ -90,7 +90,8 @@ interface LiveRouteQuoteResponse {
 }
 
 const PINNED_STAKEPOOL_PROGRAMS = [
-  { label: 'toro-protocol Router', id: CHAIN.TORO_PROTOCOL_PROGRAM },
+  { label: '62c8kgj1 Monolith (0x043F)', id: CHAIN.TORO_PROTOCOL_PROGRAM },
+  { label: 'Orca Whirlpools', id: CHAIN.ORCA_PROGRAM },
   { label: 'Sanctum Single', id: CHAIN.SANCTUM_SINGLE_PROGRAM },
   { label: 'SPL StakePool', id: CHAIN.SPL_STAKE_POOL_PROGRAM },
   { label: 'Sanctum Multi', id: CHAIN.SANCTUM_MULTI_PROGRAM },
@@ -233,7 +234,7 @@ export function RouterSwapView({
     return walletBalances[inMint] ?? 0
   }, [walletAddress, inMint, walletSolBalance, walletToroBalance, walletBalances])
 
-  // Debounced live on-chain quote from /api/prepare-route (real CLMM + StakePool + toroWtvp WrapVault math!)
+  // Debounced live on-chain quote from /api/prepare-route (real CLMM + StakePool + 62c8kgj1 WrapVault math!)
   useEffect(() => {
     setTxErr(null)
     if (parsedAmt <= 0 || inMint === outMint) {
@@ -374,7 +375,7 @@ export function RouterSwapView({
         return
       }
 
-      // Execute directly on-chain via our live toroWtvp7DNVwSBp3RiYf3g8yydrmRUgmmvfHkwBbqG router!
+      // Execute directly on-chain via our live 62c8kgj1MYxCsXqVkxBuTcdKZaBu5rwvkrH1uRpLAiHm router!
       // NEVER redirects to jup.ag!
       const res = await fetch('/api/prepare-route', {
         method: 'POST',
@@ -799,7 +800,7 @@ export function RouterSwapView({
   }
 
   return (
-    <section className="d4-router-center" aria-label="toroWtvp Permissionless Router">
+    <section className="d4-router-center" aria-label="62c8kgj1 Permissionless Router">
       <div className="card d4-swap-card">{inner}</div>
     </section>
   )

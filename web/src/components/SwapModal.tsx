@@ -86,7 +86,7 @@ export function SwapModal({
       className="d4-swap-modal-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="toroWtvp Quick Swap"
+      aria-label="62c8kgj1 Quick Swap"
       data-testid="swap-modal-backdrop"
       onClick={onClose}
     >

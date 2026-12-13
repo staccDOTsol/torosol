@@ -161,11 +161,8 @@ export function TerminalChartView({
   const [blenderBusy, setBlenderBusy] = useState(false)
   const [blenderMsg, setBlenderMsg] = useState<{ ok: boolean; text: string; sig?: string } | null>(null)
   const [blenderVaultInfo, setBlenderVaultInfo] = useState<{
-    totalAssetsUsdc: number
-    sharePriceUsdc: number
-    netDeltaBps: number
+    totalAssetsUsdc: number | null
     oraclePriceUsd: number | null
-    liveAprPct: number | null
     torosolT22FeeBps: number | null
     walletUsdcBalance: number
     walletShareBalance: number
@@ -188,8 +185,7 @@ export function TerminalChartView({
       const j = (await vaultRes.json()) as {
         ok?: boolean
         totalAssetsUsdc?: number
-        sharePriceUsdc?: number
-        netDeltaBps?: number
+        oracleFresh?: boolean
         oraclePriceUsd?: number | null
         walletUsdcBalance?: number
         walletShareBalance?: number
@@ -200,17 +196,12 @@ export function TerminalChartView({
         simRes && simRes.ok
           ? ((await simRes.json().catch(() => null)) as {
               ok?: boolean
-              projectedNetAprPct?: number
               torosolT22FeeBps?: number
             } | null)
           : null
       const nextInfo = {
-        totalAssetsUsdc: Number(j.totalAssetsUsdc ?? 0),
-        sharePriceUsdc: Number(j.sharePriceUsdc ?? 1),
-        netDeltaBps: Number(j.netDeltaBps ?? 0),
-        oraclePriceUsd: typeof j.oraclePriceUsd === 'number' && j.oraclePriceUsd > 0 ? j.oraclePriceUsd : null,
-        liveAprPct:
-          simJson?.ok && typeof simJson.projectedNetAprPct === 'number' ? simJson.projectedNetAprPct : null,
+        totalAssetsUsdc: typeof j.totalAssetsUsdc === 'number' ? j.totalAssetsUsdc : null,
+        oraclePriceUsd: j.oracleFresh && typeof j.oraclePriceUsd === 'number' && j.oraclePriceUsd > 0 ? j.oraclePriceUsd : null,
         torosolT22FeeBps:
           simJson?.ok && typeof simJson.torosolT22FeeBps === 'number' ? simJson.torosolT22FeeBps : null,
         walletUsdcBalance: Number(j.walletUsdcBalance ?? 0),
@@ -1343,16 +1334,8 @@ export function TerminalChartView({
 
       {/* BLENDERVAULTS LIVE MAINNET VAULT CARD (ZERO CHOICE CLUTTER, MAINNET ONLY) */}
       {(() => {
-        const liveT22FeeBps =
-          blenderVaultInfo?.torosolT22FeeBps ??
-          (isToroSol && typeof asset.currentFeeBps === 'number' ? asset.currentFeeBps : undefined) ??
-          (typeof state?.backing?.transferFeeBps === 'number' ? state.backing.transferFeeBps : undefined) ??
-          500
-        const liveOracleUsd =
-          blenderVaultInfo?.oraclePriceUsd ??
-          (typeof state?.prices?.navUsd === 'number' && state.prices.navUsd > 0 ? state.prices.navUsd : null)
-        const liveDeltaBps = blenderVaultInfo?.netDeltaBps ?? 0
-        const liveAprPct = blenderVaultInfo?.liveAprPct ?? null
+        const liveT22FeeBps = blenderVaultInfo?.torosolT22FeeBps ?? null
+        const liveOracleUsd = blenderVaultInfo?.oraclePriceUsd ?? null
         const validPositiveAmt = Number.isFinite(parsedBlenderAmt) && parsedBlenderAmt > 0
         const depositBelowMin = blenderActionTab === 'deposit' && validPositiveAmt && parsedBlenderAmt < 0.01
         const blenderCtaDisabled =
@@ -1420,22 +1403,19 @@ export function TerminalChartView({
               <div>
                 <div style={{ color: 'var(--muted)', fontSize: 11 }}>Vault TVL</div>
                 <div style={{ fontWeight: 700 }}>
-                  {blenderVaultInfo ? `$${blenderVaultInfo.totalAssetsUsdc.toFixed(2)}` : '...'}
+                  {blenderVaultInfo?.totalAssetsUsdc != null ? `$${blenderVaultInfo.totalAssetsUsdc.toFixed(2)}` : 'Unavailable'}
                 </div>
               </div>
               <div>
-                <div style={{ color: 'var(--muted)', fontSize: 11 }}>Oracle Price</div>
+                <div style={{ color: 'var(--muted)', fontSize: 11 }}>Last venue oracle</div>
                 <div style={{ fontWeight: 700 }}>
                   {liveOracleUsd !== null ? `$${liveOracleUsd.toFixed(2)}` : '...'}
                 </div>
               </div>
               <div>
-                <div style={{ color: 'var(--muted)', fontSize: 11 }}>Mainnet Rate</div>
-                <div className="pos" style={{ fontWeight: 700 }}>
-                  {liveAprPct !== null ? `${liveAprPct.toFixed(1)}%` : '...'}{' '}
-                  <span style={{ color: 'var(--muted)', fontWeight: 500, fontSize: 11 }}>
-                    ({liveDeltaBps} bps · {(liveT22FeeBps / 100).toFixed(0)}% T22)
-                  </span>
+                <div style={{ color: 'var(--muted)', fontSize: 11 }}>toroSOL transfer fee</div>
+                <div style={{ fontWeight: 700 }}>
+                  {liveT22FeeBps === null ? 'Unavailable' : (liveT22FeeBps / 100).toLocaleString() + '%'}
                 </div>
               </div>
             </div>

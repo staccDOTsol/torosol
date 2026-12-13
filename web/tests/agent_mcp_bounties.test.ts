@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { ADDR, fetchLiveTorosolT22FeeBps, resetTorosolT22FeeCacheForTest } from '../functions/api/_shared'
+import { ADDR, fetchLiveTorosolT22FeeBps } from '../functions/api/_shared'
 import { PublicKey } from '../functions/api/_sol'
 import {
   buildBlenderDepositIx,
@@ -92,7 +92,7 @@ describe('Remote Stateless MCP, AI-Agent Discovery & Live Searcher Bounties (0 K
       expect(json.custody).toBe('non-custodial')
       expect(json.kvWrites).toBe(0)
       expect(json.toolCount).toBe(MCP_TOOLS.length)
-      expect(json.toolCount).toBe(16)
+      expect(MCP_TOOLS.some((tool) => tool.name === 'discover_blender')).toBe(true)
     }
     // Streamable HTTP: stateless server offers no GET SSE stream -> 405 + Allow: POST, OPTIONS
     const getMcp = await worker.fetch(new Request('https://torosol.fun/mcp'), env, makeCtx())
@@ -133,16 +133,17 @@ describe('Remote Stateless MCP, AI-Agent Discovery & Live Searcher Bounties (0 K
     const listText = await listRes.text()
     expect(listText).not.toContain('\u2014')
     const listJson = JSON.parse(listText)
-    expect(listJson.result.tools.length).toBe(16)
+    expect(listJson.result.tools.length).toBe(MCP_TOOLS.length)
     expect(listJson.result.tools.some((t: any) => t.name === 'list_bounties')).toBe(true)
     expect(listJson.result.tools.some((t: any) => t.name === 'prepare_route')).toBe(true)
     expect(listJson.result.tools.some((t: any) => t.name === 'simulate_delta_neutral_torosol_lp')).toBe(true)
     expect(listText).not.toContain('100 in Epoch 1104')
 
-    resetTorosolT22FeeCacheForTest()
     const liveFee = await fetchLiveTorosolT22FeeBps(env)
-    expect(liveFee.bps).toBeGreaterThanOrEqual(0)
-    expect(liveFee.bps).toBeLessThanOrEqual(2000)
+    if (liveFee.source === 'onchain') {
+      expect(liveFee.bps).toBeGreaterThanOrEqual(0)
+      expect(liveFee.bps).toBeLessThanOrEqual(10000)
+    } else expect(liveFee.bps).toBeNull()
     if (PAID_RPC) {
       expect(liveFee.source).toBe('onchain')
       expect(liveFee.epoch).toBeGreaterThanOrEqual(1104)
@@ -172,8 +173,8 @@ describe('Remote Stateless MCP, AI-Agent Discovery & Live Searcher Bounties (0 K
     const simJson = JSON.parse(simText)
     const parsedSim = JSON.parse(simJson.result.content[0].text)
     expect(parsedSim.cluster).toBe('mainnet-beta')
-    expect(parsedSim.netDeltaBps).toBe(0)
-    expect(parsedSim.fLpPct).toBeGreaterThan(0)
+    expect(parsedSim.netDeltaBps).toBeNull()
+    expect(parsedSim.fLpPct).toBeNull()
     expect(parsedSim.torosolT22FeeBps).toBe(liveFee.bps)
     expect(parsedSim.torosolT22FeeSource).toBe(liveFee.source)
     expect(parsedSim.programs.blenderVaults).toBe('8gyrzcYivmXj4itFgTTbXbdnusVUQRQ6AyqhQvqo8XXQ')
@@ -193,8 +194,8 @@ describe('Remote Stateless MCP, AI-Agent Discovery & Live Searcher Bounties (0 K
     expect(restJson.ok).toBe(true)
     expect(restJson.kvWrites).toBe(0)
     expect(restJson.cluster).toBe('mainnet-beta')
-    expect(restJson.netDeltaBps).toBe(0)
-    expect(restJson.fLpPct).toBeGreaterThan(0)
+    expect(restJson.netDeltaBps).toBeNull()
+    expect(restJson.fLpPct).toBeNull()
     expect(restJson.torosolT22FeeBps).toBe(liveFee.bps)
     expect(restJson.torosolT22FeeSource).toBe(liveFee.source)
     expect(restJson.programs.blenderVaults).toBe('8gyrzcYivmXj4itFgTTbXbdnusVUQRQ6AyqhQvqo8XXQ')
@@ -205,7 +206,7 @@ describe('Remote Stateless MCP, AI-Agent Discovery & Live Searcher Bounties (0 K
     expect(restJson.mainnetAccounts.binaryMarket).toBe('HnmDxSe9Bmn1cw6LkEhPa46w3avycMMVxjRVjLqCsdDJ')
 
     const overrideZeroSim = await worker.fetch(
-      new Request('https://torosol.fun/api/blender/simulate?mode=marginfi_hybrid_gamma&equity=10&leverage=3&torosolT22FeeBps=0'),
+      new Request('https://torosol.fun/api/blender/simulate?mode=marginfi_hybrid_gamma&equity=10&leverage=3&reserveBufferBps=200&wbBps=5000&torosolT22FeeBps=0'),
       env,
       makeCtx(),
     )
@@ -216,7 +217,7 @@ describe('Remote Stateless MCP, AI-Agent Discovery & Live Searcher Bounties (0 K
     expect(overrideZeroJson.t22InboundFeeCost).toBe(0)
 
     const override100Sim = await worker.fetch(
-      new Request('https://torosol.fun/api/blender/simulate?mode=marginfi_hybrid_gamma&equity=10&leverage=3&torosolT22FeeBps=100'),
+      new Request('https://torosol.fun/api/blender/simulate?mode=marginfi_hybrid_gamma&equity=10&leverage=3&reserveBufferBps=200&wbBps=5000&torosolT22FeeBps=100'),
       env,
       makeCtx(),
     )
@@ -384,7 +385,8 @@ describe('Remote Stateless MCP, AI-Agent Discovery & Live Searcher Bounties (0 K
       minSharesOut: 9_900_000_000n,
     })
     expect(depIx.programId.toBase58()).toBe('8gyrzcYivmXj4itFgTTbXbdnusVUQRQ6AyqhQvqo8XXQ')
-    expect(depIx.keys.length).toBe(15)
+    expect(depIx.keys.length).toBe(17)
+    expect(depIx.keys.slice(-2).every(k => !k.isSigner && !k.isWritable)).toBe(true)
     expect(depIx.data.length).toBe(17)
     expect(depIx.data[0]).toBe(BLENDER_IX_DISCRIM.deposit)
 

@@ -44,10 +44,8 @@ async function getLiveAssetsSafe(env: WorkerEnv): Promise<AssetsApiResponse | nu
 export async function buildLlmsTxt(env: WorkerEnv, full = false): Promise<string> {
   const assetsRes = await getLiveAssetsSafe(env)
   const toro = assetsRes?.assets.find((a) => a.mint === ADDR.TORO_MINT)
-  const navSol = toro?.navFloorSol ? toro.navFloorSol.toFixed(4) : '2.3600'
-  const gainPct = toro?.navFloorSol ? ((toro.navFloorSol - 1) * 100).toFixed(2) : '136.00'
-  const rigs = assetsRes?.totalToroRigs || 69
-  const activePools = assetsRes?.empireSummary.activeProto25Pools || 195
+  const nav = toro?.navFloorSol
+  const navLine = typeof nav === 'number' && Number.isFinite(nav) && nav > 0 ? ' Reported toroSOL NAV: ' + nav.toFixed(4) + ' SOL.' : ''
   const liveList = (assetsRes?.assets ?? [])
     .map((a) => {
       const next =
@@ -60,23 +58,27 @@ export async function buildLlmsTxt(env: WorkerEnv, full = false): Promise<string
 
   const header = `# torosol.fun (toroSOL + toro-protocol v2.3 on Solana Mainnet)
 
-> Up-only Sanctum StakePool LSTs, PR #694 Token-2022 Shield Wraps, permissionless 0% NAV router, BlenderVaults x Marginfi v2 delta-neutral interop, and automated 60/40 burn-and-POL launchpad on Solana mainnet. Live toroSOL floor: ${navSol} SOL (+${gainPct}%), ${rigs} Orca toroSOL rigs across ${activePools} active proto25 pools, 0 KV writes, 100% non-custodial unsigned transaction builders.
+> toroSOL StakePool, Token-2022 wraps, Blender vaults, receipt pools, and an unsigned transaction API on Solana mainnet.${navLine}
 
 ## Quick Connect for AI Agents (Zero-Key, Non-Custodial)
-- Remote Streamable HTTP MCP: https://torosol.fun/mcp (16 non-custodial tools)
+- Remote Streamable HTTP MCP: https://torosol.fun/mcp (non-custodial tools)
 - MCP Manifest: https://torosol.fun/.well-known/mcp.json (also https://torosol.fun/api/mcp)
 - OpenAPI 3.1 Spec: https://torosol.fun/openapi.json
 - Solana Actions v2.2 / Blinks: https://torosol.fun/actions.json
 - toroSOL Token Metadata JSON: https://torosol.fun/toro.json
 - Live Searcher Bounty Feed: https://torosol.fun/api/bounties
 - BlenderVaults 7-View Quant Terminal (Solana Mainnet UI): https://torosol.fun/blender/
-- BlenderVaults Delta-Neutral Simulator: https://torosol.fun/api/blender/simulate?mode=marginfi_hybrid_gamma&equity=10&leverage=3
+- Blender vault and mint observations, with optional caller-supplied scenario inputs: https://torosol.fun/api/blender/simulate
+- Live Blender vault, receipt pool, binary and venue directory: https://torosol.fun/api/blender/discover
 - BlenderVaults Live Vault State & Deposit/Withdraw Builder: GET https://torosol.fun/api/blender/vault & POST https://torosol.fun/api/blender/prepare-tx
-- Formal Verification (194 Lean 4 + lean-svm Proofs, 0 sorry, sBPF v3 Certified): https://github.com/staccDOTsol/toro-protocol/tree/main/formal , https://github.com/staccDOTsol/torosol/tree/main/formal , and https://github.com/staccDOTsol/blender-vaults/tree/main/formal
+- Formal verification source: https://github.com/staccDOTsol/toro-protocol/tree/main/formal , https://github.com/staccDOTsol/torosol/tree/main/formal , and https://github.com/staccDOTsol/blender-vaults/tree/main/formal
 - Full Reference: https://torosol.fun/llms-full.txt
 
 ## Canonical Mainnet Addresses
-- toro-protocol Program (Anchor v2.2): ${ADDR.TORO_PROTOCOL_PROGRAM}
+- toro-protocol Monolith (62c8kgj1, 0x043F, 6/10 LIVE + 0x07 toro_shim): ${ADDR.TORO_PROTOCOL_PROGRAM}
+- ProtocolConfig PDA: ${ADDR.TORO_PROTOCOL_CONFIG}
+- Goldmine Terminal & Kash Stack: https://staccgoldmine.fun
+- Live RPC Health Probe: ${origin}/api/rpc/health
 - toroSOL Mint (Token-2022 TransferFee): ${ADDR.TORO_MINT}
 - toroSOL Sanctum StakePool: ${ADDR.STAKE_POOL} (program ${ADDR.STAKE_POOL_PROGRAM})
 - Flagship Orca SOL/toroSOL Pool: ${ADDR.ORCA_SOL_POOL}
@@ -91,12 +93,12 @@ export async function buildLlmsTxt(env: WorkerEnv, full = false): Promise<string
 - Operator / Upgrade Authority: ${ADDR.OPERATOR} (active mainnet beta; unaudited; T22 transfer fees are dynamic and epoch-scheduled)
 
 ## Live Discovered On-Chain Assets
-${liveList || `- toroSOL (${ADDR.TORO_MINT}): kind=TOROSOL, floor=${navSol}, currentT22=dynamic (query /api/assets)`}
+${liveList || 'Account observations unavailable. Query /api/assets.'}
 
 ## Core HTTP Endpoints
 - GET /api/state: Live epoch info (incl. nextFeeEpoch/nextEpochFeeBps), toroSOL NAV, TVL, 24h DEX volume, StakePool backing, Orca pools.
 - GET /api/assets: Live screener across toroSOL, LaunchedLsts, and recursive WrapVaults with 3-rail feeRails, authorities, and sparklines.
-- GET /api/fleet: Live Kingmaker 384-config / ${activePools}-pool / ${rigs}-rig arb-induction telemetry.
+- GET /api/fleet: Current fleet telemetry.
 - GET /api/candles?mint=<MINT>&tf=1m|5m|15m|1h|4h|1d&limit=200: Real OHLCV + monotonic NAV floor + burn markers.
 - GET /api/events?mint=<MINT>&limit=50: Live decoded Anchor emit_cpi! + Token-2022 Burn + Swap + 60/40 Crank tape.
 - GET /api/bounties: Live searcher bounty feed (withheld T22 balances, ManagedPair OOR ticks, keeper bounty pools, Dutch auctions, RouterFeeVault).
@@ -179,7 +181,7 @@ export function buildOpenApiSpec(origin = 'https://torosol.fun') {
       title: 'torosol.fun API (toroSOL + toro-protocol v2.2)',
       version: '2.2.0',
       description:
-        'Non-custodial Solana mainnet indexer, live OHLCV charting, searcher bounty feed, Solana Actions v2.2 Blinks, and unsigned transaction builders for toroSOL and toro-protocol (toroWtvp7DNVwSBp3RiYf3g8yydrmRUgmmvfHkwBbqG). Zero KV writes on reads.',
+        'Non-custodial Solana mainnet indexer, live OHLCV charting, searcher bounty feed, Solana Actions v2.2 Blinks, and unsigned transaction builders for toroSOL and toro-protocol (62c8kgj1MYxCsXqVkxBuTcdKZaBu5rwvkrH1uRpLAiHm). Zero KV writes on reads.',
       contact: { name: 'torosol.fun', url: origin },
     },
     servers: [{ url: origin, description: 'Solana Mainnet Production Edge' }],
@@ -205,7 +207,7 @@ export function buildOpenApiSpec(origin = 'https://torosol.fun') {
       '/api/fleet': {
         get: {
           operationId: 'getFleetTelemetry',
-          summary: 'Live Kingmaker 384-config / 195-pool / 69-rig arb-induction telemetry',
+          summary: 'Current fleet telemetry',
           responses: { '200': { description: 'Fleet telemetry JSON' } },
         },
       },
@@ -236,7 +238,7 @@ export function buildOpenApiSpec(origin = 'https://torosol.fun') {
       '/api/bounties': {
         get: {
           operationId: 'listBounties',
-          summary: 'Live searcher and keeper bounty feed across toroWtvp LaunchedLsts, WrapVaults, ManagedPairs, and RouterFeeVault',
+          summary: 'Live searcher and keeper bounty feed across 62c8kgj1 LaunchedLsts, WrapVaults, ManagedPairs, and RouterFeeVault',
           responses: { '200': { description: 'Ranked crankable bounty targets JSON' } },
         },
       },
@@ -397,15 +399,22 @@ export function buildOpenApiSpec(origin = 'https://torosol.fun') {
       '/api/blender/simulate': {
         get: {
           operationId: 'simulateDeltaNeutralTorosolLp',
-          summary: 'Lean-verified BlenderVaults x Marginfi v2 delta-neutral toroSOL LP simulator on Solana Mainnet (0 KV writes)',
-          responses: { '200': { description: 'Solana Mainnet delta-neutral allocation, Marginfi borrow, net delta (0 bps), live mainnet program IDs, and APR breakdown' } },
+          summary: 'Read confirmed Blender accounts and calculate an optional explicit allocation scenario',
+          responses: { '200': { description: 'Confirmed vault and mint observations. Optional scenario outputs are nullable when assumptions are missing.' } },
+        },
+      },
+      '/api/blender/discover': {
+        get: {
+          operationId: 'discoverBlender',
+          summary: 'List mainnet Blender accounts and their links',
+          responses: { '200': { description: 'Confirmed Blender accounts grouped by type' }, '503': { description: 'Mainnet RPC unavailable' } },
         },
       },
       '/api/blender/vault': {
         get: {
           operationId: 'getBlenderVaultState',
-          summary: 'Read live Solana Mainnet BlenderVault (DjZvjPia...) TVL, bVAULT share price, and optional wallet USDC/bVAULT balances (0 KV writes)',
-          parameters: [{ name: 'wallet', in: 'query', schema: { type: 'string' } }],
+          summary: 'Read a mainnet Blender vault and optional wallet token balances',
+          parameters: ['vault', 'wallet'].map(name => ({ name, in: 'query', schema: { type: 'string' } })),
           responses: { '200': { description: 'Live mainnet BlenderVault state and optional wallet balances' } },
         },
       },
@@ -419,7 +428,7 @@ export function buildOpenApiSpec(origin = 'https://torosol.fun') {
       '/mcp': {
         post: {
           operationId: 'mcpJsonRpc',
-          summary: 'Remote Stateless Streamable HTTP MCP JSON-RPC 2.0 endpoint (16 non-custodial tools)',
+          summary: 'Remote Stateless Streamable HTTP MCP JSON-RPC 2.0 endpoint (non-custodial tools)',
           responses: { '200': { description: 'MCP JSON-RPC 2.0 response' } },
         },
         get: {

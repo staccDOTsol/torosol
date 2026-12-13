@@ -13,6 +13,9 @@ import {
 } from './_holderLedgerSeed'
 import {
   ADDR,
+  MONOLITH_BOOTSTRAPPED_ASSETS,
+  MONOLITH_CAPABILITIES,
+  ORCA_POL_MESH_POOLS,
   base64ToBytes,
   computeLiquidReserveLamports,
   deriveTransientStakeAccount,
@@ -28,6 +31,7 @@ import {
   parseValidatorList,
   parseWhirlpoolBasic,
   readU16LE,
+  readU32LE,
   readU64LE,
   rpcCall,
   sqrtPriceX64ToPrice,
@@ -198,7 +202,7 @@ export async function buildArenaState(env: WorkerEnv) {
     fetchSolUsd(env),
     fetchDeterministicVol24h(env),
     loadLiveFleetSnapshot(env).catch(() => null),
-    rpcCall<{ value: Array<{ data: [string, string]; lamports: number } | null> }>(
+    rpcCall<{ value: Array<{ data: [string, string]; lamports: number; owner?: string } | null> }>(
       env,
       'getMultipleAccounts',
       [
@@ -216,6 +220,9 @@ export async function buildArenaState(env: WorkerEnv) {
           ADDR.ORCA_TIER4B_POOL,
           ADDR.ORCA_TIER3B_POOL,
           ADDR.ORCA_TIER4C_POOL,
+          ADDR.TORO_PROTOCOL_CONFIG,
+          ADDR.TORO_PROTOCOL_PROGRAM_DATA,
+          ...ORCA_POL_MESH_POOLS.map((p) => p.pool),
         ],
         { encoding: 'base64', commitment: 'confirmed' },
       ],
@@ -243,6 +250,39 @@ export async function buildArenaState(env: WorkerEnv) {
   const tier4bPoolBytes = accs[10]?.data?.[0] ? base64ToBytes(accs[10].data[0]) : null
   const tier3bPoolBytes = accs[11]?.data?.[0] ? base64ToBytes(accs[11].data[0]) : null
   const tier4cPoolBytes = accs[12]?.data?.[0] ? base64ToBytes(accs[12].data[0]) : null
+  const protoCfgAcc = accs[13] ?? null
+  const protoCfgBytes = protoCfgAcc?.data?.[0] ? base64ToBytes(protoCfgAcc.data[0]) : null
+  const protocolConfigInitialized = Boolean(
+    protoCfgAcc && protoCfgAcc.owner === ADDR.TORO_PROTOCOL_PROGRAM && protoCfgBytes && protoCfgBytes.length >= 1440,
+  )
+  const protoProgDataBytes = accs[14]?.data?.[0] ? base64ToBytes(accs[14].data[0]) : null
+  let protocolLastDeploySlot = 0
+  let protocolUpgradeAuthority: string | null = null
+  if (protoProgDataBytes && protoProgDataBytes.length >= 45 && readU32LE(protoProgDataBytes, 0) === 3) {
+    protocolLastDeploySlot = Number(readU64LE(protoProgDataBytes, 4))
+    if (protoProgDataBytes[12] === 1) {
+      protocolUpgradeAuthority = new PublicKey(protoProgDataBytes.subarray(13, 45)).toBase58()
+    }
+  }
+  const polMeshPools = ORCA_POL_MESH_POOLS.map((spec, idx) => {
+    const raw = accs[15 + idx]?.data?.[0] ? base64ToBytes(accs[15 + idx]!.data[0]) : null
+    const wp = raw ? parseWhirlpoolBasic(raw) : null
+    return {
+      id: spec.id,
+      pair: spec.pair,
+      address: spec.pool,
+      config: spec.config,
+      quoteMint: spec.quoteMint,
+      quoteSymbol: spec.quoteSymbol,
+      baseMint: spec.baseMint,
+      tickSpacing: spec.tickSpacing,
+      feePct: wp ? wp.feeRate / 10_000 : spec.feeBps / 100,
+      protocolRakePct: wp ? wp.protocolFeeRate / 100 : 25,
+      tickCurrent: wp?.tickCurrent ?? 0,
+      liquidity: (wp?.liquidity ?? 0n).toString(),
+      active: (wp?.liquidity ?? 0n) > 0n,
+    }
+  })
 
   const sp = spBytes ? parseStakePool(spBytes) : null
   const mint = mintBytes
@@ -777,6 +817,24 @@ export async function buildArenaState(env: WorkerEnv) {
 
   return {
     fetchedAt: new Date().toISOString(),
+    protocol: {
+      programId: ADDR.TORO_PROTOCOL_PROGRAM,
+      programData: ADDR.TORO_PROTOCOL_PROGRAM_DATA,
+      protocolConfig: ADDR.TORO_PROTOCOL_CONFIG,
+      protocolConfigInitialized,
+      protocolConfigBytes: protoCfgBytes?.length ?? 0,
+      lastDeploySlot: protocolLastDeploySlot,
+      upgradeAuthority: protocolUpgradeAuthority,
+      moduleMask: MONOLITH_CAPABILITIES.moduleMask,
+      moduleMaskHex: MONOLITH_CAPABILITIES.moduleMaskHex,
+      liveModuleCount: MONOLITH_CAPABILITIES.liveModuleCount,
+      totalModuleCount: MONOLITH_CAPABILITIES.totalModuleCount,
+      liveModules: MONOLITH_CAPABILITIES.liveModules,
+      appUrl: MONOLITH_CAPABILITIES.appUrl,
+      orcaPolConfig: ADDR.TORO_ORCA_CONFIG,
+      bootstrappedAssets: MONOLITH_BOOTSTRAPPED_ASSETS,
+      polMeshPools,
+    },
     epoch: {
       current: epochInfo.epoch,
       slot: epochInfo.absoluteSlot,
@@ -948,7 +1006,7 @@ export async function buildArenaState(env: WorkerEnv) {
 
 const STATE_EDGE_TTL_MS = 15_000
 const STATE_STALE_FALLBACK_MAX_MS = 120_000
-const STATE_CACHE_KEY = 'https://torosol.fun/__internal_cache/arena_state_v52'
+const STATE_CACHE_KEY = 'https://torosol.fun/__internal_cache/arena_state_v53_62c8kgj1'
 let stateIsolateCache: { data: Awaited<ReturnType<typeof buildArenaState>>; at: number } | null = null
 
 export const onRequestGet: PagesFunction<WorkerEnv> = async ({ env }) => {

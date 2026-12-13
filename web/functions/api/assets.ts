@@ -7,6 +7,8 @@
 
 import {
   ADDR,
+  MONOLITH_CAPABILITIES,
+  ORCA_POL_MESH_POOLS,
   base64ToBytes,
   fetchDeterministicVol24h,
   jsonResponse,
@@ -109,6 +111,7 @@ export interface AssetsRigItem {
 
 export interface AssetsApiResponse {
   updatedAt: string
+  protocol?: typeof MONOLITH_CAPABILITIES
   totalToroRigs: number
   totalBurntToroSol: number
   empireSummary: {
@@ -151,7 +154,16 @@ function buildAllToroRigsList(): AssetsRigItem[] {
     status: r.status,
     activeOnChain: r.activeOnChain ?? r.status === 'live',
   }))
-  return [...CORE_TORO_RIGS, ...bridgeRigs]
+  const polMeshRigs: AssetsRigItem[] = ORCA_POL_MESH_POOLS.map((p) => ({
+    id: p.id,
+    pair: `${p.pair} (2JFwRaPC POL)`,
+    pool: p.pool,
+    feeBps: p.feeBps,
+    kind: 'pol_mesh_2jfw',
+    status: 'live',
+    activeOnChain: true,
+  }))
+  return [...CORE_TORO_RIGS, ...polMeshRigs, ...bridgeRigs]
 }
 
 export async function handleGetAssets(
@@ -164,7 +176,7 @@ export async function handleGetAssets(
   if (isolateAssetsCache && now - isolateAssetsCache.at < ASSETS_EDGE_TTL_MS) {
     basePayload = isolateAssetsCache.data
   } else {
-    const edgeUrl = 'https://torosol.fun/__internal_cache/assets_v27_live_fleet_rails'
+    const edgeUrl = 'https://torosol.fun/__internal_cache/assets_v28_62c8kgj1_pol_mesh'
     const edgeHit = await matchEdgeCache<AssetsApiResponse>(edgeUrl)
     if (edgeHit && edgeHit.updatedAt && now - Date.parse(edgeHit.updatedAt) < ASSETS_EDGE_TTL_MS) {
       isolateAssetsCache = { data: edgeHit, at: now }
@@ -181,7 +193,7 @@ export async function handleGetAssets(
         loadLiveFleetSnapshot(env).catch(() => null),
       ])
 
-      const TORO_PROGRAM_DATA_ADDR = '4jGmdfREbvB4s4sfF8HD2JMnbbJBQ6TeE73j8YvZoYcw'
+      const TORO_PROGRAM_DATA_ADDR = ADDR.TORO_PROTOCOL_PROGRAM_DATA
       const [mintEpochRes, sparkCandles, protocolDiscovery] = await Promise.all([
         Promise.all([
           rpcCall<{ value: Array<{ data?: [string, string]; owner?: string } | null> }>(env, 'getMultipleAccounts', [
@@ -515,6 +527,7 @@ export async function handleGetAssets(
 
       basePayload = {
         updatedAt: new Date(now).toISOString(),
+        protocol: MONOLITH_CAPABILITIES,
         totalToroRigs: liveToroRigCount,
         totalBurntToroSol: Math.max(toroBurntTotal, totalBurntToroSol),
         empireSummary: {

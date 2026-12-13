@@ -1,9 +1,9 @@
 // Remote Stateless Streamable HTTP MCP Endpoint for https://torosol.fun/mcp
 // Supports MCP 2025-03-26 & 2025-06-18 JSON-RPC 2.0, GET /api/mcp, GET /.well-known/mcp.json.
-// 16 strictly non-custodial tools (reads + quotes + simulated unsigned Solana txs),
+// Non-custodial tools (reads + quotes + simulated unsigned Solana txs),
 // 3 resources, 2 prompts, ZERO npm deps, ZERO KV writes, ZERO server signing keys!
 
-import { ADDR, fetchLiveTorosolT22FeeBps, rpcCall, type WorkerEnv } from './_shared'
+import { ADDR, rpcCall, type WorkerEnv } from './_shared'
 import { buildArenaState } from './state'
 import { handleGetAssets } from './assets'
 import { handleGetCandles } from './candles'
@@ -16,8 +16,9 @@ import { handlePrepareMint } from './prepare-mint'
 import { handlePrepareBurn, type PrepareBurnRequest } from './prepare-burn'
 import { handlePrepareCrank, type CrankActionKind } from './prepare-crank'
 import { handlePrepareCreate } from './prepare-create'
+import { handleDiscoverBlender } from './blender'
 import { buildLlmsTxt } from './agentDiscovery'
-import { simulateDeltaNeutralTorosolLp, type BlenderTorosolMode } from '../../src/lib/blenderInteropMath'
+import { blenderScenario } from './_blenderScenario'
 
 export const MCP_PROTOCOL_VERSION = '2025-03-26'
 export const MCP_SERVER_INFO = {
@@ -113,7 +114,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: 'list_bounties',
-    description: 'List live permissionless toroWtvp searcher & keeper bounties (withheld balances, OOR pairs, bounty pools, Dutch auctions, RouterFeeVault).',
+    description: 'List live permissionless 62c8kgj1 searcher & keeper bounties (withheld balances, OOR pairs, bounty pools, Dutch auctions, RouterFeeVault).',
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
@@ -261,28 +262,25 @@ export const MCP_TOOLS: McpToolDef[] = [
     },
   },
   {
+    name: 'discover_blender',
+    description: 'List confirmed Solana mainnet Blender vaults, receipt pools, venue banks, venue markets, and binary markets with their account links.',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
     name: 'simulate_delta_neutral_torosol_lp',
-    description:
-      'Simulate a Lean-verified Solana Mainnet BlenderVaults (8gyrzcYivmXj4itFgTTbXbdnusVUQRQ6AyqhQvqo8XXQ, toroSOL/USDC vault DjZvjPiaZKgmfmgZoypAME6xJKPware2RTb1d62bxFon) x toroSOL Delta-Neutral strategy (Cash & Carry, CLMM DN, or Marginfi v2 HybridBorrowLpGamma with f_LP > 100%, T22 net fee delta, BlenderVenue 9ENg28pf5XrzQb9syLZyb9VWmUT4widnNyR3aaCN43k7, and BlenderBinary 55U6wiXKCSjh8YzN1hmcaag2cEmRKW7NXGVpC15dKwen OUT_OF_RANGE gamma hedge).',
-    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    description: 'Read confirmed Blender vault and toroSOL transfer-fee accounts. Optional caller-supplied inputs calculate a hypothetical allocation. Missing inputs or unobserved realized APR return null.',
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     inputSchema: {
       type: 'object',
-      required: ['equityAmount'],
       properties: {
-        equityAmount: { type: 'number', description: 'Deposit equity in SOL or USD equivalent (> 0)' },
-        leverage: { type: 'number', description: 'Perp hedge leverage multiplier (1..20, default 2)' },
-        mode: {
-          type: 'string',
-          enum: ['cash_and_carry', 'clmm_delta_neutral', 'marginfi_hybrid_gamma'],
-          default: 'clmm_delta_neutral',
-        },
-        wbBps: { type: 'number', description: 'Optional CLMM base weight in bps (0..10000)' },
-        marginfiBorrowBps: { type: 'number', description: 'Marginfi v2 borrow ratio in bps for hybrid mode (default 4000)' },
-        torosolT22FeeBps: {
-          type: 'number',
-          description: 'Optional override for toroSOL Token-2022 transfer fee in bps (defaults to live on-chain fee for the current epoch)',
-        },
-        fundingAprPct: { type: 'number', description: 'Perp funding APR pct (negative triggers AutoFlip reverse carry)' },
+        mode: { type: 'string', enum: ['cash_and_carry', 'clmm_delta_neutral', 'marginfi_hybrid_gamma'] },
+        equityAmount: {type:'number',description:'Assumed quote-currency equity'},
+        leverage: {type:'number',minimum:1,maximum:20}, wbBps: {type:'integer',minimum:0,maximum:10000},
+        reserveBufferBps: {type:'integer'}, marginfiBorrowBps: {type:'integer'}, outOfRangeHedgeBps: {type:'integer'},
+        torosolT22FeeBps: {type:'integer',description:'Assumed uncapped transfer-fee rate for the scenario'},
+        lpFeeAprPct: {type:'number'}, fundingAprPct: {type:'number',description:'Signed annual funding received by a short'},
+        torosolNavApyPct: {type:'number'}, marginfiBorrowAprPct: {type:'number'},
       },
       additionalProperties: false,
     },
@@ -441,28 +439,10 @@ async function executeMcpTool(env: WorkerEnv, name: string, args: Record<string,
         bootstrapPool: typeof args.bootstrapPool === 'boolean' ? args.bootstrapPool : undefined,
         nonceHex: args.nonceHex ? String(args.nonceHex) : undefined,
       })
-    case 'simulate_delta_neutral_torosol_lp': {
-      const hasExplicitT22 =
-        args.torosolT22FeeBps !== undefined &&
-        args.torosolT22FeeBps !== null &&
-        args.torosolT22FeeBps !== '' &&
-        Number.isFinite(Number(args.torosolT22FeeBps))
-      const liveT22 = hasExplicitT22 ? null : await fetchLiveTorosolT22FeeBps(env)
-      const resolvedT22Bps = hasExplicitT22 ? Number(args.torosolT22FeeBps) : liveT22!.bps
-      const torosolT22FeeSource = hasExplicitT22 ? 'override' : liveT22!.source
-      return {
-        torosolT22FeeSource,
-        ...simulateDeltaNeutralTorosolLp({
-          equityAmount: Number(args.equityAmount ?? 10),
-          leverage: args.leverage !== undefined ? Number(args.leverage) : 2,
-          mode: (args.mode as BlenderTorosolMode | undefined) ?? 'clmm_delta_neutral',
-          wbBps: args.wbBps !== undefined ? Number(args.wbBps) : undefined,
-          marginfiBorrowBps: args.marginfiBorrowBps !== undefined ? Number(args.marginfiBorrowBps) : undefined,
-          torosolT22FeeBps: resolvedT22Bps,
-          fundingAprPct: args.fundingAprPct !== undefined ? Number(args.fundingAprPct) : undefined,
-        }),
-      }
-    }
+    case 'discover_blender':
+      return handleDiscoverBlender(env)
+    case 'simulate_delta_neutral_torosol_lp':
+      return blenderScenario(env, args)
     default:
       throw new Error(`Unknown MCP tool: ${name}`)
   }

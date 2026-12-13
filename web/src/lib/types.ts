@@ -145,6 +145,49 @@ export interface Vol24hBreakdown {
 
 export interface ArenaState {
   fetchedAt: string
+  protocol?: {
+    programId: string
+    programData: string
+    protocolConfig: string
+    protocolConfigInitialized: boolean
+    protocolConfigBytes: number
+    lastDeploySlot: number
+    upgradeAuthority: string | null
+    moduleMask: number
+    moduleMaskHex: string
+    liveModuleCount: number
+    totalModuleCount: number
+    liveModules: readonly string[]
+    appUrl: string
+    orcaPolConfig: string
+    bootstrappedAssets: ReadonlyArray<{
+      mint: string
+      vault: string
+      symbol: string
+      name: string
+      underlyingMint: string
+      pool: string
+      feeBps: number
+      decimals: number
+      module: string
+      appUrl: string
+    }>
+    polMeshPools: Array<{
+      id: string
+      pair: string
+      address: string
+      config: string
+      quoteMint: string
+      quoteSymbol: string
+      baseMint: string
+      tickSpacing: number
+      feePct: number
+      protocolRakePct: number
+      tickCurrent: number
+      liquidity: string
+      active: boolean
+    }>
+  }
   epoch: {
     current: number
     slot: number

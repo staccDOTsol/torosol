@@ -486,6 +486,10 @@ export const KNOWN_MINTS_EDGE: Record<string, string> = {
   '11117YvaAYEGP4zHQTLNVQ5JsqWeisVhP9wtsXEfTy': 'SEXI',
   'pSYRpDqr847kB2nD5ZhjcPsHLV2ZpUxweXm1MwiSTcc': 'banpump',
   'DL8CcQBJT95hSyzJZE6x3PyafzjH2Xu8E1BdN7eWzwqF': 'movealong',
+  [ADDR.TORO_KSH_MINT]: 'toro-kSH',
+  [ADDR.BKSH_PUMP_MINT]: 'bKSH-PUMP',
+  [ADDR.COMPANION_POL_MINT]: 'HQUD',
+  [ADDR.JAR_MINT]: 'JAR',
 }
 
 export const OUR_CONFIG_SET_EDGE = new Set<string>([

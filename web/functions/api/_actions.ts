@@ -447,7 +447,7 @@ export async function handleActionsMint(
         : `Mint ${symbol} (+${gainPct.toFixed(2)}% Floor | ${floorVal.toFixed(4)} Floor)`,
       description: isToro
         ? `Up-only Sanctum StakePool LST, 100% on-chain backed (${snap.tvlSol.toFixed(2)} SOL TVL, ${driftLabel}). 0% direct NAV mint. ${snap.rigsCount} Orca rigs across ${snap.activePools} pools burn fees into NAV.`
-        : `1-click mint ${symbol} on toroWtvp (${floorVal.toFixed(4)} floor, +${gainPct.toFixed(2)}%, 100% on-chain backed). Powered by toroSOL (+${snap.navGainPct.toFixed(1)}% 7d NAV, ${driftLabel}).`,
+        : `1-click mint ${symbol} on 62c8kgj1 (${floorVal.toFixed(4)} floor, +${gainPct.toFixed(2)}%, 100% on-chain backed). Powered by toroSOL (+${snap.navGainPct.toFixed(1)}% 7d NAV, ${driftLabel}).`,
       label: `Mint ${symbol}`,
       links: { actions },
     }
@@ -582,9 +582,9 @@ export async function handleActionsSwap(
     const payload: ActionGetResponse = {
       type: 'action',
       icon: `${origin}/api/og/blink/swap.png?v=${iconBucket()}`,
-      title: `toroWtvp Router Swap | toroSOL +${snap.navGainPct.toFixed(1)}% 7d NAV`,
+      title: `62c8kgj1 Router Swap | toroSOL +${snap.navGainPct.toFixed(1)}% 7d NAV`,
       description: `Atomic permissionless router across SOL, USDC, toroSOL (${snap.navSol.toFixed(4)} SOL floor, ${driftLabel}, 100% on-chain backed), stacc, and Shield Wraps across ${snap.activePools} pools.`,
-      label: 'Swap on toroWtvp',
+      label: 'Swap on 62c8kgj1',
       links: {
         actions: [
           { type: 'transaction', label: '0.5 SOL -> toroSOL', href: `/api/actions/swap?in=${ADDR.WSOL_MINT}&out=${ADDR.TORO_MINT}&amount=0.5${refSuffix}` },
@@ -754,7 +754,7 @@ export async function handleActionsCrank(
       type: 'action',
       icon: `${origin}/api/og/blink/crank.png?v=${iconBucket()}`,
       title: `Permissionless 60/40 Burn & Earn 1.5% Bounty | toroSOL +${snap.navGainPct.toFixed(1)}%`,
-      description: `Click to crank live toroWtvp fees: 60% burns into up-only NAV floor (${snap.navSol.toFixed(4)} SOL, ${driftLabel}, 100% on-chain backed), 40% compounds Orca POL, and 1.5% pays YOU on-chain!`,
+      description: `Click to crank live 62c8kgj1 fees: 60% burns into up-only NAV floor (${snap.navSol.toFixed(4)} SOL, ${driftLabel}, 100% on-chain backed), 40% compounds Orca POL, and 1.5% pays YOU on-chain!`,
       label: 'Crank & Earn Bounty',
       links: { actions: quickButtons },
     }
@@ -870,7 +870,7 @@ export async function handleActionsLaunch(
       const stepTitle =
         step === 2
           ? `Step 2/3: Deploy ${symbol} SP12t StakePool`
-          : `Step 3/3: Register ${symbol} on toroWtvp & Seed ${seedSol} SOL`
+          : `Step 3/3: Register ${symbol} on 62c8kgj1 & Seed ${seedSol} SOL`
       const stepBtn = step === 2 ? 'Sign Step 2/3 (StakePool)' : 'Sign Step 3/3 (Register & Seed)'
 
       const nextActionCard: ActionGetResponse = {
@@ -903,8 +903,8 @@ export async function handleActionsLaunch(
       type: 'action',
       icon: `${origin}/api/og/blink/launch.png?v=${iconBucket()}`,
       title: `Launch Up-Only Shield Wrap or LST | toroSOL +${snap.navGainPct.toFixed(1)}% 7d NAV`,
-      description: `Deploy an appreciating Token-2022 Shield Wrap in 1 single tx (0% wrap mint, 100% on-chain backed, ${driftLabel}) or a 3-step StakePool LST on toroWtvp.`,
-      label: 'Launch on toroWtvp',
+      description: `Deploy an appreciating Token-2022 Shield Wrap in 1 single tx (0% wrap mint, 100% on-chain backed, ${driftLabel}) or a 3-step StakePool LST on 62c8kgj1.`,
+      label: 'Launch on 62c8kgj1',
       links: {
         actions: [
           {
@@ -1014,7 +1014,7 @@ export async function handleActionsLaunch(
               type: 'completed',
               icon: `${origin}/api/og/blink/launch.png?v=${iconBucket()}`,
               title: `Launched ${symbol} Shield Wrap!`,
-              description: `Mint ${created.mint} is live on toroWtvp (0% wrap mint, ${created.settings.transferFeeBps}bp T22 fee, 60/40 burn engine). Seed Orca POL at ${origin}/token/${created.mint}`,
+              description: `Mint ${created.mint} is live on 62c8kgj1 (0% wrap mint, ${created.settings.transferFeeBps}bp T22 fee, 60/40 burn engine). Seed Orca POL at ${origin}/token/${created.mint}`,
               label: `${symbol} Live`,
             },
           },
@@ -1066,7 +1066,7 @@ export async function handleActionsLaunch(
               type: 'completed',
               icon: `${origin}/api/og/blink/launch.png?v=${iconBucket()}`,
               title: `Launched ${symbol} Up-Only LST!`,
-              description: `Mint ${created.mint} is registered on toroWtvp with PDA StakePool manager (disc 56). Seed the ${symbol}/toroSOL Orca pool at ${origin}/token/${created.mint}`,
+              description: `Mint ${created.mint} is registered on 62c8kgj1 with PDA StakePool manager (disc 56). Seed the ${symbol}/toroSOL Orca pool at ${origin}/token/${created.mint}`,
               label: `${symbol} Live`,
             },
           }
