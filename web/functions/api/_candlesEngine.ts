@@ -229,7 +229,9 @@ export async function fetchLiveToroSpotAndNav(env: WorkerEnv): Promise<LiveToroS
     solUsd: safePositive(solUsd, 72.5),
     nowSec: Math.floor(now / 1000),
   }
-  liveSpotNavCache = { data, at: now }
+  if (sp && Number.isFinite(sp.navSol) && sp.navSol > 0) {
+    liveSpotNavCache = { data, at: now }
+  }
   return data
 }
 

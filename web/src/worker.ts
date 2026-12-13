@@ -767,6 +767,63 @@ async function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Pro
   }
 }
 
+// F6: live NAV for OG/title cards. Source of truth is /api/state (isolate + edge cached,
+// same payload the arena hero renders). Hard-coded fallbacks used to leak into og:title
+// (2.1703 SOL / +117%) whenever handleGetAssets missed its 2s budget.
+// Sentinels are the fallback constants emitted by state/candles when the stake pool read fails.
+const OG_NAV_SENTINELS = new Set([1.2804, 2.12, 2.17, 2.172, 2.1703, 2.36])
+let lastLiveNavForOg: { navSol: number; at: number } | null = null
+const OG_LAST_NAV_MAX_AGE_MS = 6 * 60 * 60 * 1000
+
+function isLiveNav(n: unknown): n is number {
+  return typeof n === 'number' && Number.isFinite(n) && n > 1 && !OG_NAV_SENTINELS.has(n)
+}
+
+async function readStateNavForOg(env: WorkerEnv): Promise<number | null> {
+  try {
+    const res = await state.onRequestGet({ env } as unknown as Parameters<typeof state.onRequestGet>[0])
+    if (!res.ok) return null
+    const body = (await res.json()) as { prices?: { navSol?: unknown } }
+    const nav = Number(body?.prices?.navSol)
+    return isLiveNav(nav) ? nav : null
+  } catch {
+    return null
+  }
+}
+
+export function __resetOgNavCacheForTest(): void {
+  lastLiveNavForOg = null
+}
+
+/** Live toroSOL NAV for OG cards, or null when nothing live is available (caller must omit numbers). */
+async function resolveLiveToroNavForOg(
+  env: WorkerEnv,
+  assetsNav?: number | null,
+): Promise<number | null> {
+  // Run /api/state (fast when edge/isolate-cached) and direct single-RPC StakePool read in parallel;
+  // /api/state takes ~5.6s cold, while a 2-account getMultipleAccounts takes ~25ms.
+  const [fromState, snap] = await Promise.all([
+    withTimeout(readStateNavForOg(env), 2_500, null),
+    withTimeout(fetchLiveToroSpotAndNav(env), 2_000, null),
+  ])
+  const candidate = isLiveNav(fromState)
+    ? fromState
+    : isLiveNav(snap?.navSol)
+      ? snap.navSol
+      : isLiveNav(assetsNav)
+        ? assetsNav
+        : null
+  const now = Date.now()
+  if (candidate !== null) {
+    lastLiveNavForOg = { navSol: candidate, at: now }
+    return candidate
+  }
+  if (lastLiveNavForOg && now - lastLiveNavForOg.at < OG_LAST_NAV_MAX_AGE_MS) {
+    return lastLiveNavForOg.navSol
+  }
+  return null
+}
+
 function buildMonotonicSparkline(raw: number[] | undefined, endFloor: number): number[] {
   const clean = (raw ?? []).filter((n) => Number.isFinite(n) && n > 0)
   if (clean.length >= 3) return clean
@@ -940,7 +997,9 @@ async function handleOgPngRoute(
       withTimeout(fetchLiveToroSpotAndNav(env), 2_500, null),
     ])
     const toro = assetsRes?.assets.find((a) => a.mint === ADDR.TORO_MINT || a.kind === 'TOROSOL')
-    const navSol = toro?.navFloorSol || liveSnap?.navSol || 2.1703
+    const navSol =
+      (await resolveLiveToroNavForOg(env, toro?.navFloorSol)) ??
+      (isLiveNav(liveSnap?.navSol) ? liveSnap.navSol : 2.1703)
     const solUsd = liveSnap?.solUsd || 73.5
     png = await renderArenaOgPng({
       navSol,
@@ -1126,15 +1185,30 @@ async function resolveLiveOgTagsForRoute(
   const v = ogCacheBucket()
 
   if (pathname === '/') {
-    const assetsRes = await withTimeout(assets.handleGetAssets(env), 2_000, null)
-    const toro = assetsRes?.assets.find((a) => a.mint === ADDR.TORO_MINT || a.kind === 'TOROSOL')
-    const nav = toro?.navFloorSol || 2.1703
-    const gainPct = ((nav - 1) * 100).toFixed(1)
-    const rigs = assetsRes?.totalToroRigs || 51
-    const pools = assetsRes?.empireSummary.activeProto25Pools || 178
+    const [assetsRes, nav] = await Promise.all([
+      withTimeout(assets.handleGetAssets(env), 2_500, null),
+      resolveLiveToroNavForOg(env),
+    ])
+    const toroNav = assetsRes?.assets.find(
+      (a) => a.mint === ADDR.TORO_MINT || a.kind === 'TOROSOL',
+    )?.navFloorSol
+    const resolvedNav = nav ?? (isLiveNav(toroNav) ? toroNav : null)
+    const rigs = assetsRes?.totalToroRigs
+    const pools = assetsRes?.empireSummary.activeProto25Pools
+    const fleetText =
+      rigs && pools ? `${rigs}+ live Orca Kingmaker rigs across ${pools} proto25 pools` : 'live Orca Kingmaker rigs'
+    if (resolvedNav === null) {
+      return {
+        title: 'toroSOL | Up-Only SOL Floor | torosol.fun',
+        description: `Live toroSOL up-only SOL floor, ${fleetText}, 0% direct NAV mint, and atomic TransactionV1 launchpad.`,
+        image: `${origin}/api/og/arena.png?v=${v}`,
+        url: `${origin}/`,
+      }
+    }
+    const gainPct = ((resolvedNav - 1) * 100).toFixed(1)
     return {
-      title: `toroSOL (+${gainPct}% Up-Only SOL Floor, ${nav.toFixed(4)} SOL) | torosol.fun`,
-      description: `Live toroSOL up-only floor at ${nav.toFixed(4)} SOL (+${gainPct}%), ${rigs}+ live Orca Kingmaker rigs across ${pools} proto25 pools, 0% direct NAV mint, and atomic TransactionV1 launchpad.`,
+      title: `toroSOL (+${gainPct}% Up-Only SOL Floor, ${resolvedNav.toFixed(4)} SOL) | torosol.fun`,
+      description: `Live toroSOL up-only floor at ${resolvedNav.toFixed(4)} SOL (+${gainPct}%), ${fleetText}, 0% direct NAV mint, and atomic TransactionV1 launchpad.`,
       image: `${origin}/api/og/arena.png?v=${v}`,
       url: `${origin}/`,
     }
@@ -1144,9 +1218,10 @@ async function resolveLiveOgTagsForRoute(
     const assetsRes = await withTimeout(assets.handleGetAssets(env), 2_000, null)
     const count = assetsRes?.assets.length || 4
     const toro = assetsRes?.assets.find((a) => a.mint === ADDR.TORO_MINT)
-    const navGain = toro ? `+${((toro.navFloorSol - 1) * 100).toFixed(1)}%` : '+117.0%'
+    const exploreNav = await resolveLiveToroNavForOg(env, toro?.navFloorSol)
+    const navGain = exploreNav !== null ? ` (toroSOL +${((exploreNav - 1) * 100).toFixed(1)}%)` : ''
     return {
-      title: `Explore ${count} Live Up-Only Assets (toroSOL ${navGain}) | torosol.fun`,
+      title: `Explore ${count} Live Up-Only Assets${navGain} | torosol.fun`,
       description: `Live leaderboard of ${count} on-chain toroSOL-paired StakePool LSTs and PR #694 stacked wrappers with real-time up-only floor climb and 0% wrap mint.`,
       image: `${origin}/api/og/explore.png?v=${v}`,
       url: `${origin}/explore`,

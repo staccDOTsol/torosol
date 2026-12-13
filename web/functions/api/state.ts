@@ -1009,6 +1009,10 @@ const STATE_STALE_FALLBACK_MAX_MS = 120_000
 const STATE_CACHE_KEY = 'https://torosol.fun/__internal_cache/arena_state_v53_62c8kgj1'
 let stateIsolateCache: { data: Awaited<ReturnType<typeof buildArenaState>>; at: number } | null = null
 
+export function resetStateCacheForTest(): void {
+  stateIsolateCache = null
+}
+
 export const onRequestGet: PagesFunction<WorkerEnv> = async ({ env }) => {
   const now = Date.now()
   if (stateIsolateCache && now - stateIsolateCache.at < STATE_EDGE_TTL_MS) {
