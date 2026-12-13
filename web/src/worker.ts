@@ -1,5 +1,5 @@
 import { blenderStream } from '../functions/api/_blenderStream'
-import { ADDR, jsonResponse, type WorkerEnv } from '../functions/api/_shared'
+import { ADDR, base64ToBytes, jsonResponse, parseStakePool, rpcCall, type WorkerEnv } from '../functions/api/_shared'
 import { escapeHtmlAttr, injectOgTagsIntoHtml, type OgMetaTags } from '../functions/api/_ogInject'
 import {
   getIndexerStore,
@@ -791,6 +791,24 @@ async function readStateNavForOg(env: WorkerEnv): Promise<number | null> {
   }
 }
 
+async function readDirectStakePoolNavForOg(env: WorkerEnv): Promise<number | null> {
+  try {
+    // Fast single-account RPC read (no Jupiter/Coinbase SOL/USD lookup) so cold OG hits
+    // resolve live StakePool NAV in ~25-100ms instead of stalling on external price feeds.
+    const multi = await rpcCall<{ value: Array<{ data?: [string, string] } | null> }>(
+      env,
+      'getMultipleAccounts',
+      [[ADDR.STAKE_POOL], { encoding: 'base64', commitment: 'confirmed' }],
+    )
+    const raw = multi?.value?.[0]?.data?.[0]
+    if (!raw) return null
+    const sp = parseStakePool(base64ToBytes(raw))
+    return isLiveNav(sp?.navSol) ? sp.navSol : null
+  } catch {
+    return null
+  }
+}
+
 export function __resetOgNavCacheForTest(): void {
   lastLiveNavForOg = null
 }
@@ -800,16 +818,16 @@ async function resolveLiveToroNavForOg(
   env: WorkerEnv,
   assetsNav?: number | null,
 ): Promise<number | null> {
-  // Run /api/state (fast when edge/isolate-cached) and direct single-RPC StakePool read in parallel;
-  // /api/state takes ~5.6s cold, while a 2-account getMultipleAccounts takes ~25ms.
-  const [fromState, snap] = await Promise.all([
-    withTimeout(readStateNavForOg(env), 2_500, null),
-    withTimeout(fetchLiveToroSpotAndNav(env), 2_000, null),
+  // Prefer /api/state when warm (isolate/edge cache hit in <5ms), racing a direct StakePool
+  // getMultipleAccounts read (~25-100ms cold) so cold isolates never stall on Jupiter/assets.
+  const [fromState, fromStakePool] = await Promise.all([
+    withTimeout(readStateNavForOg(env), 1_500, null),
+    withTimeout(readDirectStakePoolNavForOg(env), 1_500, null),
   ])
   const candidate = isLiveNav(fromState)
     ? fromState
-    : isLiveNav(snap?.navSol)
-      ? snap.navSol
+    : isLiveNav(fromStakePool)
+      ? fromStakePool
       : isLiveNav(assetsNav)
         ? assetsNav
         : null
