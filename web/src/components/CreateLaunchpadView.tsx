@@ -316,9 +316,15 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
     }
   }
 
+  const protocolClosed = true
+
   const handleLaunch = async () => {
     setLaunchErr(null)
     setLaunchOutcome(null)
+    if (protocolClosed) {
+      setLaunchErr('62c8kgj1 monolith is closed on mainnet (read-only archive).')
+      return
+    }
     const creatorAddr = (walletAddress || '').trim()
     if (!walletConnected || !creatorAddr) {
       onOpenConnectWallet()
@@ -447,8 +453,23 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
   return (
     <section className="d4-create-shell" aria-label="Launch Token">
       <div className="card d4-create-card">
-        <div className="d4-create-head">
+        <div className="d4-create-head" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <h1 className="d4-title">Launch Token</h1>
+          <span
+            data-testid="monolith-closed-badge"
+            style={{
+              fontSize: 10.5,
+              fontWeight: 700,
+              padding: '2px 7px',
+              borderRadius: 999,
+              border: '1px solid rgba(245,196,81,0.45)',
+              color: 'var(--gold)',
+              background: 'rgba(245,196,81,0.1)',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            62c8kgj1 CLOSED · READ-ONLY
+          </span>
         </div>
 
         {/* Slim 1-Line Segmented Mode Toggle */}
@@ -621,15 +642,18 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
         <button
           type="button"
           className="cta-primary d4-launch-cta"
-          disabled={launching || uploading}
+          disabled={protocolClosed || launching || uploading}
           onClick={() => void handleLaunch()}
+          style={protocolClosed ? { opacity: 0.55 } : undefined}
         >
           {walletConnected ? <Rocket size={17} /> : <Wallet size={17} />}
-          {launching
-            ? launchStatus || 'Launching...'
-            : walletConnected
-              ? `Launch ${symbol || 'Token'}`
-              : 'Connect to Launch'}
+          {protocolClosed
+            ? '62c8kgj1 Closed · Read-Only'
+            : launching
+              ? launchStatus || 'Launching...'
+              : walletConnected
+                ? `Launch ${symbol || 'Token'}`
+                : 'Connect to Launch'}
         </button>
 
         {launchErr && <div className="sim-box bad">{launchErr}</div>}

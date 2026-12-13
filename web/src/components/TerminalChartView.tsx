@@ -388,8 +388,14 @@ export function TerminalChartView({
   const shortPk = (pk: string | null | undefined) =>
     pk ? `${pk.slice(0, 6)}...${pk.slice(-4)}` : 'Revoked (None)'
 
+  const protocolClosed = state?.protocol?.programClosed ?? true
+
   const handleRunCrank = async () => {
     setCrankMsg(null)
+    if (protocolClosed) {
+      setCrankMsg({ ok: false, text: '62c8kgj1 monolith is closed on mainnet (read-only).' })
+      return
+    }
     if (!connectedWallet) {
       onOpenConnectWallet?.()
       return
@@ -429,6 +435,10 @@ export function TerminalChartView({
 
   const handleCreatorAction = async (kind: 'set_fee' | 'renounce') => {
     setCreatorMsg(null)
+    if (protocolClosed) {
+      setCreatorMsg({ ok: false, text: '62c8kgj1 monolith is closed on mainnet (read-only).' })
+      return
+    }
     if (!connectedWallet || !onSignAndBroadcast) return
     if (kind === 'renounce' && !confirmRenounce) {
       setConfirmRenounce(true)
@@ -1088,16 +1098,19 @@ export function TerminalChartView({
                 <button
                   type="button"
                   className="cta-sec"
-                  disabled={cranking}
+                  disabled={protocolClosed || cranking}
                   onClick={() => void handleRunCrank()}
                   data-testid="run-60-40-crank-btn"
+                  style={protocolClosed ? { opacity: 0.55 } : undefined}
                 >
                   <Flame size={14} />
-                  {cranking
-                    ? 'Confirming Crank...'
-                    : connectedWallet
-                      ? `Harvest & Burn (${burnSharePctLabel}/${lpSharePctLabel})`
-                      : 'Connect Wallet to Crank'}
+                  {protocolClosed
+                    ? '62c8kgj1 Closed · Read-Only'
+                    : cranking
+                      ? 'Confirming Crank...'
+                      : connectedWallet
+                        ? `Harvest & Burn (${burnSharePctLabel}/${lpSharePctLabel})`
+                        : 'Connect Wallet to Crank'}
                 </button>
                 {crankMsg && (
                   <div className={`sim-box ${crankMsg.ok ? 'ok' : 'bad'}`}>
@@ -1264,24 +1277,32 @@ export function TerminalChartView({
                     <button
                       type="button"
                       className="cta-sec"
-                      disabled={creatorBusy}
+                      disabled={protocolClosed || creatorBusy}
                       onClick={() => void handleCreatorAction('set_fee')}
+                      style={protocolClosed ? { opacity: 0.55 } : undefined}
                     >
-                      {creatorBusy ? 'Signing...' : `Update Fee -> ${(creatorFeeDraft / 100).toFixed(2)}%`}
+                      {protocolClosed
+                        ? '62c8kgj1 Closed · Read-Only'
+                        : creatorBusy
+                          ? 'Signing...'
+                          : `Update Fee -> ${(creatorFeeDraft / 100).toFixed(2)}%`}
                     </button>
                     <button
                       type="button"
                       className="cta-sec"
-                      disabled={creatorBusy}
+                      disabled={protocolClosed || creatorBusy}
                       style={{
                         borderColor: confirmRenounce ? '#ff1e42' : 'rgba(255,30,66,0.45)',
                         color: '#ff6b81',
+                        ...(protocolClosed ? { opacity: 0.55 } : {}),
                       }}
                       onClick={() => void handleCreatorAction('renounce')}
                     >
-                      {confirmRenounce
-                        ? 'Confirm Permanent Renounce'
-                        : 'Renounce Creator Authority'}
+                      {protocolClosed
+                        ? '62c8kgj1 Closed · Read-Only'
+                        : confirmRenounce
+                          ? 'Confirm Permanent Renounce'
+                          : 'Renounce Creator Authority'}
                     </button>
                     {confirmRenounce && (
                       <button type="button" className="copy-mini" onClick={() => setConfirmRenounce(false)}>

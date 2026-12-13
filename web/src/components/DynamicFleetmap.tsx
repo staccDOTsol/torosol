@@ -558,15 +558,12 @@ export function DynamicFleetmap({
               <button
                 type="button"
                 className="cta-primary d4-cta-glow"
-                disabled={cranking}
+                disabled
+                style={{ opacity: 0.55 }}
                 onClick={() => void handleClaimBounty()}
               >
                 <Zap size={15} />
-                {cranking
-                  ? 'Simulating & Signing...'
-                  : walletConnected
-                    ? `Claim ${activeAsset?.symbol || 'Pool'} Bounty (1 Tx)`
-                    : 'Connect Wallet to Crank'}
+                62c8kgj1 Closed · Read-Only
               </button>
               {crankResult && (
                 <div className={`sim-box ${crankResult.ok ? 'ok d4-confirm-glow' : 'bad'}`}>

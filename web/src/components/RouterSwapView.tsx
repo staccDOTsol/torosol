@@ -174,6 +174,8 @@ export function RouterSwapView({
   const parsedAmt = Math.max(0, Number(amount) || 0)
   const isDirectMintToro = inMint === CHAIN.WSOL_MINT && outMint === CHAIN.TORO_MINT
   const isDirectRedeemToro = inMint === CHAIN.TORO_MINT && outMint === CHAIN.WSOL_MINT
+  const protocolClosed = state?.protocol?.programClosed ?? true
+  const routerNeedsClosedProtocol = !isDirectMintToro && !isDirectRedeemToro && protocolClosed
 
   // Optional 1-click helper chip when output is a Shield Wrap whose direct underlying differs from current Pay token
   const outUnderlyingOpt = useMemo(() => {
@@ -330,6 +332,10 @@ export function RouterSwapView({
   const handleExecute = async () => {
     setTxErr(null)
     setTxSig(null)
+    if (routerNeedsClosedProtocol) {
+      setTxErr('62c8kgj1 monolith is closed on mainnet (read-only). Direct SOL <-> toroSOL mint/redeem remains live.')
+      return
+    }
     if (!walletConnected || !walletAddress) {
       onOpenConnectWallet()
       return
@@ -425,7 +431,7 @@ export function RouterSwapView({
   const inner = (
     <>
       <div className="d4-create-head">
-        <div style={{ minWidth: 0 }}>
+        <div style={{ minWidth: 0, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           {isEmbedded ? (
             <div className="d4-dock-title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <span>Buy {displayOutSym}</span>
@@ -434,6 +440,23 @@ export function RouterSwapView({
             <h1 className="d4-title" style={isModal ? { fontSize: 18 } : undefined}>
               Swap
             </h1>
+          )}
+          {routerNeedsClosedProtocol && (
+            <span
+              data-testid="monolith-closed-badge"
+              style={{
+                fontSize: 10.5,
+                fontWeight: 700,
+                padding: '2px 7px',
+                borderRadius: 999,
+                border: '1px solid rgba(245,196,81,0.45)',
+                color: 'var(--gold)',
+                background: 'rgba(245,196,81,0.1)',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              62c8kgj1 CLOSED · READ-ONLY
+            </span>
           )}
         </div>
         {(onOpenFullRouter && (isEmbedded || isModal)) || (isModal && onClose) ? (
@@ -606,19 +629,22 @@ export function RouterSwapView({
       <button
         type="button"
         className="cta-primary"
-        disabled={busy}
+        disabled={busy || routerNeedsClosedProtocol}
         onClick={() => void handleExecute()}
+        style={routerNeedsClosedProtocol ? { opacity: 0.55 } : undefined}
       >
         {walletConnected ? <Zap size={16} /> : <Wallet size={16} />}
-        {busy
-          ? 'Confirming...'
-          : !walletConnected
-            ? 'Connect to Swap'
-            : isDirectMintToro
-              ? `Buy ${displayNetOut.toFixed(4)} toroSOL`
-              : isDirectRedeemToro
-                ? `Sell for ${displayNetOut.toFixed(4)} SOL`
-                : `Swap ${parsedAmt || 0} ${displayInSym} -> ${displayOutSym}`}
+        {routerNeedsClosedProtocol
+          ? '62c8kgj1 Closed · Read-Only'
+          : busy
+            ? 'Confirming...'
+            : !walletConnected
+              ? 'Connect to Swap'
+              : isDirectMintToro
+                ? `Buy ${displayNetOut.toFixed(4)} toroSOL`
+                : isDirectRedeemToro
+                  ? `Sell for ${displayNetOut.toFixed(4)} SOL`
+                  : `Swap ${parsedAmt || 0} ${displayInSym} -> ${displayOutSym}`}
       </button>
 
       {txErr && <div className="sim-box bad">{txErr}</div>}
