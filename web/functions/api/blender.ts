@@ -735,6 +735,11 @@ export async function handleGetBlenderVault(
       )
     : [null]
 
+  const [blenderProgDataPda] = PublicKey.findProgramAddressSync(
+    [new PublicKey(BLENDER_VAULTS_PROGRAM_ID).toBytes()],
+    new PublicKey('BPFLoaderUpgradeab1e11111111111111111111111'),
+  )
+
   const keysToFetch = [
     vault.quoteVault.toBase58(),
     vault.venueMarket.toBase58(),
@@ -742,6 +747,7 @@ export async function handleGetBlenderVault(
     (vault.activeHedgeMarket ?? EMPTY_ADDRESS).toBase58(),
     kernelGuardPda.toBase58(),
     BLENDER_KERNEL_PROGRAM_ID,
+    blenderProgDataPda.toBase58(),
   ]
   let walletPk: PublicKey | null = null
   let walletQuoteAta: PublicKey | null = null
@@ -829,20 +835,34 @@ export async function handleGetBlenderVault(
 
   const kernelGuardAcc = multiRes?.value?.[4]
   const kernelProgAcc = multiRes?.value?.[5]
+  const blenderProgDataAcc = multiRes?.value?.[6]
+  const blenderProgDataBytes = blenderProgDataAcc?.data?.[0] ? base64ToBytes(blenderProgDataAcc.data[0]) : null
+  const programRetired = !(
+    blenderProgDataAcc &&
+    blenderProgDataAcc.owner === 'BPFLoaderUpgradeab1e11111111111111111111111' &&
+    blenderProgDataBytes &&
+    blenderProgDataBytes.length >= 45 &&
+    new DataView(blenderProgDataBytes.buffer, blenderProgDataBytes.byteOffset).getUint32(0, true) === 3
+  )
   const kernelProgramLive = Boolean(kernelProgAcc?.executable && kernelProgAcc.owner === 'BPFLoaderUpgradeab1e11111111111111111111111')
   const guardBytes = kernelGuardAcc?.data?.[0] ? base64ToBytes(kernelGuardAcc.data[0]) : null
   const kernelGuardInitialized = kernelGuardAcc?.owner === BLENDER_KERNEL_PROGRAM_ID && guardBytes?.length === 128 &&
     new DataView(guardBytes.buffer, guardBytes.byteOffset).getUint32(0, true) === 0x424c4e44
 
-  const walletUsdcRaw = walletPk ? readSplTokenBalance(multiRes?.value?.[6]?.data?.[0]) : 0n
-  const walletShareRaw = walletPk ? readSplTokenBalance(multiRes?.value?.[7]?.data?.[0]) : 0n
-  const walletShortRaw = walletPk ? readSplTokenBalance(multiRes?.value?.[8]?.data?.[0]) : 0n
+  const walletUsdcRaw = walletPk ? readSplTokenBalance(multiRes?.value?.[7]?.data?.[0]) : 0n
+  const walletShareRaw = walletPk ? readSplTokenBalance(multiRes?.value?.[8]?.data?.[0]) : 0n
+  const walletShortRaw = walletPk ? readSplTokenBalance(multiRes?.value?.[9]?.data?.[0]) : 0n
+
+  const effectivePreflightMessage = programRetired
+    ? 'Vaults program closed on-chain (read-only archive)'
+    : preflightMessage
 
   return {
     ok: true,
     kvWrites: 0,
     cluster: 'mainnet-beta' as const,
     programId: BLENDER_VAULTS_PROGRAM_ID,
+    programRetired,
     predictPmAmmProgramId: PREDICT_PM_AMM_PROGRAM_ID,
     kernelProgramId: BLENDER_KERNEL_PROGRAM_ID,
     kernelGuardPda: kernelGuardPda.toBase58(),
@@ -880,8 +900,8 @@ export async function handleGetBlenderVault(
     maxMarkDeviationBps,
     oracleFresh,
     quoteBandSafe,
-    preflightReady,
-    preflightMessage,
+    preflightReady: !programRetired && preflightReady,
+    preflightMessage: effectivePreflightMessage,
     fundingBpsPerDay,
     shortPoolNavUsdc: pool ? Number(pool.lastNavQuote) / 10 ** pool.quoteDecimals : null,
     shortPoolLeverageX: pool ? pool.targetLeverageBps / 10_000 : null,
