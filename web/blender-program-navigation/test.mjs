@@ -26,11 +26,18 @@ class Form {
   querySelector() { return this.product ? {value:this.product} : null; }
 }
 class Button {
-  constructor(form, text='Submit', type='submit', parent) { Object.assign(this,{form,textContent:text,type,parent,hidden:false}); }
+  constructor(form, text='Submit', type='submit', parent) { Object.assign(this,{form,textContent:text,type,parent,hidden:false,disabled:false,attrs:{}}); }
   closest(s) { if (s === 'button' || s === this.parent) return this; return null; }
-  hasAttribute() { return this.hidden; }
+  hasAttribute(k) { return k === 'data-blender-retired-control' ? this.hidden : Boolean(this.attrs[k]); }
+  setAttribute(k, v) { this.attrs[k] = v; }
   toggleAttribute(_key, value) { this.hidden = value; }
 }
+const crankBtns = [
+  new Button(null, 'Rebalance vault', 'button'),
+  new Button(null, 'Rebalance pool', 'button'),
+  new Button(null, 'Harvest fees', 'button'),
+];
+const chartFallbackEl = { textContent: 'Streaming confirmed mainnet price history...', children: [] };
 const cases = [
   [new Button(new Form({role:'Tokenized vault'})),true],
   [new Button(new Form({role:'Spot AMM · 0.30%'})),true],
@@ -46,7 +53,11 @@ const cases = [
   [new Button(new Form({role:'Spot AMM · 0.30%'}),'See receipt','button'),false],
 ];
 const events = {};
-const document = {querySelectorAll:(sel)=>sel==='button'?cases.map(([b])=>b):[],body:{},addEventListener(type,f,capture){assert.equal(capture,true);events[type]=f;}};
+const document = {
+  querySelectorAll:(sel)=>sel==='button'?[...cases.map(([b])=>b), ...crankBtns]:sel.includes('.bmx-pane-empty')?[chartFallbackEl]:[],
+  body:{},
+  addEventListener(type,f,capture){assert.equal(capture,true);events[type]=f;},
+};
 vm.runInNewContext(script,{HTMLFormElement:Form,HTMLButtonElement:Button,Element:Button,document,MutationObserver:class{observe(){}},queueMicrotask:f=>f(),setTimeout:()=>{}});
 for (const [button, expected] of cases) {
   assert.equal(button.hidden,expected,button.textContent);
@@ -54,6 +65,14 @@ for (const [button, expected] of cases) {
   events.click({target:button,stopImmediatePropagation(){},preventDefault(){prevented = true;}});
   assert.equal(prevented,expected,button.textContent);
 }
+for (const cb of crankBtns) {
+  assert.equal(cb.disabled, true, cb.textContent);
+  assert.ok(cb.textContent.includes('(Retired)'), cb.textContent);
+  let prevented = false;
+  events.click({target:cb,stopImmediatePropagation(){},preventDefault(){prevented = true;}});
+  assert.equal(prevented, true, cb.textContent);
+}
+assert.equal(chartFallbackEl.textContent, 'No recent mainnet receipt trades (read-only archive).');
 cases[5][0].form.product='Binary market';
 events.change();
 assert.equal(cases[5][0].hidden,false);

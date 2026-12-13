@@ -47,6 +47,13 @@ const uiGuard = String.raw`
     }
     return false;
   }
+  var crankButtons = ['Rebalance vault', 'Rebalance pool', 'Harvest fees'];
+  function isCrankButton(button) {
+    if (!(button instanceof HTMLButtonElement)) return false;
+    var label = (button.textContent || '').trim();
+    if (button.hasAttribute && button.hasAttribute('data-blender-crank-retired')) return true;
+    return crankButtons.includes(label);
+  }
   function retiredButton(button) {
     if (!(button instanceof HTMLButtonElement)) return false;
     if (button.type === 'submit' && retiredForm(button.form)) return true;
@@ -57,10 +64,13 @@ const uiGuard = String.raw`
   var stuckLoaders = {
     'Reading mainnet markets...': 'Mainnet archive synced.',
     'Reading mainnet markets…': 'Mainnet archive synced.',
-    'Streaming confirmed mainnet price history...': 'No recent mainnet fills in window.',
+    'Streaming confirmed mainnet price history...': 'No recent mainnet receipt trades (read-only archive).',
     'Reading confirmed vault events…': 'No recent vault events in window.',
     'Checking confirmed mainnet transactions…': 'No recent transactions in sample.',
     'Reading bank…': 'Credit bank offline (Venue program retired).',
+  };
+  var immediateTexts = {
+    'Streaming confirmed mainnet price history...': 'No recent mainnet receipt trades (read-only archive).',
   };
   var loadStartedAt = Date.now();
   function patchUiText() {
@@ -86,13 +96,15 @@ const uiGuard = String.raw`
         td.classList && td.classList.add('is-down');
       }
     }
-    // Clear any loader stuck > 6s with a concise truthful status
-    if (elapsed > 6000 && document.querySelectorAll) {
-      var nodes = document.querySelectorAll('[role="status"], .bmx-pane-empty, p');
+    if (document.querySelectorAll) {
+      var nodes = document.querySelectorAll('[role="status"], .bmx-pane-empty, p, div');
       for (var k = 0; k < nodes.length; k++) {
         var el = nodes[k];
+        if (el.children && el.children.length > 0) continue;
         var t = (el.textContent || '').trim();
-        if (stuckLoaders[t]) {
+        if (immediateTexts[t]) {
+          el.textContent = immediateTexts[t];
+        } else if (elapsed > 4500 && stuckLoaders[t]) {
           el.textContent = stuckLoaders[t];
         } else if (t.indexOf('The configured kernel was absent at finalized slot') === 0) {
           el.textContent = 'Kernel 2kCbCB4G...56Xf closed on mainnet (Lean 4 manifest verified offline).';
@@ -102,6 +114,17 @@ const uiGuard = String.raw`
   }
   function update() {
     for (var button of document.querySelectorAll('button')) {
+      if (isCrankButton(button)) {
+        button.disabled = true;
+        if (button.setAttribute && !button.hasAttribute('data-blender-crank-retired')) {
+          button.setAttribute('data-blender-crank-retired', '1');
+          var baseLabel = (button.textContent || '').trim();
+          if (baseLabel.indexOf('Retired') === -1) {
+            button.textContent = baseLabel + ' (Retired)';
+          }
+        }
+        continue;
+      }
       var retired = retiredButton(button);
       if (retired !== button.hasAttribute('data-blender-retired-control')) {
         button.toggleAttribute('data-blender-retired-control', retired);
@@ -114,10 +137,10 @@ const uiGuard = String.raw`
   }
   function cancel(e) { e.preventDefault(); e.stopImmediatePropagation(); }
   document.addEventListener('submit', function(e) { if (retiredForm(e.target)) cancel(e); }, true);
-  document.addEventListener('click', function(e) { var b = e.target instanceof Element && e.target.closest('button'); if (b && retiredButton(b)) cancel(e); }, true);
+  document.addEventListener('click', function(e) { var b = e.target instanceof Element && e.target.closest('button'); if (b && (retiredButton(b) || isCrankButton(b))) cancel(e); }, true);
   document.addEventListener('change', function() { queueMicrotask(update); }, true);
   new MutationObserver(update).observe(document.body, { childList: true, subtree: true, characterData: true });
-  setTimeout(update, 6500);
+  setTimeout(update, 5000);
   update();
 })();
 `;
