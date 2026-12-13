@@ -252,10 +252,18 @@ export async function buildArenaState(env: WorkerEnv) {
   const tier4cPoolBytes = accs[12]?.data?.[0] ? base64ToBytes(accs[12].data[0]) : null
   const protoCfgAcc = accs[13] ?? null
   const protoCfgBytes = protoCfgAcc?.data?.[0] ? base64ToBytes(protoCfgAcc.data[0]) : null
-  const protocolConfigInitialized = Boolean(
-    protoCfgAcc && protoCfgAcc.owner === ADDR.TORO_PROTOCOL_PROGRAM && protoCfgBytes && protoCfgBytes.length >= 1440,
-  )
   const protoProgDataBytes = accs[14]?.data?.[0] ? base64ToBytes(accs[14].data[0]) : null
+  // A closed upgradeable program leaves its ProgramData account empty; never report it as live.
+  const protocolProgramClosed = !(
+    protoProgDataBytes && protoProgDataBytes.length >= 45 && readU32LE(protoProgDataBytes, 0) === 3
+  )
+  const protocolConfigInitialized = Boolean(
+    !protocolProgramClosed &&
+      protoCfgAcc &&
+      protoCfgAcc.owner === ADDR.TORO_PROTOCOL_PROGRAM &&
+      protoCfgBytes &&
+      protoCfgBytes.length >= 1440,
+  )
   let protocolLastDeploySlot = 0
   let protocolUpgradeAuthority: string | null = null
   if (protoProgDataBytes && protoProgDataBytes.length >= 45 && readU32LE(protoProgDataBytes, 0) === 3) {
@@ -822,12 +830,13 @@ export async function buildArenaState(env: WorkerEnv) {
       programData: ADDR.TORO_PROTOCOL_PROGRAM_DATA,
       protocolConfig: ADDR.TORO_PROTOCOL_CONFIG,
       protocolConfigInitialized,
+      programClosed: protocolProgramClosed,
       protocolConfigBytes: protoCfgBytes?.length ?? 0,
       lastDeploySlot: protocolLastDeploySlot,
       upgradeAuthority: protocolUpgradeAuthority,
       moduleMask: MONOLITH_CAPABILITIES.moduleMask,
       moduleMaskHex: MONOLITH_CAPABILITIES.moduleMaskHex,
-      liveModuleCount: MONOLITH_CAPABILITIES.liveModuleCount,
+      liveModuleCount: protocolProgramClosed ? 0 : MONOLITH_CAPABILITIES.liveModuleCount,
       totalModuleCount: MONOLITH_CAPABILITIES.totalModuleCount,
       liveModules: MONOLITH_CAPABILITIES.liveModules,
       appUrl: MONOLITH_CAPABILITIES.appUrl,

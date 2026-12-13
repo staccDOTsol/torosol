@@ -1172,8 +1172,8 @@ export function App() {
               <a href="/.well-known/mcp.json" target="_blank" rel="noopener noreferrer">MCP</a>
               <a href={LINKS.GITHUB} target="_blank" rel="noreferrer">GitHub</a>
               <a href={LINKS.STACCGOLDMINE} target="_blank" rel="noreferrer">staccgoldmine.fun</a>
-              <a href={LINKS.SOLSCAN_PROTOCOL} target="_blank" rel="noreferrer">
-                {`${CHAIN.TORO_PROTOCOL_PROGRAM.slice(0, 8)}...${CHAIN.TORO_PROTOCOL_PROGRAM.slice(-4)}`}
+              <a href={LINKS.SOLSCAN_PROTOCOL} target="_blank" rel="noreferrer" title="Program closed on mainnet (read-only archive)">
+                {`${CHAIN.TORO_PROTOCOL_PROGRAM.slice(0, 8)}...${CHAIN.TORO_PROTOCOL_PROGRAM.slice(-4)} (closed)`}
               </a>
               <a href={LINKS.GITHUB_PROTOCOL} target="_blank" rel="noreferrer">Protocol</a>
               <a href={LINKS.LEAN_PROTOCOL} target="_blank" rel="noreferrer">Proofs</a>

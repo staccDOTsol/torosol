@@ -150,6 +150,7 @@ export interface ArenaState {
     programData: string
     protocolConfig: string
     protocolConfigInitialized: boolean
+    programClosed?: boolean
     protocolConfigBytes: number
     lastDeploySlot: number
     upgradeAuthority: string | null
