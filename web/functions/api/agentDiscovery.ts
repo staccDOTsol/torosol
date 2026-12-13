@@ -74,8 +74,10 @@ export async function buildLlmsTxt(env: WorkerEnv, full = false): Promise<string
 - Live Blender Directory (read-only): ${origin}/api/blender/discover
 - Live Blender Vault Snapshot (programRetired truth): ${origin}/api/blender/vault
 - BlenderVaults Quant Archive UI: ${origin}/blender/
-- Remote Streamable HTTP MCP: ${origin}/mcp (non-custodial tools)
+- Remote Streamable HTTP MCP: ${origin}/mcp (GET metadata + POST JSON-RPC 2.0, non-custodial tools)
 - MCP Manifest: ${origin}/.well-known/mcp.json (also ${origin}/api/mcp)
+- A2A Agent Card: ${origin}/.well-known/agent-card.json
+- x402 Discovery Metadata: ${origin}/.well-known/x402.json (alias ${origin}/.well-known/x402)
 - OpenAPI 3.1 Spec: ${origin}/openapi.json
 - Solana Actions v2.2 / Blinks: ${origin}/actions.json
 - toroSOL Token Metadata JSON: ${origin}/toro.json
@@ -189,25 +191,37 @@ export function buildOpenApiSpec(origin = 'https://torosol.fun') {
   return {
     openapi: '3.1.0',
     info: {
-      title: 'torosol.fun API (toroSOL + toro-protocol v2.2)',
+      title: 'torosol.fun API (toroSOL StakePool + Blender Archive)',
       version: '2.2.0',
       description:
-        'Non-custodial Solana mainnet indexer, live OHLCV charting, searcher bounty feed, Solana Actions v2.2 Blinks, and unsigned transaction builders for toroSOL and toro-protocol (62c8kgj1MYxCsXqVkxBuTcdKZaBu5rwvkrH1uRpLAiHm). Zero KV writes on reads.',
+        'Non-custodial Solana mainnet indexer, live toroSOL Sanctum StakePool NAV, OHLCV charting, Blender read-only archive, Solana Actions v2.2 Blinks, and unsigned transaction builders. Powered by Holosol x402 SuperRPC. Zero KV writes on reads.',
       contact: { name: 'torosol.fun', url: origin },
+      'x-guidance':
+        'All torosol.fun HTTP endpoints and /mcp tools are free, public, and non-custodial (zero API keys, zero server signing). Live mainnet execution covers toroSOL Sanctum StakePool mint/redeem and Orca SOL/toroSOL pools; toro-protocol 62c8kgj1 and Blender programs are closed read-only archives. RPC traffic runs on Holosol x402 SuperRPC (https://holosol.xyz/.well-known/x402.json).',
     },
     servers: [{ url: origin, description: 'Solana Mainnet Production Edge' }],
     paths: {
       '/api/state': {
         get: {
           operationId: 'getProtocolState',
-          summary: 'Live toroSOL NAV, epoch-scheduled fee telemetry, StakePool backing, 24h DEX volume, and Orca pools',
+          summary: 'Fetch live toroSOL NAV, fee telemetry, and StakePool state',
+          security: [],
           responses: { '200': { description: 'Live protocol state JSON' } },
+        },
+      },
+      '/api/rpc/health': {
+        get: {
+          operationId: 'getRpcHealth',
+          summary: 'Check live Solana RPC health and Holosol failover status',
+          security: [],
+          responses: { '200': { description: 'Live RPC pool health JSON' } },
         },
       },
       '/api/assets': {
         get: {
           operationId: 'listAssets',
-          summary: 'Live screener across toroSOL, LaunchedLsts, and recursive PR #694 WrapVaults with 3-rail fees & authorities',
+          summary: 'List toroSOL, LaunchedLst, and WrapVault assets with fees',
+          security: [],
           parameters: [
             { name: 'kind', in: 'query', schema: { type: 'string' } },
             { name: 'q', in: 'query', schema: { type: 'string' } },
@@ -218,14 +232,16 @@ export function buildOpenApiSpec(origin = 'https://torosol.fun') {
       '/api/fleet': {
         get: {
           operationId: 'getFleetTelemetry',
-          summary: 'Current fleet telemetry',
+          summary: 'Fetch current toroSOL fleet telemetry',
+          security: [],
           responses: { '200': { description: 'Fleet telemetry JSON' } },
         },
       },
       '/api/candles': {
         get: {
           operationId: 'getCandles',
-          summary: 'Real on-chain OHLCV candles with monotonic NAV floor overlay and historical burn markers',
+          summary: 'Fetch on-chain OHLCV candles with NAV floor and burns',
+          security: [],
           parameters: [
             { name: 'mint', in: 'query', schema: { type: 'string', default: ADDR.TORO_MINT } },
             { name: 'tf', in: 'query', schema: { type: 'string', enum: ['1m', '5m', '15m', '1h', '4h', '1d'], default: '15m' } },
@@ -237,7 +253,8 @@ export function buildOpenApiSpec(origin = 'https://torosol.fun') {
       '/api/events': {
         get: {
           operationId: 'listEvents',
-          summary: 'Live decoded Anchor emit_cpi! + Token-2022 Burn + Swap + 60/40 Crank feed',
+          summary: 'List decoded Anchor, Token-2022 Burn, Swap, and Crank events',
+          security: [],
           parameters: [
             { name: 'mint', in: 'query', schema: { type: 'string' } },
             { name: 'kind', in: 'query', schema: { type: 'string' } },
@@ -249,14 +266,16 @@ export function buildOpenApiSpec(origin = 'https://torosol.fun') {
       '/api/bounties': {
         get: {
           operationId: 'listBounties',
-          summary: 'Live searcher and keeper bounty feed across 62c8kgj1 LaunchedLsts, WrapVaults, ManagedPairs, and RouterFeeVault',
+          summary: 'List searcher and keeper bounties across protocol pools',
+          security: [],
           responses: { '200': { description: 'Ranked crankable bounty targets JSON' } },
         },
       },
       '/api/portfolio': {
         get: {
           operationId: 'getPortfolio',
-          summary: 'Live wallet balances, up-only floor gain vs plain SOL, holder rank, and burn score',
+          summary: 'Inspect wallet balances, floor gain, and holder rank',
+          security: [],
           parameters: [{ name: 'wallet', in: 'query', required: true, schema: { type: 'string' } }],
           responses: { '200': { description: 'Wallet portfolio JSON' } },
         },
@@ -264,14 +283,16 @@ export function buildOpenApiSpec(origin = 'https://torosol.fun') {
       '/api/lp-pools': {
         get: {
           operationId: 'listLpPools',
-          summary: 'Live Orca Whirlpool CLMM pools with TVL, tick state, fee tiers, and T22 status',
+          summary: 'List live Orca Whirlpool CLMM pools and tick state',
+          security: [],
           responses: { '200': { description: 'LP pools JSON' } },
         },
       },
       '/api/prepare-route': {
         post: {
           operationId: 'prepareRoute',
-          summary: 'Quote or build simulated unsigned v0 / 0x81-v1 atomic swap, wrap, unwrap, or LST route transaction',
+          summary: 'Quote or build unsigned swap, wrap, or LST route tx',
+          security: [],
           requestBody: {
             required: true,
             content: {
@@ -299,7 +320,8 @@ export function buildOpenApiSpec(origin = 'https://torosol.fun') {
       '/api/prepare-mint': {
         post: {
           operationId: 'prepareMintToroSol',
-          summary: 'Build 0% direct NAV StakePool DepositSol unsigned transaction for toroSOL with auto epoch sync',
+          summary: 'Build unsigned 0% fee StakePool DepositSol mint tx',
+          security: [],
           requestBody: {
             required: true,
             content: {
@@ -322,7 +344,8 @@ export function buildOpenApiSpec(origin = 'https://torosol.fun') {
       '/api/prepare-burn': {
         post: {
           operationId: 'prepareBurnOrRedeem',
-          summary: 'Build direct burn-to-floor or StakePool/Sanctum exit unsigned transaction',
+          summary: 'Build unsigned burn-to-floor or StakePool redeem tx',
+          security: [],
           requestBody: {
             required: true,
             content: {
@@ -347,7 +370,8 @@ export function buildOpenApiSpec(origin = 'https://torosol.fun') {
       '/api/prepare-crank': {
         post: {
           operationId: 'prepareCrank',
-          summary: 'Build permissionless 60/40 crank & 1.5% caller bounty unsigned transaction',
+          summary: 'Build unsigned 60/40 crank tx (archived 62c8kgj1)',
+          security: [],
           requestBody: {
             required: true,
             content: {
@@ -381,7 +405,8 @@ export function buildOpenApiSpec(origin = 'https://torosol.fun') {
       '/api/prepare-create': {
         post: {
           operationId: 'prepareLaunch',
-          summary: 'Build unsigned launchpad transactions for a new StakePool T22 LST or PR #694 Shield Wrap',
+          summary: 'Build unsigned launchpad tx (archived 62c8kgj1)',
+          security: [],
           requestBody: {
             required: true,
             content: {
@@ -410,21 +435,24 @@ export function buildOpenApiSpec(origin = 'https://torosol.fun') {
       '/api/blender/simulate': {
         get: {
           operationId: 'simulateDeltaNeutralTorosolLp',
-          summary: 'Read confirmed Blender accounts and calculate an optional explicit allocation scenario',
+          summary: 'Read Blender archive accounts and optional scenario math',
+          security: [],
           responses: { '200': { description: 'Confirmed vault and mint observations. Optional scenario outputs are nullable when assumptions are missing.' } },
         },
       },
       '/api/blender/discover': {
         get: {
           operationId: 'discoverBlender',
-          summary: 'List mainnet Blender accounts and their links',
+          summary: 'List mainnet Blender archive accounts and program status',
+          security: [],
           responses: { '200': { description: 'Confirmed Blender accounts grouped by type' }, '503': { description: 'Mainnet RPC unavailable' } },
         },
       },
       '/api/blender/vault': {
         get: {
           operationId: 'getBlenderVaultState',
-          summary: 'Read a mainnet Blender vault and optional wallet token balances',
+          summary: 'Read mainnet Blender archive vault and wallet balances',
+          security: [],
           parameters: ['vault', 'wallet'].map(name => ({ name, in: 'query', schema: { type: 'string' } })),
           responses: { '200': { description: 'Live mainnet BlenderVault state and optional wallet balances' } },
         },
@@ -432,26 +460,30 @@ export function buildOpenApiSpec(origin = 'https://torosol.fun') {
       '/api/blender/prepare-tx': {
         post: {
           operationId: 'prepareBlenderVaultTx',
-          summary: 'Build & simulate non-custodial Solana Mainnet BlenderVault deposit (USDC -> bVAULT) or withdraw (bVAULT -> USDC) unsigned transaction',
+          summary: 'Build unsigned Blender vault tx (archived read-only)',
+          security: [],
           responses: { '200': { description: 'Unsigned transaction base64 + mainnet simulation' } },
         },
       },
       '/mcp': {
         post: {
           operationId: 'mcpJsonRpc',
-          summary: 'Remote Stateless Streamable HTTP MCP JSON-RPC 2.0 endpoint (non-custodial tools)',
+          summary: 'Call stateless Streamable HTTP MCP JSON-RPC 2.0 endpoint',
+          security: [],
           responses: { '200': { description: 'MCP JSON-RPC 2.0 response' } },
         },
         get: {
           operationId: 'getMcpManifest',
-          summary: 'Remote MCP server manifest and tool directory',
+          summary: 'Fetch remote MCP server metadata and tool directory',
+          security: [],
           responses: { '200': { description: 'MCP server manifest JSON' } },
         },
       },
       '/actions.json': {
         get: {
           operationId: 'getActionsRules',
-          summary: 'Solana Actions v2.2 / Dialect Blinks routing rules',
+          summary: 'Fetch Solana Actions v2.2 and Dialect Blinks rules',
+          security: [],
           responses: { '200': { description: 'Actions rules JSON' } },
         },
       },
@@ -466,7 +498,7 @@ export async function handleLlmsRoute(
   contentType = 'text/plain; charset=utf-8',
 ): Promise<Response> {
   if (request.method === 'OPTIONS') return textResponse('', contentType, 'OPTIONS', 300)
-  const cacheUrl = `https://torosol.fun/__internal_cache/${full ? 'llms_full_v6' : 'llms_txt_v6'}`
+  const cacheUrl = `https://torosol.fun/__internal_cache/${full ? 'llms_full_v7' : 'llms_txt_v7'}`
   const cached = await matchEdgeCache<{ text: string; at: number }>(cacheUrl)
   if (cached && cached.text && Date.now() - cached.at < DISCOVERY_EDGE_TTL_S * 1000) {
     return textResponse(cached.text, contentType, request.method)

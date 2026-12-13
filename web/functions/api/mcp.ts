@@ -667,11 +667,135 @@ function wellKnownJson(request: Request, payload: unknown, status = 200, maxAge 
   })
 }
 
+export function buildWellKnownX402(origin = 'https://torosol.fun') {
+  return {
+    version: 1,
+    x402Version: 2,
+    name: 'torosol.fun',
+    description:
+      'Free non-custodial toroSOL StakePool, Token-2022 telemetry, and Blender mainnet archive APIs powered by Holosol x402 SuperRPC.',
+    origin,
+    pricingModel: 'free-public-read-api',
+    resources: [] as string[],
+    paymentRail: {
+      provider: 'Holosol x402 SuperRPC',
+      origin: 'https://holosol.xyz',
+      manifest: 'https://holosol.xyz/.well-known/x402.json',
+      alias: 'https://holosol.xyz/.well-known/x402',
+      rpcEndpoint: 'https://holosol.xyz/rpc',
+    },
+    freeEndpoints: [
+      `${origin}/api/state`,
+      `${origin}/api/assets`,
+      `${origin}/api/rpc/health`,
+      `${origin}/api/candles`,
+      `${origin}/api/events`,
+      `${origin}/api/lp-pools`,
+      `${origin}/api/bounties`,
+      `${origin}/api/portfolio`,
+      `${origin}/api/blender/discover`,
+      `${origin}/api/blender/vault`,
+      `${origin}/api/blender/simulate`,
+      `${origin}/mcp`,
+    ],
+    discovery: {
+      mcp: `${origin}/.well-known/mcp.json`,
+      mcpEndpoint: `${origin}/mcp`,
+      agentCard: `${origin}/.well-known/agent-card.json`,
+      openapi: `${origin}/openapi.json`,
+      llmsTxt: `${origin}/llms.txt`,
+      actionsJson: `${origin}/actions.json`,
+    },
+  }
+}
+
+export function buildAgentCard(origin = 'https://torosol.fun') {
+  return {
+    name: 'torosol.fun (toroSOL StakePool + Blender Archive Agent)',
+    description:
+      'Non-custodial Solana mainnet agent for live toroSOL Sanctum StakePool NAV, Token-2022 transfer-fee telemetry, Orca pools, unsigned mint/redeem builders, and read-only Blender mainnet archive data, powered by Holosol x402 SuperRPC.',
+    url: origin,
+    version: MCP_SERVER_INFO.version,
+    provider: {
+      organization: 'torosol.fun',
+      url: origin,
+    },
+    documentationUrl: `${origin}/llms-full.txt`,
+    capabilities: {
+      streaming: true,
+      pushNotifications: false,
+      stateTransitionHistory: false,
+    },
+    authentication: {
+      schemes: ['none'],
+      required: false,
+      x402Manifest: `${origin}/.well-known/x402.json`,
+      paymentRailManifest: 'https://holosol.xyz/.well-known/x402.json',
+      mcpManifest: `${origin}/.well-known/mcp.json`,
+    },
+    defaultInputModes: ['application/json'],
+    defaultOutputModes: ['application/json'],
+    programStatus: {
+      live: ['toroSOL Sanctum StakePool', 'Orca SOL/toroSOL CLMM pools'],
+      closedReadOnlyArchive: [
+        'toro-protocol 62c8kgj1',
+        'Blender Vaults',
+        'Blender Venue',
+        'Blender Binary',
+      ],
+    },
+    skills: [
+      {
+        id: 'torosol-stakepool-nav',
+        name: 'Live toroSOL StakePool NAV & Token-2022 Telemetry',
+        description:
+          'Query live toroSOL StakePool backing, NAV floor, Token-2022 epoch-scheduled transfer fees, and Orca Whirlpool state.',
+        tags: ['solana', 'torosol', 'stakepool', 'lst', 'token-2022', 'nav'],
+        examples: [`GET ${origin}/api/state`, `GET ${origin}/api/assets`],
+      },
+      {
+        id: 'torosol-mint-redeem-builder',
+        name: 'Non-Custodial toroSOL StakePool Mint & Redeem Builder',
+        description:
+          'Construct unsigned 0% fee StakePool DepositSol mint transactions and instant StakePool/Sanctum redeem quotes.',
+        tags: ['solana', 'non-custodial', 'unsigned-tx', 'mint', 'redeem'],
+        examples: [
+          `POST ${origin}/api/prepare-mint {"payer":"<pubkey>","solAmount":1}`,
+          `POST ${origin}/mcp {"jsonrpc":"2.0","id":1,"method":"tools/list"}`,
+        ],
+      },
+      {
+        id: 'torosol-market-candles-events',
+        name: 'On-Chain Candles, Decoded Events & Portfolio Inspector',
+        description:
+          'Fetch real on-chain OHLCV candles with monotonic NAV floor overlays, decoded protocol events, and wallet holdings.',
+        tags: ['solana', 'ohlcv', 'events', 'portfolio', 'orca'],
+        examples: [
+          `GET ${origin}/api/candles?tf=15m&limit=120`,
+          `GET ${origin}/api/portfolio?wallet=<pubkey>`,
+        ],
+      },
+      {
+        id: 'blender-mainnet-archive',
+        name: 'BlenderVaults Mainnet Read-Only Archive & Scenario Math',
+        description:
+          'Inspect retired mainnet BlenderVaults, BlenderVenue, and BlenderBinary accounts and run optional scenario calculations.',
+        tags: ['solana', 'blender', 'archive', 'read-only', 'quant'],
+        examples: [
+          `GET ${origin}/api/blender/discover`,
+          `GET ${origin}/api/blender/vault`,
+        ],
+      },
+    ],
+  }
+}
+
 /**
  * Handles every `/.well-known/*` path not already routed (`actions.json`, `mcp.json`):
- * serves `/.well-known/mcp/server-card.json` + `/.well-known/glama.json`, and returns a strict
- * `404 application/json` for everything else (never SPA HTML), so RFC 9728 OAuth probes
- * (`oauth-protected-resource`, `oauth-authorization-server`) cleanly detect "no auth required".
+ * serves `/.well-known/x402`, `/.well-known/x402.json`, `/.well-known/agent-card.json`
+ * (`/.well-known/agent.json`), `/.well-known/mcp/server-card.json`, and `/.well-known/glama.json`,
+ * and returns a strict `404 application/json` for everything else (never SPA HTML), so RFC 9728
+ * OAuth probes cleanly detect "no auth required".
  */
 export function handleWellKnownDiscovery(request: Request, env: WorkerEnv, pathname: string): Response {
   if (request.method === 'OPTIONS') return wellKnownJson(request, null, 204)
@@ -681,6 +805,12 @@ export function handleWellKnownDiscovery(request: Request, env: WorkerEnv, pathn
   const origin = env.PUBLIC_ORIGIN ? env.PUBLIC_ORIGIN.replace(/\/$/, '') : 'https://torosol.fun'
   const path = pathname.replace(/\/+$/, '')
 
+  if (path === '/.well-known/x402' || path === '/.well-known/x402.json') {
+    return wellKnownJson(request, buildWellKnownX402(origin))
+  }
+  if (path === '/.well-known/agent-card.json' || path === '/.well-known/agent.json') {
+    return wellKnownJson(request, buildAgentCard(origin))
+  }
   if (path === '/.well-known/mcp/server-card.json' || path === '/.well-known/mcp/server-card') {
     return wellKnownJson(request, buildMcpServerCard(origin))
   }
@@ -701,7 +831,7 @@ export function handleWellKnownDiscovery(request: Request, env: WorkerEnv, pathn
       error: 'Not Found',
       path,
       hint:
-        'No OAuth: torosol.fun MCP is public and unauthenticated. See /.well-known/mcp.json, /.well-known/mcp/server-card.json, /.well-known/actions.json',
+        'No OAuth: torosol.fun MCP is public and unauthenticated. See /.well-known/mcp.json, /.well-known/agent-card.json, /.well-known/x402.json, /.well-known/mcp/server-card.json, /.well-known/actions.json',
     },
     404,
   )
@@ -725,28 +855,21 @@ export function handleWellKnownMcp(request: Request, env: WorkerEnv): Response {
 export async function handleMcpEndpoint(request: Request, env: WorkerEnv): Promise<Response> {
   if (request.method === 'OPTIONS') return mcpJson(null, 204)
   if (request.method === 'GET' || request.method === 'HEAD') {
-    // Streamable HTTP spec: this stateless server offers no server-initiated SSE stream, so
-    // GET /mcp MUST return 405 (clients then fall back to POST). Discovery JSON stays at
-    // /.well-known/mcp.json and /api/mcp.
     const origin = env.PUBLIC_ORIGIN ? env.PUBLIC_ORIGIN.replace(/\/$/, '') : 'https://torosol.fun'
     return new Response(
       request.method === 'HEAD'
         ? null
         : JSON.stringify({
+            ...buildMcpManifest(origin),
             jsonrpc: '2.0',
-            id: null,
-            error: {
-              code: -32000,
-              message: 'Method Not Allowed: use POST for JSON-RPC. Server manifest at /.well-known/mcp.json',
-            },
-            manifest: `${origin}/.well-known/mcp.json`,
+            note: 'Send MCP JSON-RPC 2.0 requests via POST /mcp.',
           }),
       {
-        status: 405,
+        status: 200,
         headers: {
           'Content-Type': 'application/json; charset=utf-8',
-          Allow: 'POST, OPTIONS',
-          'Cache-Control': 'no-store',
+          'Cache-Control': 'public, max-age=300, s-maxage=300',
+          'X-Content-Type-Options': 'nosniff',
           ...MCP_CORS_HEADERS,
         },
       },
