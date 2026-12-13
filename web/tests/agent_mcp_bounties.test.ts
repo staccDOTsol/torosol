@@ -100,6 +100,15 @@ describe('Remote Stateless MCP, AI-Agent Discovery & Live Searcher Bounties (0 K
     expect(mdTxt).not.toContain('null/api/rpc/health')
     expect(mdTxt).not.toContain('\u2014')
 
+    // HTML response on GET / must also emit Vary: Accept to prevent CDN cache collision
+    const htmlRes = await worker.fetch(
+      new Request('https://torosol.fun/', { headers: { Accept: 'text/html' } }),
+      env,
+      makeCtx(),
+    )
+    expect(htmlRes.status).toBe(200)
+    expect(htmlRes.headers.get('Vary')).toContain('Accept')
+
     for (const mcpPath of ['/.well-known/mcp.json', '/api/mcp']) {
       const res = await worker.fetch(new Request(`https://torosol.fun${mcpPath}`), env, makeCtx())
       expect(res.status).toBe(200)
