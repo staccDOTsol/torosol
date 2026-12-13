@@ -1576,6 +1576,7 @@ export default {
           const headers = new Headers(assetRes.headers)
           headers.delete('Content-Length')
           headers.set('Cache-Control', 'public, max-age=30, stale-while-revalidate=120')
+          if (pathname === '/') headers.set('Vary', 'Accept')
           if (request.method === 'HEAD') {
             return new Response(null, { status: assetRes.status, headers })
           }
@@ -1590,6 +1591,15 @@ export default {
           }),
         )
       }
+    }
+
+    if (pathname === '/') {
+      const headers = new Headers(assetRes.headers)
+      headers.set('Vary', 'Accept')
+      return new Response(request.method === 'HEAD' ? null : assetRes.body, {
+        status: assetRes.status,
+        headers,
+      })
     }
 
     return assetRes
