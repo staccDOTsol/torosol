@@ -1180,7 +1180,25 @@ export function App() {
               <a href={LINKS.GITHUB_PROTOCOL} target="_blank" rel="noreferrer">Protocol</a>
               <a href={LINKS.LEAN_PROTOCOL} target="_blank" rel="noreferrer">Proofs</a>
               <a href={LINKS.SOLSCAN_MINT} target="_blank" rel="noreferrer">Solscan</a>
-              <a href="/llms.txt" target="_blank" rel="noreferrer">Docs</a>
+              <a
+                href="/llms.txt"
+                target="_blank"
+                rel="noreferrer"
+                title="Machine-readable developer & AI agent docs (also via Accept: text/markdown on /)"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  padding: '2px 8px',
+                  borderRadius: 999,
+                  border: '1px solid rgba(16,229,160,0.45)',
+                  background: 'rgba(16,229,160,0.08)',
+                  color: '#10e5a0',
+                  fontWeight: 700,
+                }}
+              >
+                DEV · /llms.txt
+              </a>
               {hypeLink && (
                 <a
                   href={hypeLink.url}
