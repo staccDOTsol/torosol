@@ -80,7 +80,6 @@ const gpaCooldownMap = new Map<string, EndpointCooldown>()
 const wsCooldownMap = new Map<string, EndpointCooldown>()
 
 let holosolCache: { status: HolosolStatus; atMs: number } | null = null
-let holosolInFlight: Promise<HolosolStatus> | null = null
 let activeHolosolKeyIdx = 0
 
 export function resetRpcCircuitBreakersForTest(): void {
@@ -88,7 +87,6 @@ export function resetRpcCircuitBreakersForTest(): void {
   gpaCooldownMap.clear()
   wsCooldownMap.clear()
   holosolCache = null
-  holosolInFlight = null
   activeHolosolKeyIdx = 0
 }
 
@@ -356,17 +354,17 @@ export async function refreshHolosolHealth(env: WorkerEnv, force = false): Promi
   if (!force && holosolCache && now - holosolCache.atMs < HOLOSOL_HEALTH_TTL_MS) {
     return holosolCache.status
   }
-  if (holosolInFlight) return holosolInFlight
-
+  // Never store/share a pending network Promise across Cloudflare Worker requests: if a probe
+  // outlives the request that created it, awaiting it from another request throws
+  // "This promise was created by a request that has since ended". Cache resolved values only.
   const cand = resolveHolosolCandidateUrls(env)
-  holosolInFlight = (async (): Promise<HolosolStatus> => {
-    const checkedAt = new Date().toISOString()
-    try {
-      const res = await fetch(HOLOSOL_HEALTH_URL, {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
-        signal: AbortSignal.timeout(HOLOSOL_HEALTH_TIMEOUT_MS),
-      })
+  const checkedAt = new Date().toISOString()
+  try {
+    const res = await fetch(HOLOSOL_HEALTH_URL, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(HOLOSOL_HEALTH_TIMEOUT_MS),
+    })
       if (!res.ok) {
         const st: HolosolStatus = {
           healthUrl: HOLOSOL_HEALTH_URL,
@@ -455,35 +453,27 @@ export async function refreshHolosolHealth(env: WorkerEnv, force = false): Promi
       }
       holosolCache = { status: st, atMs: Date.now() }
       return st
-    } finally {
-      holosolInFlight = null
     }
-  })()
-
-  return holosolInFlight
 }
 
 export async function ensureHolosolInitialized(env: WorkerEnv): Promise<void> {
   // Holosol (fleet-token authenticated) is promoted to primary only when a credential is configured;
   // Helius RPC_URL + public pool remain the automatic failover behind it.
   if (!env.HOLOSOL_RPC_URL && !env.HOLOSOL_API_KEY && !env.HOLOSOL_FLEET_TOKEN) return
+  const now = Date.now()
+  if (holosolCache && now - holosolCache.atMs < HOLOSOL_HEALTH_TTL_MS) return
   const apiKey = (env.HOLOSOL_FLEET_TOKEN || env.HOLOSOL_API_KEY || '').trim()
-  if (!holosolCache && apiKey) {
+  if (apiKey || env.HOLOSOL_RPC_URL) {
     try {
       await refreshHolosolHealth(env, false)
     } catch {}
-    return
   }
-  maybeTriggerHolosolHealthRefresh(env)
 }
 
-export function maybeTriggerHolosolHealthRefresh(env: WorkerEnv): void {
-  // Do not fire background network probes when an explicit custom/test RPC_URL is pinned
-  if (env.RPC_URL && !env.HOLOSOL_RPC_URL && !env.HOLOSOL_API_KEY) return
-  const now = Date.now()
-  if (holosolInFlight) return
-  if (holosolCache && now - holosolCache.atMs < HOLOSOL_HEALTH_TTL_MS) return
-  void refreshHolosolHealth(env, false).catch(() => {})
+export function maybeTriggerHolosolHealthRefresh(_env: WorkerEnv): void {
+  // Intentionally no-op: unawaited background fetch() calls in Cloudflare Workers are cancelled
+  // on request end and must never create cross-request promises. Refreshes happen synchronously
+  // (bounded by HOLOSOL_HEALTH_TIMEOUT_MS) in ensureHolosolInitialized / probeRpcHealth.
 }
 
 export async function fetchHolosolWsTicketUrl(env: WorkerEnv): Promise<string | null> {
