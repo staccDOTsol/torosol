@@ -1130,12 +1130,12 @@ export function App() {
                 <span>
                   Powered by{' '}
                   <a
-                    href="/api/rpc/health"
+                    href={LINKS.HOLOSOL}
                     target="_blank"
                     rel="noopener noreferrer"
                     style={{ color: '#10e5a0', fontWeight: 600 }}
                   >
-                    Solana Mainnet Hedged RPC
+                    Holosol x402 RPC (holosol.xyz)
                   </a>
                   {' · '}
                   <a
@@ -1168,6 +1168,8 @@ export function App() {
               >
                 Network
               </a>
+              <a href={LINKS.HOLOSOL} target="_blank" rel="noopener noreferrer">holosol.xyz</a>
+              <a href="https://holosol.xyz/.well-known/x402.json" target="_blank" rel="noopener noreferrer">x402.json</a>
               <a href="/api/rpc/health" target="_blank" rel="noopener noreferrer">RPC Health</a>
               <a href="/.well-known/mcp.json" target="_blank" rel="noopener noreferrer">MCP</a>
               <a href={LINKS.GITHUB} target="_blank" rel="noreferrer">GitHub</a>

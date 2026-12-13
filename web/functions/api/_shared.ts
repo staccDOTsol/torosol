@@ -17,6 +17,7 @@ export interface WorkerEnv {
   HELIUS_WEBHOOK_SECRET?: string
   HOLOSOL_RPC_URL?: string
   HOLOSOL_API_KEY?: string
+  HOLOSOL_FLEET_TOKEN?: string
   WS_RPC_URL?: string
   HELIUS_WS_URL?: string
   SOLANA_WS_URL?: string
@@ -92,7 +93,7 @@ export function resetRpcCircuitBreakersForTest(): void {
 }
 
 export function getHolosolApiKeys(env: WorkerEnv): string[] {
-  const raw = String(env.HOLOSOL_API_KEY || '')
+  const raw = String(env.HOLOSOL_FLEET_TOKEN || env.HOLOSOL_API_KEY || '')
   if (!raw.trim()) return []
   return Array.from(
     new Set(
@@ -463,10 +464,10 @@ export async function refreshHolosolHealth(env: WorkerEnv, force = false): Promi
 }
 
 export async function ensureHolosolInitialized(env: WorkerEnv): Promise<void> {
-  // Never block RPC calls on retired unpaid Holosol health probes when a dedicated RPC_URL or HELIUS_RPC_URL is configured.
-  if (env.RPC_URL || env.HELIUS_RPC_URL || env.SOLANA_RPC_URL || env.RPC_ENDPOINT) return
-  if (!env.HOLOSOL_RPC_URL && !env.HOLOSOL_API_KEY) return
-  const apiKey = (env.HOLOSOL_API_KEY || '').trim()
+  // Holosol (fleet-token authenticated) is promoted to primary only when a credential is configured;
+  // Helius RPC_URL + public pool remain the automatic failover behind it.
+  if (!env.HOLOSOL_RPC_URL && !env.HOLOSOL_API_KEY && !env.HOLOSOL_FLEET_TOKEN) return
+  const apiKey = (env.HOLOSOL_FLEET_TOKEN || env.HOLOSOL_API_KEY || '').trim()
   if (!holosolCache && apiKey) {
     try {
       await refreshHolosolHealth(env, false)
