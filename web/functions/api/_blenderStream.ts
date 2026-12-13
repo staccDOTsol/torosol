@@ -100,7 +100,13 @@ export async function blenderStream(req: Request, env: WorkerEnv): Promise<Respo
   if (holosolTicketWs) {
     try {
       const endpoint = holosolTicketWs.replace(/^wss:/i, 'https:').replace(/^ws:/i, 'http:')
-      const result = await fetch(endpoint, { headers: { Upgrade: 'websocket' }, redirect: 'manual', signal: AbortSignal.timeout(5000) })
+      const fleetToken = (env.HOLOSOL_FLEET_TOKEN || '').trim()
+      const wsHeaders: Record<string, string> = { Upgrade: 'websocket' }
+      if (fleetToken && !holosolTicketWs.includes('ticket=')) {
+        wsHeaders['Authorization'] = `Bearer ${fleetToken}`
+        wsHeaders['X-Holosol-App'] = 'torosol.fun'
+      }
+      const result = await fetch(endpoint, { headers: wsHeaders, redirect: 'manual', signal: AbortSignal.timeout(5000) })
       if (result.status === 101 && result.webSocket) { upstream = result.webSocket }
       else {
         tripWsEndpoint(HOLOSOL_DEFAULT_WS_URL, `WS HTTP ${result.status}`, result.status)
