@@ -73,9 +73,23 @@ describe('Remote Stateless MCP, AI-Agent Discovery & Live Searcher Bounties (0 K
     expect(openapiText).not.toContain('\u2014')
     const openapi = JSON.parse(openapiText)
     expect(openapi.openapi).toBe('3.1.0')
+    expect(openapi.info.contact?.url).toBe('https://torosol.fun')
+    expect(typeof openapi.info['x-guidance']).toBe('string')
+    expect(openapi.servers).toHaveLength(1)
+    expect(openapi.servers[0].url).toBe('https://torosol.fun')
     expect(openapi.paths['/api/bounties']).toBeDefined()
+    expect(openapi.paths['/api/rpc/health']).toBeDefined()
     expect(openapi.paths['/mcp']).toBeDefined()
     expect(openapi.paths['/actions.json']).toBeDefined()
+    for (const [p, item] of Object.entries(openapi.paths as Record<string, Record<string, any>>)) {
+      for (const m of ['get', 'post', 'put', 'patch', 'delete']) {
+        if (!item[m]) continue
+        expect(Array.isArray(item[m].security)).toBe(true)
+        expect(item[m].summary.length).toBeLessThanOrEqual(63)
+        expect(item[m].summary).not.toMatch(/[\u2014\u2013]/)
+      }
+      expect(p.startsWith('/')).toBe(true)
+    }
 
     const sitemapRes = await worker.fetch(new Request('https://torosol.fun/sitemap.xml'), env, makeCtx())
     expect(sitemapRes.status).toBe(200)
@@ -119,10 +133,12 @@ describe('Remote Stateless MCP, AI-Agent Discovery & Live Searcher Bounties (0 K
       expect(json.toolCount).toBe(MCP_TOOLS.length)
       expect(MCP_TOOLS.some((tool) => tool.name === 'discover_blender')).toBe(true)
     }
-    // Streamable HTTP: stateless server offers no GET SSE stream -> 405 + Allow: POST, OPTIONS
+    // GET /mcp returns link-checker-safe 200 server metadata JSON
     const getMcp = await worker.fetch(new Request('https://torosol.fun/mcp'), env, makeCtx())
-    expect(getMcp.status).toBe(405)
-    expect(getMcp.headers.get('Allow')).toBe('POST, OPTIONS')
+    expect(getMcp.status).toBe(200)
+    const getMcpJson = (await getMcp.json()) as any
+    expect(getMcpJson.name).toBe('torosol-mcp')
+    expect(getMcpJson.toolCount).toBe(MCP_TOOLS.length)
   }, 20_000)
 
   test('2. POST /mcp Streamable HTTP JSON-RPC 2.0 handles initialize, tools/list, resources, prompts & OPTIONS CORS', async () => {

@@ -170,20 +170,23 @@ describe('[mcp-blinks-polish] MCP burn tools, ProtocolConfig offsets, GET /mcp 4
     }
   }, 30_000)
 
-  test('3. GET/HEAD /mcp return 405 Allow: POST, OPTIONS (Streamable HTTP), POST still works', async () => {
+  test('3. GET/HEAD /mcp return 200 server metadata JSON, POST JSON-RPC still works', async () => {
     const env = makeZeroKvEnv()
-    const sse = await worker.fetch(
-      new Request('https://torosol.fun/mcp', { headers: { Accept: 'text/event-stream' } }),
+    const getRes = await worker.fetch(
+      new Request('https://torosol.fun/mcp', { headers: { Accept: 'application/json' } }),
       env,
       makeCtx(),
     )
-    expect(sse.status).toBe(405)
-    expect(sse.headers.get('Allow')).toBe('POST, OPTIONS')
-    expect(sse.headers.get('Content-Type')).toContain('application/json')
-    expect(sse.headers.get('Access-Control-Allow-Origin')).toBe('*')
+    expect(getRes.status).toBe(200)
+    expect(getRes.headers.get('Content-Type')).toContain('application/json')
+    expect(getRes.headers.get('Access-Control-Allow-Origin')).toBe('*')
+    const getJson = (await getRes.json()) as any
+    expect(getJson.name).toBe('torosol-mcp')
+    expect(getJson.transport).toBe('streamable-http')
+    expect(getJson.toolCount).toBe(MCP_TOOLS.length)
 
     const head = await worker.fetch(new Request('https://torosol.fun/mcp', { method: 'HEAD' }), env, makeCtx())
-    expect(head.status).toBe(405)
+    expect(head.status).toBe(200)
     expect(await head.text()).toBe('')
 
     const init = await worker.fetch(
@@ -199,8 +202,32 @@ describe('[mcp-blinks-polish] MCP burn tools, ProtocolConfig offsets, GET /mcp 4
     expect(env.kvWrites()).toBe(0)
   })
 
-  test('4. /.well-known/* serves server-card + glama JSON and strict JSON 404s (never SPA HTML)', async () => {
+  test('4. /.well-known/* serves agent-card, x402, server-card + glama JSON and strict JSON 404s (never SPA HTML)', async () => {
     const env = makeZeroKvEnv()
+    for (const x402Path of ['/.well-known/x402', '/.well-known/x402.json']) {
+      const res = await worker.fetch(new Request(`https://torosol.fun${x402Path}`), env, makeCtx())
+      expect(res.status).toBe(200)
+      expect(res.headers.get('Content-Type')).toContain('application/json')
+      const txt = await res.text()
+      expect(txt).not.toMatch(/[\u2014\u2013]/)
+      const xJson = JSON.parse(txt)
+      expect(xJson.version).toBe(1)
+      expect(xJson.x402Version).toBe(2)
+      expect(xJson.paymentRail.origin).toBe('https://holosol.xyz')
+    }
+
+    for (const cardPath of ['/.well-known/agent-card.json', '/.well-known/agent.json']) {
+      const res = await worker.fetch(new Request(`https://torosol.fun${cardPath}`), env, makeCtx())
+      expect(res.status).toBe(200)
+      expect(res.headers.get('Content-Type')).toContain('application/json')
+      const txt = await res.text()
+      expect(txt).not.toMatch(/[\u2014\u2013]/)
+      const acJson = JSON.parse(txt)
+      expect(acJson.name).toContain('torosol.fun')
+      expect(Array.isArray(acJson.skills)).toBe(true)
+      expect(acJson.skills.length).toBeGreaterThanOrEqual(4)
+    }
+
     const card = await worker.fetch(new Request('https://torosol.fun/.well-known/mcp/server-card.json'), env, makeCtx())
     expect(card.status).toBe(200)
     expect(card.headers.get('Content-Type')).toContain('application/json')
