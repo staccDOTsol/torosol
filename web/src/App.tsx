@@ -1130,14 +1130,14 @@ export function App() {
                 <span>
                   Powered by{' '}
                   <a
-                    href={LINKS.HOLOSOL}
+                    href="/api/rpc/health"
                     target="_blank"
                     rel="noopener noreferrer"
                     style={{ color: '#10e5a0', fontWeight: 600 }}
                   >
-                    Holosol Bare-Metal x402 RPC (holosol.xyz)
+                    Solana Mainnet Hedged RPC
                   </a>
-                  {' · Pay with USDC / SOL / '}
+                  {' · '}
                   <a
                     href={LINKS.NOFLOWERS}
                     target="_blank"
@@ -1168,11 +1168,13 @@ export function App() {
               >
                 Network
               </a>
-              <a href={LINKS.HOLOSOL} target="_blank" rel="noopener noreferrer">holosol.xyz</a>
-              <a href={LINKS.HOLOSOL_X402} target="_blank" rel="noopener noreferrer">x402.json</a>
+              <a href="/api/rpc/health" target="_blank" rel="noopener noreferrer">RPC Health</a>
+              <a href="/.well-known/mcp.json" target="_blank" rel="noopener noreferrer">MCP</a>
               <a href={LINKS.GITHUB} target="_blank" rel="noreferrer">GitHub</a>
               <a href={LINKS.STACCGOLDMINE} target="_blank" rel="noreferrer">staccgoldmine.fun</a>
-              <a href={LINKS.SOLSCAN_PROTOCOL} target="_blank" rel="noreferrer">62c8kgj1...AiHm</a>
+              <a href={LINKS.SOLSCAN_PROTOCOL} target="_blank" rel="noreferrer" title="Program closed on mainnet (read-only archive)">
+                {`${CHAIN.TORO_PROTOCOL_PROGRAM.slice(0, 8)}...${CHAIN.TORO_PROTOCOL_PROGRAM.slice(-4)} (closed)`}
+              </a>
               <a href={LINKS.GITHUB_PROTOCOL} target="_blank" rel="noreferrer">Protocol</a>
               <a href={LINKS.LEAN_PROTOCOL} target="_blank" rel="noreferrer">Proofs</a>
               <a href={LINKS.SOLSCAN_MINT} target="_blank" rel="noreferrer">Solscan</a>

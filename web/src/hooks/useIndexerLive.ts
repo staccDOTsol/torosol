@@ -334,14 +334,22 @@ export function useIndexerLive(args: {
     connect()
     const handleUnload = () => {
       closed = true
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer)
+        retryTimer = null
+      }
       es?.close()
+      es = null
     }
     window.addEventListener('beforeunload', handleUnload)
+    window.addEventListener('pagehide', handleUnload)
     return () => {
       closed = true
       window.removeEventListener('beforeunload', handleUnload)
+      window.removeEventListener('pagehide', handleUnload)
       if (retryTimer !== null) window.clearTimeout(retryTimer)
       es?.close()
+      es = null
     }
   }, [mint, tf])
 

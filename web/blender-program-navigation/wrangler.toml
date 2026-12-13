@@ -1,0 +1,13 @@
+name = "torosol-blender-program-navigation"
+main = "worker.mjs"
+compatibility_date = "2025-02-14"
+workers_dev = false
+preview_urls = false
+
+[[routes]]
+pattern = "torosol.fun/blender/*"
+zone_name = "torosol.fun"
+
+[[routes]]
+pattern = "torosol.fun/.well-known/blender-programs.json"
+zone_name = "torosol.fun"

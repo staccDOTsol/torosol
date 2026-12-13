@@ -25,25 +25,22 @@ function computeFloorGainPct(asset: LaunchedAssetItem): number {
 }
 
 function buildSparklinePoints(asset: LaunchedAssetItem): { floor: number[]; spot: number[] } {
-  if (Array.isArray(asset.sparkline) && asset.sparkline.length >= 3) {
+  if (Array.isArray(asset.sparkline) && asset.sparkline.length >= 2) {
     const floor = asset.sparkline
+    if (Array.isArray(asset.spotSparkline) && asset.spotSparkline.length === floor.length) {
+      return { floor, spot: asset.spotSparkline }
+    }
     const mult = 1 + Math.max(0, asset.premiumBps || 0) / 10_000
-    const spot = floor.map((v, i) => Number((v * mult * (1 + Math.sin(i * 1.1) * 0.006)).toFixed(6)))
+    const spot = floor.map((v) => Number((v * mult).toFixed(6)))
     return { floor, spot }
   }
   const endFloor = Math.max(1, asset.navFloorSol || 1)
-  const startFloor = Math.max(1, 1 + (endFloor - 1) * 0.35)
+  const startFloor = Math.min(1, endFloor)
   const endSpot = Math.max(endFloor, asset.spotPriceSol || endFloor)
-  const n = 10
-  const floor: number[] = []
-  const spot: number[] = []
-  for (let i = 0; i < n; i++) {
-    const t = i / (n - 1)
-    const f = startFloor + (endFloor - startFloor) * Math.pow(t, 1.2)
-    floor.push(f)
-    spot.push(Math.max(f, f + (endSpot - endFloor) * (0.4 + 0.6 * t)))
+  return {
+    floor: [startFloor, endFloor],
+    spot: [Math.min(1, endSpot), endSpot],
   }
-  return { floor, spot }
 }
 
 function FloorSpotSparkline({ asset, idSuffix }: { asset: LaunchedAssetItem; idSuffix: string }) {

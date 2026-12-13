@@ -463,7 +463,9 @@ export async function refreshHolosolHealth(env: WorkerEnv, force = false): Promi
 }
 
 export async function ensureHolosolInitialized(env: WorkerEnv): Promise<void> {
-  if (env.RPC_URL && !env.HOLOSOL_RPC_URL && !env.HOLOSOL_API_KEY) return
+  // Never block RPC calls on retired unpaid Holosol health probes when a dedicated RPC_URL or HELIUS_RPC_URL is configured.
+  if (env.RPC_URL || env.HELIUS_RPC_URL || env.SOLANA_RPC_URL || env.RPC_ENDPOINT) return
+  if (!env.HOLOSOL_RPC_URL && !env.HOLOSOL_API_KEY) return
   const apiKey = (env.HOLOSOL_API_KEY || '').trim()
   if (!holosolCache && apiKey) {
     try {

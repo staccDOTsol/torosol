@@ -1233,14 +1233,15 @@ async function resolveLiveOgTagsForRoute(
   }
 
   if (pathname === '/explore') {
-    const assetsRes = await withTimeout(assets.handleGetAssets(env), 2_000, null)
-    const count = assetsRes?.assets.length || 4
+    const assetsRes = await withTimeout(assets.handleGetAssets(env), 2_500, null)
+    const count = assetsRes?.assets.length ?? null
     const toro = assetsRes?.assets.find((a) => a.mint === ADDR.TORO_MINT)
     const exploreNav = await resolveLiveToroNavForOg(env, toro?.navFloorSol)
     const navGain = exploreNav !== null ? ` (toroSOL +${((exploreNav - 1) * 100).toFixed(1)}%)` : ''
+    const countText = count !== null ? `${count} ` : ''
     return {
-      title: `Explore ${count} Live Up-Only Assets${navGain} | torosol.fun`,
-      description: `Live leaderboard of ${count} on-chain toroSOL-paired StakePool LSTs and PR #694 stacked wrappers with real-time up-only floor climb and 0% wrap mint.`,
+      title: `Explore ${countText}Live Up-Only Assets${navGain} | torosol.fun`,
+      description: `Live leaderboard of ${countText}on-chain toroSOL-paired StakePool LSTs and PR #694 stacked wrappers with real-time up-only floor climb and 0% wrap mint.`,
       image: `${origin}/api/og/explore.png?v=${v}`,
       url: `${origin}/explore`,
     }

@@ -64,6 +64,7 @@ export interface AssetScreenerItem {
   imageUrl: string
   metadataUrl: string
   sparkline: number[]
+  spotSparkline?: number[]
   wrapDepth: number
   stackedFloorMultiplier: number
   protocolSinkBps?: number
@@ -401,6 +402,10 @@ export async function handleGetAssets(
         sparkCandles && sparkCandles.candles.length > 0
           ? sparkCandles.candles.slice(-24).map((c) => c.navFloor)
           : [1.0, 1.25, 1.34, 1.81, effectiveToroNav]
+      const toroSpotSparkline =
+        sparkCandles && sparkCandles.candles.length > 0
+          ? sparkCandles.candles.slice(-24).map((c) => safePositive(c.close, c.navFloor))
+          : []
 
       const assets: AssetScreenerItem[] = await Promise.all(
         liveAssetsList.map(async (a) => {
@@ -410,23 +415,29 @@ export async function handleGetAssets(
           const floorGainPct = roundNum((navFloorSol - 1) * 100, 2)
           const { wrapDepth, stackedFloorMultiplier } = computeWrapLineage(a)
           let sparkline = a.mint === ADDR.TORO_MINT ? toroSparkline : []
+          let spotSparkline = a.mint === ADDR.TORO_MINT ? toroSpotSparkline : []
           if (sparkline.length === 0) {
             const c = await store.getCandles(a.mint, '1h', 24)
             const maxSane = navFloorSol * 1.15
             const cleanFloors: number[] = []
+            const cleanSpots: number[] = []
             let running = 0
             for (const bar of c) {
               if (!Number.isFinite(bar.navFloor) || bar.navFloor <= 0 || bar.navFloor > maxSane) continue
               const clamped = roundNum(Math.min(bar.navFloor, navFloorSol), 6)
               running = Math.max(running, clamped)
               cleanFloors.push(running)
+              cleanSpots.push(roundNum(safePositive(bar.close, running), 6))
             }
             sparkline = cleanFloors.length > 0 ? cleanFloors : [Math.min(1.0, navFloorSol), navFloorSol]
+            spotSparkline = cleanSpots.length > 0 ? cleanSpots : [Math.min(1.0, spotPriceSol), spotPriceSol]
             if (sparkline[sparkline.length - 1]! < navFloorSol) {
               sparkline = [...sparkline, roundNum(navFloorSol, 6)]
+              spotSparkline = [...spotSparkline, roundNum(spotPriceSol, 6)]
             }
             if (sparkline.length === 1) {
               sparkline = [Math.min(1.0, navFloorSol), sparkline[0]!]
+              spotSparkline = [Math.min(1.0, spotPriceSol), spotSparkline[0]!]
             }
           }
           let resolvedImg = sanitizeTokenAvatarUrl(a.imageUrl, a.mint)
@@ -458,6 +469,7 @@ export async function handleGetAssets(
             imageUrl: resolvedImg,
             metadataUrl: a.metadataUrl || '',
             sparkline,
+            spotSparkline,
             wrapDepth,
             stackedFloorMultiplier,
             protocolSinkBps: a.protocolSinkBps ?? 1000,

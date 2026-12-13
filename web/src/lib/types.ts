@@ -150,6 +150,7 @@ export interface ArenaState {
     programData: string
     protocolConfig: string
     protocolConfigInitialized: boolean
+    programClosed?: boolean
     protocolConfigBytes: number
     lastDeploySlot: number
     upgradeAuthority: string | null
@@ -847,6 +848,7 @@ export interface LaunchedAssetItem {
   imageUrl?: string
   metadataUrl?: string
   sparkline?: number[]
+  spotSparkline?: number[]
   floorGainPct?: number
   wrapDepth?: number
   stackedFloorMultiplier?: number
@@ -956,6 +958,7 @@ export interface PortfolioHoldingItem {
   aggroPreset?: AggroPresetKey
   imageUrl?: string
   sparkline?: number[]
+  spotSparkline?: number[]
   wrapDepth?: number
 }
 

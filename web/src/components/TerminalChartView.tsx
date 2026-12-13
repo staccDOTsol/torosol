@@ -163,6 +163,8 @@ export function TerminalChartView({
   const [blenderVaultInfo, setBlenderVaultInfo] = useState<{
     totalAssetsUsdc: number | null
     oraclePriceUsd: number | null
+    oracleFresh: boolean
+    programRetired: boolean
     torosolT22FeeBps: number | null
     walletUsdcBalance: number
     walletShareBalance: number
@@ -187,6 +189,7 @@ export function TerminalChartView({
         totalAssetsUsdc?: number
         oracleFresh?: boolean
         oraclePriceUsd?: number | null
+        programRetired?: boolean
         walletUsdcBalance?: number
         walletShareBalance?: number
         walletShareRaw?: string
@@ -201,7 +204,9 @@ export function TerminalChartView({
           : null
       const nextInfo = {
         totalAssetsUsdc: typeof j.totalAssetsUsdc === 'number' ? j.totalAssetsUsdc : null,
-        oraclePriceUsd: j.oracleFresh && typeof j.oraclePriceUsd === 'number' && j.oraclePriceUsd > 0 ? j.oraclePriceUsd : null,
+        oraclePriceUsd: typeof j.oraclePriceUsd === 'number' && j.oraclePriceUsd > 0 ? j.oraclePriceUsd : null,
+        oracleFresh: Boolean(j.oracleFresh),
+        programRetired: Boolean(j.programRetired),
         torosolT22FeeBps:
           simJson?.ok && typeof simJson.torosolT22FeeBps === 'number' ? simJson.torosolT22FeeBps : null,
         walletUsdcBalance: Number(j.walletUsdcBalance ?? 0),
@@ -1334,28 +1339,33 @@ export function TerminalChartView({
 
       {/* BLENDERVAULTS LIVE MAINNET VAULT CARD (ZERO CHOICE CLUTTER, MAINNET ONLY) */}
       {(() => {
-        const liveT22FeeBps = blenderVaultInfo?.torosolT22FeeBps ?? null
+        const liveT22FeeBps = blenderVaultInfo?.torosolT22FeeBps ?? state?.backing.transferFeeBps ?? null
         const liveOracleUsd = blenderVaultInfo?.oraclePriceUsd ?? null
+        const oracleFresh = blenderVaultInfo?.oracleFresh ?? false
+        const programRetired = blenderVaultInfo?.programRetired ?? false
         const validPositiveAmt = Number.isFinite(parsedBlenderAmt) && parsedBlenderAmt > 0
         const depositBelowMin = blenderActionTab === 'deposit' && validPositiveAmt && parsedBlenderAmt < 0.01
         const blenderCtaDisabled =
+          programRetired ||
           blenderBusy ||
           (Boolean(connectedWallet) && (!validPositiveAmt || depositBelowMin || blenderBalanceInsufficient))
-        const blenderCtaLabel = blenderBusy
-          ? 'Confirm in Wallet...'
-          : !connectedWallet
-            ? 'Connect Wallet'
-            : !validPositiveAmt
-              ? 'Enter amount'
-              : depositBelowMin
-                ? 'Min 0.01 USDC'
-                : blenderBalanceInsufficient && blenderVaultInfo
-                  ? blenderActionTab === 'deposit'
-                    ? `Insufficient USDC (have ${blenderVaultInfo.walletUsdcBalance.toFixed(2)})`
-                    : `Insufficient bVAULT (have ${blenderVaultInfo.walletShareBalance.toFixed(4)})`
-                  : blenderActionTab === 'deposit'
-                    ? `Deposit ${blenderAmount} USDC`
-                    : `Withdraw ${blenderAmount} bVAULT`
+        const blenderCtaLabel = programRetired
+          ? 'Program Retired (Read-Only)'
+          : blenderBusy
+            ? 'Confirm in Wallet...'
+            : !connectedWallet
+              ? 'Connect Wallet'
+              : !validPositiveAmt
+                ? 'Enter amount'
+                : depositBelowMin
+                  ? 'Min 0.01 USDC'
+                  : blenderBalanceInsufficient && blenderVaultInfo
+                    ? blenderActionTab === 'deposit'
+                      ? `Insufficient USDC (have ${blenderVaultInfo.walletUsdcBalance.toFixed(2)})`
+                      : `Insufficient bVAULT (have ${blenderVaultInfo.walletShareBalance.toFixed(4)})`
+                    : blenderActionTab === 'deposit'
+                      ? `Deposit ${blenderAmount} USDC`
+                      : `Withdraw ${blenderAmount} bVAULT`
 
         return (
           <section className="card d4-activity-card">
@@ -1363,6 +1373,21 @@ export function TerminalChartView({
               <div className="d4-sec-h" style={{ margin: 0 }}>
                 <Shield size={15} style={{ color: 'var(--emerald)' }} />
                 <strong>BlenderVaults (toroSOL / USDC)</strong>
+                {programRetired && (
+                  <span
+                    style={{
+                      fontSize: 10.5,
+                      fontWeight: 700,
+                      padding: '2px 7px',
+                      borderRadius: 999,
+                      border: '1px solid rgba(245,196,81,0.45)',
+                      color: 'var(--gold)',
+                      background: 'rgba(245,196,81,0.1)',
+                    }}
+                  >
+                    RETIRED · READ-ONLY
+                  </span>
+                )}
               </div>
               <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                 <a
@@ -1409,7 +1434,7 @@ export function TerminalChartView({
               <div>
                 <div style={{ color: 'var(--muted)', fontSize: 11 }}>Last venue oracle</div>
                 <div style={{ fontWeight: 700 }}>
-                  {liveOracleUsd !== null ? `$${liveOracleUsd.toFixed(2)}` : '...'}
+                  {liveOracleUsd !== null ? `$${liveOracleUsd.toFixed(2)}${oracleFresh ? '' : ' (stale)'}` : 'Unavailable'}
                 </div>
               </div>
               <div>
