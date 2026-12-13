@@ -1543,6 +1543,23 @@ export default {
       return env.ASSETS.fetch(new Request(rootUrl.toString(), request))
     }
 
+    // HTTP Content Negotiation on GET / for AI agents & CLI devs (browsers sending text/html still get SPA)
+    if (pathname === '/' && (request.method === 'GET' || request.method === 'HEAD')) {
+      const accept = (request.headers.get('Accept') || '').toLowerCase()
+      const wantsHtml = accept.includes('text/html')
+      if (!wantsHtml && (accept.includes('text/markdown') || accept.includes('text/plain'))) {
+        const mdRes = await handleLlmsRoute(
+          request,
+          env,
+          false,
+          accept.includes('text/markdown') ? 'text/markdown; charset=utf-8' : 'text/plain; charset=utf-8',
+        )
+        const h = new Headers(mdRes.headers)
+        h.set('Vary', 'Accept')
+        return new Response(mdRes.body, { status: mdRes.status, headers: h })
+      }
+    }
+
     // Serve SPA asset + inject dynamic live OG / Twitter cards on `/` and all deep links
     const assetRes = await env.ASSETS.fetch(request)
     const contentType = assetRes.headers.get('Content-Type') || ''

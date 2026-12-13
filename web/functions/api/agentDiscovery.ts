@@ -42,10 +42,11 @@ async function getLiveAssetsSafe(env: WorkerEnv): Promise<AssetsApiResponse | nu
 }
 
 export async function buildLlmsTxt(env: WorkerEnv, full = false): Promise<string> {
+  const origin = (env.PUBLIC_ORIGIN || 'https://torosol.fun').replace(/\/$/, '')
   const assetsRes = await getLiveAssetsSafe(env)
   const toro = assetsRes?.assets.find((a) => a.mint === ADDR.TORO_MINT)
   const nav = toro?.navFloorSol
-  const navLine = typeof nav === 'number' && Number.isFinite(nav) && nav > 0 ? ' Reported toroSOL NAV: ' + nav.toFixed(4) + ' SOL.' : ''
+  const navLine = typeof nav === 'number' && Number.isFinite(nav) && nav > 0 ? ' Live toroSOL NAV: ' + nav.toFixed(4) + ' SOL.' : ''
   const liveList = (assetsRes?.assets ?? [])
     .map((a) => {
       const next =
@@ -56,40 +57,50 @@ export async function buildLlmsTxt(env: WorkerEnv, full = false): Promise<string
     })
     .join('\n')
 
-  const header = `# torosol.fun (toroSOL + toro-protocol v2.3 on Solana Mainnet)
+  const header = `# torosol.fun (toroSOL StakePool + Blender Mainnet Archive)
 
-> toroSOL StakePool, Token-2022 wraps, Blender vaults, receipt pools, and an unsigned transaction API on Solana mainnet.${navLine}
+> Live toroSOL Sanctum StakePool, Token-2022 telemetry, BlenderVaults archive, and read-only/mint APIs on Solana mainnet, powered by Holosol x402 RPC (https://holosol.xyz).${navLine}
 
-## Quick Connect for AI Agents (Zero-Key, Non-Custodial)
-- Remote Streamable HTTP MCP: https://torosol.fun/mcp (non-custodial tools)
-- MCP Manifest: https://torosol.fun/.well-known/mcp.json (also https://torosol.fun/api/mcp)
-- OpenAPI 3.1 Spec: https://torosol.fun/openapi.json
-- Solana Actions v2.2 / Blinks: https://torosol.fun/actions.json
-- toroSOL Token Metadata JSON: https://torosol.fun/toro.json
-- Live Searcher Bounty Feed: https://torosol.fun/api/bounties
-- BlenderVaults 7-View Quant Terminal (Solana Mainnet UI): https://torosol.fun/blender/
-- Blender vault and mint observations, with optional caller-supplied scenario inputs: https://torosol.fun/api/blender/simulate
-- Live Blender vault, receipt pool, binary and venue directory: https://torosol.fun/api/blender/discover
-- BlenderVaults Live Vault State & Deposit/Withdraw Builder: GET https://torosol.fun/api/blender/vault & POST https://torosol.fun/api/blender/prepare-tx
+## Program Status Truth (Mainnet Verified)
+- LIVE: toroSOL Sanctum StakePool (${ADDR.STAKE_POOL}, direct SOL <-> toroSOL mint/redeem), Orca SOL/toroSOL pools, read APIs (/api/state, /api/assets, /api/rpc/health, /api/blender/discover).
+- CLOSED (read-only archive): toro-protocol monolith 62c8kgj1 (${ADDR.TORO_PROTOCOL_PROGRAM}), Blender Vaults (${BLENDER_VAULTS_PROGRAM_ID}), Blender Venue (${BLENDER_VENUE_PROGRAM_ID}), Blender Binary (${BLENDER_BINARY_PROGRAM_ID}), Blender Pool Router, Blender Tranches, and Blender Kernel. Do not build/submit txs against closed programs.
+- RPC Backbone: Powered by Holosol x402 RPC (https://holosol.xyz · https://rpc.holosol.xyz · https://holosol.xyz/.well-known/x402.json) with automatic Helius + public failover.
+
+## Quick Connect for AI Agents & Devs (Zero-Key, Non-Custodial)
+- Content Negotiation: GET ${origin}/ with Accept: text/markdown returns this document directly.
+- Live State API: ${origin}/api/state
+- Live RPC Health Probe: ${origin}/api/rpc/health
+- Live Assets Screener: ${origin}/api/assets
+- Live Blender Directory (read-only): ${origin}/api/blender/discover
+- Live Blender Vault Snapshot (programRetired truth): ${origin}/api/blender/vault
+- BlenderVaults Quant Archive UI: ${origin}/blender/
+- Remote Streamable HTTP MCP: ${origin}/mcp (non-custodial tools)
+- MCP Manifest: ${origin}/.well-known/mcp.json (also ${origin}/api/mcp)
+- OpenAPI 3.1 Spec: ${origin}/openapi.json
+- Solana Actions v2.2 / Blinks: ${origin}/actions.json
+- toroSOL Token Metadata JSON: ${origin}/toro.json
+- Live Searcher Bounty Feed: ${origin}/api/bounties
+- Blender vault and mint observations, with optional caller-supplied scenario inputs: ${origin}/api/blender/simulate
 - Formal verification source: https://github.com/staccDOTsol/toro-protocol/tree/main/formal , https://github.com/staccDOTsol/torosol/tree/main/formal , and https://github.com/staccDOTsol/blender-vaults/tree/main/formal
-- Full Reference: https://torosol.fun/llms-full.txt
+- Full Reference: ${origin}/llms-full.txt
 
 ## Canonical Mainnet Addresses
-- toro-protocol Monolith (62c8kgj1, 0x043F, 6/10 LIVE + 0x07 toro_shim): ${ADDR.TORO_PROTOCOL_PROGRAM}
-- ProtocolConfig PDA: ${ADDR.TORO_PROTOCOL_CONFIG}
+- toro-protocol Monolith (62c8kgj1, CLOSED on mainnet, read-only archive): ${ADDR.TORO_PROTOCOL_PROGRAM}
+- ProtocolConfig PDA (archive): ${ADDR.TORO_PROTOCOL_CONFIG}
+- Holosol x402 SuperRPC: https://holosol.xyz (manifest: https://holosol.xyz/.well-known/x402.json)
 - Goldmine Terminal & Kash Stack: https://staccgoldmine.fun
 - Live RPC Health Probe: ${origin}/api/rpc/health
 - toroSOL Mint (Token-2022 TransferFee): ${ADDR.TORO_MINT}
-- toroSOL Sanctum StakePool: ${ADDR.STAKE_POOL} (program ${ADDR.STAKE_POOL_PROGRAM})
-- Flagship Orca SOL/toroSOL Pool: ${ADDR.ORCA_SOL_POOL}
-- BlenderVaults Program (Delta-Neutral Vaults, Solana Mainnet): ${BLENDER_VAULTS_PROGRAM_ID} (https://solscan.io/account/${BLENDER_VAULTS_PROGRAM_ID})
-- BlenderBinary Program (OUT_OF_RANGE / FUNDING_NEG Gamma Shield, Solana Mainnet): ${BLENDER_BINARY_PROGRAM_ID} (https://solscan.io/account/${BLENDER_BINARY_PROGRAM_ID})
-- BlenderVenue Program (Perp + CLMM Venue, Solana Mainnet): ${BLENDER_VENUE_PROGRAM_ID} (https://solscan.io/account/${BLENDER_VENUE_PROGRAM_ID})
-- BlenderVaults Mainnet toroSOL/USDC Vault (id=1): ${BLENDER_MAINNET_ACCOUNTS.vault} (https://solscan.io/account/${BLENDER_MAINNET_ACCOUNTS.vault})
-- BlenderVaults Mainnet toroSOL/USDC ShortPool (bSHORT-3x, id=1): ${BLENDER_MAINNET_ACCOUNTS.shortPool} (https://solscan.io/account/${BLENDER_MAINNET_ACCOUNTS.shortPool})
-- BlenderVenue Mainnet toroSOL/USDC VenueMarket: ${BLENDER_MAINNET_ACCOUNTS.venueMarket} (https://solscan.io/account/${BLENDER_MAINNET_ACCOUNTS.venueMarket})
-- BlenderVenue Mainnet toroSOL Lending Bank: ${BLENDER_MAINNET_ACCOUNTS.venueBank} (https://solscan.io/account/${BLENDER_MAINNET_ACCOUNTS.venueBank})
-- BlenderBinary Mainnet FundingRegime BinaryMarket (id=1): ${BLENDER_MAINNET_ACCOUNTS.binaryMarket} (https://solscan.io/account/${BLENDER_MAINNET_ACCOUNTS.binaryMarket})
+- toroSOL Sanctum StakePool (LIVE): ${ADDR.STAKE_POOL} (program ${ADDR.STAKE_POOL_PROGRAM})
+- Flagship Orca SOL/toroSOL Pool (LIVE): ${ADDR.ORCA_SOL_POOL}
+- BlenderVaults Program (CLOSED / retired): ${BLENDER_VAULTS_PROGRAM_ID} (https://solscan.io/account/${BLENDER_VAULTS_PROGRAM_ID})
+- BlenderBinary Program (CLOSED / retired): ${BLENDER_BINARY_PROGRAM_ID} (https://solscan.io/account/${BLENDER_BINARY_PROGRAM_ID})
+- BlenderVenue Program (CLOSED / retired): ${BLENDER_VENUE_PROGRAM_ID} (https://solscan.io/account/${BLENDER_VENUE_PROGRAM_ID})
+- BlenderVaults Mainnet toroSOL/USDC Vault (id=1, archive): ${BLENDER_MAINNET_ACCOUNTS.vault} (https://solscan.io/account/${BLENDER_MAINNET_ACCOUNTS.vault})
+- BlenderVaults Mainnet toroSOL/USDC ShortPool (bSHORT-3x, id=1, archive): ${BLENDER_MAINNET_ACCOUNTS.shortPool} (https://solscan.io/account/${BLENDER_MAINNET_ACCOUNTS.shortPool})
+- BlenderVenue Mainnet toroSOL/USDC VenueMarket (archive): ${BLENDER_MAINNET_ACCOUNTS.venueMarket} (https://solscan.io/account/${BLENDER_MAINNET_ACCOUNTS.venueMarket})
+- BlenderVenue Mainnet toroSOL Lending Bank (archive): ${BLENDER_MAINNET_ACCOUNTS.venueBank} (https://solscan.io/account/${BLENDER_MAINNET_ACCOUNTS.venueBank})
+- BlenderBinary Mainnet FundingRegime BinaryMarket (id=1, archive): ${BLENDER_MAINNET_ACCOUNTS.binaryMarket} (https://solscan.io/account/${BLENDER_MAINNET_ACCOUNTS.binaryMarket})
 - Operator / Upgrade Authority: ${ADDR.OPERATOR} (active mainnet beta; unaudited; T22 transfer fees are dynamic and epoch-scheduled)
 
 ## Live Discovered On-Chain Assets
@@ -452,16 +463,17 @@ export async function handleLlmsRoute(
   request: Request,
   env: WorkerEnv,
   full = false,
+  contentType = 'text/plain; charset=utf-8',
 ): Promise<Response> {
-  if (request.method === 'OPTIONS') return textResponse('', 'text/plain; charset=utf-8', 'OPTIONS', 300)
-  const cacheUrl = `https://torosol.fun/__internal_cache/${full ? 'llms_full_v5' : 'llms_txt_v5'}`
+  if (request.method === 'OPTIONS') return textResponse('', contentType, 'OPTIONS', 300)
+  const cacheUrl = `https://torosol.fun/__internal_cache/${full ? 'llms_full_v6' : 'llms_txt_v6'}`
   const cached = await matchEdgeCache<{ text: string; at: number }>(cacheUrl)
   if (cached && cached.text && Date.now() - cached.at < DISCOVERY_EDGE_TTL_S * 1000) {
-    return textResponse(cached.text, 'text/plain; charset=utf-8', request.method)
+    return textResponse(cached.text, contentType, request.method)
   }
   const text = await buildLlmsTxt(env, full)
   await putEdgeCache(cacheUrl, { text, at: Date.now() }, DISCOVERY_EDGE_TTL_S, DISCOVERY_EDGE_TTL_S * 4)
-  return textResponse(text, 'text/plain; charset=utf-8', request.method)
+  return textResponse(text, contentType, request.method)
 }
 
 export function handleOpenApiRoute(request: Request, env: WorkerEnv): Response {

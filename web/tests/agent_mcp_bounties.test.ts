@@ -84,6 +84,22 @@ describe('Remote Stateless MCP, AI-Agent Discovery & Live Searcher Bounties (0 K
     expect(xml).toContain('<urlset')
     expect(xml).toContain('https://torosol.fun/llms.txt')
 
+    // Content negotiation: Accept: text/markdown on GET / returns llms.txt directly
+    const mdRes = await worker.fetch(
+      new Request('https://torosol.fun/', { headers: { Accept: 'text/markdown' } }),
+      env,
+      makeCtx(),
+    )
+    expect(mdRes.status).toBe(200)
+    expect(mdRes.headers.get('Content-Type')).toContain('text/markdown')
+    expect(mdRes.headers.get('Vary')).toContain('Accept')
+    const mdTxt = await mdRes.text()
+    expect(mdTxt).toContain('# torosol.fun')
+    expect(mdTxt).toContain('CLOSED (read-only archive)')
+    expect(mdTxt).toContain('https://torosol.fun/api/rpc/health')
+    expect(mdTxt).not.toContain('null/api/rpc/health')
+    expect(mdTxt).not.toContain('\u2014')
+
     for (const mcpPath of ['/.well-known/mcp.json', '/api/mcp']) {
       const res = await worker.fetch(new Request(`https://torosol.fun${mcpPath}`), env, makeCtx())
       expect(res.status).toBe(200)
