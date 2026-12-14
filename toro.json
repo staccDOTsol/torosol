@@ -1,13 +1,24 @@
 {
   "name": "toroSOL",
   "symbol": "toroSOL",
-  "description": "The Undying Bull. 100% SOL-backed Token-2022 Liquid Staking Token on the unmodified Sanctum SPL Stake Pool with Holosol as the target for all deployable stake, automated 2% transfer-fee burn-loop NAV growth and 24/7 dual-pool Orca CLMM liquidity (SOL/toroSOL + USDC/toroSOL).",
-  "image": "https://i.imgur.com/vAs7XNs.jpeg",
+  "description": "The Undying Bull. 100% SOL-backed Token-2022 Liquid Staking Token on the unmodified Sanctum SPL Stake Pool with dynamic epoch-scheduled transfer-fee burn-loop NAV growth, permissionless 60/40 burn-and-POL compounding, and Orca CLMM liquidity.",
+  "image": "https://torosol.fun/toro-logo.png",
   "website": "https://torosol.fun/",
   "external_url": "https://torosol.fun/",
   "extensions": {
     "website": "https://torosol.fun/",
-    "github": "https://github.com/staccDOTsol/torosol"
+    "twitter": "https://x.com/STACCart",
+    "github": "https://github.com/staccDOTsol/torosol",
+    "formal_proofs": "https://github.com/staccDOTsol/toro-protocol/tree/main/formal"
+  },
+  "properties": {
+    "files": [
+      {
+        "uri": "https://torosol.fun/toro-logo.png",
+        "type": "image/png"
+      }
+    ],
+    "category": "image"
   },
   "tags": [
     "lst",
