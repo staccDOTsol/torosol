@@ -51,12 +51,13 @@ export const HOLOSOL_CHI1_HTTP_URL = 'https://chi1.holosol.xyz/'
 export const HOLOSOL_EDGE_RPC_URL = 'https://holosol.xyz/rpc'
 export const HOLOSOL_WS_TICKET_URL = 'https://rpc.holosol.xyz/x402/ws-ticket'
 export const HOLOSOL_DEFAULT_WS_URL = 'wss://rpc.holosol.xyz/ws'
-export const HOLOSOL_HEALTH_TTL_MS = 30_000
+export const HOLOSOL_HEALTH_TTL_MS = 300_000
 export const HOLOSOL_HEALTH_TIMEOUT_MS = 1_200
+const HOLOSOL_HEALTH_EDGE_CACHE_KEY = 'https://torosol.fun/__internal_cache/holosol_health_v2'
 
 export const DEFAULT_RPC = PUBLIC_RPC_RACE_POOL[0]
 export const RPC_COOLDOWN_MS = 120_000
-export const RPC_HEDGE_STAGGER_MS = 120
+export const RPC_HEDGE_STAGGER_MS = 1_500
 
 interface EndpointCooldown {
   untilMs: number
@@ -328,15 +329,10 @@ async function fetchRpcWithHolosolReplicaRetry(
     return lastRes
   }
 
-  // Concurrent multi-token waves handle 2-replica unsynced DNS round-robin cleanly (402 costs 0 credits)
-  let last402: Response = firstRes
-  for (let wave = 0; wave < 4; wave += 1) {
-    const waveEntries = wave % 2 === 0 ? [...ordered].reverse() : ordered
-    const out = await raceHolosolTokenWave(env, url, waveEntries, body, signal)
-    if (out.okRes) return out.okRes
-    if (out.last402) last402 = out.last402
-  }
-  return last402
+  // Single bounded multi-token wave on 402 (avoids 4x-12x subrequest amplification!)
+  const out = await raceHolosolTokenWave(env, url, [...ordered].reverse(), body, signal)
+  if (out.okRes) return out.okRes
+  return out.last402 ?? firstRes
 }
 
 export function isHolosolActivePrimary(env: WorkerEnv, now = Date.now()): boolean {
@@ -366,6 +362,34 @@ export async function refreshHolosolHealth(env: WorkerEnv, force = false): Promi
   if (!force && holosolCache && now - holosolCache.atMs < HOLOSOL_HEALTH_TTL_MS) {
     return holosolCache.status
   }
+  const cacheStorage = (globalThis as unknown as { caches?: { default?: Cache } }).caches?.default
+  if (!force && cacheStorage) {
+    try {
+      const hit = await cacheStorage.match(new Request(HOLOSOL_HEALTH_EDGE_CACHE_KEY, { method: 'GET' }))
+      if (hit) {
+        const parsed = (await hit.json()) as { status?: HolosolStatus; atMs?: number }
+        if (parsed?.status && typeof parsed.atMs === 'number' && now - parsed.atMs < HOLOSOL_HEALTH_TTL_MS) {
+          holosolCache = { status: parsed.status, atMs: parsed.atMs }
+          return parsed.status
+        }
+      }
+    } catch {}
+  }
+  const persistHealthEdge = (st: HolosolStatus) => {
+    const atMs = Date.now()
+    holosolCache = { status: st, atMs }
+    if (cacheStorage) {
+      void cacheStorage
+        .put(
+          new Request(HOLOSOL_HEALTH_EDGE_CACHE_KEY, { method: 'GET' }),
+          new Response(JSON.stringify({ status: st, atMs }), {
+            headers: { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=300' },
+          }),
+        )
+        .catch(() => {})
+    }
+    return st
+  }
   // Never store/share a pending network Promise across Cloudflare Worker requests: if a probe
   // outlives the request that created it, awaiting it from another request throws
   // "This promise was created by a request that has since ended". Cache resolved values only.
@@ -389,8 +413,7 @@ export async function refreshHolosolHealth(env: WorkerEnv, force = false): Promi
           mode: 'unreachable',
           checkedAt,
         }
-        holosolCache = { status: st, atMs: Date.now() }
-        return st
+        return persistHealthEdge(st)
       }
       const data = (await res.json()) as {
         leaves?: Array<{ healthy?: boolean; slot?: number; rttMs?: number }>
@@ -450,8 +473,7 @@ export async function refreshHolosolHealth(env: WorkerEnv, force = false): Promi
         mode,
         checkedAt,
       }
-      holosolCache = { status: st, atMs: Date.now() }
-      return st
+      return persistHealthEdge(st)
     } catch {
       // Primary rpc.holosol.xyz unreachable/timed out: automatically fail over to sovereign chi1.holosol.xyz when fleet auth is configured
       if (cand.hasAuth) {
@@ -492,8 +514,7 @@ export async function refreshHolosolHealth(env: WorkerEnv, force = false): Promi
                     mode: 'promoted-auth',
                     checkedAt,
                   }
-                  holosolCache = { status: st, atMs: Date.now() }
-                  return st
+                  return persistHealthEdge(st)
                 }
               }
             }
@@ -511,8 +532,7 @@ export async function refreshHolosolHealth(env: WorkerEnv, force = false): Promi
         mode: 'unreachable',
         checkedAt,
       }
-      holosolCache = { status: st, atMs: Date.now() }
-      return st
+      return persistHealthEdge(st)
     }
 }
 

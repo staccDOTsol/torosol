@@ -3,6 +3,7 @@
 // ZERO KV writes, ZERO server signing keys, ZERO secrets/raw IPs in responses.
 
 import { bytesToBase64, type WorkerEnv } from './_shared'
+import { matchEdgeCache, putEdgeCache } from './_indexerStore'
 
 export const X402_TREASURY_SOLANA = 'EimgziyPcdpPeQArPdAf1FBLh8G4Mtw8payWdEaXn7cv'
 export const X402_TREASURY_USDC_ATA = 'GpbdS3gc7c78u9GdYehUiSnTQEoF52wsdXrpXTWa2dXK'
@@ -26,7 +27,10 @@ export const X402_TRIAL_WINDOW_MS = 24 * 60 * 60 * 1000
 export const WRAP_REBUILD_TTL_MS = 120_000
 export const WRAP_REBUILD_MAX_USES = 2
 export const WRAP_TX_EXPIRY_MS = 75_000
-const WARES_CACHE_TTL_MS = 60_000
+const WARES_CACHE_TTL_MS = 600_000
+const WARES_EDGE_CACHE_KEY = 'https://torosol.fun/__internal_cache/holosol_wares_v2'
+const WARES_REFRESH_MIN_GAP_MS = 60_000
+let waresRefreshAttemptedAtMs = 0
 const SESSION_CACHE_TTL_MS = 60_000
 const TRIAL_MAP_MAX_KEYS = 4096
 const REBUILD_MAP_MAX_KEYS = 4096
@@ -477,17 +481,45 @@ function sanitizeWaresObject(raw: unknown, fallbackTopEv?: string): HolosolWares
   }
 }
 
+export function getCachedHolosolWaresSync(topEvOverride?: string): HolosolWaresSnapshot {
+  if (waresCache) {
+    const snap = waresCache.snapshot
+    const withGames =
+      snap.activeGames.length === 0 && localActiveGamesCache.length > 0
+        ? { ...snap, activeGames: localActiveGamesCache }
+        : snap
+    if (topEvOverride && withGames.source === 'torosol-fallback') {
+      return { ...withGames, topEvHeader: topEvOverride }
+    }
+    return withGames
+  }
+  return buildFallbackWares(topEvOverride)
+}
+
 export async function refreshHolosolWares(): Promise<HolosolWaresSnapshot> {
+  const now = Date.now()
+  waresRefreshAttemptedAtMs = now
+  const edgeHit = await matchEdgeCache<{ snap: HolosolWaresSnapshot; at: number }>(WARES_EDGE_CACHE_KEY).catch(() => null)
+  if (edgeHit?.snap && typeof edgeHit.at === 'number' && now - edgeHit.at < WARES_CACHE_TTL_MS) {
+    waresCache = { snapshot: edgeHit.snap, atMs: edgeHit.at }
+    return edgeHit.snap
+  }
   try {
     const res = await fetch(HOLOSOL_WARES_URL, {
       method: 'GET',
-      headers: { Accept: 'application/json', 'User-Agent': 'torosol-worker/2.3 (stacc-fleet)' },
+      headers: {
+        Accept: 'application/json',
+        'User-Agent': 'torosol-worker/2.3 (stacc-fleet)',
+        'X-Holosol-No-Fanout': '1',
+      },
       signal: AbortSignal.timeout(1_200),
     })
     if (res.ok) {
       const json = await res.json()
       const snap = sanitizeWaresObject(json)
-      waresCache = { snapshot: snap, atMs: Date.now() }
+      const savedAt = Date.now()
+      waresCache = { snapshot: snap, atMs: savedAt }
+      await putEdgeCache(WARES_EDGE_CACHE_KEY, { snap, at: savedAt }, 600, 1800).catch(() => {})
       return snap
     }
   } catch {
@@ -500,7 +532,7 @@ export async function refreshHolosolWares(): Promise<HolosolWaresSnapshot> {
 
 /**
  * Returns cached Holosol aggregate wares with 0ms hot-path overhead.
- * Triggers non-blocking 60s refresh via ctx.waitUntil when stale.
+ * Triggers non-blocking 10m edge-cached refresh via ctx.waitUntil when stale (never recursive).
  */
 export async function getHolosolWares(
   ctx?: Pick<ExecutionContext, 'waitUntil'>,
@@ -508,34 +540,23 @@ export async function getHolosolWares(
 ): Promise<HolosolWaresSnapshot> {
   const now = Date.now()
   if (waresCache && now - waresCache.atMs < WARES_CACHE_TTL_MS) {
-    const snap = waresCache.snapshot
-    const withGames =
-      snap.activeGames.length === 0 && localActiveGamesCache.length > 0
-        ? { ...snap, activeGames: localActiveGamesCache }
-        : snap
-    if (topEvOverride && withGames.source === 'torosol-fallback') {
-      return { ...withGames, topEvHeader: topEvOverride }
-    }
-    return withGames
+    return getCachedHolosolWaresSync(topEvOverride)
   }
+  const canRefresh = now - waresRefreshAttemptedAtMs >= WARES_REFRESH_MIN_GAP_MS
   if (waresCache) {
-    // Warm stale cache: return immediately (0ms hot path) and refresh in background
-    if (ctx && typeof ctx.waitUntil === 'function') {
+    if (canRefresh && ctx && typeof ctx.waitUntil === 'function') {
+      waresRefreshAttemptedAtMs = now
       ctx.waitUntil(refreshHolosolWares().catch(() => {}))
     }
-    const snap = waresCache.snapshot
-    return snap.activeGames.length === 0 && localActiveGamesCache.length > 0
-      ? { ...snap, activeGames: localActiveGamesCache }
-      : snap
+    return getCachedHolosolWaresSync(topEvOverride)
   }
-  // Cold isolate: bounded quick refresh (skipped if waitUntil prefers instant fallback)
-  if (ctx && typeof ctx.waitUntil === 'function') {
-    const fb = buildFallbackWares(topEvOverride)
-    waresCache = { snapshot: fb, atMs: now - WARES_CACHE_TTL_MS + 10_000 }
+  const fb = buildFallbackWares(topEvOverride)
+  waresCache = { snapshot: fb, atMs: now - WARES_CACHE_TTL_MS + 60_000 }
+  if (canRefresh && ctx && typeof ctx.waitUntil === 'function') {
+    waresRefreshAttemptedAtMs = now
     ctx.waitUntil(refreshHolosolWares().catch(() => {}))
-    return fb
   }
-  return buildFallbackWares(topEvOverride)
+  return fb
 }
 
 export function buildOwnOriginLinkHeader(origin = 'https://torosol.fun'): string {
