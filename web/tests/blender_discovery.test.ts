@@ -1,4 +1,4 @@
-import { afterEach, expect, mock, spyOn, test } from 'bun:test'
+import { afterEach, beforeEach, expect, mock, spyOn, test } from 'bun:test'
 import { PublicKey, Transaction } from '@solana/web3.js'
 import { BLENDER_ACCOUNT_DISC, resetBlenderDiscoverCacheForTest } from '../functions/api/blender'
 import { ADDR } from '../functions/api/_shared'
@@ -21,6 +21,10 @@ function rpc(replies: (method: string, params: any[]) => unknown) {
   })
 }
 
+beforeEach(() => {
+  resetBlenderDiscoverCacheForTest()
+})
+
 afterEach(() => {
   mock.restore()
   resetBlenderDiscoverCacheForTest()
@@ -33,7 +37,7 @@ test('a non-default deposit Blink preserves its vault, decimals and required sho
   const market = new PublicKey(BLENDER_MAINNET_ACCOUNTS.venueMarket)
   const short = new PublicKey(BLENDER_MAINNET_ACCOUNTS.shortPool)
   const program = new PublicKey(BLENDER_VAULTS_PROGRAM_ID)
-  const venue = new PublicKey('9ENg28pf5XrzQb9syLZyb9VWmUT4widnNyR3aaCN43k7')
+  const venue = new PublicKey('34xEGh8xQdeovFrvP4owSYFsSFWRXyPbfeRe23qHWsbT')
   const bytes = Buffer.alloc(808)
   bytes.set(BLENDER_ACCOUNT_DISC.BlenderVault)
   for (const [offset, pk] of [
@@ -85,7 +89,10 @@ test('discovery reports a provider failure and retries before caching a genuinel
     calls += 1
     return unavailable ? null : []
   })
-  expect((await request('/api/blender/discover')).status).toBe(503)
+  const degradedRes = await request('/api/blender/discover')
+  expect(degradedRes.status).toBe(200)
+  const degradedJson = (await degradedRes.json()) as any
+  expect(degradedJson.degraded).toBe(true)
   unavailable = false
   const fresh = await (await request('/api/blender/discover')).json() as any
   expect(fresh.ok).toBe(true)

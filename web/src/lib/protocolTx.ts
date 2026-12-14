@@ -364,6 +364,28 @@ export function computeLocalRouteQuote(args: {
     }
   }
 
+  // 1b. Direct toroSOL -> SOL (Instant Sanctum SP12tWFx StakePool Reserve Redeem, zero 62c8kgj1)
+  if (inTok.mint === CHAIN.TORO_MINT && outTok.mint === CHAIN.WSOL_MINT) {
+    const withdrawFeeBps = 15
+    const grossSol = amt * navSol
+    const netSol = grossSol * (1 - withdrawFeeBps / 10_000)
+    return {
+      inUsdValue,
+      netReceived: netSol,
+      netReceivedUsd: netSol * outTok.usdPrice,
+      effectiveT22Bps: 0,
+      poolFeeBps: withdrawFeeBps,
+      burntToroSink: 0,
+      routeKind: 'INSTANT_NAV_REDEEM',
+      routeLabel: 'Sanctum SP12tWFx Floor Redeem',
+      hops: [
+        { label: 'toroSOL', detail: 'Input' },
+        { label: 'SP12tWFx', detail: '0.15% Reserve Redeem', accent: 'cyan' },
+        { label: 'SOL', detail: 'Instant Floor', accent: 'green' },
+      ],
+    }
+  }
+
   // 2. Direct or Recursive PR #694 Wrap Chain (e.g. USDC -> toroUSDC -> toro2USDC)
   const wrapChain: RouterTokenOption[] = []
   let cursor: RouterTokenOption | undefined = outTok
@@ -575,10 +597,10 @@ export function computeLocalRouteQuote(args: {
     poolFeeBps,
     burntToroSink,
     routeKind: 'TORO_PROTOCOL_ROUTE',
-    routeLabel: '62c8kgj1 Atomic Route',
+    routeLabel: '62c8kgj1 Closed (Read-Only)',
     hops: [
       { label: inTok.symbol, detail: 'Input' },
-      { label: '62c8kgj1', detail: `${poolFeeBps}bp Pool`, accent: 'gold' },
+      { label: '62c8kgj1', detail: 'Closed · Read-Only', accent: 'gold' },
       { label: outTok.symbol, detail: 'Output', accent: 'green' },
     ],
   }

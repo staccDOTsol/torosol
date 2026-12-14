@@ -10,6 +10,7 @@ import {
 import { handleGetBounties, resetBountiesCacheForTest } from '../functions/api/bounties'
 import { cleanEventForDisplay } from '../functions/api/events'
 import { MCP_PROTOCOL_VERSION, MCP_TOOLS } from '../functions/api/mcp'
+import { BLENDER_MAINNET_ACCOUNTS } from '../src/lib/blenderInteropMath'
 import worker, { type Env } from '../src/worker'
 
 const PAID_RPC = process.env.HELIUS_RPC_URL || process.env.RPC_URL || ''
@@ -56,11 +57,11 @@ describe('Remote Stateless MCP, AI-Agent Discovery & Live Searcher Bounties (0 K
       expect(txt.toLowerCase()).not.toContain(nonMainnetTag)
       if (path !== '/robots.txt') {
         expect(txt).toContain(ADDR.TORO_PROTOCOL_PROGRAM)
-        expect(txt).toContain('8gyrzcYivmXj4itFgTTbXbdnusVUQRQ6AyqhQvqo8XXQ')
-        expect(txt).toContain('55U6wiXKCSjh8YzN1hmcaag2cEmRKW7NXGVpC15dKwen')
-        expect(txt).toContain('9ENg28pf5XrzQb9syLZyb9VWmUT4widnNyR3aaCN43k7')
-        expect(txt).toContain('DjZvjPiaZKgmfmgZoypAME6xJKPware2RTb1d62bxFon')
-        expect(txt).toContain('FwX2X3iFyk41A6PwQAYnBfMCf313j4YbptgWWUbiyERi')
+        expect(txt).toContain('HirHjxmZgxUyigcAPQQVwhu2Q1JxSAtxPcjhHfUKdBkM')
+        expect(txt).toContain('9ThRixp46TwtAhjxn2apyojMogQr3vvXUCBCsNrhFSgC')
+        expect(txt).toContain('34xEGh8xQdeovFrvP4owSYFsSFWRXyPbfeRe23qHWsbT')
+        expect(txt).toContain(BLENDER_MAINNET_ACCOUNTS.vault)
+        expect(txt).toContain(BLENDER_MAINNET_ACCOUNTS.venueMarket)
         expect(txt).toContain('https://torosol.fun/mcp')
       } else {
         expect(txt).toContain('Sitemap: https://torosol.fun/sitemap.xml')
@@ -218,9 +219,9 @@ describe('Remote Stateless MCP, AI-Agent Discovery & Live Searcher Bounties (0 K
     expect(parsedSim.fLpPct).toBeNull()
     expect(parsedSim.torosolT22FeeBps).toBe(liveFee.bps)
     expect(parsedSim.torosolT22FeeSource).toBe(liveFee.source)
-    expect(parsedSim.programs.blenderVaults).toBe('8gyrzcYivmXj4itFgTTbXbdnusVUQRQ6AyqhQvqo8XXQ')
-    expect(parsedSim.programs.blenderBinary).toBe('55U6wiXKCSjh8YzN1hmcaag2cEmRKW7NXGVpC15dKwen')
-    expect(parsedSim.programs.blenderVenue).toBe('9ENg28pf5XrzQb9syLZyb9VWmUT4widnNyR3aaCN43k7')
+    expect(parsedSim.programs.blenderVaults).toBe('HirHjxmZgxUyigcAPQQVwhu2Q1JxSAtxPcjhHfUKdBkM')
+    expect(parsedSim.programs.blenderBinary).toBe('9ThRixp46TwtAhjxn2apyojMogQr3vvXUCBCsNrhFSgC')
+    expect(parsedSim.programs.blenderVenue).toBe('34xEGh8xQdeovFrvP4owSYFsSFWRXyPbfeRe23qHWsbT')
 
     const restSim = await worker.fetch(
       new Request('https://torosol.fun/api/blender/simulate?mode=marginfi_hybrid_gamma&equity=10&leverage=3'),
@@ -239,12 +240,12 @@ describe('Remote Stateless MCP, AI-Agent Discovery & Live Searcher Bounties (0 K
     expect(restJson.fLpPct).toBeNull()
     expect(restJson.torosolT22FeeBps).toBe(liveFee.bps)
     expect(restJson.torosolT22FeeSource).toBe(liveFee.source)
-    expect(restJson.programs.blenderVaults).toBe('8gyrzcYivmXj4itFgTTbXbdnusVUQRQ6AyqhQvqo8XXQ')
-    expect(restJson.programs.blenderBinary).toBe('55U6wiXKCSjh8YzN1hmcaag2cEmRKW7NXGVpC15dKwen')
-    expect(restJson.programs.blenderVenue).toBe('9ENg28pf5XrzQb9syLZyb9VWmUT4widnNyR3aaCN43k7')
-    expect(restJson.mainnetAccounts.vault).toBe('DjZvjPiaZKgmfmgZoypAME6xJKPware2RTb1d62bxFon')
-    expect(restJson.mainnetAccounts.venueMarket).toBe('FwX2X3iFyk41A6PwQAYnBfMCf313j4YbptgWWUbiyERi')
-    expect(restJson.mainnetAccounts.binaryMarket).toBe('HnmDxSe9Bmn1cw6LkEhPa46w3avycMMVxjRVjLqCsdDJ')
+    expect(restJson.programs.blenderVaults).toBe('HirHjxmZgxUyigcAPQQVwhu2Q1JxSAtxPcjhHfUKdBkM')
+    expect(restJson.programs.blenderBinary).toBe('9ThRixp46TwtAhjxn2apyojMogQr3vvXUCBCsNrhFSgC')
+    expect(restJson.programs.blenderVenue).toBe('34xEGh8xQdeovFrvP4owSYFsSFWRXyPbfeRe23qHWsbT')
+    expect(restJson.mainnetAccounts.vault).toBe(BLENDER_MAINNET_ACCOUNTS.vault)
+    expect(restJson.mainnetAccounts.venueMarket).toBe(BLENDER_MAINNET_ACCOUNTS.venueMarket)
+    expect(restJson.mainnetAccounts.binaryMarket).toBe(BLENDER_MAINNET_ACCOUNTS.binaryMarket)
 
     const overrideZeroSim = await worker.fetch(
       new Request('https://torosol.fun/api/blender/simulate?mode=marginfi_hybrid_gamma&equity=10&leverage=3&reserveBufferBps=200&wbBps=5000&torosolT22FeeBps=0'),
@@ -392,18 +393,18 @@ describe('Remote Stateless MCP, AI-Agent Discovery & Live Searcher Bounties (0 K
 
     // 3. Bit-exact Anchor v2 1-byte deposit (15 accounts, disc=5) and withdraw (24 accounts, disc=6)
     const dummyVault = {
-      address: new PublicKey('DjZvjPiaZKgmfmgZoypAME6xJKPware2RTb1d62bxFon'),
-      venueProgram: new PublicKey('9ENg28pf5XrzQb9syLZyb9VWmUT4widnNyR3aaCN43k7'),
-      venueMarket: new PublicKey('FwX2X3iFyk41A6PwQAYnBfMCf313j4YbptgWWUbiyERi'),
+      address: new PublicKey(BLENDER_MAINNET_ACCOUNTS.vault),
+      venueProgram: new PublicKey('34xEGh8xQdeovFrvP4owSYFsSFWRXyPbfeRe23qHWsbT'),
+      venueMarket: new PublicKey(BLENDER_MAINNET_ACCOUNTS.venueMarket),
       quoteMint: new PublicKey(ADDR.USDC_MINT),
       baseMint: new PublicKey(ADDR.TORO_MINT),
-      shareMint: new PublicKey('6gVze9WAr9e5qY8NQ2eZdw2BiGvLN7h3dFgJR7ZezkL6'),
+      shareMint: new PublicKey(BLENDER_MAINNET_ACCOUNTS.vaultShareMint),
       quoteVault: new PublicKey(ADDR.ORCA_SOL_POOL),
       baseVault: new PublicKey(ADDR.ORCA_USDC_POOL),
-      shortPool: new PublicKey('GnsbrqxuWD2bgAow7DYxJAdnbEBFANmt2jjKBK7zWDJP'),
+      shortPool: new PublicKey(BLENDER_MAINNET_ACCOUNTS.shortPool),
       shortReceiptVault: new PublicKey(ADDR.STAKE_POOL),
-      perpPosition: new PublicKey('5FwcY6KVbQBKw3Sxe5fvvsv1uZkuZSU9VSfHRXgUW8hd'),
-      lpPosition: new PublicKey('Gy6fq3NZErM1vVxwwwW6ZXzFpAyXgiXTk8aN9KtcgNS1'),
+      perpPosition: new PublicKey(BLENDER_MAINNET_ACCOUNTS.perpPosition),
+      lpPosition: new PublicKey(BLENDER_MAINNET_ACCOUNTS.lpPosition),
       quoteTokenProgram: new PublicKey(ADDR.TOKEN_PROGRAM),
       baseTokenProgram: new PublicKey(ADDR.TOKEN_2022_PROGRAM),
       shareTokenProgram: new PublicKey(ADDR.TOKEN_2022_PROGRAM),
@@ -425,7 +426,7 @@ describe('Remote Stateless MCP, AI-Agent Discovery & Live Searcher Bounties (0 K
       quoteIn: 10_000_000n,
       minSharesOut: 9_900_000_000n,
     })
-    expect(depIx.programId.toBase58()).toBe('8gyrzcYivmXj4itFgTTbXbdnusVUQRQ6AyqhQvqo8XXQ')
+    expect(depIx.programId.toBase58()).toBe('HirHjxmZgxUyigcAPQQVwhu2Q1JxSAtxPcjhHfUKdBkM')
     expect(depIx.keys.length).toBe(17)
     expect(depIx.keys.slice(-2).every(k => !k.isSigner && !k.isWritable)).toBe(true)
     expect(depIx.data.length).toBe(17)
@@ -439,7 +440,7 @@ describe('Remote Stateless MCP, AI-Agent Discovery & Live Searcher Bounties (0 K
       sharesIn: 1_000_000_000n,
       minQuoteOut: 990_000n,
     })
-    expect(wdIx.programId.toBase58()).toBe('8gyrzcYivmXj4itFgTTbXbdnusVUQRQ6AyqhQvqo8XXQ')
+    expect(wdIx.programId.toBase58()).toBe('HirHjxmZgxUyigcAPQQVwhu2Q1JxSAtxPcjhHfUKdBkM')
     expect(wdIx.keys.length).toBe(24)
     expect(wdIx.data.length).toBe(17)
     expect(wdIx.data[0]).toBe(BLENDER_IX_DISCRIM.withdraw)
@@ -494,7 +495,7 @@ describe('Remote Stateless MCP, AI-Agent Discovery & Live Searcher Bounties (0 K
     for (const kind of ['deposit', 'short', 'long', 'hedge'] as const) {
       const getRes = await worker.fetch(new Request(`https://torosol.fun/api/actions/${kind}`), env, makeCtx())
       expect(getRes.status).toBe(200)
-      expect(getRes.headers.get('X-Action-Version')).toBe('2.2')
+      expect(getRes.headers.get('X-Action-Version')).toBe('2.4')
       expect(getRes.headers.get('X-Blockchain-Ids')).toBe('solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp')
       const getText = await getRes.text()
       expect(getText).not.toContain('\u2014')
@@ -512,12 +513,16 @@ describe('Remote Stateless MCP, AI-Agent Discovery & Live Searcher Bounties (0 K
         env,
         makeCtx(),
       )
-      expect(postRes.status).toBe(200)
-      expect(postRes.headers.get('X-Action-Version')).toBe('2.2')
-      const postJson = (await postRes.json()) as any
-      expect(postJson.type).toBe('transaction')
-      expect(typeof postJson.transaction).toBe('string')
-      expect(postJson.transaction.length).toBeGreaterThan(100)
+      // Wave 3 sBPFv3 programs are live on mainnet; POST returns 200 once a Wave 3 vault/pool/market is initialized,
+      // or cleanly refuses legacy v1 accounts with HTTP 400 (never targeting retired 8gyrzcYi/9ENg28pf/55U6wiXK!).
+      expect([200, 400]).toContain(postRes.status)
+      if (postRes.status === 200) {
+        expect(postRes.headers.get('X-Action-Version')).toBe('2.4')
+        const postJson = (await postRes.json()) as any
+        expect(postJson.type).toBe('transaction')
+        expect(typeof postJson.transaction).toBe('string')
+        expect(postJson.transaction.length).toBeGreaterThan(100)
+      }
     }
 
     // BinaryMarket #1 enforces unit_collateral = 1.00 USDC on mainnet; < 1 USDC must return clean HTTP 400

@@ -4,9 +4,12 @@
 import { ADDR, jsonResponse, type WorkerEnv } from './_shared'
 import { matchEdgeCache, putEdgeCache } from './_indexerStore'
 import { handleGetAssets, type AssetsApiResponse } from './assets'
+import { buildOwnOriginLinkHeader } from './_x402'
 import {
   BLENDER_BINARY_PROGRAM_ID,
+  BLENDER_KERNEL_PROGRAM_ID,
   BLENDER_MAINNET_ACCOUNTS,
+  BLENDER_RETIRED_PROGRAM_IDS,
   BLENDER_VAULTS_PROGRAM_ID,
   BLENDER_VENUE_PROGRAM_ID,
 } from '../../src/lib/blenderInteropMath'
@@ -18,7 +21,10 @@ function textResponse(
   contentType: string,
   method: string,
   maxAge = DISCOVERY_EDGE_TTL_S,
+  origin = 'https://torosol.fun',
+  extraHeaders: Record<string, string> = {},
 ): Response {
+  const byteLen = new TextEncoder().encode(body).length
   const headers = new Headers({
     'Content-Type': contentType,
     'Cache-Control': `public, max-age=${maxAge}, s-maxage=${maxAge}, stale-while-revalidate=${maxAge * 4}`,
@@ -26,6 +32,15 @@ function textResponse(
     'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Accept',
     'X-Content-Type-Options': 'nosniff',
+    Link: buildOwnOriginLinkHeader(origin),
+    ...(contentType.includes('text/markdown')
+      ? {
+          'x-markdown-tokens': String(Math.max(1, Math.ceil(byteLen / 4))),
+          'Content-Signal': 'ai-train=yes, search=yes, ai-input=yes',
+          'Content-Usage': 'train-ai=y, search=y, ai-input=y',
+        }
+      : {}),
+    ...extraHeaders,
   })
   return new Response(method === 'HEAD' ? null : body, { status: 200, headers })
 }
@@ -34,7 +49,7 @@ async function getLiveAssetsSafe(env: WorkerEnv): Promise<AssetsApiResponse | nu
   try {
     return await Promise.race([
       handleGetAssets(env),
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), 2_200)),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 1_100)),
     ])
   } catch {
     return null
@@ -62,23 +77,41 @@ export async function buildLlmsTxt(env: WorkerEnv, full = false): Promise<string
 > Live toroSOL Sanctum StakePool, Token-2022 telemetry, BlenderVaults archive, and read-only/mint APIs on Solana mainnet, powered by Holosol x402 RPC (https://holosol.xyz).${navLine}
 
 ## Program Status Truth (Mainnet Verified)
-- LIVE: toroSOL Sanctum StakePool (${ADDR.STAKE_POOL}, direct SOL <-> toroSOL mint/redeem), Orca SOL/toroSOL pools, read APIs (/api/state, /api/assets, /api/rpc/health, /api/blender/discover).
-- CLOSED (read-only archive): toro-protocol monolith 62c8kgj1 (${ADDR.TORO_PROTOCOL_PROGRAM}), Blender Vaults (${BLENDER_VAULTS_PROGRAM_ID}), Blender Venue (${BLENDER_VENUE_PROGRAM_ID}), Blender Binary (${BLENDER_BINARY_PROGRAM_ID}), Blender Pool Router, Blender Tranches, and Blender Kernel. Do not build/submit txs against closed programs.
+- LIVE: toroSOL Sanctum StakePool (${ADDR.STAKE_POOL}, direct SOL <-> toroSOL mint/redeem), Orca SOL/toroSOL pools, Wave 3 sBPFv3 Blender Suite (4/4 live + 5/5 Genesis PDAs initialized: BlenderVaults ${BLENDER_VAULTS_PROGRAM_ID} vault ${BLENDER_MAINNET_ACCOUNTS.vault}, BlenderVenue ${BLENDER_VENUE_PROGRAM_ID} market ${BLENDER_MAINNET_ACCOUNTS.venueMarket} & bank ${BLENDER_MAINNET_ACCOUNTS.venueBank}, BlenderBinary ${BLENDER_BINARY_PROGRAM_ID} market ${BLENDER_MAINNET_ACCOUNTS.binaryMarket}, BlenderKernel ${BLENDER_KERNEL_PROGRAM_ID}), Wave 4 sBPFv3 toro_protocol (${ADDR.TORO_PROTOCOL_V2_PROGRAM}, ProtocolConfig ${ADDR.TORO_PROTOCOL_V2_CONFIG} & RouterConfig ${ADDR.TORO_PROTOCOL_V2_ROUTER_CONFIG} initialized live), toroSOL ray-gauges (Reactor ${ADDR.RAY_GAUGES_REACTOR_PROGRAM} config ${ADDR.RAY_GAUGES_REACTOR_CONFIG}, Gauge ${ADDR.RAY_GAUGES_GAUGE_PROGRAM} config ${ADDR.RAY_GAUGES_GAUGE_CONFIG}), Stars War (Hbu4EByGc17GxHYyiazxDMvtL6VvKxV4aRsZW95uzfu7, live toroSOL Game #1123), canonical Holosol sBPFv3 rails (wrap_nav_pinocchio ${ADDR.WRAP_NAV_PINOCCHIO_PROGRAM}, doublemint v2 ${ADDR.DOUBLEMINT_V2_PROGRAM}), and read/x402 APIs (/api/x402/games, /api/state, /api/assets, /api/rpc/health, /api/blender/discover).
+- CLOSED (read-only archive): legacy toro-protocol monolith 62c8kgj1 (${ADDR.TORO_PROTOCOL_PROGRAM}) and retired legacy Blender v1 IDs (${BLENDER_RETIRED_PROGRAM_IDS.join(', ')}) are never targeted. Do not build/submit txs against closed programs.
 - RPC Backbone: Powered by Holosol x402 RPC (https://holosol.xyz · https://rpc.holosol.xyz · https://holosol.xyz/.well-known/x402.json) with automatic Helius + public failover.
+
+## Verifiable x402 v2 Capital-Allocation Games (holosol.game.v1)
+- FREE Live Scoreboard: GET ${origin}/api/x402/games (CORS *, Cache-Control: no-store, live mainnet slot + verifyCurl + Lean 4.36 SHA-256 hashes)
+- POST ${origin}/api/x402/game/floor-arb: Live Sanctum NAV floor vs Orca CLMM spot spread bps, T22 hurdle math, unsigned V0 arb/mint tx ($0.0002 USDC)
+- POST ${origin}/api/x402/game/burn-crank: Live Token-2022 withheld fee balance, floor-lift bps, unsigned V0 permissionless harvest + epoch-sync tx ($0.0002 USDC)
+- POST ${origin}/api/x402/game/clmm-range: Live Orca CLMM dual-pool TVL, 24h fee APR, NAV-floor-anchored range ticks, unsigned V0 range quote/tx ($0.0002 USDC)
+- POST ${origin}/api/x402/game/blender-carry: Live Wave 3 sBPFv3 Blender delta-neutral carry & pm-AMM telemetry + Lean 4.36 verification metadata + scenario math ($0.0001 USDC)
+- POST ${origin}/api/x402/game/kelly-allocator: Deterministic half-Kelly allocator across all playable toroSOL games within maxRiskBps ($0.0003 USDC)
+- POST ${origin}/api/x402/game/starswar-lst-pot: Composable toroSOL LST collateral on Solana mainnet Stars War Last-Bidder-Wins (Hbu4EByGc17GxHYyiazxDMvtL6VvKxV4aRsZW95uzfu7, SOL/toroSOL) ($0.0002 USDC)
+- POST ${origin}/api/x402/game/wrap-forge: Live /wrap floor/burn-tax telemetry across all 8 playable coins (SP12tWFx/62sN5ruW/Fwd8W2RJ), ETZVHjJs 1-tx composer metadata, and unsigned launch packet ($0.0002 USDC)
+- POST ${origin}/api/x402/wrap/trade: Live quote + single-approval unsigned ETZVHjJs tx (cook/unwrap/crank) for any live /wrap coin with verify-before-settle and 120s/2x free rebuild grace ($0.0001 USDC)
+- POST ${origin}/api/x402/wrap/launch: Single-approval unsigned /wrap coin launch builder (0..99% burn tax across SP12tWFx/62sN5ruW/Fwd8W2RJ) with verify-before-settle and 120s/2x free rebuild grace ($0.0001 USDC)
+- First-Contact Access: 3 free calls per IP on valid non-empty game reads/calcs; strict HTTP 402 on X-Holosol-Force-402: 1, empty POST {}, or scanner User-Agents.
+- Settlement & Zero-SDK Unlock: x402 v2 PayAI/Kobaru/Ultravioleta to treasury EimgziyPcdpPeQArPdAf1FBLh8G4Mtw8payWdEaXn7cv (USDC ATA GpbdS3gc7c78u9GdYehUiSnTQEoF52wsdXrpXTWa2dXK), or zero-SDK universal Holosol session via POST https://holosol.xyz/x402/claim (pass X-Holosol-Session or Authorization: Bearer hs_...).
+- Live Fleet Pulse & Outside-Player Telemetry: https://holosol.xyz/pulse
+- First Mainnet Token-2022 x402 v2 Mint (HX402): CbVwNM5WuBhrGbZTc1Yfxy8Ec2r85trYznuZe4uJb24D (live decode: https://holosol.xyz/api/x402/t22/CbVwNM5WuBhrGbZTc1Yfxy8Ec2r85trYznuZe4uJb24D)
+- Cross-Product Arena: https://holosol.xyz/api/x402/arena (aggregated wares: https://holosol.xyz/api/x402/wares.json)
 
 ## Quick Connect for AI Agents & Devs (Zero-Key, Non-Custodial)
 - Content Negotiation: GET ${origin}/ with Accept: text/markdown returns this document directly.
+- Verifiable Games Scoreboard: ${origin}/api/x402/games
 - Live State API: ${origin}/api/state
 - Live RPC Health Probe: ${origin}/api/rpc/health
 - Live Assets Screener: ${origin}/api/assets
 - Live Blender Directory (read-only): ${origin}/api/blender/discover
 - Live Blender Vault Snapshot (programRetired truth): ${origin}/api/blender/vault
 - BlenderVaults Quant Archive UI: ${origin}/blender/
-- Remote Streamable HTTP MCP: ${origin}/mcp (GET metadata + POST JSON-RPC 2.0, non-custodial tools)
+- Remote Streamable HTTP MCP: ${origin}/mcp (GET metadata + POST JSON-RPC 2.0, incl. torosol_games_scoreboard + 6 x402 game tools)
 - MCP Manifest: ${origin}/.well-known/mcp.json (also ${origin}/api/mcp)
 - A2A Agent Card: ${origin}/.well-known/agent-card.json
 - x402 Discovery Metadata: ${origin}/.well-known/x402.json (alias ${origin}/.well-known/x402)
-- OpenAPI 3.1 Spec: ${origin}/openapi.json
+- OpenAPI 3.1 Spec: ${origin}/openapi.json (Swagger alias: ${origin}/swagger.json)
 - Solana Actions v2.2 / Blinks: ${origin}/actions.json
 - toroSOL Token Metadata JSON: ${origin}/toro.json
 - Live Searcher Bounty Feed: ${origin}/api/bounties
@@ -87,22 +120,27 @@ export async function buildLlmsTxt(env: WorkerEnv, full = false): Promise<string
 - Full Reference: ${origin}/llms-full.txt
 
 ## Canonical Mainnet Addresses
-- toro-protocol Monolith (62c8kgj1, CLOSED on mainnet, read-only archive): ${ADDR.TORO_PROTOCOL_PROGRAM}
-- ProtocolConfig PDA (archive): ${ADDR.TORO_PROTOCOL_CONFIG}
+- toro_protocol Wave 4 sBPFv3 (LIVE + Genesis PDAs initialized): ${ADDR.TORO_PROTOCOL_V2_PROGRAM} (ProtocolConfig ${ADDR.TORO_PROTOCOL_V2_CONFIG}, RouterConfig ${ADDR.TORO_PROTOCOL_V2_ROUTER_CONFIG}, sinkTorosolAta ${ADDR.TORO_PROTOCOL_V2_SINK_TOROSOL_ATA})
+- ray-gauges Reactor & Gauge (LIVE T22 toroSOL): ReactorConfig ${ADDR.RAY_GAUGES_REACTOR_CONFIG} (${ADDR.RAY_GAUGES_REACTOR_PROGRAM}), GaugeConfig ${ADDR.RAY_GAUGES_GAUGE_CONFIG} (${ADDR.RAY_GAUGES_GAUGE_PROGRAM})
+- Legacy toro-protocol Monolith (62c8kgj1, CLOSED on mainnet, read-only archive): ${ADDR.TORO_PROTOCOL_PROGRAM}
+- Legacy ProtocolConfig PDA (archive): ${ADDR.TORO_PROTOCOL_CONFIG}
+- Canonical Holosol wrap_nav_pinocchio (LIVE sBPFv3): ${ADDR.WRAP_NAV_PINOCCHIO_PROGRAM}
+- Canonical Holosol doublemint v2 x402 Settlement (LIVE sBPFv3): ${ADDR.DOUBLEMINT_V2_PROGRAM}
 - Holosol x402 SuperRPC: https://holosol.xyz (manifest: https://holosol.xyz/.well-known/x402.json)
 - Goldmine Terminal & Kash Stack: https://staccgoldmine.fun
 - Live RPC Health Probe: ${origin}/api/rpc/health
 - toroSOL Mint (Token-2022 TransferFee): ${ADDR.TORO_MINT}
 - toroSOL Sanctum StakePool (LIVE): ${ADDR.STAKE_POOL} (program ${ADDR.STAKE_POOL_PROGRAM})
 - Flagship Orca SOL/toroSOL Pool (LIVE): ${ADDR.ORCA_SOL_POOL}
-- BlenderVaults Program (CLOSED / retired): ${BLENDER_VAULTS_PROGRAM_ID} (https://solscan.io/account/${BLENDER_VAULTS_PROGRAM_ID})
-- BlenderBinary Program (CLOSED / retired): ${BLENDER_BINARY_PROGRAM_ID} (https://solscan.io/account/${BLENDER_BINARY_PROGRAM_ID})
-- BlenderVenue Program (CLOSED / retired): ${BLENDER_VENUE_PROGRAM_ID} (https://solscan.io/account/${BLENDER_VENUE_PROGRAM_ID})
-- BlenderVaults Mainnet toroSOL/USDC Vault (id=1, archive): ${BLENDER_MAINNET_ACCOUNTS.vault} (https://solscan.io/account/${BLENDER_MAINNET_ACCOUNTS.vault})
-- BlenderVaults Mainnet toroSOL/USDC ShortPool (bSHORT-3x, id=1, archive): ${BLENDER_MAINNET_ACCOUNTS.shortPool} (https://solscan.io/account/${BLENDER_MAINNET_ACCOUNTS.shortPool})
-- BlenderVenue Mainnet toroSOL/USDC VenueMarket (archive): ${BLENDER_MAINNET_ACCOUNTS.venueMarket} (https://solscan.io/account/${BLENDER_MAINNET_ACCOUNTS.venueMarket})
-- BlenderVenue Mainnet toroSOL Lending Bank (archive): ${BLENDER_MAINNET_ACCOUNTS.venueBank} (https://solscan.io/account/${BLENDER_MAINNET_ACCOUNTS.venueBank})
-- BlenderBinary Mainnet FundingRegime BinaryMarket (id=1, archive): ${BLENDER_MAINNET_ACCOUNTS.binaryMarket} (https://solscan.io/account/${BLENDER_MAINNET_ACCOUNTS.binaryMarket})
+- BlenderVaults Program (LIVE Wave 3 sBPFv3): ${BLENDER_VAULTS_PROGRAM_ID} (https://solscan.io/account/${BLENDER_VAULTS_PROGRAM_ID})
+- BlenderBinary Program (LIVE Wave 3 sBPFv3): ${BLENDER_BINARY_PROGRAM_ID} (https://solscan.io/account/${BLENDER_BINARY_PROGRAM_ID})
+- BlenderVenue Program (LIVE Wave 3 sBPFv3): ${BLENDER_VENUE_PROGRAM_ID} (https://solscan.io/account/${BLENDER_VENUE_PROGRAM_ID})
+- BlenderKernel Program (LIVE Wave 3 sBPFv3): ${BLENDER_KERNEL_PROGRAM_ID} (https://solscan.io/account/${BLENDER_KERNEL_PROGRAM_ID})
+- BlenderVaults Mainnet toroSOL/USDC Vault (id=1, LIVE Wave 3): ${BLENDER_MAINNET_ACCOUNTS.vault} (https://solscan.io/account/${BLENDER_MAINNET_ACCOUNTS.vault})
+- BlenderVaults Mainnet toroSOL/USDC ShortPool (bSHORT-3x, id=1, LIVE Wave 3): ${BLENDER_MAINNET_ACCOUNTS.shortPool} (https://solscan.io/account/${BLENDER_MAINNET_ACCOUNTS.shortPool})
+- BlenderVenue Mainnet toroSOL/USDC VenueMarket (LIVE Wave 3 seeded): ${BLENDER_MAINNET_ACCOUNTS.venueMarket} (https://solscan.io/account/${BLENDER_MAINNET_ACCOUNTS.venueMarket})
+- BlenderVenue Mainnet toroSOL Lending Bank (LIVE Wave 3): ${BLENDER_MAINNET_ACCOUNTS.venueBank} (https://solscan.io/account/${BLENDER_MAINNET_ACCOUNTS.venueBank})
+- BlenderBinary Mainnet FundingRegime BinaryMarket (id=1, LIVE Wave 3): ${BLENDER_MAINNET_ACCOUNTS.binaryMarket} (https://solscan.io/account/${BLENDER_MAINNET_ACCOUNTS.binaryMarket})
 - Operator / Upgrade Authority: ${ADDR.OPERATOR} (active mainnet beta; unaudited; T22 transfer fees are dynamic and epoch-scheduled)
 
 ## Live Discovered On-Chain Assets
@@ -111,6 +149,7 @@ ${liveList || 'Account observations unavailable. Query /api/assets.'}
 ## Core HTTP Endpoints
 - GET /api/state: Live epoch info (incl. nextFeeEpoch/nextEpochFeeBps), toroSOL NAV, TVL, 24h DEX volume, StakePool backing, Orca pools.
 - GET /api/assets: Live screener across toroSOL, LaunchedLsts, and recursive WrapVaults with 3-rail feeRails, authorities, and sparklines.
+- GET /api/mint-info?mint=<PUBKEY>: Live SPL / Token-2022 mint inspector for Degen Wrap Forge (/wrap).
 - GET /api/fleet: Current fleet telemetry.
 - GET /api/candles?mint=<MINT>&tf=1m|5m|15m|1h|4h|1d&limit=200: Real OHLCV + monotonic NAV floor + burn markers.
 - GET /api/events?mint=<MINT>&limit=50: Live decoded Anchor emit_cpi! + Token-2022 Burn + Swap + 60/40 Crank tape.
@@ -191,16 +230,355 @@ export function buildOpenApiSpec(origin = 'https://torosol.fun') {
   return {
     openapi: '3.1.0',
     info: {
-      title: 'torosol.fun API (toroSOL StakePool + Blender Archive)',
-      version: '2.2.0',
+      title: 'torosol.fun API (toroSOL Verifiable x402 Games + StakePool)',
+      version: '2.3.0',
       description:
-        'Non-custodial Solana mainnet indexer, live toroSOL Sanctum StakePool NAV, OHLCV charting, Blender read-only archive, Solana Actions v2.2 Blinks, and unsigned transaction builders. Powered by Holosol x402 SuperRPC. Zero KV writes on reads.',
+        'Non-custodial Solana mainnet verifiable-stats x402 v2 capital-allocation games (holosol.game.v1), live toroSOL Sanctum StakePool NAV, Orca CLMM LP builders, Wave 3 sBPFv3 Lean 4.36 Blender suite, Solana Actions v2.2 Blinks, and Streamable HTTP MCP. Powered by Holosol x402 SuperRPC (live fleet pulse: https://holosol.xyz/pulse; first mainnet Token-2022 x402 v2 mint HX402: CbVwNM5WuBhrGbZTc1Yfxy8Ec2r85trYznuZe4uJb24D). Zero KV writes on reads.',
       contact: { name: 'torosol.fun', url: origin },
       'x-guidance':
-        'All torosol.fun HTTP endpoints and /mcp tools are free, public, and non-custodial (zero API keys, zero server signing). Live mainnet execution covers toroSOL Sanctum StakePool mint/redeem and Orca SOL/toroSOL pools; toro-protocol 62c8kgj1 and Blender programs are closed read-only archives. RPC traffic runs on Holosol x402 SuperRPC (https://holosol.xyz/.well-known/x402.json).',
+        'GET /api/x402/games and telemetry routes are free public reads. POST /api/x402/game/* endpoints use x402 v2 (PayAI/Kobaru/Ultravioleta to treasury EimgziyPcdpPeQArPdAf1FBLh8G4Mtw8payWdEaXn7cv, 3-call free trial per IP on non-empty requests, or universal Holosol session via https://holosol.xyz/x402/claim). Live fleet pulse: https://holosol.xyz/pulse. First mainnet Token-2022 x402 v2 mint HX402: CbVwNM5WuBhrGbZTc1Yfxy8Ec2r85trYznuZe4uJb24D. Live execution targets Sanctum StakePool, Token-2022, Orca CLMM, Wave 3 sBPFv3 Blender Suite (4/4 live + 5/5 Genesis PDAs), and Wave 4 sBPFv3 toro_protocol (62sN5ruW); legacy closed 62c8kgj1 and legacy retired Blender v1 programs are never targeted for txs.',
+    },
+    externalDocs: {
+      description: 'Holosol Live Fleet Pulse & First Mainnet Token-2022 x402 v2 Mint (HX402 CbVwNM5WuBhrGbZTc1Yfxy8Ec2r85trYznuZe4uJb24D)',
+      url: 'https://holosol.xyz/pulse',
+    },
+    'x-ecosystem': {
+      pulse: 'https://holosol.xyz/pulse',
+      arena: 'https://holosol.xyz/api/x402/arena',
+      hx402: {
+        symbol: 'HX402',
+        mint: 'CbVwNM5WuBhrGbZTc1Yfxy8Ec2r85trYznuZe4uJb24D',
+        standard: 'Token-2022',
+        decodeEndpoint: 'https://holosol.xyz/api/x402/t22/CbVwNM5WuBhrGbZTc1Yfxy8Ec2r85trYznuZe4uJb24D',
+      },
     },
     servers: [{ url: origin, description: 'Solana Mainnet Production Edge' }],
     paths: {
+      '/api/x402/games': {
+        get: {
+          operationId: 'listVerifiableGames',
+          summary: 'List all 7 verifiable toroSOL holosol.game.v1 games',
+          security: [],
+          responses: { '200': { description: 'Free holosol.game.v1 verifiable scoreboard JSON' } },
+        },
+      },
+      '/api/x402/game/floor-arb': {
+        post: {
+          operationId: 'playToroSolFloorArb',
+          summary: 'Quote NAV floor vs Orca spot arb and unsigned V0 tx',
+          security: [],
+          'x-payment-info': {
+            protocols: ['x402'],
+            pricingMode: 'fixed',
+            price: { amount: '0.0002', currency: 'USDC' },
+          },
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    tradeSol: { type: 'number', default: 1 },
+                    payer: { type: 'string' },
+                    slippageBps: { type: 'integer', default: 100 },
+                    fallbackDirectNavMint: { type: 'boolean', default: false },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': { description: 'Live floor arb EV math, proofs, and optional unsigned V0 tx' },
+            '402': { description: 'x402 v2 payment required (PAYMENT-REQUIRED header)' },
+          },
+        },
+      },
+      '/api/x402/game/burn-crank': {
+        post: {
+          operationId: 'playToroSolBurnCrank',
+          summary: 'Inspect withheld T22 fees and build unsigned V0 crank',
+          security: [],
+          'x-payment-info': {
+            protocols: ['x402'],
+            pricingMode: 'fixed',
+            price: { amount: '0.0002', currency: 'USDC' },
+          },
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    holderSol: { type: 'number', default: 10 },
+                    payer: { type: 'string' },
+                    burnToroAmount: { type: 'number' },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': { description: 'Live withheld fee lift bps and unsigned V0 harvest/epoch tx' },
+            '402': { description: 'x402 v2 payment required (PAYMENT-REQUIRED header)' },
+          },
+        },
+      },
+      '/api/x402/game/clmm-range': {
+        post: {
+          operationId: 'playToroSolClmmRange',
+          summary: 'Compute floor-anchored Orca CLMM range and entry tx',
+          security: [],
+          'x-payment-info': {
+            protocols: ['x402'],
+            pricingMode: 'fixed',
+            price: { amount: '0.0002', currency: 'USDC' },
+          },
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    pool: { type: 'string', enum: ['sol-toro', 'usdc-toro'], default: 'sol-toro' },
+                    capitalSol: { type: 'number', default: 2 },
+                    widthBps: { type: 'integer', default: 500 },
+                    payer: { type: 'string' },
+                    positionMint: { type: 'string' },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': { description: 'Live dual-pool CLMM stats, optimal floor ticks, and quote/tx' },
+            '402': { description: 'x402 v2 payment required (PAYMENT-REQUIRED header)' },
+          },
+        },
+      },
+      '/api/x402/game/blender-carry': {
+        post: {
+          operationId: 'playToroSolBlenderCarry',
+          summary: 'Inspect Blender archive, Lean proofs, and carry math',
+          security: [],
+          'x-payment-info': {
+            protocols: ['x402'],
+            pricingMode: 'fixed',
+            price: { amount: '0.0001', currency: 'USDC' },
+          },
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    mode: { type: 'string', enum: ['cash_and_carry', 'clmm_delta_neutral', 'marginfi_hybrid_gamma'] },
+                    equityAmount: { type: 'number' },
+                    leverage: { type: 'number' },
+                    wbBps: { type: 'integer' },
+                    reserveBufferBps: { type: 'integer' },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': { description: 'Read-only Blender archive telemetry and Lean proof hashes' },
+            '402': { description: 'x402 v2 payment required (PAYMENT-REQUIRED header)' },
+          },
+        },
+      },
+      '/api/x402/game/kelly-allocator': {
+        post: {
+          operationId: 'playToroSolKellyAllocator',
+          summary: 'Compute deterministic Kelly split across toroSOL games',
+          security: [],
+          'x-payment-info': {
+            protocols: ['x402'],
+            pricingMode: 'fixed',
+            price: { amount: '0.0003', currency: 'USDC' },
+          },
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    capitalSol: { type: 'number' },
+                    capitalUsd: { type: 'number' },
+                    maxRiskBps: { type: 'integer', default: 100 },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': { description: 'Deterministic Kelly allocation, floor proof, and call plan' },
+            '402': { description: 'x402 v2 payment required (PAYMENT-REQUIRED header)' },
+          },
+        },
+      },
+      '/api/x402/game/starswar-lst-pot': {
+        post: {
+          operationId: 'playToroSolStarsWarLstPot',
+          summary: 'Evaluate composable toroSOL LST on Stars War pot math',
+          security: [],
+          'x-payment-info': {
+            protocols: ['x402'],
+            pricingMode: 'fixed',
+            price: { amount: '0.0002', currency: 'USDC' },
+          },
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    capitalSol: { type: 'number', default: 5 },
+                    roundTurnoverSol: { type: 'number', default: 25 },
+                    reserveSplitBps: { type: 'integer', default: 8000 },
+                    payer: { type: 'string' },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': { description: 'Live Stars War + toroSOL dual-yield plan and unsigned V0 tx' },
+            '402': { description: 'x402 v2 payment required (PAYMENT-REQUIRED header)' },
+          },
+        },
+      },
+      '/api/x402/game/wrap-forge': {
+        post: {
+          operationId: 'playToroSolWrapForge',
+          summary: 'Compute wrap floor lift and unsigned 62sN5ruW tx',
+          security: [],
+          'x-payment-info': {
+            protocols: ['x402'],
+            pricingMode: 'fixed',
+            price: { amount: '0.0002', currency: 'USDC' },
+          },
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    underlyingMint: { type: 'string', default: 'Gmd2K22WVRjhMH7eFfAWNa2y782zKSgHcgd8Gd457Mzt' },
+                    symbol: { type: 'string', default: 'xTORO' },
+                    name: { type: 'string', default: 'Turbo toroSOL' },
+                    aggroPreset: { type: 'string', default: 'degen-burn' },
+                    mintBurnFeeBps: { type: 'integer', default: 100 },
+                    transferFeeBps: { type: 'integer', default: 250 },
+                    burnShareBps: { type: 'integer', default: 8000 },
+                    creatorHarvestBps: { type: 'integer', default: 0 },
+                    slotRefEnabled: { type: 'boolean', default: true },
+                    bootstrapPool: { type: 'boolean', default: false },
+                    payer: { type: 'string' },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': { description: 'Live wrap floor-lift math, 8 playable /wrap coins, and unsigned mainnet-simulated 62sN5ruW launch tx' },
+            '402': { description: 'x402 v2 payment required (PAYMENT-REQUIRED header)' },
+          },
+        },
+      },
+      '/api/x402/wrap/trade': {
+        post: {
+          operationId: 'x402WrapTrade',
+          summary: 'Quote and build 1-tx ETZVHjJs /wrap trade (cook/unwrap/crank)',
+          security: [],
+          'x-payment-info': {
+            protocols: ['x402'],
+            pricingMode: 'fixed',
+            price: { amount: '0.0001', currency: 'USDC' },
+          },
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    action: { type: 'string', enum: ['cook', 'unwrap', 'uncook', 'crank'], default: 'cook' },
+                    mint: { type: 'string', default: '9XNZc3f2j4eYSPPF5YYbZ8JuCXBgCpk1giSpAdWK5QB' },
+                    payer: { type: 'string' },
+                    amount: { type: 'number', default: 0.1 },
+                    solInAmount: { type: 'number' },
+                    fundingMode: { type: 'string', enum: ['auto', 'sol', 'raw'], default: 'auto' },
+                    outputMode: { type: 'string', enum: ['sol', 'raw'], default: 'sol' },
+                    slippageBps: { type: 'integer', default: 150 },
+                    quoteOnly: { type: 'boolean', default: false },
+                    rebuildToken: { type: 'string' },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': { description: 'Live quote, unsigned ETZVHjJs tx, expiresAt, lastValidBlockHeight, and 120s/2x rebuildToken' },
+            '402': { description: 'x402 v2 payment required (PAYMENT-REQUIRED header)' },
+          },
+        },
+      },
+      '/api/x402/wrap/launch': {
+        post: {
+          operationId: 'x402WrapLaunch',
+          summary: 'Build 1-tx /wrap coin launch (0..99% burn tax)',
+          security: [],
+          'x-payment-info': {
+            protocols: ['x402'],
+            pricingMode: 'fixed',
+            price: { amount: '0.0001', currency: 'USDC' },
+          },
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    creator: { type: 'string' },
+                    mode: { type: 'string', enum: ['wrap', 'lst'], default: 'wrap' },
+                    underlyingMint: { type: 'string', default: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v' },
+                    symbol: { type: 'string', default: 'xUSDC' },
+                    name: { type: 'string', default: 'Up-Only USDC' },
+                    transferFeeBps: { type: 'integer', minimum: 0, maximum: 9900, default: 500 },
+                    mintBurnFeeBps: { type: 'integer', default: 100 },
+                    burnShareBps: { type: 'integer', default: 8000 },
+                    aggroPreset: { type: 'string', default: 'degen-burn' },
+                    bootstrapPool: { type: 'boolean', default: false },
+                    rebuildToken: { type: 'string' },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': { description: 'Unsigned launch tx, expiresAt, lastValidBlockHeight, and 120s/2x rebuildToken' },
+            '402': { description: 'x402 v2 payment required (PAYMENT-REQUIRED header)' },
+          },
+        },
+      },
+      '/api/mint-info': {
+        get: {
+          operationId: 'getMintInfo',
+          summary: 'Inspect any SPL or T22 mint for Wrap Forge',
+          security: [],
+          parameters: [{ name: 'mint', in: 'query', required: true, schema: { type: 'string' } }],
+          responses: { '200': { description: 'Live mint decimals, token program, T22 fees, and wrap depth JSON' } },
+        },
+      },
       '/api/state': {
         get: {
           operationId: 'getProtocolState',
@@ -405,7 +783,7 @@ export function buildOpenApiSpec(origin = 'https://torosol.fun') {
       '/api/prepare-create': {
         post: {
           operationId: 'prepareLaunch',
-          summary: 'Build unsigned launchpad tx (archived 62c8kgj1)',
+          summary: 'Build unsigned 62sN5ruW Wrap Forge or LST launch tx',
           security: [],
           requestBody: {
             required: true,
@@ -413,23 +791,35 @@ export function buildOpenApiSpec(origin = 'https://torosol.fun') {
               'application/json': {
                 schema: {
                   type: 'object',
-                  required: ['creator', 'mode', 'name', 'symbol'],
+                  required: ['creator'],
                   properties: {
                     creator: { type: 'string' },
-                    mode: { type: 'string', enum: ['lst', 'wrap'] },
-                    name: { type: 'string' },
-                    symbol: { type: 'string' },
+                    mode: { type: 'string', enum: ['wrap', 'lst'], default: 'wrap' },
+                    name: { type: 'string', default: 'Turbo toroSOL' },
+                    symbol: { type: 'string', default: 'xTORO' },
                     underlyingMint: { type: 'string' },
-                    feeRegime: { type: 'string', enum: ['composable', 'balanced', 'burn-engine'] },
+                    aggroPreset: {
+                      type: 'string',
+                      enum: ['pure-1-1', 'chill', 'degen-burn', 'ponzi-max', 'full-send', 'custom'],
+                    },
+                    mintBurnFeeBps: { type: 'integer', minimum: 0, maximum: 1000 },
+                    transferFeeBps: { type: 'integer', minimum: 0, maximum: 1000 },
+                    burnShareBps: { type: 'integer', minimum: 5000, maximum: 9000 },
+                    creatorHarvestBps: { type: 'integer', minimum: 0, maximum: 2000 },
+                    referralBps: { type: 'integer', minimum: 0, maximum: 100 },
+                    slotRefEnabled: { type: 'boolean', default: true },
+                    feeMode: { type: 'string', enum: ['AutoTwap', 'Hybrid', 'CreatorSet'] },
+                    solDepositFeeBps: { type: 'integer', minimum: 0, maximum: 1000 },
+                    solWithdrawalFeeBps: { type: 'integer', minimum: 0, maximum: 1000 },
                     seedSol: { type: 'number' },
-                    bootstrapPool: { type: 'boolean' },
+                    bootstrapPool: { type: 'boolean', default: false },
                     nonceHex: { type: 'string' },
                   },
                 },
               },
             },
           },
-          responses: { '200': { description: 'Unsigned launch transactions + simulation' } },
+          responses: { '200': { description: 'Unsigned live 62sN5ruW launch transactions, floorLiftPreview, and mainnet simulation' } },
         },
       },
       '/api/blender/simulate': {
@@ -497,15 +887,16 @@ export async function handleLlmsRoute(
   full = false,
   contentType = 'text/plain; charset=utf-8',
 ): Promise<Response> {
-  if (request.method === 'OPTIONS') return textResponse('', contentType, 'OPTIONS', 300)
-  const cacheUrl = `https://torosol.fun/__internal_cache/${full ? 'llms_full_v7' : 'llms_txt_v7'}`
+  const origin = env.PUBLIC_ORIGIN ? env.PUBLIC_ORIGIN.replace(/\/$/, '') : 'https://torosol.fun'
+  if (request.method === 'OPTIONS') return textResponse('', contentType, 'OPTIONS', 300, origin)
+  const cacheUrl = `https://torosol.fun/__internal_cache/${full ? 'llms_full_v13' : 'llms_txt_v13'}`
   const cached = await matchEdgeCache<{ text: string; at: number }>(cacheUrl)
   if (cached && cached.text && Date.now() - cached.at < DISCOVERY_EDGE_TTL_S * 1000) {
-    return textResponse(cached.text, contentType, request.method)
+    return textResponse(cached.text, contentType, request.method, DISCOVERY_EDGE_TTL_S, origin)
   }
   const text = await buildLlmsTxt(env, full)
   await putEdgeCache(cacheUrl, { text, at: Date.now() }, DISCOVERY_EDGE_TTL_S, DISCOVERY_EDGE_TTL_S * 4)
-  return textResponse(text, contentType, request.method)
+  return textResponse(text, contentType, request.method, DISCOVERY_EDGE_TTL_S, origin)
 }
 
 export function handleOpenApiRoute(request: Request, env: WorkerEnv): Response {
@@ -513,16 +904,18 @@ export function handleOpenApiRoute(request: Request, env: WorkerEnv): Response {
   const origin = env.PUBLIC_ORIGIN ? env.PUBLIC_ORIGIN.replace(/\/$/, '') : 'https://torosol.fun'
   const res = jsonResponse(buildOpenApiSpec(origin), 200, {
     'Cache-Control': 'public, max-age=300, s-maxage=300, stale-while-revalidate=600',
+    Link: buildOwnOriginLinkHeader(origin),
   })
   return request.method === 'HEAD' ? new Response(null, { status: 200, headers: res.headers }) : res
 }
 
 export function handleRobotsRoute(request: Request, env: WorkerEnv): Response {
-  if (request.method === 'OPTIONS') return textResponse('', 'text/plain; charset=utf-8', 'OPTIONS', 3600)
   const origin = env.PUBLIC_ORIGIN ? env.PUBLIC_ORIGIN.replace(/\/$/, '') : 'https://torosol.fun'
+  if (request.method === 'OPTIONS') return textResponse('', 'text/plain; charset=utf-8', 'OPTIONS', 3600, origin)
   const txt = [
     'User-agent: *',
     'Allow: /',
+    'Content-Signal: search=yes, ai-input=yes, ai-train=yes',
     '',
     'User-agent: GPTBot',
     'Allow: /',
@@ -540,10 +933,12 @@ export function handleRobotsRoute(request: Request, env: WorkerEnv): Response {
     'Allow: /',
     '',
     `Sitemap: ${origin}/sitemap.xml`,
-    `# AI Agents & LLMs: ${origin}/llms.txt | ${origin}/openapi.json | ${origin}/mcp`,
+    `# AI Agents & LLMs: ${origin}/llms.txt | ${origin}/openapi.json | ${origin}/mcp | ${origin}/.well-known/api-catalog`,
     '',
   ].join('\n')
-  return textResponse(txt, 'text/plain; charset=utf-8', request.method, 3600)
+  return textResponse(txt, 'text/plain; charset=utf-8', request.method, 3600, origin, {
+    'Content-Signal': 'ai-train=yes, search=yes, ai-input=yes',
+  })
 }
 
 export async function handleSitemapRoute(request: Request, env: WorkerEnv): Promise<Response> {
@@ -553,6 +948,7 @@ export async function handleSitemapRoute(request: Request, env: WorkerEnv): Prom
   const today = new Date().toISOString().slice(0, 10)
   const staticPaths = [
     { path: '/', priority: '1.0', freq: 'hourly' },
+    { path: '/wrap', priority: '0.98', freq: 'hourly' },
     { path: '/explore', priority: '0.9', freq: 'hourly' },
     { path: '/router', priority: '0.9', freq: 'daily' },
     { path: '/create', priority: '0.9', freq: 'daily' },

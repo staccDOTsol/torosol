@@ -1,28 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import {
-  CandlestickSeries,
-  ColorType,
-  CrosshairMode,
-  HistogramSeries,
-  LineSeries,
-  LineStyle,
-  createChart,
-  createSeriesMarkers,
-  type CandlestickData,
-  type HistogramData,
-  type IChartApi,
-  type ISeriesApi,
-  type ISeriesMarkersPluginApi,
-  type LineData,
-  type LogicalRange,
-  type SeriesMarker,
-  type Time,
-  type UTCTimestamp,
-} from 'lightweight-charts'
+import { useEffect, useMemo, useState } from 'react'
 import {
   ArrowRightLeft,
   Check,
   ChevronDown,
+  Copy,
   ExternalLink,
   Flame,
   Share2,
@@ -33,11 +14,12 @@ import { CHAIN, FORMAL_PROOFS, LINKS, formatUsd, timeAgo } from '../lib/constant
 import { AGGRO_PRESETS, calcCrankWaterfall } from '../lib/protocolMath'
 import { buildRouterTokenCatalog, resolveFallbackTokenOption } from '../lib/protocolTx'
 import { buildAbsoluteShareUrl, buildTokenPath } from '../lib/router'
+import { buildCurrentHowShareUrl } from './HowCursorTour'
 import { TokenAvatar } from './TokenAvatar'
 import { TokenSelector } from './TokenSelector'
+import { TradingViewWrapChart } from './TradingViewWrapChart'
 import type {
   ArenaState,
-  CandleBar,
   CandleBurnMarker,
   CandlesResponse,
   CandleTimeframe,
@@ -131,22 +113,6 @@ export function TerminalChartView({
   renderTokenSwapSlot,
   renderExtraDetailsSlot,
 }: TerminalChartViewProps) {
-  const chartWrapRef = useRef<HTMLDivElement | null>(null)
-  const chartRef = useRef<IChartApi | null>(null)
-  const candleSeriesRef = useRef<ISeriesApi<'Candlestick', Time> | null>(null)
-  const floorSeriesRef = useRef<ISeriesApi<'Line', Time> | null>(null)
-  const volSeriesRef = useRef<ISeriesApi<'Histogram', Time> | null>(null)
-  const markersPluginRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null)
-  const barByTimeRef = useRef<Map<number, CandleBar>>(new Map())
-  const barTimesRef = useRef<number[]>([])
-  const lastFittedKeyRef = useRef<string | null>(null)
-  const lastFittedSourceRef = useRef<string>('')
-  const userModifiedViewportRef = useRef<boolean>(false)
-  const lastChartSizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 })
-  const lastMarkersSigRef = useRef<string>('')
-  const prevSeriesMetaRef = useRef<{ key: string; firstTime: number; lastTime: number; len: number } | null>(null)
-
-  const [hoverReadout, setHoverReadout] = useState<CrosshairReadout | null>(null)
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [detailsOpen, setDetailsOpen] = useState(action === 'crank' || action === 'wrap')
   const [cranking, setCranking] = useState(false)
@@ -155,182 +121,6 @@ export function TerminalChartView({
   const [creatorBusy, setCreatorBusy] = useState(false)
   const [creatorMsg, setCreatorMsg] = useState<{ ok: boolean; text: string; sig?: string } | null>(null)
   const [confirmRenounce, setConfirmRenounce] = useState(false)
-  const [blenderActionTab, setBlenderActionTab] = useState<'deposit' | 'withdraw'>('deposit')
-  const [blenderAmount, setBlenderAmount] = useState('1')
-  const [blenderAmountDirty, setBlenderAmountDirty] = useState(false)
-  const [blenderBusy, setBlenderBusy] = useState(false)
-  const [blenderMsg, setBlenderMsg] = useState<{ ok: boolean; text: string; sig?: string } | null>(null)
-  const [blenderVaultInfo, setBlenderVaultInfo] = useState<{
-    totalAssetsUsdc: number | null
-    oraclePriceUsd: number | null
-    oracleFresh: boolean
-    programRetired: boolean
-    torosolT22FeeBps: number | null
-    walletUsdcBalance: number
-    walletShareBalance: number
-    walletShareRaw: string
-  } | null>(null)
-
-  const formatMaxUsdc = (bal: number): string => {
-    const floored = Math.floor(bal * 100) / 100
-    return floored >= 0.01 ? floored.toFixed(2) : bal > 0 ? bal.toFixed(4) : '0'
-  }
-
-  const refreshBlenderVault = async (walletAddr: string | null) => {
-    try {
-      const qs = walletAddr ? `?wallet=${encodeURIComponent(walletAddr)}` : ''
-      const [vaultRes, simRes] = await Promise.all([
-        fetch(`/api/blender/vault${qs}`),
-        fetch('/api/blender/simulate').catch(() => null),
-      ])
-      if (!vaultRes.ok) return
-      const j = (await vaultRes.json()) as {
-        ok?: boolean
-        totalAssetsUsdc?: number
-        oracleFresh?: boolean
-        oraclePriceUsd?: number | null
-        programRetired?: boolean
-        walletUsdcBalance?: number
-        walletShareBalance?: number
-        walletShareRaw?: string
-      }
-      if (!j.ok) return
-      const simJson =
-        simRes && simRes.ok
-          ? ((await simRes.json().catch(() => null)) as {
-              ok?: boolean
-              torosolT22FeeBps?: number
-            } | null)
-          : null
-      const nextInfo = {
-        totalAssetsUsdc: typeof j.totalAssetsUsdc === 'number' ? j.totalAssetsUsdc : null,
-        oraclePriceUsd: typeof j.oraclePriceUsd === 'number' && j.oraclePriceUsd > 0 ? j.oraclePriceUsd : null,
-        oracleFresh: Boolean(j.oracleFresh),
-        programRetired: Boolean(j.programRetired),
-        torosolT22FeeBps:
-          simJson?.ok && typeof simJson.torosolT22FeeBps === 'number' ? simJson.torosolT22FeeBps : null,
-        walletUsdcBalance: Number(j.walletUsdcBalance ?? 0),
-        walletShareBalance: Number(j.walletShareBalance ?? 0),
-        walletShareRaw: String(j.walletShareRaw ?? '0'),
-      }
-      setBlenderVaultInfo(nextInfo)
-      if (walletAddr && !blenderAmountDirty && blenderActionTab === 'deposit') {
-        if (nextInfo.walletUsdcBalance >= 0.01 && nextInfo.walletUsdcBalance < 1) {
-          setBlenderAmount(formatMaxUsdc(nextInfo.walletUsdcBalance))
-        } else if (nextInfo.walletUsdcBalance >= 5) {
-          setBlenderAmount('5')
-        } else if (nextInfo.walletUsdcBalance >= 1) {
-          setBlenderAmount('1')
-        }
-      }
-    } catch {
-      // Non-fatal background refresh
-    }
-  }
-
-  useEffect(() => {
-    setBlenderAmountDirty(false)
-    void refreshBlenderVault(connectedWallet)
-  }, [connectedWallet])
-
-  const parsedBlenderAmt = Number(blenderAmount)
-  const blenderBalanceInsufficient =
-    Boolean(connectedWallet && blenderVaultInfo && Number.isFinite(parsedBlenderAmt) && parsedBlenderAmt > 0) &&
-    (blenderActionTab === 'deposit'
-      ? parsedBlenderAmt > (blenderVaultInfo?.walletUsdcBalance ?? 0) + 1e-6
-      : parsedBlenderAmt > (blenderVaultInfo?.walletShareBalance ?? 0) + 1e-9)
-
-  const handleBlenderTx = async () => {
-    setBlenderMsg(null)
-    if (!connectedWallet) {
-      onOpenConnectWallet?.()
-      return
-    }
-    if (!onSignAndBroadcast) {
-      setBlenderMsg({ ok: false, text: 'Wallet signing unavailable' })
-      return
-    }
-    const amt = Number(blenderAmount)
-    if (!Number.isFinite(amt) || amt <= 0) {
-      setBlenderMsg({
-        ok: false,
-        text: blenderActionTab === 'deposit' ? 'Enter a USDC amount >= 0.01' : 'Enter a bVAULT share amount > 0',
-      })
-      return
-    }
-    if (blenderActionTab === 'deposit' && amt < 0.01) {
-      setBlenderMsg({ ok: false, text: 'Minimum deposit is 0.01 USDC' })
-      return
-    }
-    if (blenderVaultInfo) {
-      if (blenderActionTab === 'deposit' && amt > blenderVaultInfo.walletUsdcBalance + 1e-6) {
-        setBlenderMsg({
-          ok: false,
-          text: `Insufficient USDC (wallet has ${blenderVaultInfo.walletUsdcBalance.toFixed(2)} USDC). Click Use Max to adjust.`,
-        })
-        return
-      }
-      if (blenderActionTab === 'withdraw' && amt > blenderVaultInfo.walletShareBalance + 1e-9) {
-        setBlenderMsg({
-          ok: false,
-          text: `Insufficient bVAULT (wallet has ${blenderVaultInfo.walletShareBalance.toFixed(4)} bVAULT).`,
-        })
-        return
-      }
-    }
-    setBlenderBusy(true)
-    try {
-      const useMaxRaw =
-        blenderActionTab === 'withdraw' &&
-        blenderVaultInfo &&
-        blenderVaultInfo.walletShareRaw !== '0' &&
-        Math.abs(amt - blenderVaultInfo.walletShareBalance) < 1e-6
-      const res = await fetch('/api/blender/prepare-tx', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          payer: connectedWallet,
-          action: blenderActionTab,
-          amount: amt,
-          ...(useMaxRaw ? { sharesRaw: blenderVaultInfo.walletShareRaw } : {}),
-          slippageBps: 100,
-        }),
-      })
-      const json = (await res.json().catch(() => ({}))) as {
-        ok?: boolean
-        error?: string
-        unsignedTxBase64?: string
-        estimatedOut?: number
-        simulation?: { ok: boolean; err: unknown; errorMessage?: string | null }
-      }
-      if (!res.ok || !json.unsignedTxBase64) {
-        throw new Error(json?.error || `BlenderVaults prepare failed (HTTP ${res.status})`)
-      }
-      if (json.simulation && !json.simulation.ok) {
-        throw new Error(
-          json.simulation.errorMessage ||
-            (blenderActionTab === 'deposit'
-              ? 'Mainnet deposit check failed. Verify USDC and SOL balance and retry.'
-              : 'Mainnet withdraw check failed. Verify bVAULT and SOL balance and retry.'),
-        )
-      }
-      const sig = await onSignAndBroadcast(json.unsignedTxBase64)
-      setBlenderMsg({
-        ok: true,
-        text:
-          blenderActionTab === 'deposit'
-            ? `Deposited ${amt} USDC into mainnet BlenderVault (~${Number(json.estimatedOut ?? 0).toFixed(4)} bVAULT)`
-            : `Withdrew ${amt} bVAULT (~${Number(json.estimatedOut ?? 0).toFixed(4)} USDC)`,
-        sig,
-      })
-      void refreshBlenderVault(connectedWallet)
-      onRefresh()
-    } catch (e: any) {
-      setBlenderMsg({ ok: false, text: e?.message || 'BlenderVaults transaction failed' })
-    } finally {
-      setBlenderBusy(false)
-    }
-  }
 
   useEffect(() => {
     setCreatorFeeDraft(asset.currentFeeBps || 200)
@@ -343,9 +133,6 @@ export function TerminalChartView({
     if (action === 'crank' || action === 'wrap') setDetailsOpen(true)
   }, [action])
 
-  const solUsd = state?.prices.solUsd ?? 72.15
-  const solUsdRef = useRef(solUsd)
-  solUsdRef.current = solUsd
   const isToroSol = mint === CHAIN.TORO_MINT
   const isWrapAsset = asset.kind === 'WRAPPED_SPL_T22'
   const formatFloorMetric = (v: number) => (isWrapAsset ? `${v.toFixed(4)}x` : `${v.toFixed(4)} SOL`)
@@ -488,390 +275,22 @@ export function TerminalChartView({
     window.setTimeout(() => setCopiedId((curr) => (curr === key ? null : curr)), 1400)
   }
 
-  useEffect(() => {
-    const el = chartWrapRef.current
-    if (!el) return
-
-    const initialW = Math.max(280, el.clientWidth)
-    const initialH = window.innerWidth < 640 ? 235 : 390
-    lastChartSizeRef.current = { w: initialW, h: initialH }
-
-    const chart = createChart(el, {
-      width: initialW,
-      height: initialH,
-      layout: {
-        background: { type: ColorType.Solid, color: '#07080d' },
-        textColor: '#8b93a7',
-        fontFamily: "'JetBrains Mono', ui-monospace, monospace",
-        fontSize: 11,
-      },
-      grid: {
-        vertLines: { color: 'rgba(255,255,255,0.035)' },
-        horzLines: { color: 'rgba(255,255,255,0.05)' },
-      },
-      crosshair: {
-        mode: CrosshairMode.Normal,
-        vertLine: { color: 'rgba(255, 184, 0, 0.45)', style: LineStyle.Dashed, labelBackgroundColor: '#171925' },
-        horzLine: { color: 'rgba(0, 255, 148, 0.45)', style: LineStyle.Dashed, labelBackgroundColor: '#171925' },
-      },
-      rightPriceScale: {
-        borderColor: 'rgba(255,255,255,0.08)',
-        scaleMargins: { top: 0.1, bottom: 0.22 },
-      },
-      timeScale: {
-        borderColor: 'rgba(255,255,255,0.08)',
-        timeVisible: true,
-        secondsVisible: false,
-        rightOffset: 4,
-      },
-    })
-
-    const candleSeries = chart.addSeries(CandlestickSeries, {
-      upColor: '#00ff94',
-      downColor: '#ff1e42',
-      borderVisible: false,
-      wickUpColor: '#00ff94',
-      wickDownColor: '#ff4966',
-      priceFormat: { type: 'price', precision: 4, minMove: 0.0001 },
-    })
-
-    const floorSeries = chart.addSeries(LineSeries, {
-      color: '#ffb800',
-      lineWidth: 2,
-      lineStyle: LineStyle.Solid,
-      crosshairMarkerVisible: true,
-      crosshairMarkerRadius: 4,
-      lastValueVisible: true,
-      priceLineVisible: true,
-      priceLineColor: 'rgba(255, 184, 0, 0.6)',
-      priceLineStyle: LineStyle.Dotted,
-      title: 'FLOOR',
-      priceFormat: { type: 'price', precision: 4, minMove: 0.0001 },
-    })
-
-    const volSeries = chart.addSeries(HistogramSeries, {
-      priceFormat: { type: 'volume' },
-      priceScaleId: '',
-      color: 'rgba(0, 229, 255, 0.22)',
-    })
-    volSeries.priceScale().applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } })
-
-    const markersPlugin = createSeriesMarkers(candleSeries, [])
-
-    chart.subscribeCrosshairMove((param) => {
-      if (!param || !param.time) {
-        setHoverReadout(null)
-        return
-      }
-      const t = typeof param.time === 'number' ? param.time : Number(param.time)
-      const bar = barByTimeRef.current.get(t)
-      if (bar) setHoverReadout({ close: bar.close, navFloor: bar.navFloor, volSol: bar.volSol })
-    })
-
-    // Only genuine user DOM gestures lock the viewport (never async rAF range notifications from our own setData/fitContent!)
-    const markUserInteraction = () => {
-      if (lastFittedKeyRef.current !== null && barTimesRef.current.length > 1) {
-        userModifiedViewportRef.current = true
-      }
-    }
-    el.addEventListener('wheel', markUserInteraction, { passive: true })
-    el.addEventListener('pointerdown', markUserInteraction, { passive: true })
-    el.addEventListener('touchstart', markUserInteraction, { passive: true })
-
-    chartRef.current = chart
-    candleSeriesRef.current = candleSeries
-    floorSeriesRef.current = floorSeries
-    volSeriesRef.current = volSeries
-    markersPluginRef.current = markersPlugin
-
-    const ro = new ResizeObserver((entries) => {
-      const rect = entries[0]?.contentRect
-      if (!rect || rect.width <= 0) return
-      const nextW = Math.floor(rect.width)
-      const nextH = window.innerWidth < 640 ? 235 : 390
-      if (nextW === lastChartSizeRef.current.w && nextH === lastChartSizeRef.current.h) return
-      lastChartSizeRef.current = { w: nextW, h: nextH }
-      const savedRange = userModifiedViewportRef.current ? chart.timeScale().getVisibleLogicalRange() : null
-      chart.applyOptions({ width: nextW, height: nextH })
-      if (savedRange) {
-        chart.timeScale().setVisibleLogicalRange(savedRange)
-      }
-    })
-    ro.observe(el)
-
-    return () => {
-      ro.disconnect()
-      el.removeEventListener('wheel', markUserInteraction)
-      el.removeEventListener('pointerdown', markUserInteraction)
-      el.removeEventListener('touchstart', markUserInteraction)
-      markersPlugin.setMarkers([])
-      chart.remove()
-      chartRef.current = null
-      candleSeriesRef.current = null
-      floorSeriesRef.current = null
-      volSeriesRef.current = null
-      markersPluginRef.current = null
-      lastFittedKeyRef.current = null
-      lastFittedSourceRef.current = ''
-      userModifiedViewportRef.current = false
-      prevSeriesMetaRef.current = null
-      lastMarkersSigRef.current = ''
-    }
-  }, [])
-
-  // OHLCV + Floor + Volume updates: fit cleanly through initial hydration, NEVER reset post-load user viewport!
-  useEffect(() => {
-    const chart = chartRef.current
-    const candleSeries = candleSeriesRef.current
-    const floorSeries = floorSeriesRef.current
-    const volSeries = volSeriesRef.current
-    if (!chart || !candleSeries || !floorSeries || !volSeries) return
-
-    // Ignore stale candles belonging to a previous mint/tf during route switch
-    if (candlesRes && (candlesRes.mint !== mint || candlesRes.tf !== tf)) return
-
-    const viewKey = `${mint}:${tf}:SOL`
-    const rawBars = candlesRes?.candles ?? []
-    const tfSecMap: Record<CandleTimeframe, number> = {
-      '1m': 60,
-      '5m': 300,
-      '15m': 900,
-      '1h': 3600,
-      '4h': 14400,
-      '1d': 86400,
-    }
-    let bars: CandleBar[] = rawBars
-    let effectiveSource = candlesRes?.source ?? ''
-    if (bars.length < 2) {
-      const floorVal =
-        bars[0]?.navFloor ||
-        candlesRes?.latestNavFloorSol ||
-        asset.navFloorSol ||
-        (isToroSol ? state?.prices.navSol ?? 0 : 1.0)
-      if (floorVal > 0) {
-        const spotVal = bars[0]?.close || candlesRes?.latestSpotSol || asset.spotPriceSol || floorVal
-        const step = tfSecMap[tf] || 900
-        const nowB = Math.floor(Date.now() / 1000 / step) * step
-        const startF = Math.min(floorVal, 1.0)
-        bars = [3, 2, 1, 0].map((idx, pos) => {
-          const f = startF + (floorVal - startF) * (pos / 3)
-          const cVal = idx === 0 ? spotVal : f
-          return {
-            time: nowB - idx * step,
-            open: f,
-            high: Math.max(f, cVal),
-            low: Math.min(f, cVal),
-            close: cVal,
-            navFloor: f,
-            volSol: idx === 0 ? (bars[0]?.volSol ?? 0) : 0,
-            volUsd: idx === 0 ? (bars[0]?.volUsd ?? 0) : 0,
-            burnsCount: 0,
-            swapsCount: 0,
-          }
-        })
-        effectiveSource = 'fresh-launch-floor-baseline'
-      }
-    }
-    const prevMeta = prevSeriesMetaRef.current
-    const isSameViewKey = prevMeta?.key === viewKey
-
-    if (bars.length === 0) {
-      if (!isSameViewKey) {
-        barByTimeRef.current = new Map()
-        barTimesRef.current = []
-        candleSeries.setData([])
-        floorSeries.setData([])
-        volSeries.setData([])
-        lastFittedKeyRef.current = null
-        lastFittedSourceRef.current = ''
-        userModifiedViewportRef.current = false
-        prevSeriesMetaRef.current = null
-      }
-      return
-    }
-
-    const curSolUsd = solUsdRef.current
-    const toCandle = (b: CandleBar): CandlestickData<Time> => {
-      const floorRef = b.navFloor > 0 ? b.navFloor : Math.min(b.open, b.close)
-      const safeLow =
-        floorRef > 1.15 && b.low < floorRef * 0.72
-          ? Math.min(b.open, b.close, floorRef * 0.96)
-          : b.low
-      const safeHigh =
-        floorRef > 0 && b.high > floorRef * 1.35
-          ? Math.max(b.open, b.close, floorRef * 1.15)
-          : b.high
-      return {
-        time: b.time as UTCTimestamp,
-        open: b.open,
-        high: Math.max(b.open, b.close, safeHigh),
-        low: Math.min(b.open, b.close, safeLow),
-        close: b.close,
-      }
-    }
-    const toFloor = (b: CandleBar): LineData<Time> => ({
-      time: b.time as UTCTimestamp,
-      value: b.navFloor,
-    })
-    const toVol = (b: CandleBar): HistogramData<Time> => ({
-      time: b.time as UTCTimestamp,
-      value: b.volSol > 0 ? b.volSol : b.volUsd > 0 && curSolUsd > 0 ? b.volUsd / curSolUsd : 0,
-      color: b.close >= b.open ? 'rgba(0, 255, 148, 0.25)' : 'rgba(255, 30, 66, 0.25)',
-    })
-
-    const map = new Map<number, CandleBar>()
-    const times: number[] = []
-    for (const b of bars) {
-      map.set(b.time, b)
-      times.push(b.time)
-    }
-    const firstTime = times[0]!
-    const lastTime = times[times.length - 1]!
-    const nextSource = effectiveSource
-    const isFallback = (src: string) =>
-      src === '' || src === 'onchain-nav-history' || src === 'fresh-launch-floor-baseline'
-
-    // Fast-path incremental tip update: preserves exact zoom, pan, and Y-axis scale with zero relayout
-    const canIncrementalUpdate =
-      isSameViewKey &&
-      lastFittedKeyRef.current === viewKey &&
-      !isFallback(lastFittedSourceRef.current) &&
-      prevMeta !== null &&
-      firstTime === prevMeta.firstTime &&
-      bars.length >= prevMeta.len &&
-      bars.length - prevMeta.len <= 2 &&
-      lastTime >= prevMeta.lastTime
-
-    if (canIncrementalUpdate) {
-      barByTimeRef.current = map
-      barTimesRef.current = times
-      const startIdx = Math.max(0, prevMeta.len - 1)
-      let incrementalOk = true
-      try {
-        for (let i = startIdx; i < bars.length; i++) {
-          const b = bars[i]!
-          candleSeries.update(toCandle(b))
-          floorSeries.update(toFloor(b))
-          volSeries.update(toVol(b))
-        }
-      } catch {
-        incrementalOk = false
-      }
-      if (incrementalOk) {
-        prevSeriesMetaRef.current = { key: viewKey, firstTime, lastTime, len: bars.length }
-        return
-      }
-    }
-
-    // Full series load or backfill hydration
-    const alreadyFittedForKey = lastFittedKeyRef.current === viewKey
-    const prevRange: LogicalRange | null = alreadyFittedForKey ? chart.timeScale().getVisibleLogicalRange() : null
-    const prevFirstTime = prevMeta?.key === viewKey ? prevMeta.firstTime : null
-    const prevTimes = prevMeta?.key === viewKey ? barTimesRef.current : []
-
-    const candleData: CandlestickData<Time>[] = []
-    const floorData: LineData<Time>[] = []
-    const volData: HistogramData<Time>[] = []
-    for (const b of bars) {
-      candleData.push(toCandle(b))
-      floorData.push(toFloor(b))
-      volData.push(toVol(b))
-    }
-
-    barByTimeRef.current = map
-    barTimesRef.current = times
-
-    // Allow clean fit through initial hydration stages (1-bar fallback -> fleet navHistory -> real /api/candles)
-    // until user interacts OR real candles have been fitted once for this viewKey
-    const isFallbackGrowth =
-      alreadyFittedForKey &&
-      !userModifiedViewportRef.current &&
-      isFallback(lastFittedSourceRef.current) &&
-      isFallback(nextSource) &&
-      bars.length > (prevMeta?.len ?? 0)
-    const isRealCandlesHydration =
-      alreadyFittedForKey &&
-      !userModifiedViewportRef.current &&
-      isFallback(lastFittedSourceRef.current) &&
-      !isFallback(nextSource)
-
-    candleSeries.setData(candleData)
-    floorSeries.setData(floorData)
-    volSeries.setData(volData)
-
-    if (!alreadyFittedForKey) {
-      userModifiedViewportRef.current = false
-      chart.timeScale().fitContent()
-      lastFittedKeyRef.current = viewKey
-      lastFittedSourceRef.current = nextSource
-    } else if (isFallbackGrowth || isRealCandlesHydration) {
-      chart.timeScale().fitContent()
-      lastFittedSourceRef.current = nextSource
-    } else if (prevRange !== null) {
-      // Shift logical range if the rolling window added or dropped bars on the left so the exact same window stays in view
-      let shift = 0
-      if (prevFirstTime !== null && firstTime < prevFirstTime) {
-        const added = times.findIndex((t) => t >= prevFirstTime)
-        if (added > 0) shift = added
-      } else if (prevFirstTime !== null && firstTime > prevFirstTime && prevTimes.length > 0) {
-        const dropped = prevTimes.findIndex((t) => t >= firstTime)
-        if (dropped > 0) shift = -dropped
-      }
-      chart.timeScale().setVisibleLogicalRange({
-        from: prevRange.from + shift,
-        to: prevRange.to + shift,
-      })
-    }
-
-    prevSeriesMetaRef.current = { key: viewKey, firstTime, lastTime, len: bars.length }
-  }, [candlesRes, mint, tf])
-
-  // Burn markers update independently: NEVER touches setData or timeScale viewport!
-  useEffect(() => {
-    const markersPlugin = markersPluginRef.current
-    if (!markersPlugin) return
-    const times = barTimesRef.current
-    if (times.length === 0 || burnMarkers.length === 0) {
-      if (lastMarkersSigRef.current !== '') {
-        lastMarkersSigRef.current = ''
-        markersPlugin.setMarkers([])
-      }
-      return
-    }
-    const firstT = times[0]!
-    const lastT = times[times.length - 1]!
-    const seen = new Set<number>()
-    const eligible: number[] = []
-    for (const m of burnMarkers) {
-      if (m.time < firstT || m.time > lastT || seen.has(m.time)) continue
-      seen.add(m.time)
-      eligible.push(m.time)
-    }
-    eligible.sort((a, b) => a - b)
-    const step = Math.max(1, Math.ceil(eligible.length / 12))
-    const markers: SeriesMarker<Time>[] = []
-    for (let i = 0; i < eligible.length; i += step) {
-      markers.push({
-        time: eligible[i]! as UTCTimestamp,
-        position: 'belowBar',
-        color: '#ffb800',
-        shape: 'circle',
-        size: 0.6,
-        text: '',
-      })
-    }
-    const sig = markers.map((m) => String(m.time)).join(',')
-    if (sig === lastMarkersSigRef.current) return
-    lastMarkersSigRef.current = sig
-    markersPlugin.setMarkers(markers)
-  }, [burnMarkers, candlesRes, mint, tf])
+  const tvInterval: '1' | '5' | '15' | '60' | '240' | '1D' =
+    tf === '1m' ? '1' : tf === '5m' ? '5' : tf === '15m' ? '15' : tf === '1h' ? '60' : tf === '4h' ? '240' : '1D'
+  const rawBaseSym = isToroSol
+    ? 'SOL'
+    : asset.underlyingMint === CHAIN.USDC_MINT
+      ? 'USDC'
+      : asset.underlyingMint === CHAIN.TORO_MINT
+        ? 'toroSOL'
+        : 'SOL'
 
   const refShareLink = buildAbsoluteShareUrl(
     buildTokenPath(mint, { tf, action, ref: connectedWallet || refWallet || CHAIN.OPERATOR }),
   )
 
-  const displaySpot = hoverReadout?.close ?? latestSpot
-  const displayFloor = hoverReadout?.navFloor ?? latestFloor
+  const displaySpot = latestSpot
+  const displayFloor = latestFloor
   const tokenCatalog = useMemo(
     () =>
       buildRouterTokenCatalog({
@@ -918,8 +337,8 @@ export function TerminalChartView({
             </div>
             <div className="d4-hero-sub">
               {isWrapAsset
-                ? '100% escrow-backed. Fees burn supply so the floor rises.'
-                : '100% SOL-backed. Fees burn supply so the floor rises.'}
+                ? `100% escrow-backed · ${(liveFeeBps / 100).toFixed(0)}% T22 burn -> floor up-only`
+                : `100% SOL-backed (SP12tWFx) · ${(liveFeeBps / 100).toFixed(0)}% T22 burn -> floor up-only`}
             </div>
           </div>
         </div>
@@ -978,6 +397,16 @@ export function TerminalChartView({
               <button
                 type="button"
                 className="copy-mini"
+                onClick={() => copyText('how', buildCurrentHowShareUrl(1))}
+                title="Copy shareable ?how tour link"
+                data-testid="share-copy-how-btn"
+              >
+                {copiedId === 'how' ? <Check size={12} className="pos" /> : <Copy size={12} />}
+                <span>{copiedId === 'how' ? 'copied ?how!' : 'link ?how'}</span>
+              </button>
+              <button
+                type="button"
+                className="copy-mini"
                 onClick={() => copyText('ref', refShareLink)}
                 title="Copy share link"
                 aria-label="Share token link"
@@ -987,18 +416,28 @@ export function TerminalChartView({
             </div>
           </div>
 
-          <div ref={chartWrapRef} className="v2-lw-chart-container" />
+          <div className="v2-lw-chart-container" data-how-step="term-floor">
+            <TradingViewWrapChart
+              mint={mint}
+              symbol={asset.symbol}
+              rawSymbol={rawBaseSym}
+              name={asset.name}
+              backing={latestFloor || 1}
+              theme="dark"
+              defaultInterval={tvInterval}
+            />
+          </div>
 
           <div className="d4-chart-legend">
-            <span><i style={{ background: '#00ff94' }} /> Price</span>
-            <span><i style={{ background: '#ffb800' }} /> Floor</span>
+            <span><i style={{ background: '#10F5A0' }} /> TradingView Live Candles</span>
+            <span><i style={{ background: '#ffb800' }} /> Monotonic Floor</span>
             {burnMarkers.length > 0 && <span><i style={{ background: '#ffb800', borderRadius: '50%' }} /> Burns ({burnMarkers.length})</span>}
             {candlesLoading && <span className="muted">Syncing...</span>}
           </div>
         </div>
 
         {/* 1 CLEAN ACTION CARD (NO STACKED DRAWERS) */}
-        <aside className="card v2-action-dock">
+        <aside className="card v2-action-dock" data-how-step="term-trade">
           {isToroSol ? (
             renderMintRedeemSlot()
           ) : renderTokenSwapSlot ? (
@@ -1105,7 +544,7 @@ export function TerminalChartView({
                 >
                   <Flame size={14} />
                   {protocolClosed
-                    ? '62c8kgj1 Closed · Read-Only'
+                    ? 'Legacy Crank Archived · v2 (62sN5ruW) Live'
                     : cranking
                       ? 'Confirming Crank...'
                       : connectedWallet
@@ -1358,294 +797,85 @@ export function TerminalChartView({
         )}
       </section>
 
-      {/* BLENDERVAULTS LIVE MAINNET VAULT CARD (ZERO CHOICE CLUTTER, MAINNET ONLY) */}
-      {(() => {
-        const liveT22FeeBps = blenderVaultInfo?.torosolT22FeeBps ?? state?.backing.transferFeeBps ?? null
-        const liveOracleUsd = blenderVaultInfo?.oraclePriceUsd ?? null
-        const oracleFresh = blenderVaultInfo?.oracleFresh ?? false
-        const programRetired = blenderVaultInfo?.programRetired ?? false
-        const validPositiveAmt = Number.isFinite(parsedBlenderAmt) && parsedBlenderAmt > 0
-        const depositBelowMin = blenderActionTab === 'deposit' && validPositiveAmt && parsedBlenderAmt < 0.01
-        const blenderCtaDisabled =
-          programRetired ||
-          blenderBusy ||
-          (Boolean(connectedWallet) && (!validPositiveAmt || depositBelowMin || blenderBalanceInsufficient))
-        const blenderCtaLabel = programRetired
-          ? 'Program Retired (Read-Only)'
-          : blenderBusy
-            ? 'Confirm in Wallet...'
-            : !connectedWallet
-              ? 'Connect Wallet'
-              : !validPositiveAmt
-                ? 'Enter amount'
-                : depositBelowMin
-                  ? 'Min 0.01 USDC'
-                  : blenderBalanceInsufficient && blenderVaultInfo
-                    ? blenderActionTab === 'deposit'
-                      ? `Insufficient USDC (have ${blenderVaultInfo.walletUsdcBalance.toFixed(2)})`
-                      : `Insufficient bVAULT (have ${blenderVaultInfo.walletShareBalance.toFixed(4)})`
-                    : blenderActionTab === 'deposit'
-                      ? `Deposit ${blenderAmount} USDC`
-                      : `Withdraw ${blenderAmount} bVAULT`
-
-        return (
-          <section className="card d4-activity-card">
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <div className="d4-sec-h" style={{ margin: 0 }}>
-                <Shield size={15} style={{ color: 'var(--emerald)' }} />
-                <strong>BlenderVaults (toroSOL / USDC)</strong>
-                {programRetired && (
-                  <span
-                    style={{
-                      fontSize: 10.5,
-                      fontWeight: 700,
-                      padding: '2px 7px',
-                      borderRadius: 999,
-                      border: '1px solid rgba(245,196,81,0.45)',
-                      color: 'var(--gold)',
-                      background: 'rgba(245,196,81,0.1)',
-                    }}
-                  >
-                    RETIRED · READ-ONLY
-                  </span>
-                )}
-              </div>
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                <a
-                  href={LINKS.SOLSCAN_BLENDER_VAULT_MAINNET}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="copy-mini"
-                  style={{ fontSize: 11.5, textDecoration: 'none' }}
-                >
-                  Vault <ExternalLink size={10} />
-                </a>
-                <a
-                  href="/blender/"
-                  className="copy-mini"
-                  style={{
-                    fontSize: 11.5,
-                    fontWeight: 700,
-                    textDecoration: 'none',
-                    borderColor: 'rgba(0,255,148,0.55)',
-                    color: 'var(--emerald)',
-                    background: 'rgba(0,255,148,0.08)',
-                  }}
-                >
-                  Open BlenderVaults -&gt;
-                </a>
-              </div>
+      {/* WAVE 3 BLENDER 4/4 sBPFv3 LIVE + STARS WAR #1123 COMPOSABLE DOCK */}
+      <section className="card x402-composable-card" aria-label="Live Composable toroSOL Protocols">
+        <div className="x402-comp-block">
+          <div className="x402-comp-head">
+            <div className="x402-comp-title">
+              <Shield size={15} style={{ color: 'var(--emerald)' }} />
+              <strong>Wave 3 Blender Suite</strong>
+              <span className="x402-live-pill emerald">
+                <i className="x402-dot" />
+                4/4 sBPFv3 LIVE
+              </span>
             </div>
+            <a href="/blender/" className="x402-jump-chip emerald">
+              <span>Open /blender/</span>
+              <ExternalLink size={11} />
+            </a>
+          </div>
+          <div className="x402-prog-row">
+            {[
+              ['Vault #1', CHAIN.BLENDER_TOROSOL_VAULT],
+              ['Venue Mkt', CHAIN.BLENDER_TOROSOL_VENUE_MARKET],
+              ['Short 3x', CHAIN.BLENDER_TOROSOL_SHORT_POOL],
+              ['Binary #1', CHAIN.BLENDER_TOROSOL_BINARY_MARKET],
+            ].map(([lbl, addr]) => (
+              <a
+                key={addr}
+                href={`https://solscan.io/account/${addr}`}
+                target="_blank"
+                rel="noreferrer"
+                className="x402-prog-chip"
+              >
+                <span>{lbl}</span>
+                <code>{addr.slice(0, 6)}...</code>
+              </a>
+            ))}
+          </div>
+        </div>
 
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
-                gap: 10,
-                marginTop: 10,
-                fontSize: 12,
-              }}
+        <div className="x402-comp-divider" aria-hidden="true" />
+
+        <div className="x402-comp-block">
+          <div className="x402-comp-head">
+            <div className="x402-comp-title">
+              <Flame size={15} style={{ color: 'var(--gold)' }} />
+              <strong>Stars War #1123 · toroSOL Pot</strong>
+              <span className="x402-live-pill gold">LIVE ON MAINNET</span>
+            </div>
+            <a
+              href="https://starswar.holosol.xyz"
+              target="_blank"
+              rel="noreferrer"
+              className="x402-jump-chip gold"
             >
-              <div>
-                <div style={{ color: 'var(--muted)', fontSize: 11 }}>Vault TVL</div>
-                <div style={{ fontWeight: 700 }}>
-                  {blenderVaultInfo?.totalAssetsUsdc != null ? `$${blenderVaultInfo.totalAssetsUsdc.toFixed(2)}` : 'Unavailable'}
-                </div>
-              </div>
-              <div>
-                <div style={{ color: 'var(--muted)', fontSize: 11 }}>Last venue oracle</div>
-                <div style={{ fontWeight: 700 }}>
-                  {liveOracleUsd !== null ? `$${liveOracleUsd.toFixed(2)}${oracleFresh ? '' : ' (stale)'}` : 'Unavailable'}
-                </div>
-              </div>
-              <div>
-                <div style={{ color: 'var(--muted)', fontSize: 11 }}>toroSOL transfer fee</div>
-                <div style={{ fontWeight: 700 }}>
-                  {liveT22FeeBps === null ? 'Unavailable' : (liveT22FeeBps / 100).toLocaleString() + '%'}
-                </div>
-              </div>
-            </div>
-
-            {/* LIVE MAINNET DEPOSIT / WITHDRAW BAR */}
-            <div
-              style={{
-                marginTop: 12,
-                padding: '10px 12px',
-                borderRadius: 10,
-                border: '1px solid rgba(255,255,255,0.08)',
-                background: 'rgba(11, 13, 21, 0.72)',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 8,
-              }}
+              <span>Play #1123</span>
+              <ExternalLink size={11} />
+            </a>
+          </div>
+          <div className="x402-prog-row">
+            <a
+              href="https://solscan.io/account/EX9XUyZ7aVTn8j2JY9nFK7pPzxgWroeoZwa6By5rRp45"
+              target="_blank"
+              rel="noreferrer"
+              className="x402-prog-chip gold"
             >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 11 }}>
-                <div style={{ display: 'flex', gap: 6 }}>
-                  <button
-                    type="button"
-                    className="copy-mini"
-                    onClick={() => {
-                      setBlenderActionTab('deposit')
-                      setBlenderAmountDirty(false)
-                      const bal = blenderVaultInfo?.walletUsdcBalance ?? 0
-                      setBlenderAmount(bal >= 0.01 && bal < 1 ? formatMaxUsdc(bal) : bal >= 5 ? '5' : '1')
-                      setBlenderMsg(null)
-                    }}
-                    style={{
-                      fontSize: 11,
-                      fontWeight: 600,
-                      borderColor: blenderActionTab === 'deposit' ? 'var(--emerald)' : undefined,
-                      color: blenderActionTab === 'deposit' ? 'var(--emerald)' : undefined,
-                    }}
-                  >
-                    Deposit
-                  </button>
-                  <button
-                    type="button"
-                    className="copy-mini"
-                    onClick={() => {
-                      setBlenderActionTab('withdraw')
-                      setBlenderAmountDirty(false)
-                      setBlenderAmount(
-                        blenderVaultInfo && blenderVaultInfo.walletShareBalance > 0
-                          ? blenderVaultInfo.walletShareBalance.toFixed(4)
-                          : '0',
-                      )
-                      setBlenderMsg(null)
-                    }}
-                    style={{
-                      fontSize: 11,
-                      fontWeight: 600,
-                      borderColor: blenderActionTab === 'withdraw' ? 'var(--gold)' : undefined,
-                      color: blenderActionTab === 'withdraw' ? 'var(--gold)' : undefined,
-                    }}
-                  >
-                    Withdraw
-                  </button>
-                </div>
-                <span style={{ color: 'var(--muted)' }}>
-                  {connectedWallet && blenderVaultInfo
-                    ? `${blenderVaultInfo.walletUsdcBalance.toFixed(2)} USDC · ${blenderVaultInfo.walletShareBalance.toFixed(4)} bVAULT`
-                    : 'Solana Mainnet · bVAULT'}
-                </span>
-              </div>
-
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-                <input
-                  type="number"
-                  min="0"
-                  step="any"
-                  value={blenderAmount}
-                  onChange={(e) => {
-                    setBlenderAmountDirty(true)
-                    setBlenderAmount(e.target.value)
-                    setBlenderMsg(null)
-                  }}
-                  aria-label={blenderActionTab === 'deposit' ? 'USDC deposit amount' : 'bVAULT withdraw amount'}
-                  placeholder={blenderActionTab === 'deposit' ? '1.00 USDC' : '0.0000 bVAULT'}
-                  style={{
-                    flex: '1 1 110px',
-                    minWidth: 96,
-                    padding: '7px 10px',
-                    borderRadius: 8,
-                    border: '1px solid rgba(255,255,255,0.14)',
-                    background: 'rgba(7, 8, 13, 0.9)',
-                    color: '#fff',
-                    fontFamily: 'var(--font-mono)',
-                    fontSize: 12.5,
-                  }}
-                />
-                <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>
-                  {blenderActionTab === 'deposit'
-                    ? (['1', '5', '25'] as const).map((v) => (
-                        <button
-                          key={v}
-                          type="button"
-                          className="copy-mini"
-                          onClick={() => {
-                            setBlenderAmountDirty(true)
-                            setBlenderAmount(v)
-                            setBlenderMsg(null)
-                          }}
-                          style={{ fontSize: 11 }}
-                        >
-                          ${v}
-                        </button>
-                      ))
-                    : ([
-                        ['25%', 0.25],
-                        ['50%', 0.5],
-                        ['Max', 1],
-                      ] as const).map(([lbl, frac]) => (
-                        <button
-                          key={lbl}
-                          type="button"
-                          className="copy-mini"
-                          onClick={() => {
-                            setBlenderAmountDirty(true)
-                            setBlenderMsg(null)
-                            const bal = blenderVaultInfo?.walletShareBalance ?? 0
-                            setBlenderAmount(bal > 0 ? (bal * frac).toFixed(6).replace(/0+$/, '').replace(/\.$/, '') : '0')
-                          }}
-                          style={{ fontSize: 11 }}
-                        >
-                          {lbl}
-                        </button>
-                      ))}
-                  {blenderActionTab === 'deposit' && (
-                    <button
-                      type="button"
-                      className="copy-mini"
-                      disabled={!connectedWallet || (blenderVaultInfo?.walletUsdcBalance ?? 0) < 0.01}
-                      onClick={() => {
-                        setBlenderAmountDirty(true)
-                        setBlenderMsg(null)
-                        setBlenderAmount(formatMaxUsdc(blenderVaultInfo?.walletUsdcBalance ?? 0))
-                      }}
-                      style={{ fontSize: 11, borderColor: 'rgba(0,255,148,0.45)', color: 'var(--emerald)' }}
-                    >
-                      Max
-                    </button>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  className="cta-primary"
-                  disabled={blenderCtaDisabled}
-                  onClick={() => void handleBlenderTx()}
-                  style={{
-                    padding: '7px 14px',
-                    fontSize: 12,
-                    whiteSpace: 'nowrap',
-                    opacity: blenderCtaDisabled ? 0.55 : 1,
-                  }}
-                >
-                  {blenderCtaLabel}
-                </button>
-              </div>
-
-              {blenderMsg && (
-                <div className={`sim-box ${blenderMsg.ok ? 'ok' : 'bad'}`} style={{ fontSize: 11.5 }}>
-                  <span>{blenderMsg.text}</span>
-                  {blenderMsg.sig && (
-                    <>
-                      {' '}
-                      <a
-                        href={`https://solscan.io/tx/${blenderMsg.sig}`}
-                        target="_blank"
-                        rel="noreferrer"
-                        style={{ color: 'var(--emerald)', textDecoration: 'underline' }}
-                      >
-                        Solscan
-                      </a>
-                    </>
-                  )}
-                </div>
-              )}
-            </div>
-          </section>
-        )
-      })()}
+              <span>Pot PDA</span>
+              <code>EX9XUy...Rp45</code>
+            </a>
+            <a
+              href={`https://solscan.io/account/${CHAIN.TORO_PROTOCOL_V2_CONFIG}`}
+              target="_blank"
+              rel="noreferrer"
+              className="x402-prog-chip cyan"
+            >
+              <span>toro_protocol v2 Config</span>
+              <code>BGVjJc...VR1g</code>
+            </a>
+          </div>
+        </div>
+      </section>
 
       {/* CLEAN RECENT ACTIVITY FEED (NO FILTER TABS, PLAIN LABELS) */}
       <section className="card d4-activity-card">

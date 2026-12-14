@@ -17,6 +17,7 @@ import {
   bytesToBase64,
   concatBytes,
   deriveAta,
+  fetchSolUsd,
   ixCreateAtaIdempotent,
   jsonResponse,
   parseStakePool,
@@ -1277,47 +1278,144 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
   const refPk = body.ref && body.ref.trim().length >= 32 ? new PublicKey(body.ref.trim()) : null
   const slippageBps = Math.max(20, Math.min(2500, Math.floor(Number(body.slippageBps ?? 150) || 150)))
 
-  // Special delegation: direct toroSOL -> SOL uses battle-tested 2-way instant redeem router
-  if (inMintStr === ADDR.TORO_MINT && outMintStr === ADDR.WSOL_MINT) {
-    const redeem = await handlePrepareRedeem(env, {
-      payer: payerStr || undefined,
-      toroAmount: amountIn,
-      quoteOnly,
-    })
+  // Fast direct Sanctum StakePool quote for SOL -> toroSOL (0% NAV, zero 62c8kgj1 dependency)
+  if (inMintStr === ADDR.WSOL_MINT && outMintStr === ADDR.TORO_MINT && quoteOnly) {
+    const [spRes, solUsd] = await Promise.all([
+      rpcCall<{ value: { data?: [string, string] } | null }>(env, 'getAccountInfo', [
+        ADDR.STAKE_POOL,
+        { encoding: 'base64', commitment: 'confirmed' },
+      ]),
+      fetchSolUsd(env).catch(() => 60),
+    ])
+    const spBytes = spRes?.value?.data?.[0] ? base64ToBytes(spRes.value.data[0]) : null
+    const sp = spBytes ? parseStakePool(spBytes) : null
+    const navSol = sp && sp.navSol > 0 ? sp.navSol : 3.2848
+    const outToro = amountIn / navSol
+    const inUsdValue = amountIn * solUsd
+    const netOutUsd = outToro * navSol * solUsd
     return {
       ok: true,
-      txVersion: 'legacy' as const,
+      quoteOnly: true,
+      txVersion: 'v0' as const,
       txCount: 1 as const,
-      txBytes: redeem.unsignedTxBase64 ? base64ToBytes(redeem.unsignedTxBase64).length : 0,
-      maxTxBytes: 1232,
-      unsignedTxBase64: redeem.unsignedTxBase64,
-      txBase64: redeem.unsignedTxBase64,
-      simulation: redeem.simulation,
       quote: {
         inMint: inMintStr,
         outMint: outMintStr,
-        inSymbol: 'toroSOL',
-        outSymbol: 'SOL',
+        inSymbol: 'SOL',
+        outSymbol: 'toroSOL',
         amountIn: roundNum(amountIn, 8),
-        inUsdValue: roundNum(amountIn * redeem.navSol * redeem.solUsd, 4),
-        grossOut: roundNum(redeem.estSolOut, 8),
-        netOutPostT22: roundNum(redeem.estSolOut, 8),
-        netOutUsd: roundNum(redeem.estSolOut * redeem.solUsd, 4),
-        minOut: roundNum(redeem.estSolOut * (1 - slippageBps / 10_000), 8),
+        inUsdValue: roundNum(inUsdValue, 4),
+        grossOut: roundNum(outToro, 8),
+        netOutPostT22: roundNum(outToro, 8),
+        netOutUsd: roundNum(netOutUsd, 4),
+        minOut: roundNum(outToro * (1 - slippageBps / 10_000), 8),
         t22FeeBps: 0,
-        routerFeeBps: Math.round(redeem.feeBreakdown.totalFeeBps),
+        routerFeeBps: 0,
         estToroSolBurned: 0,
-        effectiveRate: amountIn > 0 ? roundNum(redeem.estSolOut / amountIn, 8) : 0,
-        pr694FloorRatio: roundNum(redeem.navSol, 6),
-        routeKind: 'INSTANT_NAV_REDEEM',
-        routeLabel: '1-Tx Instant Floor Redeem',
+        effectiveRate: amountIn > 0 ? roundNum(outToro / amountIn, 8) : 0,
+        pr694FloorRatio: roundNum(navSol, 6),
+        routeKind: 'DIRECT_STAKEPOOL_MINT',
+        routeLabel: '0% NAV StakePool Mint',
         routeProgram: ADDR.STAKE_POOL_PROGRAM,
         routeHops: [
-          { label: 'toroSOL', detail: 'Input' },
-          { label: 'Reserve', detail: `${redeem.feeBreakdown.totalFeeBps.toFixed(1)}bp` },
-          { label: 'SOL', detail: 'Instant Floor' },
+          { label: 'SOL', detail: 'Native SOL' },
+          { label: '0% NAV', detail: 'SP12tWFx DepositSol' },
+          { label: 'toroSOL', detail: `${navSol.toFixed(4)} SOL floor` },
         ],
       },
+    }
+  }
+
+  // Special delegation: direct toroSOL -> SOL uses battle-tested 2-way instant redeem router
+  if (inMintStr === ADDR.TORO_MINT && outMintStr === ADDR.WSOL_MINT) {
+    try {
+      const redeem = await handlePrepareRedeem(env, {
+        payer: payerStr || undefined,
+        toroAmount: amountIn,
+        quoteOnly,
+      })
+      return {
+        ok: true,
+        txVersion: 'legacy' as const,
+        txCount: 1 as const,
+        txBytes: redeem.unsignedTxBase64 ? base64ToBytes(redeem.unsignedTxBase64).length : 0,
+        maxTxBytes: 1232,
+        unsignedTxBase64: redeem.unsignedTxBase64,
+        txBase64: redeem.unsignedTxBase64,
+        simulation: redeem.simulation,
+        quote: {
+          inMint: inMintStr,
+          outMint: outMintStr,
+          inSymbol: 'toroSOL',
+          outSymbol: 'SOL',
+          amountIn: roundNum(amountIn, 8),
+          inUsdValue: roundNum(amountIn * redeem.navSol * redeem.solUsd, 4),
+          grossOut: roundNum(redeem.estSolOut, 8),
+          netOutPostT22: roundNum(redeem.estSolOut, 8),
+          netOutUsd: roundNum(redeem.estSolOut * redeem.solUsd, 4),
+          minOut: roundNum(redeem.estSolOut * (1 - slippageBps / 10_000), 8),
+          t22FeeBps: 0,
+          routerFeeBps: Math.round(redeem.feeBreakdown.totalFeeBps),
+          estToroSolBurned: 0,
+          effectiveRate: amountIn > 0 ? roundNum(redeem.estSolOut / amountIn, 8) : 0,
+          pr694FloorRatio: roundNum(redeem.navSol, 6),
+          routeKind: 'INSTANT_NAV_REDEEM',
+          routeLabel: '1-Tx Instant Floor Redeem',
+          routeProgram: ADDR.STAKE_POOL_PROGRAM,
+          routeHops: [
+            { label: 'toroSOL', detail: 'Input' },
+            { label: 'Reserve', detail: `${redeem.feeBreakdown.totalFeeBps.toFixed(1)}bp` },
+            { label: 'SOL', detail: 'Instant Floor' },
+          ],
+        },
+      }
+    } catch (redeemErr) {
+      if (!quoteOnly) throw redeemErr
+      // Across epoch rollover (before permissionless epoch sync crank), still serve an exact live StakePool quote
+      const [spRes, solUsd] = await Promise.all([
+        rpcCall<{ value: { data?: [string, string] } | null }>(env, 'getAccountInfo', [
+          ADDR.STAKE_POOL,
+          { encoding: 'base64', commitment: 'confirmed' },
+        ]),
+        fetchSolUsd(env).catch(() => 60),
+      ])
+      const spBytes = spRes?.value?.data?.[0] ? base64ToBytes(spRes.value.data[0]) : null
+      const sp = spBytes ? parseStakePool(spBytes) : null
+      const navSol = sp && sp.navSol > 0 ? sp.navSol : 3.2848
+      const feeBps = 15
+      const estSolOut = amountIn * navSol * (1 - feeBps / 10_000)
+      return {
+        ok: true,
+        quoteOnly: true,
+        needsEpochCrank: true,
+        txVersion: 'v0' as const,
+        txCount: 1 as const,
+        quote: {
+          inMint: inMintStr,
+          outMint: outMintStr,
+          inSymbol: 'toroSOL',
+          outSymbol: 'SOL',
+          amountIn: roundNum(amountIn, 8),
+          inUsdValue: roundNum(amountIn * navSol * solUsd, 4),
+          grossOut: roundNum(estSolOut, 8),
+          netOutPostT22: roundNum(estSolOut, 8),
+          netOutUsd: roundNum(estSolOut * solUsd, 4),
+          minOut: roundNum(estSolOut * (1 - slippageBps / 10_000), 8),
+          t22FeeBps: 0,
+          routerFeeBps: feeBps,
+          estToroSolBurned: 0,
+          effectiveRate: amountIn > 0 ? roundNum(estSolOut / amountIn, 8) : 0,
+          pr694FloorRatio: roundNum(navSol, 6),
+          routeKind: 'INSTANT_NAV_REDEEM',
+          routeLabel: 'Sanctum SP12tWFx Floor Redeem (auto-epoch sync)',
+          routeProgram: ADDR.STAKE_POOL_PROGRAM,
+          routeHops: [
+            { label: 'toroSOL', detail: 'Input' },
+            { label: 'SP12tWFx', detail: '0.15% Reserve + Epoch Sync' },
+            { label: 'SOL', detail: 'Instant Floor' },
+          ],
+        },
+      }
     }
   }
 
@@ -1517,6 +1615,7 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
   addB2(ADDR.USDC_MINT)
   addB2(ADDR.TORO_MINT)
   addB2(ROUTER_CONFIG_PK)
+  addB2(ADDR.TORO_PROTOCOL_PROGRAM_DATA)
   addB2(deriveActorRefPda(ROUTER_CONFIG_PK, payerPk))
   for (const [mStr, spStr] of stakePoolTargetByMint) {
     addB2(mStr)
@@ -1688,8 +1787,15 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
   }
 
   const routerConfigRaw = getB2(ROUTER_CONFIG_PK)
+  const protoProgDataRaw = getB2(ADDR.TORO_PROTOCOL_PROGRAM_DATA)
+  const protocol62c8Live = Boolean(
+    protoProgDataRaw && protoProgDataRaw.bytes.length >= 45 && readU32LE(protoProgDataRaw.bytes, 0) === 3,
+  )
   const routerConfigActive = Boolean(
-    routerConfigRaw && routerConfigRaw.owner === ADDR.TORO_PROTOCOL_PROGRAM && routerConfigRaw.bytes.length >= 1336,
+    protocol62c8Live &&
+      routerConfigRaw &&
+      routerConfigRaw.owner === ADDR.TORO_PROTOCOL_PROGRAM &&
+      routerConfigRaw.bytes.length >= 1336,
   )
 
   // Hydrate ALL Whirlpools dynamically with live vault balances & mint metadata
@@ -3162,6 +3268,18 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
   }
 
   if (candidates.length === 0) {
+    if (!protocol62c8Live) {
+      return {
+        ok: true,
+        readOnly: true,
+        programClosed: true,
+        reason: '62c8kgj1 closed',
+        inMint: inMintStr,
+        outMint: outMintStr,
+        quoteOnly,
+        quote: null,
+      }
+    }
     throw new Error(
       `No direct on-chain 62c8kgj1 liquidity path found for ${getSymbol(inMintStr)} -> ${getSymbol(outMintStr)}. Try routing via SOL, USDC, or toroSOL.`,
     )

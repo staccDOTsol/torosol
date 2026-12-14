@@ -1,6 +1,10 @@
-import { describe, expect, test } from 'bun:test'
+import { afterAll, describe, expect, test } from 'bun:test'
 import { handlePrepareCreate } from '../functions/api/prepare-create'
-import { ADDR, type WorkerEnv } from '../functions/api/_shared'
+import { ADDR, resetRpcCircuitBreakersForTest, type WorkerEnv } from '../functions/api/_shared'
+
+afterAll(() => {
+  resetRpcCircuitBreakersForTest()
+})
 
 const LIVE_RPC = process.env.HELIUS_RPC_URL || process.env.RPC_URL || ''
 // Arbitrary non-operator wallet (12Nqk2jy) to prove ZERO hardcoded wallet assumptions (#880)
@@ -26,7 +30,7 @@ describe('Launch Pad /api/prepare-create (New LST + Shield Wrap for ANY wallet)'
           seedSol: 0.1,
         })
         expect(res.ok).toBe(true)
-        expect(res.programId).toBe(ADDR.TORO_PROTOCOL_PROGRAM)
+        expect(res.programId).toBe(ADDR.TORO_PROTOCOL_V2_PROGRAM)
         expect(res.walletTransactions.length).toBeGreaterThanOrEqual(3)
         expect(res.walletTransactions.length).toBeLessThanOrEqual(6)
         for (const tx of res.walletTransactions) {
@@ -49,16 +53,38 @@ describe('Launch Pad /api/prepare-create (New LST + Shield Wrap for ANY wallet)'
         name: 'Stacc USDC',
         symbol: 'sUSDC',
         underlyingMint: ADDR.USDC_MINT,
-        aggroPreset: 'most-aggro',
+        aggroPreset: 'ponzi-max',
         feeMode: 'Hybrid',
         slotRefEnabled: true,
       })
       expect(wrap1.ok).toBe(true)
-      expect(wrap1.walletTransactions.length).toBeGreaterThanOrEqual(1)
-      expect(wrap1.walletTransactions.length).toBeLessThanOrEqual(4)
-      for (const tx of wrap1.walletTransactions) {
-        expect(tx.bytes).toBeLessThanOrEqual(1232)
-      }
+      expect(wrap1.programId).toBe(ADDR.TORO_PROTOCOL_V2_PROGRAM)
+      expect(wrap1.settings.mintBurnFeeBps).toBe(500)
+      expect(wrap1.settings.transferFeeBps).toBe(690)
+      expect(wrap1.settings.burnShareBps).toBe(9000)
+      expect(wrap1.floorLiftPreview.floorLiftAt10xVolPct).toBeGreaterThan(50)
+      expect(wrap1.walletTransactions.length).toBe(1)
+      expect(wrap1.walletTransactions[0]!.bytes).toBeLessThanOrEqual(1232)
+
+      const wrapCustom = await handlePrepareCreate(env, {
+        payer: ANY_SOL_WALLET,
+        mode: 'wrap',
+        name: 'Custom Burn',
+        symbol: 'cBURN',
+        underlyingMint: ADDR.TORO_MINT,
+        aggroPreset: 'custom',
+        mintBurnFeeBps: 333,
+        transferFeeBps: 420,
+        burnShareBps: 8500,
+        creatorHarvestBps: 500,
+      })
+      expect(wrapCustom.ok).toBe(true)
+      expect(wrapCustom.settings.mintBurnFeeBps).toBe(333)
+      expect(wrapCustom.settings.transferFeeBps).toBe(420)
+      expect(wrapCustom.settings.burnShareBps).toBe(8500)
+      expect(wrapCustom.settings.creatorHarvestBps).toBe(500)
+      expect(wrapCustom.walletTransactions.length).toBe(1)
+      expect(wrapCustom.walletTransactions[0]!.bytes).toBeLessThanOrEqual(1232)
 
       const wrap2 = await handlePrepareCreate(env, {
         creator: ANY_SOL_WALLET,

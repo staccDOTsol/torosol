@@ -34,6 +34,7 @@ import * as lpPools from '../functions/api/lp-pools'
 import * as lpPositions from '../functions/api/lp-positions'
 import * as metaRoute from '../functions/api/meta/[hash]'
 import * as metadataUpload from '../functions/api/metadata/upload'
+import * as mintInfo from '../functions/api/mint-info'
 import * as portfolio from '../functions/api/portfolio'
 import * as prepareBurn from '../functions/api/prepare-burn'
 import * as prepareCrank from '../functions/api/prepare-crank'
@@ -42,14 +43,19 @@ import * as prepareCreatorAction from '../functions/api/prepare-creator-action'
 import * as prepareLp from '../functions/api/prepare-lp'
 import * as prepareMint from '../functions/api/prepare-mint'
 import * as prepareRoute from '../functions/api/prepare-route'
+import * as prepareWrapTrade from '../functions/api/prepare-wrap-trade'
 import * as rpcProxy from '../functions/api/rpc'
 import * as rpcHealth from '../functions/api/rpc-health'
 import * as sendTx from '../functions/api/send-tx'
 import * as state from '../functions/api/state'
 import * as stream from '../functions/api/stream'
+import * as tokenMeta from '../functions/api/token-meta'
+import { handleGetImgProxy, handleGetTokenIcon } from '../functions/api/token-icon'
 import * as tx from '../functions/api/tx'
 import * as walletBalance from '../functions/api/wallet-balance'
 import * as webhookHelius from '../functions/api/webhook/helius'
+import * as wrapAnnounce from '../functions/api/wrap-announce'
+import * as wrapStream from '../functions/api/wrap-stream'
 import * as ws from '../functions/api/ws'
 import {
   handleActionsCrank,
@@ -57,6 +63,8 @@ import {
   handleActionsLaunch,
   handleActionsMint,
   handleActionsSwap,
+  handleActionsWrapLaunch,
+  handleActionsWrapTrade,
   renderBlinkSquareIconPng,
 } from '../functions/api/_actions'
 import {
@@ -71,7 +79,22 @@ import {
   handleRobotsRoute,
   handleSitemapRoute,
 } from '../functions/api/agentDiscovery'
-import { handleMcpEndpoint, handleWellKnownDiscovery, handleWellKnownMcp } from '../functions/api/mcp'
+import {
+  handleA2aEndpoint,
+  handleMcpEndpoint,
+  handleMcpServerCardRoute,
+  handleWellKnownDiscovery,
+  handleWellKnownMcp,
+} from '../functions/api/mcp'
+import {
+  handleGetOgSvg,
+  handleGetX402Games,
+  handlePostX402Game,
+  handlePostX402WrapLaunch,
+  handlePostX402WrapTrade,
+  type ToroGameSlug,
+} from '../functions/api/x402-games'
+import { applyWaresHeadersToResponse, buildWaresHeaders, getHolosolWares } from '../functions/api/_x402'
 
 export interface Env extends WorkerEnv {
   ASSETS: Fetcher
@@ -97,6 +120,9 @@ const API_ROUTES: Record<string, RouteEntry> = {
     OPTIONS: prepareBurn.onRequestOptions,
   },
   '/api/prepare-create': { POST: prepareCreate.onRequestPost, OPTIONS: prepareCreate.onRequestOptions },
+  '/api/prepare-wrap-trade': { POST: prepareWrapTrade.onRequestPost, OPTIONS: prepareWrapTrade.onRequestOptions },
+  '/api/wrap-announce': { POST: wrapAnnounce.onRequestPost, OPTIONS: wrapAnnounce.onRequestOptions },
+  '/api/wrap-stream': { GET: wrapStream.onRequestGet, OPTIONS: wrapStream.onRequestOptions },
   '/api/prepare-crank': { POST: prepareCrank.onRequestPost, OPTIONS: prepareCrank.onRequestOptions },
   '/api/prepare-creator-action': {
     POST: prepareCreatorAction.onRequestPost,
@@ -117,6 +143,12 @@ const API_ROUTES: Record<string, RouteEntry> = {
   '/api/candles': { GET: candles.onRequestGet, OPTIONS: candles.onRequestOptions },
   '/api/events': { GET: events.onRequestGet, OPTIONS: events.onRequestOptions },
   '/api/assets': { GET: assets.onRequestGet, OPTIONS: assets.onRequestOptions },
+  '/api/mint-info': { GET: mintInfo.onRequestGet, OPTIONS: mintInfo.onRequestOptions },
+  '/api/token-meta': { GET: tokenMeta.onRequestGet, OPTIONS: tokenMeta.onRequestOptions },
+  '/api/img-proxy': {
+    GET: ({ request, env }) => handleGetImgProxy(request, env as Env),
+    OPTIONS: ({ request, env }) => handleGetImgProxy(request, env as Env),
+  },
   '/api/bounties': { GET: bounties.onRequestGet, OPTIONS: bounties.onRequestOptions },
   '/api/portfolio': { GET: portfolio.onRequestGet, OPTIONS: portfolio.onRequestOptions },
   '/api/stream': { GET: stream.onRequestGet, OPTIONS: stream.onRequestOptions },
@@ -191,6 +223,33 @@ export class ToroIndexerDO {
             last_activity_at TEXT NOT NULL,
             last_nav_sol REAL NOT NULL,
             alarm_runs INTEGER NOT NULL
+          );
+
+          CREATE TABLE IF NOT EXISTS do_x402_ip_trials (
+            ip_hash TEXT PRIMARY KEY,
+            used INTEGER NOT NULL,
+            reset_at_ms INTEGER NOT NULL
+          );
+
+          CREATE TABLE IF NOT EXISTS do_x402_wrap_rebuilds (
+            token TEXT PRIMARY KEY,
+            fingerprint TEXT NOT NULL,
+            uses_remaining INTEGER NOT NULL,
+            expires_at_ms INTEGER NOT NULL
+          );
+
+          CREATE TABLE IF NOT EXISTS do_wrap_events (
+            id TEXT PRIMARY KEY,
+            ts_ms INTEGER NOT NULL,
+            kind TEXT NOT NULL,
+            payload TEXT NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS idx_do_wrap_events_ts ON do_wrap_events (ts_ms DESC);
+
+          CREATE TABLE IF NOT EXISTS do_token_meta (
+            mint TEXT PRIMARY KEY,
+            payload TEXT NOT NULL,
+            updated_at_ms INTEGER NOT NULL
           );
         `)
       } catch {
@@ -587,6 +646,262 @@ export class ToroIndexerDO {
       return jsonResponse({ error: 'Method not allowed' }, 405)
     }
 
+    // Global atomic x402 first-contact trial counter in DO SQLite (5M free writes/day, 0 KV writes, hashed IP only)
+    if (url.pathname === '/internal/x402-trial' && request.method === 'POST') {
+      const body = (await request.json().catch(() => null)) as {
+        ipHash?: string
+        limit?: number
+        windowMs?: number
+      } | null
+      const ipHash = typeof body?.ipHash === 'string' ? body.ipHash.trim().toLowerCase() : ''
+      if (!/^[a-f0-9]{16,64}$/.test(ipHash)) {
+        return jsonResponse({ error: 'Invalid ipHash' }, 400)
+      }
+      const limit = Math.max(1, Math.min(20, Math.floor(Number(body?.limit ?? 3) || 3)))
+      const windowMs = Math.max(60_000, Math.min(7 * 86_400_000, Math.floor(Number(body?.windowMs ?? 86_400_000) || 86_400_000)))
+      const nowMs = Date.now()
+      try {
+        const cur = this.state.storage.sql
+          .exec<{ used: number; reset_at_ms: number }>(
+            'SELECT used, reset_at_ms FROM do_x402_ip_trials WHERE ip_hash = ?1 LIMIT 1',
+            ipHash,
+          )
+          .toArray()[0]
+        if (!cur || Number(cur.reset_at_ms) <= nowMs) {
+          const resetAtMs = nowMs + windowMs
+          this.state.storage.sql.exec(
+            `INSERT OR REPLACE INTO do_x402_ip_trials (ip_hash, used, reset_at_ms) VALUES (?1, 1, ?2)`,
+            ipHash,
+            resetAtMs,
+          )
+          // Opportunistic prune of expired rows
+          this.state.storage.sql.exec('DELETE FROM do_x402_ip_trials WHERE reset_at_ms <= ?1', nowMs)
+          return jsonResponse({ allowed: true, used: 1, remaining: Math.max(0, limit - 1), resetAtMs }, 200)
+        }
+        const curUsed = Number(cur.used)
+        if (curUsed >= limit) {
+          return jsonResponse({ allowed: false, used: curUsed, remaining: 0, resetAtMs: Number(cur.reset_at_ms) }, 200)
+        }
+        const nextUsed = curUsed + 1
+        this.state.storage.sql.exec(
+          'UPDATE do_x402_ip_trials SET used = ?1 WHERE ip_hash = ?2',
+          nextUsed,
+          ipHash,
+        )
+        return jsonResponse(
+          { allowed: true, used: nextUsed, remaining: Math.max(0, limit - nextUsed), resetAtMs: Number(cur.reset_at_ms) },
+          200,
+        )
+      } catch (err) {
+        return jsonResponse({ error: err instanceof Error ? err.message : 'DO trial check failed' }, 500)
+      }
+    }
+
+    // Free-rebuild grace window for /api/x402/wrap/{trade,launch} (120s TTL, max 2 rebuilds, 0 KV writes, #1183)
+    if (url.pathname === '/internal/x402-rebuild-issue' && request.method === 'POST') {
+      const body = (await request.json().catch(() => null)) as {
+        token?: string
+        fingerprint?: string
+        maxUses?: number
+        ttlMs?: number
+      } | null
+      const token = typeof body?.token === 'string' ? body.token.trim() : ''
+      const fingerprint = typeof body?.fingerprint === 'string' ? body.fingerprint.trim().toLowerCase() : ''
+      if (!/^wr_[a-f0-9]{16,64}$/.test(token) || !/^[a-f0-9]{16,64}$/.test(fingerprint)) {
+        return jsonResponse({ error: 'Invalid rebuild token or fingerprint' }, 400)
+      }
+      const maxUses = Math.max(1, Math.min(5, Math.floor(Number(body?.maxUses ?? 2) || 2)))
+      const ttlMs = Math.max(15_000, Math.min(300_000, Math.floor(Number(body?.ttlMs ?? 120_000) || 120_000)))
+      const nowMs = Date.now()
+      const expiresAtMs = nowMs + ttlMs
+      try {
+        this.state.storage.sql.exec(
+          `INSERT OR REPLACE INTO do_x402_wrap_rebuilds (token, fingerprint, uses_remaining, expires_at_ms) VALUES (?1, ?2, ?3, ?4)`,
+          token,
+          fingerprint,
+          maxUses,
+          expiresAtMs,
+        )
+        this.state.storage.sql.exec('DELETE FROM do_x402_wrap_rebuilds WHERE expires_at_ms <= ?1', nowMs)
+        return jsonResponse({ ok: true, token, usesRemaining: maxUses, expiresAtMs }, 200)
+      } catch (err) {
+        return jsonResponse({ error: err instanceof Error ? err.message : 'DO rebuild issue failed' }, 500)
+      }
+    }
+
+    if (url.pathname === '/internal/x402-rebuild-consume' && request.method === 'POST') {
+      const body = (await request.json().catch(() => null)) as {
+        token?: string
+        fingerprint?: string
+      } | null
+      const token = typeof body?.token === 'string' ? body.token.trim() : ''
+      const fingerprint = typeof body?.fingerprint === 'string' ? body.fingerprint.trim().toLowerCase() : ''
+      if (!/^wr_[a-f0-9]{16,64}$/.test(token) || !/^[a-f0-9]{16,64}$/.test(fingerprint)) {
+        return jsonResponse({ valid: false, usesRemaining: 0, reason: 'Invalid rebuildToken or fingerprint' }, 200)
+      }
+      const nowMs = Date.now()
+      try {
+        const cur = this.state.storage.sql
+          .exec<{ fingerprint: string; uses_remaining: number; expires_at_ms: number }>(
+            'SELECT fingerprint, uses_remaining, expires_at_ms FROM do_x402_wrap_rebuilds WHERE token = ?1 LIMIT 1',
+            token,
+          )
+          .toArray()[0]
+        if (!cur) {
+          return jsonResponse({ valid: false, usesRemaining: 0, reason: 'Unknown or expired rebuildToken' }, 200)
+        }
+        const expMs = Number(cur.expires_at_ms)
+        if (expMs <= nowMs) {
+          this.state.storage.sql.exec('DELETE FROM do_x402_wrap_rebuilds WHERE token = ?1', token)
+          return jsonResponse({ valid: false, usesRemaining: 0, reason: 'rebuildToken expired (120s window elapsed)' }, 200)
+        }
+        if (String(cur.fingerprint) !== fingerprint) {
+          return jsonResponse(
+            {
+              valid: false,
+              usesRemaining: Number(cur.uses_remaining),
+              reason: 'rebuildToken parameters do not match original payer, mint, and action',
+            },
+            200,
+          )
+        }
+        const rem = Number(cur.uses_remaining)
+        if (rem <= 0) {
+          this.state.storage.sql.exec('DELETE FROM do_x402_wrap_rebuilds WHERE token = ?1', token)
+          return jsonResponse({ valid: false, usesRemaining: 0, reason: 'rebuildToken exhausted (max 2 free rebuilds)' }, 200)
+        }
+        const nextRem = rem - 1
+        if (nextRem <= 0) {
+          this.state.storage.sql.exec('DELETE FROM do_x402_wrap_rebuilds WHERE token = ?1', token)
+        } else {
+          this.state.storage.sql.exec(
+            'UPDATE do_x402_wrap_rebuilds SET uses_remaining = ?1 WHERE token = ?2',
+            nextRem,
+            token,
+          )
+        }
+        return jsonResponse({ valid: true, usesRemaining: nextRem, expiresAtMs: expMs }, 200)
+      } catch (err) {
+        return jsonResponse({ error: err instanceof Error ? err.message : 'DO rebuild consume failed' }, 500)
+      }
+    }
+
+    if (url.pathname === '/internal/token-meta') {
+      if (request.method === 'POST') {
+        const body = (await request.json().catch(() => null)) as {
+          items?: Array<{ mint?: string; updatedAtMs?: number }>
+        } | null
+        const items = Array.isArray(body?.items) ? body!.items : []
+        let saved = 0
+        try {
+          for (const item of items.slice(0, 50)) {
+            const mint = typeof item?.mint === 'string' ? item.mint.trim() : ''
+            if (mint.length >= 32 && mint.length <= 48) {
+              this.state.storage.sql.exec(
+                `INSERT OR REPLACE INTO do_token_meta (mint, payload, updated_at_ms) VALUES (?1, ?2, ?3)`,
+                mint,
+                JSON.stringify(item),
+                Number(item.updatedAtMs || Date.now()),
+              )
+              saved += 1
+            }
+          }
+          return jsonResponse({ ok: true, saved }, 200)
+        } catch (err) {
+          return jsonResponse({ error: err instanceof Error ? err.message : 'DO token-meta write failed' }, 500)
+        }
+      }
+      if (request.method === 'GET') {
+        const raw = String(url.searchParams.get('mints') || '').trim()
+        const mints = raw
+          .split(',')
+          .map((s) => s.trim())
+          .filter((s) => s.length >= 32 && s.length <= 48)
+          .slice(0, 50)
+        const items: unknown[] = []
+        try {
+          for (const mint of mints) {
+            const row = this.state.storage.sql
+              .exec<{ payload: string }>('SELECT payload FROM do_token_meta WHERE mint = ?1 LIMIT 1', mint)
+              .toArray()[0]
+            if (row?.payload) {
+              try {
+                items.push(JSON.parse(row.payload))
+              } catch {}
+            }
+          }
+          return jsonResponse({ ok: true, items }, 200)
+        } catch {
+          return jsonResponse({ ok: true, items: [] }, 200)
+        }
+      }
+      return jsonResponse({ error: 'Method not allowed' }, 405)
+    }
+
+    if (url.pathname === '/internal/wrap-event' && request.method === 'POST') {
+      const body = (await request.json().catch(() => null)) as {
+        event?: { id?: string; tsMs?: number; kind?: string }
+        pda?: { pubkey?: string; kind?: string } | null
+      } | null
+      const ev = body?.event
+      if (!ev || typeof ev.id !== 'string' || !ev.id) {
+        return jsonResponse({ error: 'Invalid wrap event' }, 400)
+      }
+      const tsMs = Number(ev.tsMs || Date.now())
+      const kind = String(ev.kind || 'LAUNCH')
+      try {
+        this.state.storage.sql.exec(
+          `INSERT OR REPLACE INTO do_wrap_events (id, ts_ms, kind, payload) VALUES (?1, ?2, ?3, ?4)`,
+          ev.id,
+          tsMs,
+          kind,
+          JSON.stringify(ev),
+        )
+        // Retain newest 100 wrap events to bound SQLite size cleanly
+        this.state.storage.sql.exec(
+          `DELETE FROM do_wrap_events WHERE id NOT IN (SELECT id FROM do_wrap_events ORDER BY ts_ms DESC LIMIT 100)`,
+        )
+        if (body?.pda?.pubkey && body.pda.pubkey.length >= 32) {
+          this.state.storage.sql.exec(
+            `INSERT OR REPLACE INTO do_discovered_pdas (pubkey, kind, updated_at) VALUES (?1, ?2, ?3)`,
+            body.pda.pubkey,
+            body.pda.kind || 'WrapVault',
+            new Date(tsMs).toISOString(),
+          )
+        }
+        // Broadcast to any connected DO WebSockets immediately
+        const frame = JSON.stringify({ event: 'wrap_event', data: ev })
+        for (const ws of this.state.getWebSockets()) {
+          try {
+            ws.send(frame)
+          } catch {}
+        }
+        return jsonResponse({ ok: true, id: ev.id }, 200)
+      } catch (err) {
+        return jsonResponse({ error: err instanceof Error ? err.message : 'DO wrap-event write failed' }, 500)
+      }
+    }
+
+    if (url.pathname === '/internal/wrap-feed' && request.method === 'GET') {
+      try {
+        const rows = this.state.storage.sql
+          .exec<{ payload: string }>('SELECT payload FROM do_wrap_events ORDER BY ts_ms DESC LIMIT 32')
+          .toArray()
+        const events = rows
+          .map((r) => {
+            try {
+              return JSON.parse(r.payload)
+            } catch {
+              return null
+            }
+          })
+          .filter(Boolean)
+        return jsonResponse({ ok: true, events }, 200)
+      } catch {
+        return jsonResponse({ ok: true, events: [] }, 200)
+      }
+    }
+
     if (url.pathname === '/internal/tick' && request.method === 'POST') {
       const res = await this.runAlarmRefresh()
       return jsonResponse(res, 200)
@@ -690,6 +1005,16 @@ export class ToroIndexerDO {
 // ---------------------------------------------------------------------------
 
 function matchDynamicApiRoute(pathname: string): { route: RouteEntry; params: Record<string, string> } | null {
+  if (pathname.startsWith('/api/token-icon/')) {
+    const mint = pathname.slice('/api/token-icon/'.length)
+    return {
+      route: {
+        GET: ({ request, env }) => handleGetTokenIcon(request, env as Env, mint),
+        OPTIONS: ({ request, env }) => handleGetTokenIcon(request, env as Env, mint),
+      },
+      params: { mint },
+    }
+  }
   if (pathname.startsWith('/api/img/')) {
     const hash = pathname.slice('/api/img/'.length)
     return {
@@ -717,6 +1042,8 @@ function matchDynamicApiRoute(pathname: string): { route: RouteEntry; params: Re
 function isDeepLinkOgPath(pathname: string): boolean {
   return (
     pathname === '/' ||
+    pathname === '/wrap' ||
+    pathname.startsWith('/wrap/') ||
     pathname.startsWith('/token/') ||
     pathname === '/mint' ||
     pathname.startsWith('/mint/') ||
@@ -1198,6 +1525,7 @@ async function handleOgPngRoute(
 async function resolveLiveOgTagsForRoute(
   pathname: string,
   env: WorkerEnv,
+  searchParams?: URLSearchParams,
 ): Promise<OgMetaTags | null> {
   const origin = (env.PUBLIC_ORIGIN || 'https://torosol.fun').replace(/\/$/, '')
   const v = ogCacheBucket()
@@ -1313,11 +1641,34 @@ async function resolveLiveOgTagsForRoute(
     }
   }
 
-  if (pathname === '/create' || pathname === '/launch' || pathname.startsWith('/launch/')) {
+  if (pathname === '/wrap' || pathname.startsWith('/wrap/') || pathname === '/create' || pathname === '/launch' || pathname.startsWith('/launch/')) {
+    if (pathname === '/wrap/how' || pathname.startsWith('/wrap/how/') || searchParams?.has('how')) {
+      return {
+        title: 'How Up-Only Coins Work in 15 Seconds | torosol.fun/wrap/how',
+        description: 'Live interactive tour: locked vault stays full while every trade burns supply, so the redemption floor only climbs. 1-click SOL in, SOL out.',
+        image: `${origin}/og-wrap.png?v=${v}`,
+        url: `${origin}${pathname}${searchParams?.has('how') ? '?how' : ''}`,
+      }
+    }
+    const coinMatch = pathname.match(/^\/wrap\/coin\/([1-9A-HJ-NP-Za-km-z]{32,48})$/)
+    if (coinMatch) {
+      const coinMint = coinMatch[1]!
+      const assetsRes = await withTimeout(assets.handleGetAssets(env), 2_000, null)
+      const found = assetsRes?.assets.find((a) => a.mint === coinMint)
+      const sym = found?.symbol || coinMint.slice(0, 6)
+      const floor = found && found.navFloorSol > 0 ? found.navFloorSol : 1.0
+      const gain = Math.max(0, (floor - 1) * 100)
+      return {
+        title: `${sym} · ${floor.toFixed(2)}x Floor (+${gain.toFixed(1)}%) | Up-Only on torosol.fun`,
+        description: `Every trade burns ${sym} supply while the locked vault stays full. Buy or exit with SOL in 1 click.`,
+        image: `${origin}/og-wrap.png?v=${v}`,
+        url: `${origin}${pathname}`,
+      }
+    }
     return {
-      title: 'Launch Up-Only StakePool LST or PR #694 Wrapper | torosol.fun',
-      description: '1-click launchpad for Token-2022 transfer-fee StakePool LSTs and Any-SPL appreciating wrappers with 0% wrap mint and PDA-owned 60/40 POL.',
-      image: `${origin}/api/og/create.png?v=${v}`,
+      title: 'Make any Solana coin go up-only | torosol.fun/wrap',
+      description: 'Pick any coin. Set the burn tax. Every trade burns supply while the locked vault stays full, so the floor only climbs. 1-click SOL in, SOL out.',
+      image: `${origin}/og-wrap.png?v=${v}`,
       url: `${origin}${pathname}`,
     }
   }
@@ -1367,6 +1718,54 @@ function injectCompleteOgHtml(rawHtml: string, og: OgMetaTags): string {
   return out
 }
 
+// Canonical SPA route allowlist so unknown paths return genuine HTTP 404 instead of SPA 200 catch-all (#1168)
+export function isValidTorosolSpaRoute(rawPathname: string): boolean {
+  const p = (rawPathname.replace(/\/+$/, '') || '/').toLowerCase()
+  if (
+    p === '/' ||
+    p === '/terminal' ||
+    p === '/wrap' ||
+    p === '/wrap/explore' ||
+    p === '/wrap/launch' ||
+    p === '/wrap/kitchens' ||
+    p === '/wrap/plate' ||
+    p === '/explore' ||
+    p === '/create' ||
+    p === '/launch' ||
+    p === '/router' ||
+    p === '/swap' ||
+    p === '/mint' ||
+    p === '/crank' ||
+    p === '/fleet' ||
+    p === '/lp' ||
+    p === '/portfolio'
+  ) {
+    return true
+  }
+  const exact = rawPathname.replace(/\/+$/, '') || '/'
+  if (/^\/wrap\/how(?:\/\d+)?$/i.test(exact)) return true
+  if (/^\/wrap\/coin\/[1-9A-HJ-NP-Za-km-z]{6,48}$/.test(exact)) return true
+  if (/^\/coin\/[1-9A-HJ-NP-Za-km-z]{6,48}$/.test(exact)) return true
+  if (/^\/token\/[1-9A-HJ-NP-Za-km-z]{6,48}$/.test(exact)) return true
+  if (/^\/portfolio\/[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(exact)) return true
+  if (/^\/launch\/[a-z0-9_-]{1,32}$/i.test(exact)) return true
+  if (/^\/(?:mint|swap|crank)\/[a-z0-9_-]{1,48}$/i.test(exact)) return true
+  return false
+}
+
+function buildHtml404Response(pathname: string, method: string): Response {
+  const safePath = pathname.replace(/[<>"'&]/g, '')
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>404 Not Found | toroSOL</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#FEF6E9;color:#3A2418;font-family:system-ui,-apple-system,sans-serif;padding:24px}.card{max-width:440px;width:100%;background:#FFFCF6;border:1px solid #EAD9C0;border-radius:24px;padding:28px;text-align:center;box-shadow:0 12px 30px -16px rgba(58,36,24,.18)}h1{margin:0 0 8px;font-size:44px;letter-spacing:-.03em}p{margin:0 0 18px;color:#6B4423;font-size:14px}code{background:#F8EBD2;padding:2px 6px;border-radius:6px;font-size:12px}.row{display:flex;gap:10px;justify-content:center;flex-wrap:wrap}a{display:inline-flex;align-items:center;height:40px;padding:0 18px;border-radius:999px;font-weight:700;font-size:14px;text-decoration:none}.p{background:#F06292;color:#fff}.s{background:#F8EBD2;color:#3A2418}</style></head><body><main class="card"><h1>404</h1><p>Page <code>${safePath}</code> does not exist on toroSOL.</p><div class="row"><a class="p" href="/wrap">Open /wrap</a><a class="s" href="/">Open Terminal</a></div></main></body></html>`
+  return new Response(method === 'HEAD' ? null : html, {
+    status: 404,
+    headers: {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Robots-Tag': 'noindex',
+    },
+  })
+}
+
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url)
@@ -1385,14 +1784,25 @@ export default {
     if (pathname === '/.well-known/mcp.json' || pathname === '/api/mcp') {
       return handleWellKnownMcp(request, env)
     }
+    if (pathname === '/mcp/server-card') {
+      return handleMcpServerCardRoute(request, env)
+    }
     if (pathname === '/mcp') {
-      return handleMcpEndpoint(request, env)
+      return handleMcpEndpoint(request, env, ctx)
+    }
+    if (pathname === '/a2a' || (pathname === '/' && request.method === 'POST')) {
+      return handleA2aEndpoint(request, env, ctx)
     }
 
-    // Remaining /.well-known/* discovery docs: MCP server card, Glama connector, and strict JSON 404s
+    // Remaining /.well-known/* discovery docs: MCP server card, api-catalog, ai-catalog, agent-skills, did.json, Glama, and strict JSON 404s
     // (never SPA HTML) so RFC 9728 OAuth probes and MCP registries get machine-readable answers.
     if (pathname.startsWith('/.well-known/')) {
-      return handleWellKnownDiscovery(request, env, pathname)
+      const wkRes = await handleWellKnownDiscovery(request, env, pathname)
+      if (wkRes.status === 404 || wkRes.status === 405) {
+        const wares = await getHolosolWares(ctx)
+        return applyWaresHeadersToResponse(wkRes, wares, (env.PUBLIC_ORIGIN || 'https://torosol.fun').replace(/\/$/, ''))
+      }
+      return wkRes
     }
 
     // AI-Agent Discovery & Search Engine Specs (0 KV writes)
@@ -1402,7 +1812,7 @@ export default {
     if (pathname === '/llms-full.txt' || pathname === '/skill.md') {
       return handleLlmsRoute(request, env, true)
     }
-    if (pathname === '/openapi.json') {
+    if (pathname === '/openapi.json' || pathname === '/swagger.json') {
       return handleOpenApiRoute(request, env)
     }
     if (pathname === '/robots.txt') {
@@ -1410,6 +1820,59 @@ export default {
     }
     if (pathname === '/sitemap.xml') {
       return handleSitemapRoute(request, env)
+    }
+
+    // Standardized holosol.game.v1 Verifiable x402 v2 Capital-Allocation Games
+    if (pathname === '/api/x402/games') {
+      if (request.method === 'OPTIONS' || request.method === 'GET' || request.method === 'HEAD') {
+        return handleGetX402Games(request, env, ctx)
+      }
+      const wares = await getHolosolWares(ctx)
+      const origin = (env.PUBLIC_ORIGIN || 'https://torosol.fun').replace(/\/$/, '')
+      return jsonResponse({ error: `Method ${request.method} not allowed`, wares }, 405, buildWaresHeaders(wares, origin))
+    }
+    if (pathname.startsWith('/api/x402/game/')) {
+      const slug = pathname.slice('/api/x402/game/'.length) as ToroGameSlug
+      const validSlugs: ReadonlySet<string> = new Set([
+        'floor-arb',
+        'burn-crank',
+        'clmm-range',
+        'blender-carry',
+        'kelly-allocator',
+        'starswar-lst-pot',
+        'wrap-forge',
+      ])
+      if (!validSlugs.has(slug)) {
+        const wares = await getHolosolWares(ctx)
+        const origin = (env.PUBLIC_ORIGIN || 'https://torosol.fun').replace(/\/$/, '')
+        return jsonResponse({ error: `Unknown x402 game route: ${pathname}`, wares }, 404, buildWaresHeaders(wares, origin))
+      }
+      if (request.method === 'OPTIONS' || request.method === 'POST') {
+        return handlePostX402Game(slug, request, env, ctx)
+      }
+      const wares = await getHolosolWares(ctx)
+      const origin = (env.PUBLIC_ORIGIN || 'https://torosol.fun').replace(/\/$/, '')
+      return jsonResponse(
+        { error: `Method ${request.method} not allowed; use POST ${pathname}`, wares },
+        405,
+        buildWaresHeaders(wares, origin),
+      )
+    }
+
+    // x402 v2 /wrap endpoints: Verify -> Build -> Settle + 120s/2x free rebuild grace (#1177 + #1183)
+    if (pathname === '/api/x402/wrap/trade' || pathname === '/api/x402/wrap/launch') {
+      if (request.method === 'OPTIONS' || request.method === 'POST') {
+        return pathname === '/api/x402/wrap/trade'
+          ? handlePostX402WrapTrade(request, env, ctx)
+          : handlePostX402WrapLaunch(request, env, ctx)
+      }
+      const wares = await getHolosolWares(ctx)
+      const origin = (env.PUBLIC_ORIGIN || 'https://torosol.fun').replace(/\/$/, '')
+      return jsonResponse(
+        { error: `Method ${request.method} not allowed; use POST ${pathname}`, wares },
+        405,
+        buildWaresHeaders(wares, origin),
+      )
     }
 
     if (pathname === '/api/blender/simulate') {
@@ -1461,6 +1924,18 @@ export default {
         : ''
       return handleActionsLaunch(request, env, sub)
     }
+    if (pathname === '/api/actions/wrap-trade' || pathname.startsWith('/api/actions/wrap-trade/')) {
+      const targetMint = pathname.startsWith('/api/actions/wrap-trade/')
+        ? safeDecode(pathname.slice('/api/actions/wrap-trade/'.length))
+        : ''
+      return handleActionsWrapTrade(request, env, targetMint)
+    }
+    if (pathname === '/api/actions/wrap-launch' || pathname.startsWith('/api/actions/wrap-launch/')) {
+      const sub = pathname.startsWith('/api/actions/wrap-launch/')
+        ? safeDecode(pathname.slice('/api/actions/wrap-launch/'.length))
+        : ''
+      return handleActionsWrapLaunch(request, env, sub)
+    }
     if (pathname === '/api/actions/deposit') {
       return handleActionsBlenderDeposit(request, env)
     }
@@ -1485,6 +1960,11 @@ export default {
       return new Response(request.method === 'HEAD' ? null : svg, { status: 200, headers })
     }
 
+    // Dynamic 1200x630 live SVG flex card (/og.svg)
+    if ((request.method === 'GET' || request.method === 'HEAD' || request.method === 'OPTIONS') && pathname === '/og.svg') {
+      return handleGetOgSvg(request, env, ctx)
+    }
+
     // Dynamic 1200x630 PNG OG images (`/api/og/*.png` + live `/og-torosol.png` fallback)
     if (
       (request.method === 'GET' || request.method === 'HEAD') &&
@@ -1502,7 +1982,9 @@ export default {
       const params = dynamicMatch?.params ?? {}
 
       if (!route) {
-        return jsonResponse({ error: `Unknown API route: ${pathname}` }, 404)
+        const wares = await getHolosolWares(ctx)
+        const origin = (env.PUBLIC_ORIGIN || 'https://torosol.fun').replace(/\/$/, '')
+        return jsonResponse({ error: `Unknown API route: ${pathname}`, wares }, 404, buildWaresHeaders(wares, origin))
       }
 
       if (request.method === 'OPTIONS') {
@@ -1517,7 +1999,9 @@ export default {
         method === 'GET' ? route.GET : method === 'POST' ? route.POST : undefined
 
       if (!handler) {
-        return jsonResponse({ error: `Method ${request.method} not allowed` }, 405)
+        const wares = await getHolosolWares(ctx)
+        const origin = (env.PUBLIC_ORIGIN || 'https://torosol.fun').replace(/\/$/, '')
+        return jsonResponse({ error: `Method ${request.method} not allowed`, wares }, 405, buildWaresHeaders(wares, origin))
       }
 
       const res = await handler(buildContext(request, env, ctx, pathname, params))
@@ -1543,8 +2027,11 @@ export default {
       return env.ASSETS.fetch(new Request(rootUrl.toString(), request))
     }
 
-    // HTTP Content Negotiation on GET / for AI agents & CLI devs (browsers sending text/html still get SPA)
-    if (pathname === '/' && (request.method === 'GET' || request.method === 'HEAD')) {
+    // HTTP Content Negotiation on GET / and /wrap for AI agents & CLI devs (browsers sending text/html still get SPA)
+    if (
+      (pathname === '/' || pathname === '/wrap' || pathname.startsWith('/wrap/')) &&
+      (request.method === 'GET' || request.method === 'HEAD')
+    ) {
       const accept = (request.headers.get('Accept') || '').toLowerCase()
       const wantsHtml = accept.includes('text/html')
       if (!wantsHtml && (accept.includes('text/markdown') || accept.includes('text/plain'))) {
@@ -1554,29 +2041,64 @@ export default {
           false,
           accept.includes('text/markdown') ? 'text/markdown; charset=utf-8' : 'text/plain; charset=utf-8',
         )
+        const wares = await getHolosolWares(ctx)
+        const origin = (env.PUBLIC_ORIGIN || 'https://torosol.fun').replace(/\/$/, '')
         const h = new Headers(mdRes.headers)
         h.set('Vary', 'Accept')
+        h.set('Content-Signal', 'ai-train=yes, search=yes, ai-input=yes')
+        h.set('Content-Usage', 'train-ai=y, search=y, ai-input=y')
+        if (!h.has('x-markdown-tokens')) {
+          const cl = Number(h.get('Content-Length') || 0)
+          if (cl > 0) h.set('x-markdown-tokens', String(Math.max(1, Math.ceil(cl / 4))))
+        }
+        for (const [k, v] of Object.entries(buildWaresHeaders(wares, origin))) h.set(k, v)
         return new Response(mdRes.body, { status: mdRes.status, headers: h })
       }
     }
 
-    // Serve SPA asset + inject dynamic live OG / Twitter cards on `/` and all deep links
-    const assetRes = await env.ASSETS.fetch(request)
+    // Serve TradingView Advanced Charts static bundle directly from CF Static Assets (never SPA-wrapped!)
+    if (pathname.startsWith('/charting_library/')) {
+      const tvRes = await env.ASSETS.fetch(request)
+      const h = new Headers(tvRes.headers)
+      if (!h.has('Cache-Control')) h.set('Cache-Control', 'public, max-age=604800')
+      return new Response(tvRes.body, { status: tvRes.status, headers: h })
+    }
+
+    // Serve SPA asset + inject dynamic live OG / Twitter cards on `/` and all deep links.
+    // With `not_found_handling = "none"`, unknown paths reach the Worker and return genuine HTTP 404 (#1168),
+    // while canonical SPA routes serve `index.html` with HTTP 200.
+    let assetRes = await env.ASSETS.fetch(request)
+    if (assetRes.status === 404) {
+      if (isValidTorosolSpaRoute(pathname)) {
+        const spaUrl = new URL('/', request.url)
+        assetRes = await env.ASSETS.fetch(new Request(spaUrl.toString(), { method: 'GET' }))
+      } else {
+        return buildHtml404Response(pathname, request.method)
+      }
+    }
     const contentType = assetRes.headers.get('Content-Type') || ''
+    if (contentType.includes('text/html') && !isValidTorosolSpaRoute(pathname)) {
+      return buildHtml404Response(pathname, request.method)
+    }
     if (
       (request.method === 'GET' || request.method === 'HEAD') &&
       contentType.includes('text/html') &&
       isDeepLinkOgPath(pathname)
     ) {
       try {
-        const og = await resolveLiveOgTagsForRoute(pathname, env)
+        const og = await resolveLiveOgTagsForRoute(pathname, env, url.searchParams)
         if (og) {
           const rawHtml = await assetRes.text()
           const injected = injectCompleteOgHtml(rawHtml, og)
           const headers = new Headers(assetRes.headers)
           headers.delete('Content-Length')
           headers.set('Cache-Control', 'public, max-age=30, stale-while-revalidate=120')
-          if (pathname === '/') headers.set('Vary', 'Accept')
+          if (pathname === '/' || pathname === '/wrap' || pathname.startsWith('/wrap/')) {
+            const wares = await getHolosolWares(ctx)
+            const origin = (env.PUBLIC_ORIGIN || 'https://torosol.fun').replace(/\/$/, '')
+            headers.set('Vary', 'Accept')
+            for (const [k, v] of Object.entries(buildWaresHeaders(wares, origin))) headers.set(k, v)
+          }
           if (request.method === 'HEAD') {
             return new Response(null, { status: assetRes.status, headers })
           }
@@ -1594,14 +2116,20 @@ export default {
     }
 
     if (pathname === '/') {
+      const wares = await getHolosolWares(ctx)
+      const origin = (env.PUBLIC_ORIGIN || 'https://torosol.fun').replace(/\/$/, '')
       const headers = new Headers(assetRes.headers)
       headers.set('Vary', 'Accept')
+      for (const [k, v] of Object.entries(buildWaresHeaders(wares, origin))) headers.set(k, v)
       return new Response(request.method === 'HEAD' ? null : assetRes.body, {
         status: assetRes.status,
         headers,
       })
     }
 
+    if (request.method === 'HEAD') {
+      return new Response(null, { status: assetRes.status, headers: assetRes.headers })
+    }
     return assetRes
   },
 

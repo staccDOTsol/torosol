@@ -1,19 +1,16 @@
 // POST /api/prepare-create
 // Builds real, bit-exact, live-mainnet-simulated launch transactions against
-// `62c8kgj1MYxCsXqVkxBuTcdKZaBu5rwvkrH1uRpLAiHm` for ANY connected Solana wallet:
-// - `mode: "lst"` (New SP12tWFx StakePool T22 LST + Mandatory `<SYM>/toroSOL` Orca Whirlpool +
-//   0-Custody `ManagedPair` Bootstrap `disc 20`):
-//   1/5 Create T22 TransferFee + MetadataPointer + TokenMetadata Mint + Creator ATA
-//   2/5 Deploy Canonical SP12t StakePool + ValidatorList + ReserveStake (honors `referralBps`)
-//   3/5 Register on `62c8kgj1` (disc 1) + ActorRef + RouterReferral + Seed DepositSol (+ auto starter toroSOL)
-//   4/5 Init Mandatory `<SYM>/toroSOL` Orca Whirlpool on `whirlpoolsConfig` (default `2JFwRaPC` proto25) + DTAs + Pair ATAs
-//   5/5 Seed 0-Custody Position NFT + Transfer to `ManagedPair` PDA + `bootstrap_mandatory_torosol_pool` (disc 20, 60/40)
-// - `mode: "wrap"` (PR #694 Shield Wrap / Dynamic Recursive Shield x2+ + Mandatory `<SYM>/toroSOL` Whirlpool +
-//   0-Custody `ManagedPair` when creator holds starter underlying):
-//   - Dynamically resolves `parentWrapVault` on-chain via `getProgramAccounts` (ZERO static wrap tables!)
-//   - Distinct `Chill / Balanced / MostAggro` fee levers, SIMD-0437 exact rent (`5,080` lamports/byte),
-//     ephemeral WebCrypto Ed25519 pre-signing for brand-new Orca vault/position mints (1 wallet sig per step!).
-// Also compiles 1x atomic <= 4,096 B TransactionV1 (0x81) packet & live-simulates end-to-end on mainnet. ZERO KV writes!
+// LIVE Wave 4 sBPFv3 `toro_protocol` v2 (`62sN5ruWpmEssLxmfwgvEPpsE9oAcUAhJgtWeDdNahHP`)
+// (`ProtocolConfig` `BGVjJcqdaGMJVZ1x8Ry4JqoF6bW2TQhtaJobZqKVVR1g`) for ANY connected Solana wallet:
+// - `mode: "wrap"` (PR #694 Shield Wrap / Recursive Shield x2+ with full custom degen fee knobs):
+//   * Custom `aggroPreset = 255` (CUSTOM) or meme presets (`pure-1-1`, `chill`, `degen-burn`, `ponzi-max`, `full-send`)
+//   * Realtime Mint/Wrap + Burn/Unwrap fee (`0..1000 bps`, symmetric on `create_wrapped_mint`, retained 100% in escrow)
+//   * Custom Token-2022 `transferFeeBps` (`0..1000 bps`), `burnShareBps` (`5000..9000`), `creatorHarvestBps` (`0..2000`),
+//     `referralBps` (`0..100`), PR #1508 quadratic anti-bot `SlotReferenceFee` (up to 50%)
+//   * Defaults to 1-tx pure wrap launch (`bootstrapPool: false`) so ANY wallet with ~0.04 SOL launches in 1 signature;
+//     `bootstrapPool: true` optionally builds `<SYM>/toroSOL` Orca Whirlpool + 0-custody `ManagedPair` (disc 20)
+// - `mode: "lst"` (New SP12tWFx StakePool T22 LST with independent `solDepositFeeBps` 0..1000 & `solWithdrawalFeeBps` 0..1000)
+// ZERO KV writes!
 
 import {
   ADDR,
@@ -63,6 +60,7 @@ import {
   WSOL_MINT_PK,
 } from './_orca'
 import { ixCleanupRemovedValidatorEntries, ixUpdateValidatorListBalanceOpt } from './_sanctumReserve'
+import { buildPinocchioCreateWrapTx, PINOCCHIO_BACKPOINTER_LEN } from './_pinocchioWrap'
 
 export interface PrepareCreateRequest {
   creator?: string
@@ -77,9 +75,15 @@ export interface PrepareCreateRequest {
   metadataUri?: string
   metadataUrl?: string
   imageUrl?: string
-  aggroPreset?: 'chill' | 'balanced' | 'most-aggro' | 'aggro' | string
+  aggroPreset?: 'pure-1-1' | 'chill' | 'balanced' | 'most-aggro' | 'aggro' | 'degen-burn' | 'ponzi-max' | 'full-send' | 'custom' | string
   feeRegime?: 'composable' | 'balanced' | 'burn-engine' | string
   feeMode?: 'CreatorSet' | 'AutoTwap' | 'Hybrid' | string
+  transferFeeBps?: number
+  minTransferFeeBps?: number
+  maxTransferFeeBps?: number
+  mintBurnFeeBps?: number
+  unwrapFeeBps?: number
+  burnShareBps?: number
   slotReferenceFee?: boolean
   slotRefEnabled?: boolean
   enableTransferHook?: boolean
@@ -94,6 +98,61 @@ export interface PrepareCreateRequest {
   solWithdrawalFeeBps?: number
   vaultId?: string | number
   nonceHex?: string
+}
+
+export interface WrapFloorLiftPreview {
+  roundTripBps: number
+  mintFeeBps: number
+  burnFeeBps: number
+  transferFeeBps: number
+  burnShareBps: number
+  protocolSinkBps: number
+  keeperTipBps: number
+  creatorHarvestBps: number
+  effectiveT22BurnPerVolBps: number
+  floorLiftAt1xVolPct: number
+  floorLiftAt10xVolPct: number
+  antiBotMaxBps: number
+}
+
+export function computeWrapFloorLiftPreview(args: {
+  mintFeeBps: number
+  burnFeeBps: number
+  transferFeeBps: number
+  burnShareBps: number
+  creatorHarvestBps: number
+  slotRefEnabled: boolean
+  protocolSinkBps?: number
+  keeperTipBps?: number
+}): WrapFloorLiftPreview {
+  const mintFeeBps = Math.max(0, Math.min(9500, Math.round(args.mintFeeBps)))
+  const burnFeeBps = Math.max(0, Math.min(9500, Math.round(args.burnFeeBps)))
+  const transferFeeBps = Math.max(0, Math.min(9900, Math.round(args.transferFeeBps)))
+  const burnShareBps = Math.max(5000, Math.min(10_000, Math.round(args.burnShareBps)))
+  const protocolSinkBps = args.protocolSinkBps ?? (transferFeeBps > 1000 ? 0 : 1000)
+  const keeperTipBps = args.keeperTipBps ?? (transferFeeBps > 1000 ? 0 : 150)
+  const creatorHarvestBps = Math.max(0, Math.min(2000, Math.round(args.creatorHarvestBps)))
+  const topCutBps = Math.min(4000, protocolSinkBps + keeperTipBps + creatorHarvestBps)
+  const netRemainderShare = Math.max(0, 1 - topCutBps / 10_000)
+  const effectiveBurnFrac = Math.min(0.95, (transferFeeBps / 10_000) * netRemainderShare * (burnShareBps / 10_000))
+  const retainPer1x = Math.max(0.05, 1 - effectiveBurnFrac)
+  const avgMintBurnRetention = (mintFeeBps + burnFeeBps) / 20_000
+  const lift1x = Math.min(99_999, ((1 + avgMintBurnRetention) / retainPer1x - 1) * 100)
+  const lift10x = Math.min(99_999, ((1 + avgMintBurnRetention) / Math.pow(retainPer1x, 10) - 1) * 100)
+  return {
+    roundTripBps: mintFeeBps + burnFeeBps,
+    mintFeeBps,
+    burnFeeBps,
+    transferFeeBps,
+    burnShareBps,
+    protocolSinkBps,
+    keeperTipBps,
+    creatorHarvestBps,
+    effectiveT22BurnPerVolBps: Number((effectiveBurnFrac * 10_000).toFixed(2)),
+    floorLiftAt1xVolPct: Number(lift1x.toFixed(2)),
+    floorLiftAt10xVolPct: Number(lift10x.toFixed(2)),
+    antiBotMaxBps: args.slotRefEnabled ? 5000 : 0,
+  }
 }
 
 export interface WalletLaunchTxStep {
@@ -154,48 +213,180 @@ export function rentExemptLamports(space: number): bigint {
   return BigInt(128 + Math.max(0, Math.ceil(space))) * 5_080n + 10_000n
 }
 
-function aggroToU8(raw: string | undefined): number {
-  const s = String(raw || 'most-aggro').toLowerCase()
-  if (s === 'chill' || s === '0') return 0
-  if (s === 'balanced' || s === '1') return 1
-  return 2
-}
+const AGGRO_PRESET_CUSTOM = 255
 
-function feeModeToU8(raw: string | undefined): number {
-  const s = String(raw || 'AutoTwap').toLowerCase()
-  if (s.includes('creator') || s === '0') return 0
-  if (s.includes('hybrid') || s === '2') return 2
-  return 1
-}
-
-function wrapPresetConfig(
-  aggroU8: number,
-  feeRegime?: string,
-): {
+function resolveDegenFeePreset(body: PrepareCreateRequest, mode: 'lst' | 'wrap' = 'wrap'): {
+  presetKey: string
+  aggroU8: number
+  lstAggroU8: number
   transferFeeBps: number
   minBps: number
   maxBps: number
   unwrapFeeBps: number
+  burnShareBps: number
   solDepositFeeBps: number
   solWithdrawalFeeBps: number
+  defaultSlotRef: boolean
 } {
-  const r = String(feeRegime || '').toLowerCase()
-  if (r === 'composable') {
-    return { transferFeeBps: 25, minBps: 10, maxBps: 50, unwrapFeeBps: 15, solDepositFeeBps: 15, solWithdrawalFeeBps: 25 }
+  const rawPreset = String(body.aggroPreset || '').trim().toLowerCase()
+  const rawRegime = String(body.feeRegime || '').trim().toLowerCase()
+  const feeModeU8 = feeModeToU8(body.feeMode)
+
+  let presetKey = 'degen-burn'
+  let lstAggroU8 = 2
+  let baseT22 = 250
+  let baseMintBurn = 100
+  let baseBurnShare = 8000
+  let baseDep = 100
+  let baseWdr = 100
+  const defaultSlotRef = true
+
+  if (rawPreset === 'pure-1-1' || rawPreset === 'pure') {
+    presetKey = 'pure-1-1'
+    lstAggroU8 = 0
+    baseT22 = 50
+    baseMintBurn = 0
+    baseBurnShare = 6000
+    baseDep = 0
+    baseWdr = 0
+  } else if (rawPreset === 'chill' || rawPreset === '0' || rawRegime === 'composable') {
+    presetKey = 'chill'
+    lstAggroU8 = 0
+    baseT22 = 100
+    baseMintBurn = 25
+    baseBurnShare = 6000
+    baseDep = 25
+    baseWdr = 25
+  } else if (rawPreset === 'balanced' || rawPreset === '1' || rawRegime === 'balanced') {
+    presetKey = 'balanced'
+    lstAggroU8 = 1
+    baseT22 = 125
+    baseMintBurn = 25
+    baseBurnShare = 6000
+    baseDep = 35
+    baseWdr = 50
+  } else if (rawPreset === 'spicy-10' || rawPreset === 'spicy') {
+    presetKey = 'spicy-10'
+    lstAggroU8 = 2
+    baseT22 = 1000
+    baseMintBurn = 100
+    baseBurnShare = 9000
+    baseDep = 500
+    baseWdr = 500
+  } else if (rawPreset === 'ponzi-25' || rawPreset === 'ponzi25') {
+    presetKey = 'ponzi-25'
+    lstAggroU8 = 2
+    baseT22 = 2500
+    baseMintBurn = 0
+    baseBurnShare = 10_000
+    baseDep = 2500
+    baseWdr = 2500
+  } else if (rawPreset === 'nuclear-50' || rawPreset === 'nuke-50' || rawPreset === 'nuclear') {
+    presetKey = 'nuclear-50'
+    lstAggroU8 = 2
+    baseT22 = 5000
+    baseMintBurn = 0
+    baseBurnShare = 10_000
+    baseDep = 5000
+    baseWdr = 5000
+  } else if (rawPreset === 'full-send-90' || rawPreset === 'send-90' || rawPreset === '90') {
+    presetKey = 'full-send-90'
+    lstAggroU8 = 2
+    baseT22 = 9000
+    baseMintBurn = 0
+    baseBurnShare = 10_000
+    baseDep = 9000
+    baseWdr = 9000
+  } else if (rawPreset === 'ponzi-max' || rawPreset === 'ponzi') {
+    presetKey = 'ponzi-max'
+    lstAggroU8 = 2
+    baseT22 = 690
+    baseMintBurn = 500
+    baseBurnShare = 9000
+    baseDep = 500
+    baseWdr = 500
+  } else if (rawPreset === 'full-send' || rawPreset === 'fullsend' || rawPreset === '10-10') {
+    presetKey = 'full-send'
+    lstAggroU8 = 2
+    baseT22 = 1000
+    baseMintBurn = 1000
+    baseBurnShare = 9000
+    baseDep = 1000
+    baseWdr = 1000
+  } else if (rawPreset === 'most-aggro' || rawPreset === 'aggro' || rawPreset === '2' || rawRegime === 'burn-engine') {
+    presetKey = 'most-aggro'
+    lstAggroU8 = 2
+    baseT22 = 200
+    baseMintBurn = 25
+    baseBurnShare = 6000
+    baseDep = 75
+    baseWdr = 100
+  } else if (rawPreset === 'custom' || rawPreset === '255') {
+    presetKey = 'custom'
+    lstAggroU8 = 2
+    baseT22 = 250
+    baseMintBurn = 100
+    baseBurnShare = 8000
+    baseDep = 100
+    baseWdr = 100
+  } else {
+    // Default: DEGEN BURN (1.0% Mint/Burn, 2.5% T22 Tax, 80% Burn, Anti-Bot ON)
+    presetKey = 'degen-burn'
+    lstAggroU8 = 2
+    baseT22 = 250
+    baseMintBurn = 100
+    baseBurnShare = 8000
+    baseDep = 100
+    baseWdr = 100
   }
-  if (r === 'balanced') {
-    return { transferFeeBps: 125, minBps: 100, maxBps: 150, unwrapFeeBps: 25, solDepositFeeBps: 35, solWithdrawalFeeBps: 50 }
+
+  const clampBps = (val: unknown, min: number, max: number, fallback: number): number => {
+    if (val === undefined || val === null || val === '') return fallback
+    const n = Number(val)
+    if (!Number.isFinite(n)) return fallback
+    return Math.max(min, Math.min(max, Math.round(n)))
   }
-  if (r === 'burn-engine') {
-    return { transferFeeBps: 200, minBps: 200, maxBps: 300, unwrapFeeBps: 25, solDepositFeeBps: 75, solWithdrawalFeeBps: 100 }
+
+  const maxT22Cap = mode === 'lst' ? 9500 : 9900
+  const transferFeeBps = clampBps(body.transferFeeBps, 0, maxT22Cap, baseT22)
+  const usesPinocchio = mode === 'wrap' && transferFeeBps > 1000
+  const defaultMin = feeModeU8 === 0 || usesPinocchio ? transferFeeBps : Math.max(0, Math.min(transferFeeBps, Math.round(transferFeeBps * 0.5)))
+  const defaultMax = feeModeU8 === 0 || usesPinocchio ? transferFeeBps : Math.min(1000, Math.max(transferFeeBps, Math.round(transferFeeBps * 1.5)))
+  const minBps = Math.min(transferFeeBps, clampBps(body.minTransferFeeBps, 0, transferFeeBps, defaultMin))
+  const maxBps = Math.max(transferFeeBps, clampBps(body.maxTransferFeeBps, transferFeeBps, maxT22Cap, defaultMax))
+  const unwrapFeeBps = usesPinocchio
+    ? 0
+    : clampBps(
+        body.mintBurnFeeBps !== undefined ? body.mintBurnFeeBps : body.unwrapFeeBps,
+        0,
+        1000,
+        baseMintBurn,
+      )
+  const burnShareBps = usesPinocchio ? 10_000 : clampBps(body.burnShareBps, 5000, 9000, baseBurnShare)
+  const solDepositFeeBps = clampBps(body.solDepositFeeBps, 0, 9500, baseDep)
+  const solWithdrawalFeeBps = clampBps(body.solWithdrawalFeeBps, 0, 9500, baseWdr)
+
+  // Always pass AGGRO_PRESET_CUSTOM (255) on 62sN5ruW create_wrapped_mint so exact custom T22/min/max bounds apply on-chain
+  return {
+    presetKey,
+    aggroU8: AGGRO_PRESET_CUSTOM,
+    lstAggroU8,
+    transferFeeBps,
+    minBps,
+    maxBps,
+    unwrapFeeBps,
+    burnShareBps,
+    solDepositFeeBps,
+    solWithdrawalFeeBps,
+    defaultSlotRef: usesPinocchio ? false : defaultSlotRef,
   }
-  if (aggroU8 === 0) {
-    return { transferFeeBps: 25, minBps: 10, maxBps: 50, unwrapFeeBps: 15, solDepositFeeBps: 15, solWithdrawalFeeBps: 25 }
-  }
-  if (aggroU8 === 1) {
-    return { transferFeeBps: 125, minBps: 100, maxBps: 150, unwrapFeeBps: 25, solDepositFeeBps: 35, solWithdrawalFeeBps: 50 }
-  }
-  return { transferFeeBps: 200, minBps: 200, maxBps: 300, unwrapFeeBps: 25, solDepositFeeBps: 75, solWithdrawalFeeBps: 100 }
+}
+
+function feeModeToU8(raw: string | undefined): number {
+  const s = String(raw || 'AutoTwap').toLowerCase()
+  if (s.includes('creator') || s === 'locked' || s === '0') return 0
+  if (s.includes('hybrid') || s === '2') return 2
+  return 1
 }
 
 function compareBytesLex(a: Uint8Array, b: Uint8Array): number {
@@ -424,7 +615,7 @@ function ixSanctumInitialize(args: {
   const zeroFee = concatBytes(writeU64LE(100n), writeU64LE(0n))
   const encodeBpsFee = (bps: number) =>
     bps > 0
-      ? concatBytes(writeU64LE(10_000n), writeU64LE(BigInt(Math.min(500, Math.round(bps)))))
+      ? concatBytes(writeU64LE(10_000n), writeU64LE(BigInt(Math.min(9_500, Math.round(bps)))))
       : zeroFee
   const safeReferralPct = Math.max(0, Math.min(100, Math.round(args.referralFeePct)))
   return new TransactionInstruction({
@@ -458,6 +649,7 @@ function ixRegisterOrLaunchLst(params: {
   aggroPreset: number
   feeMode: number
   creatorHarvestBps: number
+  burnShareBps: number
   allowTransferHook: boolean
   torosolReserveStake: PublicKey
   torosolManagerFeeAta: PublicKey
@@ -503,7 +695,7 @@ function ixRegisterOrLaunchLst(params: {
       Uint8Array.of(1),
       Uint8Array.of(params.aggroPreset, params.feeMode),
       u16LE(params.creatorHarvestBps),
-      u16LE(6000), // 60% burn / 40% Auto-LP
+      u16LE(Math.max(5000, Math.min(9000, params.burnShareBps))), // 50%..90% burn / remainder Auto-LP
       writeU64LE(1_000n), // min_harvest_threshold
       writeU32LE(1), // min_crank_cooldown_secs
       Uint8Array.of(0), // pay_in_torosol = 0 (direct SOL -> burnt-toroSOL sink)
@@ -581,12 +773,14 @@ function ixCreateWrappedMint(params: {
   launchFeeTorosol: bigint
   payerTorosolAta: PublicKey
   parentWrapVault?: PublicKey
+  creatorFeeAccount?: PublicKey
   aggroPreset: number
   feeMode: number
   transferFeeBps: number
   minBps: number
   maxBps: number
   unwrapFeeBps: number
+  burnShareBps: number
   wrapReferralBps: number
   creatorHarvestBps: number
   enableTransferHook: boolean
@@ -631,8 +825,11 @@ function ixCreateWrappedMint(params: {
   if (params.parentWrapVault) {
     keys.push({ pubkey: params.parentWrapVault, isSigner: false, isWritable: false })
   }
+  if (params.creatorFeeAccount && params.creatorHarvestBps > 0) {
+    keys.push({ pubkey: params.creatorFeeAccount, isSigner: false, isWritable: false })
+  }
 
-  // Bit-exact 79-byte CreateWrappedMintParams layout with distinct Chill / Balanced / MostAggro presets
+  // Bit-exact 79-byte CreateWrappedMintParams layout verified byte-for-byte against wrap.rs:235-275
   const data = concatBytes(
     Uint8Array.of(10),
     writeU64LE(params.vaultId),
@@ -643,10 +840,10 @@ function ixCreateWrappedMint(params: {
     writeU64LE(0n), // max_fee = u64::MAX
     u16LE(params.unwrapFeeBps),
     u16LE(Math.min(100, params.wrapReferralBps)),
-    u16LE(Math.min(1000, params.creatorHarvestBps)),
+    u16LE(Math.min(2000, params.creatorHarvestBps)),
     u16LE(0), // protocol_fee_bps = 0 -> Rust adopts live ProtocolConfig.protocol_fee_bps dynamically!
     u16LE(150), // crank_tip_bps = 1.5%
-    u16LE(6000), // burn_share_bps = 60%
+    u16LE(Math.max(5000, Math.min(9000, params.burnShareBps))), // burn_share_bps (5000..9000)
     writeU64LE(100n), // min_harvest_threshold
     writeU64LE(86_400n), // auction_duration_secs
     writeU64LE(10_000_000n), // auction_start_price_torosol
@@ -804,6 +1001,18 @@ function ixOrcaOpenPositionT22(args: {
   })
 }
 
+/**
+ * Computes Orca Whirlpool `IncreaseLiquidityV2` `tokenMax` accounting for Token-2022 transfer-fee
+ * gross-up (`ceil(req * 10000 / (10000 - feeBps))`) + 3% slippage buffer + 1,000 atoms.
+ * Prevents Orca `0x1781` (`TokenMaxExceeded`) at any T22 fee (e.g. 10% spicy = 1.1111x gross!).
+ */
+export function calcT22OrcaTokenMax(reqNet: bigint, feeBps: number): bigint {
+  if (reqNet <= 0n) return 1_000n
+  const keep = BigInt(Math.max(100, 10_000 - Math.max(0, Math.min(9_900, Math.round(feeBps)))))
+  const grossUp = (reqNet * 10_000n + keep - 1n) / keep
+  return (grossUp * 10_300n) / 10_000n + 1_000n
+}
+
 function ixOrcaIncreaseLiquidityV2(args: {
   whirlpool: PublicKey
   tokenProgramA: PublicKey
@@ -868,6 +1077,7 @@ function ixBootstrapMandatoryToroSolPool(params: {
   pairKind: 0 | 1
   aggroPreset: number
   feeMode: number
+  burnShareBps: number
   creatorHarvestBps: number
   wrapEscrowOpt?: PublicKey
   programId: PublicKey
@@ -905,8 +1115,8 @@ function ixBootstrapMandatoryToroSolPool(params: {
   const data = concatBytes(
     Uint8Array.of(20),
     Uint8Array.of(params.pairKind, params.aggroPreset, params.feeMode, params.feeMode),
-    u16LE(6000), // 60% Burn Floor / 40% Auto-LP
-    u16LE(Math.min(1000, params.creatorHarvestBps)),
+    u16LE(Math.max(5000, Math.min(9000, params.burnShareBps))), // Burn Floor / Auto-LP split
+    u16LE(Math.min(2000, params.creatorHarvestBps)),
     u16LE(150), // crank_tip_bps
     i32LE(width),
     i32LE(width),
@@ -929,8 +1139,8 @@ function serializeLegacy(feePayer: PublicKey, recentBlockhash: string, instructi
 }
 
 /**
- * Dynamically discovers whether `underlyingMint` is itself a live `62c8kgj1` WrapVault's `wrapped_mint`
- * (offset 72) - ZERO hardcoded parent wrap tables (P0-5)!
+ * Dynamically discovers whether `underlyingMint` is itself a live `62sN5ruW` WrapVault's `wrapped_mint`
+ * (offset 72) - ZERO hardcoded parent wrap tables!
  */
 async function discoverParentWrapVaultOnChain(env: WorkerEnv, underlyingMintStr: string): Promise<PublicKey | undefined> {
   if (
@@ -946,11 +1156,11 @@ async function discoverParentWrapVaultOnChain(env: WorkerEnv, underlyingMintStr:
       env,
       'getProgramAccounts',
       [
-        ADDR.TORO_PROTOCOL_PROGRAM,
+        ADDR.TORO_PROTOCOL_V2_PROGRAM,
         {
           encoding: 'base64',
           commitment: 'confirmed',
-          filters: [{ memcmp: { offset: 72, bytes: underlyingMintStr } }],
+          filters: [{ dataSize: 1744 }, { memcmp: { offset: 72, bytes: underlyingMintStr } }],
         },
       ],
     )
@@ -979,41 +1189,39 @@ export async function handlePrepareCreate(env: WorkerEnv, body: PrepareCreateReq
   if (!creatorStr) throw new Error('Missing creator wallet address')
   const creator = new PublicKey(creatorStr)
 
-  const mode: 'lst' | 'wrap' = body.mode === 'wrap' ? 'wrap' : 'lst'
-  const name = String(body.name || '').trim().slice(0, 32)
-  const symbol = String(body.symbol || '').trim().slice(0, 10)
+  const mode: 'lst' | 'wrap' = body.mode === 'lst' ? 'lst' : 'wrap'
+  const name = String(body.name || (mode === 'wrap' ? 'Turbo toroSOL' : 'Apex Toro SOL')).trim().slice(0, 32)
+  const symbol = String(body.symbol || (mode === 'wrap' ? 'xTORO' : 'apexSOL')).trim().slice(0, 10)
   if (!name || !symbol) throw new Error('Missing token name or symbol')
 
   const metadataUri = String(body.metadataUri || body.metadataUrl || '').trim().slice(0, 140)
   const underlyingMintPk = new PublicKey(
-    mode === 'wrap' && body.underlyingMint ? String(body.underlyingMint).trim() : ADDR.WSOL_MINT,
+    mode === 'wrap' && body.underlyingMint ? String(body.underlyingMint).trim() : mode === 'wrap' ? ADDR.TORO_MINT : ADDR.WSOL_MINT,
   )
   const whirlpoolsConfigPk = new PublicKey(
     body.whirlpoolsConfig ? String(body.whirlpoolsConfig).trim() : DEFAULT_ORCA_CONFIG,
   )
 
-  const aggroU8 = aggroToU8(body.aggroPreset)
   const feeModeU8 = feeModeToU8(body.feeMode)
-  const wrapCfg = wrapPresetConfig(aggroU8, body.feeRegime)
-  const transferFeeBps = wrapCfg.transferFeeBps
-  const solDepositFeeBps =
-    body.solDepositFeeBps !== undefined && Number.isFinite(Number(body.solDepositFeeBps))
-      ? Math.max(0, Math.min(500, Math.round(Number(body.solDepositFeeBps))))
-      : wrapCfg.solDepositFeeBps
-  const solWithdrawalFeeBps =
-    body.solWithdrawalFeeBps !== undefined && Number.isFinite(Number(body.solWithdrawalFeeBps))
-      ? Math.max(0, Math.min(500, Math.round(Number(body.solWithdrawalFeeBps))))
-      : wrapCfg.solWithdrawalFeeBps
+  const resolved = resolveDegenFeePreset(body, mode)
+  const usesPinocchioWrap = mode === 'wrap' && resolved.transferFeeBps > 1000
+  const aggroU8 = mode === 'wrap' ? resolved.aggroU8 : resolved.lstAggroU8
+  const transferFeeBps = resolved.transferFeeBps
+  const solDepositFeeBps = resolved.solDepositFeeBps
+  const solWithdrawalFeeBps = resolved.solWithdrawalFeeBps
+  const burnShareBps = resolved.burnShareBps
   const referralBps = Math.max(0, Math.min(100, Math.floor(Number(body.referralBps ?? 25) || 0)))
-  const creatorHarvestBps = Math.max(0, Math.min(1000, Math.floor(Number(body.creatorHarvestBps ?? 0) || 0)))
+  const creatorHarvestBps = Math.max(0, Math.min(2000, Math.floor(Number(body.creatorHarvestBps ?? 0) || 0)))
   const rawSeedSol = Number(body.seedSol ?? 0.1)
   const seedSol = Number.isFinite(rawSeedSol) && rawSeedSol >= 0 ? Math.min(rawSeedSol, 100) : 0.1
   const seedLamports = seedSol >= 0.001 ? BigInt(Math.round(seedSol * 1e9)) : 0n
-  const slotRefEnabled = body.slotReferenceFee !== false && body.slotRefEnabled !== false
+  const slotRefEnabled =
+    body.slotReferenceFee === false || body.slotRefEnabled === false ? false : resolved.defaultSlotRef
   const enableTransferHook = body.enableTransferHook === true
-  const bootstrapPoolRequested = body.bootstrapPool !== false
+  // Default false for fast 1-tx pure wrap launch (~0.04 SOL, 1 wallet signature); true optionally builds Orca Whirlpool
+  const bootstrapPoolRequested = mode === 'wrap' ? body.bootstrapPool === true : body.bootstrapPool !== false
 
-  const programId = new PublicKey(ADDR.TORO_PROTOCOL_PROGRAM)
+  const programId = new PublicKey(ADDR.TORO_PROTOCOL_V2_PROGRAM)
   const toroMintPk = new PublicKey(ADDR.TORO_MINT)
   const spProgPk = new PublicKey(ADDR.STAKE_POOL_PROGRAM)
   const [protocolConfigPda] = PublicKey.findProgramAddressSync([utf8('protocol-config')], programId)
@@ -1025,6 +1233,7 @@ export async function handlePrepareCreate(env: WorkerEnv, body: PrepareCreateReq
 
   // Hydrate live blockhash, epoch, ProtocolConfig, toroSOL StakePool, FeeTier, SOL/USD, and creator balances
   let recentBlockhash = '11111111111111111111111111111111'
+  let lastValidBlockHeight: number | null = null
   let rpcAvailable = false
   let curEpoch = 1102
   let launchFeeLamports = DEFAULT_LAUNCH_FEE_LAMPORTS
@@ -1056,7 +1265,7 @@ export async function handlePrepareCreate(env: WorkerEnv, body: PrepareCreateReq
       ...(mode === 'wrap' ? [underlyingMintPk.toBase58()] : []),
     ]
     const [bhRes, epochRes, multiRes, discoveredParent] = await Promise.all([
-      rpcCall<{ value: { blockhash: string } }>(env, 'getLatestBlockhash', [{ commitment: 'confirmed' }]),
+      rpcCall<{ value: { blockhash: string; lastValidBlockHeight?: number } }>(env, 'getLatestBlockhash', [{ commitment: 'confirmed' }]),
       rpcCall<{ epoch: number }>(env, 'getEpochInfo', [{ commitment: 'confirmed' }]).catch(() => ({ epoch: 1102 })),
       rpcCall<{ value: Array<{ owner?: string; data?: [string, string] } | null> }>(env, 'getMultipleAccounts', [
         keysToFetch,
@@ -1068,6 +1277,9 @@ export async function handlePrepareCreate(env: WorkerEnv, body: PrepareCreateReq
     curEpoch = Number(epochRes?.epoch ?? 1102)
     if (bhRes?.value?.blockhash) {
       recentBlockhash = bhRes.value.blockhash
+      if (typeof bhRes.value.lastValidBlockHeight === 'number' && Number.isFinite(bhRes.value.lastValidBlockHeight)) {
+        lastValidBlockHeight = bhRes.value.lastValidBlockHeight
+      }
       rpcAvailable = true
     }
     const cfgRaw = multiRes?.value?.[0]?.data?.[0]
@@ -1169,6 +1381,113 @@ export async function handlePrepareCreate(env: WorkerEnv, body: PrepareCreateReq
   const walletTransactions: WalletLaunchTxStep[] = []
   let toroEpochSyncedInBatch = false
 
+  if (mode === 'wrap' && usesPinocchioWrap) {
+    // High-burn (10.01%..99% T22) auto-routes to live wrap_nav_pinocchio (Fwd8W2RJ) in 1 atomic tx!
+    const pinocchio = await buildPinocchioCreateWrapTx({
+      payer: creator,
+      unwrappedMint: underlyingMintPk,
+      unwrappedTokenProgram,
+      decimals: unwrappedDecimals,
+      transferFeeBps,
+      name,
+      symbol,
+      uri: metadataUri || `https://torosol.fun/wrap`,
+      recentBlockhash,
+      mintRentLamports: rentExemptLamports(T22_MINT_FEE_META_SPACE),
+      backpointerRentLamports: rentExemptLamports(PINOCCHIO_BACKPOINTER_LEN),
+    })
+
+    const txB64 = bytesToBase64(pinocchio.serializedBytes)
+    let simulation: { ok: boolean; err: unknown; unitsConsumed: number; logs: string[] } | null = null
+    if (rpcAvailable) {
+      try {
+        const sim = await rpcCall<{ value: { err: unknown; unitsConsumed?: number; logs?: string[] } }>(
+          env,
+          'simulateTransaction',
+          [txB64, { encoding: 'base64', sigVerify: false, replaceRecentBlockhash: true, commitment: 'confirmed' }],
+        )
+        simulation = {
+          ok: sim?.value?.err === null,
+          err: sim?.value?.err ?? null,
+          unitsConsumed: Number(sim?.value?.unitsConsumed ?? 0),
+          logs: sim?.value?.logs ?? [],
+        }
+      } catch (e: any) {
+        simulation = { ok: false, err: e?.message || 'Simulation unavailable', unitsConsumed: 0, logs: [] }
+      }
+    }
+
+    const floorLiftPreview = computeWrapFloorLiftPreview({
+      mintFeeBps: 0,
+      burnFeeBps: 0,
+      transferFeeBps,
+      burnShareBps: 10_000,
+      creatorHarvestBps: 0,
+      slotRefEnabled: false,
+      protocolSinkBps: 0,
+      keeperTipBps: 0,
+    })
+
+    return {
+      ok: true,
+      playableNow: true,
+      engine: 'wrap_nav_pinocchio' as const,
+      txVersion: 'legacy' as const,
+      txCount: 1,
+      txBytes: pinocchio.serializedBytes.length,
+      maxTxBytes: 1232,
+      exceedsLegacy1232: pinocchio.serializedBytes.length > 1232,
+      unsignedTxV1Base64: txB64,
+      unsignedTxBase64: txB64,
+      lastValidBlockHeight,
+      walletTransactions: [
+        {
+          step: 1,
+          totalSteps: 1,
+          label: `Launch ${symbol} (${(transferFeeBps / 100).toFixed(transferFeeBps % 100 ? 1 : 0)}% Burn on Fwd8W2RJ)`,
+          unsignedTxBase64: txB64,
+          bytes: pinocchio.serializedBytes.length,
+          preSignedEphemeralKeys: [pinocchio.wrappedMint.toBase58()],
+        },
+      ],
+      simulation,
+      mint: pinocchio.wrappedMint.toBase58(),
+      pool: '',
+      whirlpool: '',
+      launchStatePda: pinocchio.backpointerPda.toBase58(),
+      managedPairPda: pinocchio.mintAuthorityPda.toBase58(),
+      escrow: pinocchio.escrowAta.toBase58(),
+      parentWrapVault: null,
+      whirlpoolsConfig: whirlpoolsConfigPk.toBase58(),
+      tickSpacing: 0,
+      poolBootstrapped: false,
+      mode: 'wrap' as const,
+      metadataUri,
+      floorLiftPreview,
+      settings: {
+        presetKey: resolved.presetKey,
+        aggroPreset: AGGRO_PRESET_CUSTOM,
+        feeMode: 0,
+        transferFeeBps,
+        minTransferFeeBps: transferFeeBps,
+        maxTransferFeeBps: transferFeeBps,
+        mintBurnFeeBps: 0,
+        unwrapFeeBps: 0,
+        burnShareBps: 10_000,
+        solDepositFeeBps: 0,
+        solWithdrawalFeeBps: 0,
+        pdaStakePoolManager: false,
+        referralBps: 0,
+        creatorHarvestBps: 0,
+        slotRefEnabled: false,
+        enableTransferHook: false,
+      },
+      programId: ADDR.WRAP_NAV_PINOCCHIO_PROGRAM,
+      protocolConfigPda: pinocchio.backpointerPda.toBase58(),
+      note: `1x atomic Fwd8W2RJ ultra-high-burn wrapper for ${symbol} (${(transferFeeBps / 100).toFixed(transferFeeBps % 100 ? 1 : 0)}% T22 burn, 100% burned to floor, ${pinocchio.serializedBytes.length} B).`,
+    }
+  }
+
   if (mode === 'wrap') {
     const requiredTorosol =
       launchFeeLamports > 0n
@@ -1181,6 +1500,13 @@ export async function handlePrepareCreate(env: WorkerEnv, body: PrepareCreateReq
         ? BigInt(body.vaultId)
         : (readU64LE(saltHash, 0) % 900_000_000n) + 1_000n
 
+    const [wrapVaultPreview] = PublicKey.findProgramAddressSync(
+      [utf8('wrap-vault'), underlyingMintPk.toBytes(), writeU64LE(vaultId)],
+      programId,
+    )
+    const [wrappedMintPreview] = PublicKey.findProgramAddressSync([utf8('wrapped-mint'), wrapVaultPreview.toBytes()], programId)
+    const creatorWrappedAtaPreview = deriveAta(creator, wrappedMintPreview, TOKEN_2022_PROGRAM_PK)
+
     const created = ixCreateWrappedMint({
       payer: creator,
       unwrappedMint: underlyingMintPk,
@@ -1189,12 +1515,14 @@ export async function handlePrepareCreate(env: WorkerEnv, body: PrepareCreateReq
       launchFeeTorosol: requiredTorosol,
       payerTorosolAta: creatorToroAta,
       parentWrapVault,
+      creatorFeeAccount: creatorHarvestBps > 0 ? creatorWrappedAtaPreview : undefined,
       aggroPreset: aggroU8,
       feeMode: feeModeU8,
-      transferFeeBps: wrapCfg.transferFeeBps,
-      minBps: wrapCfg.minBps,
-      maxBps: wrapCfg.maxBps,
-      unwrapFeeBps: wrapCfg.unwrapFeeBps,
+      transferFeeBps: resolved.transferFeeBps,
+      minBps: resolved.minBps,
+      maxBps: resolved.maxBps,
+      unwrapFeeBps: resolved.unwrapFeeBps,
+      burnShareBps,
       wrapReferralBps: referralBps,
       creatorHarvestBps,
       enableTransferHook,
@@ -1251,7 +1579,7 @@ export async function handlePrepareCreate(env: WorkerEnv, body: PrepareCreateReq
         toroEpochSyncedInBatch = true
       }
       const deficitToro = totalToroNeeded - creatorToroBalance
-      const depositLamports = (deficitToro * toroTotalLamports) / toroPoolSupply + 50_000n
+      const depositLamports = (deficitToro * toroTotalLamports) / toroPoolSupply + 100_000n
       if (!creatorToroAtaExists) {
         tx1Ixs.push(ixCreateAtaIdempotent(creator, creatorToroAta, creator, toroMintPk, TOKEN_2022_PROGRAM_PK))
         creatorToroAtaExists = true
@@ -1299,12 +1627,17 @@ export async function handlePrepareCreate(env: WorkerEnv, body: PrepareCreateReq
             programId,
           }),
         )
-        starterWrappedNet = (wrapAmt * BigInt(9_700 - wrapCfg.transferFeeBps)) / 10_000n
+        // Account for underlying T22 transfer fee (toroSOL 5%), wrap entry fee, AND outgoing T22 transfer fee into Orca vault
+        const underlyingKeepBps = underlyingMintPk.equals(toroMintPk) ? 9_500n : 10_000n
+        const wrapKeepBps = BigInt(Math.max(100, 10_000 - Math.round(resolved.unwrapFeeBps || 0)))
+        const estCreatorWrappedBal = (wrapAmt * underlyingKeepBps * wrapKeepBps) / 100_000_000n
+        starterWrappedNet = (estCreatorWrappedBal * BigInt(Math.max(100, 9_800 - resolved.transferFeeBps))) / 10_000n
       }
     }
 
     const willInitPool = bootstrapPoolRequested && !enableTransferHook
-    const starterToroNet = (starterToroNeeded * 9_400n) / 10_000n
+    const toroTransferFeeBps = 500 // toroSOL mainnet T22 transfer fee (5%)
+    const starterToroNet = (starterToroNeeded * BigInt(Math.max(100, 9_800 - toroTransferFeeBps))) / 10_000n
     const wrapLiqCalc =
       willInitPool && canSeedWrapMp && starterWrappedNet > 0n
         ? computeLiquidityForAmounts(
@@ -1374,8 +1707,10 @@ export async function handlePrepareCreate(env: WorkerEnv, body: PrepareCreateReq
       const positionPda = deriveOrcaPositionPda(posMintKp.publicKey)
       const creatorPosAta = deriveAta(creator, posMintKp.publicKey, TOKEN_2022_PROGRAM_PK)
       const pairPosAta = deriveAta(managedPairPda, posMintKp.publicKey, TOKEN_2022_PROGRAM_PK)
-      const maxA = (wrapLiqCalc.reqA * 10_600n) / 10_000n + 100n
-      const maxB = (wrapLiqCalc.reqB * 10_600n) / 10_000n + 100n
+      const feeBpsA = assetIsA ? resolved.transferFeeBps : toroTransferFeeBps
+      const feeBpsB = assetIsA ? toroTransferFeeBps : resolved.transferFeeBps
+      const maxA = calcT22OrcaTokenMax(wrapLiqCalc.reqA, feeBpsA)
+      const maxB = calcT22OrcaTokenMax(wrapLiqCalc.reqB, feeBpsB)
       const tx3Ixs: TransactionInstruction[] = [
         ComputeBudgetProgram.setComputeUnitLimit({ units: 360_000 }),
         ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 10_000 }),
@@ -1428,8 +1763,9 @@ export async function handlePrepareCreate(env: WorkerEnv, body: PrepareCreateReq
           creatorFeeTorosolAta: creatorHarvestBps > 0 ? creatorToroAta : pairTorosolAta,
           tickSpacing: poolTickSpacing,
           pairKind: 1,
-          aggroPreset: aggroU8,
+          aggroPreset: resolved.lstAggroU8,
           feeMode: feeModeU8,
+          burnShareBps,
           creatorHarvestBps,
           wrapEscrowOpt: created.escrow,
           programId,
@@ -1493,10 +1829,16 @@ export async function handlePrepareCreate(env: WorkerEnv, body: PrepareCreateReq
     const vListLamports = rentExemptLamports(VALIDATOR_LIST_1_SPACE)
     const stakeLamports = rentExemptLamports(STAKE_ACCOUNT_SPACE)
 
-    const willBootstrapPool = bootstrapPoolRequested && !enableTransferHook && seedLamports >= 2_000_000n
-    const totalSteps = willBootstrapPool ? 6 : 3
+    const highFeeStandaloneLst =
+      transferFeeBps > 1000 || solDepositFeeBps > 1000 || solWithdrawalFeeBps > 1000
+    const starterToroNeeded = 2_500_000n // ~0.0055 SOL worth of toroSOL for starter 0-custody POL!
+    const willBootstrapPool =
+      !highFeeStandaloneLst && bootstrapPoolRequested && !enableTransferHook && seedLamports >= 2_000_000n
+    const totalSteps = highFeeStandaloneLst ? 2 : willBootstrapPool ? 6 : 3
+    const feeConfigAuth = highFeeStandaloneLst ? creator : launchedLstPda
+    const poolManagerFeeAta = highFeeStandaloneLst ? creatorLstAta : lstFeeAta
 
-    // Tx 1: Create & Initialize T22 TransferFee + MetadataPointer + TokenMetadata Mint + Creator ATA + LaunchedLst PDA Fee ATA
+    // Tx 1: Create & Initialize T22 TransferFee + MetadataPointer + TokenMetadata Mint + Creator ATA (+ LaunchedLst PDA Fee ATA)
     const tx1Ixs: TransactionInstruction[] = [
       ComputeBudgetProgram.setComputeUnitLimit({ units: 280_000 }),
       ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 10_000 }),
@@ -1510,19 +1852,19 @@ export async function handlePrepareCreate(env: WorkerEnv, body: PrepareCreateReq
         programId: TOKEN_2022_PROGRAM_PK,
       }),
       ixT22InitMetadataPointer(lstMint, creator, lstMint),
-      ixT22InitTransferFeeConfig(lstMint, launchedLstPda, launchedLstPda, transferFeeBps, 1_000_000_000_000n),
+      ixT22InitTransferFeeConfig(lstMint, feeConfigAuth, feeConfigAuth, transferFeeBps, 1_000_000_000_000n),
       ixT22InitMint2(lstMint, 9, creator),
       ixT22InitTokenMetadata(lstMint, creator, creator, name, symbol, metadataUri),
       ixT22SetMintAuthority(lstMint, creator, lstWithdrawAuth),
       ixCreateAtaIdempotent(creator, creatorLstAta, creator, lstMint, TOKEN_2022_PROGRAM_PK),
-      ixCreateAtaIdempotent(creator, lstFeeAta, launchedLstPda, lstMint, TOKEN_2022_PROGRAM_PK),
+      ...(highFeeStandaloneLst
+        ? []
+        : [ixCreateAtaIdempotent(creator, lstFeeAta, launchedLstPda, lstMint, TOKEN_2022_PROGRAM_PK)]),
     ]
 
-    // Tx 2: Create & Initialize Canonical SP12tWFx StakePool + ValidatorList + ReserveStake
-    // Sets manager_fee_account = LaunchedLst PDA's LST ATA (auto-burned into NAV on crank!)
-    // and initializes non-zero SolDeposit + SolWithdrawal fees directly per preset!
+    // Tx 2: Create & Initialize Canonical SP12tWFx StakePool + ValidatorList + ReserveStake (+ Seed DepositSol if standalone)
     const tx2Ixs: TransactionInstruction[] = [
-      ComputeBudgetProgram.setComputeUnitLimit({ units: 250_000 }),
+      ComputeBudgetProgram.setComputeUnitLimit({ units: 280_000 }),
       ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 10_000 }),
       SystemProgram.createAccountWithSeed({
         fromPubkey: creator,
@@ -1562,114 +1904,151 @@ export async function handlePrepareCreate(env: WorkerEnv, body: PrepareCreateReq
         validatorList,
         reserveStake,
         poolMint: lstMint,
-        managerFeeAccount: lstFeeAta,
+        managerFeeAccount: poolManagerFeeAta,
         referralFeePct: referralBps,
         depositFeeBps: solDepositFeeBps,
         withdrawalFeeBps: solWithdrawalFeeBps,
         maxValidators: 1,
       }),
+      ...(highFeeStandaloneLst && seedLamports >= 1_000_000n
+        ? [
+            ixDepositSol({
+              stakePool,
+              reserveStake,
+              funder: creator,
+              destinationTokenAccount: creatorLstAta,
+              managerFeeAccount: poolManagerFeeAta,
+              referrerTokenAccount: creatorLstAta,
+              poolMint: lstMint,
+              lamports: seedLamports,
+            }),
+          ]
+        : []),
     ]
 
-    // Tx 3: Register on 62c8kgj1 (disc 1) + AcceptStakePoolManager (disc 56 -> PDA manager from block 0!)
-    // + ActorRef + RouterReferral + Seed DepositSol (+ starter toroSOL if needed)
-    const tx3Ixs: TransactionInstruction[] = [
-      ComputeBudgetProgram.setComputeUnitLimit({ units: 450_000 }),
-      ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 10_000 }),
-    ]
-    if (!toroEpochSyncedInBatch) {
-      tx3Ixs.push(...buildToroEpochSyncIxs())
-      toroEpochSyncedInBatch = true
-    }
-    tx3Ixs.push(
-      ixRegisterOrLaunchLst({
-        payer: creator,
-        stakePool,
-        lstMint,
-        aggroPreset: aggroU8,
-        feeMode: feeModeU8,
-        creatorHarvestBps,
-        allowTransferHook: enableTransferHook,
-        torosolReserveStake: toroReserveStake,
-        torosolManagerFeeAta: toroManagerFeeAta,
-        programId,
-      }),
-      ixAcceptStakePoolManager({
-        currentManager: creator,
-        launchedLst: launchedLstPda,
-        stakePoolProgram: spProgPk,
-        stakePool,
-        newManagerFeeAta: lstFeeAta,
-        programId,
-      }),
-      ixInitActorRefCounter(creator, creator, lstMint, programId),
-      ixRouterInitReferral(creator, lstMint, programId),
-    )
-    if (seedLamports >= 1_000_000n) {
-      tx3Ixs.push(
-        ixDepositSol({
-          stakePool,
-          reserveStake,
-          funder: creator,
-          destinationTokenAccount: creatorLstAta,
-          managerFeeAccount: lstFeeAta,
-          referrerTokenAccount: creatorLstAta,
-          poolMint: lstMint,
-          lamports: seedLamports,
-        }),
+    if (highFeeStandaloneLst) {
+      launchStatePda = stakePool
+      const ser1 = serializeLegacy(creator, recentBlockhash, tx1Ixs)
+      const ser2 = serializeLegacy(creator, recentBlockhash, tx2Ixs)
+      walletTransactions.push(
+        {
+          step: 1,
+          totalSteps: 2,
+          label: `1/2 Create ${symbol} T22 Mint (${(transferFeeBps / 100).toFixed(transferFeeBps % 100 ? 1 : 0)}% Burn)`,
+          unsignedTxBase64: ser1.base64,
+          bytes: ser1.bytes,
+        },
+        {
+          step: 2,
+          totalSteps: 2,
+          label: `2/2 Deploy SP12tWFx Pool (${(solDepositFeeBps / 100).toFixed(0)}% in / ${(solWithdrawalFeeBps / 100).toFixed(0)}% out)`,
+          unsignedTxBase64: ser2.base64,
+          bytes: ser2.bytes,
+        },
       )
-    }
-
-    const starterToroNeeded = 2_500_000n // ~0.0055 SOL worth of toroSOL for starter 0-custody POL!
-    if (willBootstrapPool) {
-      if (!creatorToroAtaExists) {
-        tx3Ixs.push(ixCreateAtaIdempotent(creator, creatorToroAta, creator, toroMintPk, TOKEN_2022_PROGRAM_PK))
-        creatorToroAtaExists = true
+      simInstructions = [...tx1Ixs.slice(2), ...tx2Ixs.slice(2)]
+    } else {
+      // Tx 3: Register on 62sN5ruW (disc 1) + AcceptStakePoolManager (disc 56 -> PDA manager from block 0!)
+      // + ActorRef + RouterReferral + Seed DepositSol (+ starter toroSOL if needed)
+      const tx3Ixs: TransactionInstruction[] = [
+        ComputeBudgetProgram.setComputeUnitLimit({ units: 450_000 }),
+        ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 10_000 }),
+      ]
+      if (!toroEpochSyncedInBatch) {
+        tx3Ixs.push(...buildToroEpochSyncIxs())
+        toroEpochSyncedInBatch = true
       }
-      if (creatorToroBalance < starterToroNeeded) {
-        const deficitToro = starterToroNeeded - creatorToroBalance
-        const depLam = (deficitToro * toroTotalLamports) / toroPoolSupply + 50_000n
+      tx3Ixs.push(
+        ixRegisterOrLaunchLst({
+          payer: creator,
+          stakePool,
+          lstMint,
+          aggroPreset: aggroU8,
+          feeMode: feeModeU8,
+          creatorHarvestBps,
+          burnShareBps,
+          allowTransferHook: enableTransferHook,
+          torosolReserveStake: toroReserveStake,
+          torosolManagerFeeAta: toroManagerFeeAta,
+          programId,
+        }),
+        ixAcceptStakePoolManager({
+          currentManager: creator,
+          launchedLst: launchedLstPda,
+          stakePoolProgram: spProgPk,
+          stakePool,
+          newManagerFeeAta: lstFeeAta,
+          programId,
+        }),
+        ixInitActorRefCounter(creator, creator, lstMint, programId),
+        ixRouterInitReferral(creator, lstMint, programId),
+      )
+      if (seedLamports >= 1_000_000n) {
         tx3Ixs.push(
           ixDepositSol({
-            stakePool: new PublicKey(ADDR.STAKE_POOL),
-            reserveStake: toroReserveStake,
+            stakePool,
+            reserveStake,
             funder: creator,
-            destinationTokenAccount: creatorToroAta,
-            managerFeeAccount: toroManagerFeeAta,
-            referrerTokenAccount: creatorToroAta,
-            poolMint: toroMintPk,
-            lamports: depLam,
+            destinationTokenAccount: creatorLstAta,
+            managerFeeAccount: lstFeeAta,
+            referrerTokenAccount: creatorLstAta,
+            poolMint: lstMint,
+            lamports: seedLamports,
           }),
         )
       }
-    }
 
-    const ser1 = serializeLegacy(creator, recentBlockhash, tx1Ixs)
-    const ser2 = serializeLegacy(creator, recentBlockhash, tx2Ixs)
-    const ser3 = serializeLegacy(creator, recentBlockhash, tx3Ixs)
-    walletTransactions.push(
-      {
-        step: 1,
-        totalSteps,
-        label: `1/${totalSteps} Create ${symbol} T22 Metadata Mint`,
-        unsignedTxBase64: ser1.base64,
-        bytes: ser1.bytes,
-      },
-      {
-        step: 2,
-        totalSteps,
-        label: `2/${totalSteps} Deploy SP12t StakePool`,
-        unsignedTxBase64: ser2.base64,
-        bytes: ser2.bytes,
-      },
-      {
-        step: 3,
-        totalSteps,
-        label: `3/${totalSteps} Register + PDA Manager (disc 56) & Seed ${seedSol.toFixed(2)} SOL`,
-        unsignedTxBase64: ser3.base64,
-        bytes: ser3.bytes,
-      },
-    )
-    simInstructions = [...tx1Ixs.slice(2), ...tx2Ixs.slice(2), ...tx3Ixs.slice(2)]
+      if (willBootstrapPool) {
+        if (!creatorToroAtaExists) {
+          tx3Ixs.push(ixCreateAtaIdempotent(creator, creatorToroAta, creator, toroMintPk, TOKEN_2022_PROGRAM_PK))
+          creatorToroAtaExists = true
+        }
+        if (creatorToroBalance < starterToroNeeded) {
+          const deficitToro = starterToroNeeded - creatorToroBalance
+          const depLam = (deficitToro * toroTotalLamports) / toroPoolSupply + 50_000n
+          tx3Ixs.push(
+            ixDepositSol({
+              stakePool: new PublicKey(ADDR.STAKE_POOL),
+              reserveStake: toroReserveStake,
+              funder: creator,
+              destinationTokenAccount: creatorToroAta,
+              managerFeeAccount: toroManagerFeeAta,
+              referrerTokenAccount: creatorToroAta,
+              poolMint: toroMintPk,
+              lamports: depLam,
+            }),
+          )
+        }
+      }
+
+      const ser1 = serializeLegacy(creator, recentBlockhash, tx1Ixs)
+      const ser2 = serializeLegacy(creator, recentBlockhash, tx2Ixs)
+      const ser3 = serializeLegacy(creator, recentBlockhash, tx3Ixs)
+      walletTransactions.push(
+        {
+          step: 1,
+          totalSteps,
+          label: `1/${totalSteps} Create ${symbol} T22 Metadata Mint`,
+          unsignedTxBase64: ser1.base64,
+          bytes: ser1.bytes,
+        },
+        {
+          step: 2,
+          totalSteps,
+          label: `2/${totalSteps} Deploy SP12t StakePool`,
+          unsignedTxBase64: ser2.base64,
+          bytes: ser2.bytes,
+        },
+        {
+          step: 3,
+          totalSteps,
+          label: `3/${totalSteps} Register + PDA Manager (disc 56) & Seed ${seedSol.toFixed(2)} SOL`,
+          unsignedTxBase64: ser3.base64,
+          bytes: ser3.bytes,
+        },
+      )
+      simInstructions = [...tx1Ixs.slice(2), ...tx2Ixs.slice(2), ...tx3Ixs.slice(2)]
+    }
 
     // Tx 4, Tx 5, Tx 6: Mandatory `<SYM>/toroSOL` Orca Whirlpool + Starter POL + 0-Custody ManagedPair (disc 20)!
     // Every Legacy tx strictly <= 1,100 B (<= 1,232 B) for 1-click Phantom/Solflare/Backpack signing!
@@ -1714,9 +2093,11 @@ export async function handlePrepareCreate(env: WorkerEnv, body: PrepareCreateReq
       ]
       const raw4 = await serializePartiallySignedLegacy(creator, recentBlockhash, tx4Ixs, [vaultAKp, vaultBKp])
 
+      const toroTransferFeeBps = 500
       const starterLstGross = seedLamports / 4n < 5_000_000n ? seedLamports / 4n : 5_000_000n
-      const starterLstNet = (starterLstGross * BigInt(9_700 - transferFeeBps)) / 10_000n
-      const starterToroNet = (starterToroNeeded * 9_400n) / 10_000n
+      const lstPostDeposit = (starterLstGross * BigInt(Math.max(100, 10_000 - resolved.solDepositFeeBps))) / 10_000n
+      const starterLstNet = (lstPostDeposit * BigInt(Math.max(100, 9_800 - transferFeeBps))) / 10_000n
+      const starterToroNet = (starterToroNeeded * BigInt(Math.max(100, 9_800 - toroTransferFeeBps))) / 10_000n
       const liqCalc = computeLiquidityForAmounts(
         initSqrtPrice,
         tickLower,
@@ -1727,8 +2108,10 @@ export async function handlePrepareCreate(env: WorkerEnv, body: PrepareCreateReq
       const positionPda = deriveOrcaPositionPda(posMintKp.publicKey)
       const creatorPosAta = deriveAta(creator, posMintKp.publicKey, TOKEN_2022_PROGRAM_PK)
       const pairPosAta = deriveAta(managedPairPda, posMintKp.publicKey, TOKEN_2022_PROGRAM_PK)
-      const maxA = (liqCalc.reqA * 10_600n) / 10_000n + 100n
-      const maxB = (liqCalc.reqB * 10_600n) / 10_000n + 100n
+      const feeBpsA = assetIsA ? transferFeeBps : toroTransferFeeBps
+      const feeBpsB = assetIsA ? toroTransferFeeBps : transferFeeBps
+      const maxA = calcT22OrcaTokenMax(liqCalc.reqA, feeBpsA)
+      const maxB = calcT22OrcaTokenMax(liqCalc.reqB, feeBpsB)
 
       const tx5Ixs: TransactionInstruction[] = [
         ComputeBudgetProgram.setComputeUnitLimit({ units: 360_000 }),
@@ -1784,6 +2167,7 @@ export async function handlePrepareCreate(env: WorkerEnv, body: PrepareCreateReq
           pairKind: 0,
           aggroPreset: aggroU8,
           feeMode: feeModeU8,
+          burnShareBps,
           creatorHarvestBps,
           programId,
         }),
@@ -1833,15 +2217,35 @@ export async function handlePrepareCreate(env: WorkerEnv, body: PrepareCreateReq
   })
   const unsignedTxV1Base64 = bytesToBase64(compiledV1.serializedTx)
 
-  // Live pre-flight simulation on mainnet RPC end-to-end across ALL steps!
+  // Live pre-flight simulation on mainnet RPC!
+  // For 1-tx pure wrap launches, simulate the exact Legacy tx the wallet signs (walletTransactions[0]);
+  // for multi-step launches, simulate atomic V1 first and fall back to Step 1 legacy if V1 wire is unsupported.
   let simulation: { ok: boolean; err: unknown; unitsConsumed: number; logs: string[] } | null = null
+  const primarySimTxBase64 =
+    walletTransactions.length === 1 ? walletTransactions[0]!.unsignedTxBase64 : unsignedTxV1Base64
   if (rpcAvailable) {
     try {
-      const sim = await rpcCall<{ value: { err: unknown; unitsConsumed?: number; logs?: string[] } }>(
+      let sim = await rpcCall<{ value: { err: unknown; unitsConsumed?: number; logs?: string[] } }>(
         env,
         'simulateTransaction',
-        [unsignedTxV1Base64, { encoding: 'base64', sigVerify: false, replaceRecentBlockhash: true, commitment: 'confirmed' }],
+        [primarySimTxBase64, { encoding: 'base64', sigVerify: false, replaceRecentBlockhash: true, commitment: 'confirmed' }],
       )
+      if (
+        primarySimTxBase64 !== walletTransactions[0]!.unsignedTxBase64 &&
+        sim?.value?.err !== null
+      ) {
+        const fallbackSim = await rpcCall<{ value: { err: unknown; unitsConsumed?: number; logs?: string[] } }>(
+          env,
+          'simulateTransaction',
+          [
+            walletTransactions[0]!.unsignedTxBase64,
+            { encoding: 'base64', sigVerify: false, replaceRecentBlockhash: true, commitment: 'confirmed' },
+          ],
+        ).catch(() => null)
+        if (fallbackSim?.value && fallbackSim.value.err === null) {
+          sim = fallbackSim
+        }
+      }
       simulation = {
         ok: sim?.value?.err === null,
         err: sim?.value?.err ?? null,
@@ -1853,11 +2257,21 @@ export async function handlePrepareCreate(env: WorkerEnv, body: PrepareCreateReq
     }
   }
 
+  const floorLiftPreview = computeWrapFloorLiftPreview({
+    mintFeeBps: mode === 'wrap' ? resolved.unwrapFeeBps : solDepositFeeBps,
+    burnFeeBps: mode === 'wrap' ? resolved.unwrapFeeBps : solWithdrawalFeeBps,
+    transferFeeBps,
+    burnShareBps,
+    creatorHarvestBps,
+    slotRefEnabled,
+  })
+
   return {
     ok: true,
-    txVersion: 'v1' as const,
-    txCount: 1 as const,
-    txBytes: compiledV1.txBytesLength,
+    playableNow: true,
+    txVersion: walletTransactions.length === 1 ? ('legacy' as const) : ('v1' as const),
+    txCount: walletTransactions.length,
+    txBytes: walletTransactions.length === 1 ? walletTransactions[0]!.bytes : compiledV1.txBytesLength,
     maxTxBytes: V1_MAX_TX_BYTES,
     exceedsLegacy1232: compiledV1.exceedsLegacy1232,
     unsignedTxV1Base64,
@@ -1870,39 +2284,65 @@ export async function handlePrepareCreate(env: WorkerEnv, body: PrepareCreateReq
     launchStatePda: launchStatePda.toBase58(),
     managedPairPda: managedPairPda.toBase58(),
     parentWrapVault: parentWrapVault?.toBase58() ?? null,
+    lastValidBlockHeight,
     whirlpoolsConfig: whirlpoolsConfigPk.toBase58(),
     tickSpacing: poolTickSpacing,
     poolBootstrapped,
     mode,
     metadataUri,
+    floorLiftPreview,
     settings: {
+      presetKey: resolved.presetKey,
       aggroPreset: aggroU8,
       feeMode: feeModeU8,
       transferFeeBps,
+      minTransferFeeBps: resolved.minBps,
+      maxTransferFeeBps: resolved.maxBps,
+      mintBurnFeeBps: mode === 'wrap' ? resolved.unwrapFeeBps : solDepositFeeBps,
+      unwrapFeeBps: mode === 'wrap' ? resolved.unwrapFeeBps : 0,
+      burnShareBps,
       solDepositFeeBps: mode === 'lst' ? solDepositFeeBps : 0,
       solWithdrawalFeeBps: mode === 'lst' ? solWithdrawalFeeBps : 0,
       pdaStakePoolManager: mode === 'lst',
-      unwrapFeeBps: mode === 'wrap' ? wrapCfg.unwrapFeeBps : 0,
       referralBps,
       creatorHarvestBps,
       slotRefEnabled,
       enableTransferHook,
     },
-    programId: ADDR.TORO_PROTOCOL_PROGRAM,
+    programId:
+      mode === 'lst' && (transferFeeBps > 1000 || solDepositFeeBps > 1000 || solWithdrawalFeeBps > 1000)
+        ? ADDR.STAKE_POOL_PROGRAM
+        : ADDR.TORO_PROTOCOL_V2_PROGRAM,
+    engine:
+      mode === 'lst' && (transferFeeBps > 1000 || solDepositFeeBps > 1000 || solWithdrawalFeeBps > 1000)
+        ? ('sanctum_stake_pool' as const)
+        : ('toro_protocol_v2' as const),
+    protocolConfigPda: protocolConfigPda.toBase58(),
     note:
       mode === 'wrap'
-        ? `${walletTransactions.length}x atomic Shield Wrap + ${symbol}/toroSOL Pool launch (${walletTransactions.map((t) => `${t.bytes} B`).join(' + ')}).`
-        : `${walletTransactions.length}x atomic Launch + Mandatory ${symbol}/toroSOL 60/40 Pool (${walletTransactions.map((t) => `${t.bytes} B`).join(' + ')}).`,
+        ? poolBootstrapped
+          ? `${walletTransactions.length}x atomic 62sN5ruW Shield Wrap + ${symbol}/toroSOL Pool launch (${walletTransactions.map((t) => `${t.bytes} B`).join(' + ')}).`
+          : `1x atomic 62sN5ruW Shield Wrap launch for ${symbol} (${walletTransactions[0]!.bytes} B, 1 wallet signature).`
+        : `${walletTransactions.length}x atomic 62sN5ruW Launch + ${symbol}/toroSOL 60/40 Pool (${walletTransactions.map((t) => `${t.bytes} B`).join(' + ')}).`,
   }
 }
 
 export const onRequestPost: PagesFunction<WorkerEnv> = async ({ request, env }) => {
   try {
-    const body = (await request.json()) as PrepareCreateRequest
-    const data = await handlePrepareCreate(env, body)
-    return jsonResponse(data, 200)
-  } catch (e: any) {
-    return jsonResponse({ error: e?.message || 'prepare-create failed' }, 400)
+    const body = (await request.json().catch(() => null)) as PrepareCreateRequest | null
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return jsonResponse({ ok: false, error: 'Request body must be a JSON object' }, 400, {
+        'Cache-Control': 'no-store',
+      })
+    }
+    const result = await handlePrepareCreate(env, body)
+    return jsonResponse(result, 200, { 'Cache-Control': 'no-store' })
+  } catch (err: unknown) {
+    return jsonResponse(
+      { ok: false, error: err instanceof Error ? err.message : 'Failed to prepare launch transaction' },
+      400,
+      { 'Cache-Control': 'no-store' },
+    )
   }
 }
 

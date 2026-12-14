@@ -92,14 +92,24 @@ export function parseRouteFromLocation(loc?: { pathname: string; search: string;
     }
   }
 
-  if (pathname === '/create' || legacyTab === 'create' || legacyTab === 'launchpad') {
-    const modeRaw = (params.get('mode') || 'lst').toLowerCase()
-    const underlyingRaw = (params.get('underlying') || '').trim()
+  if (
+    pathname === '/wrap' ||
+    pathname.startsWith('/wrap/') ||
+    pathname === '/create' ||
+    pathname === '/launch' ||
+    pathname.startsWith('/launch/') ||
+    legacyTab === 'create' ||
+    legacyTab === 'launchpad' ||
+    legacyTab === 'wrap'
+  ) {
+    const modeRaw = (params.get('mode') || '').toLowerCase()
+    const defaultMode: 'lst' | 'wrap' = modeRaw === 'lst' ? 'lst' : 'wrap'
+    const underlyingRaw = (params.get('u') || params.get('underlying') || '').trim()
     return {
       view: 'create',
-      mode: modeRaw === 'wrap' ? 'wrap' : 'lst',
+      mode: defaultMode,
       aggro: parseAggroSlug(params.get('aggro'), 'aggro'),
-      underlying: isLikelyPubkey(underlyingRaw) ? underlyingRaw : '',
+      underlying: isLikelyPubkey(underlyingRaw) ? underlyingRaw : CHAIN.TORO_MINT,
     }
   }
 
@@ -182,11 +192,12 @@ export function serializeRoute(route: AppRoute): string {
   }
 
   if (route.view === 'create') {
-    if (route.mode !== 'lst') qs.set('mode', route.mode)
+    const base = route.mode === 'wrap' ? '/wrap' : '/create'
+    if (route.mode === 'lst') qs.set('mode', 'lst')
     if (route.aggro !== 'aggro') qs.set('aggro', route.aggro)
-    if (route.underlying) qs.set('underlying', route.underlying)
+    if (route.underlying && route.underlying !== CHAIN.TORO_MINT) qs.set('u', route.underlying)
     const s = qs.toString()
-    return s ? `/create?${s}` : '/create'
+    return s ? `${base}?${s}` : base
   }
 
   if (route.view === 'router') {

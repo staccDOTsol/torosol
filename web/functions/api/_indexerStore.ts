@@ -132,7 +132,7 @@ export interface StoredLaunchedAsset {
 }
 
 export interface StreamDeltaMessage {
-  event: 'candle' | 'protocol_event' | 'asset'
+  event: 'candle' | 'protocol_event' | 'asset' | 'wrap_event'
   data: unknown
 }
 

@@ -61,6 +61,7 @@ export interface AssetScreenerItem {
   creator: string
   createdSlot: number
   liveOnChain: boolean
+  playableNow?: boolean
   imageUrl: string
   metadataUrl: string
   sparkline: number[]
@@ -169,7 +170,7 @@ function buildAllToroRigsList(): AssetsRigItem[] {
 
 export async function handleGetAssets(
   env: WorkerEnv,
-  filters?: { kind?: string | null; aggro?: string | null; sort?: string | null; q?: string | null },
+  filters?: { kind?: string | null; aggro?: string | null; sort?: string | null; q?: string | null; mint?: string | null },
 ): Promise<AssetsApiResponse> {
   const now = Date.now()
   let basePayload: AssetsApiResponse | null = null
@@ -177,7 +178,7 @@ export async function handleGetAssets(
   if (isolateAssetsCache && now - isolateAssetsCache.at < ASSETS_EDGE_TTL_MS) {
     basePayload = isolateAssetsCache.data
   } else {
-    const edgeUrl = 'https://torosol.fun/__internal_cache/assets_v28_62c8kgj1_pol_mesh'
+    const edgeUrl = 'https://torosol.fun/__internal_cache/assets_v33_playable_flag'
     const edgeHit = await matchEdgeCache<AssetsApiResponse>(edgeUrl)
     if (edgeHit && edgeHit.updatedAt && now - Date.parse(edgeHit.updatedAt) < ASSETS_EDGE_TTL_MS) {
       isolateAssetsCache = { data: edgeHit, at: now }
@@ -444,6 +445,34 @@ export async function handleGetAssets(
           if (!resolvedImg && a.metadataUrl) {
             resolvedImg = await resolveImageUrlFromMetadataUri(env, a.metadataUrl, a.mint)
           }
+          const isToroFlagship = a.mint === ADDR.TORO_MINT || a.kind === 'TOROSOL'
+          const isPinocchioLive =
+            a.authorities?.feeAuthorityOwner === ADDR.WRAP_NAV_PINOCCHIO_PROGRAM ||
+            (a.kind === 'WRAPPED_SPL_T22' && (a.currentFeeBps > 1000 || a.burnShareBps === 10_000))
+          const isV2Live =
+            !isPinocchioLive &&
+            (a.authorities?.feeAuthorityOwner === ADDR.TORO_PROTOCOL_V2_PROGRAM ||
+              (a.kind === 'WRAPPED_SPL_T22' && a.createdSlot >= 481_000_000))
+          const resolvedProgramAuthority = isToroFlagship
+            ? {
+                ...programAuthority,
+                programId: ADDR.STAKE_POOL_PROGRAM,
+                auditStatus: 'Sanctum SP12tWFx Live Mainnet',
+              }
+            : isPinocchioLive
+              ? {
+                  ...programAuthority,
+                  programId: ADDR.WRAP_NAV_PINOCCHIO_PROGRAM,
+                  auditStatus: 'Pinocchio Live Mainnet',
+                }
+              : isV2Live
+                ? {
+                    ...programAuthority,
+                    programId: ADDR.TORO_PROTOCOL_V2_PROGRAM,
+                    auditStatus: 'toro_protocol v2 Live Mainnet',
+                  }
+                : programAuthority
+          const playableNow = isToroFlagship || isPinocchioLive || isV2Live
           return {
             mint: a.mint,
             symbol: a.symbol,
@@ -466,6 +495,7 @@ export async function handleGetAssets(
             creator: a.creator,
             createdSlot: a.createdSlot,
             liveOnChain: a.liveOnChain,
+            playableNow,
             imageUrl: resolvedImg,
             metadataUrl: a.metadataUrl || '',
             sparkline,
@@ -488,7 +518,7 @@ export async function handleGetAssets(
             pendingWithheldAtoms: a.pendingWithheldAtoms ?? '0',
             pendingLiftPct: a.pendingLiftPct ?? 0,
             authorities: a.authorities,
-            programAuthority,
+            programAuthority: resolvedProgramAuthority,
             feeRails: a.feeRails,
           }
         }),
@@ -537,6 +567,12 @@ export async function handleGetAssets(
         4,
       )
 
+      for (const a of assets) {
+        if (a.mint !== ADDR.TORO_MINT && !a.imageUrl) {
+          a.imageUrl = `/api/token-icon/${a.mint}`
+        }
+      }
+
       basePayload = {
         updatedAt: new Date(now).toISOString(),
         protocol: MONOLITH_CAPABILITIES,
@@ -564,12 +600,16 @@ export async function handleGetAssets(
   const aggroFilter = (filters?.aggro || 'all').toLowerCase()
   const sortKey = (filters?.sort || 'climb').toLowerCase()
   const q = (filters?.q || '').trim().toLowerCase()
+  const mintExact = (filters?.mint || '').trim()
 
-  if (kindFilter === 'all' && aggroFilter === 'all' && !q && sortKey === 'climb') {
+  if (kindFilter === 'all' && aggroFilter === 'all' && !q && !mintExact && sortKey === 'climb') {
     return basePayload
   }
 
   let filtered = [...basePayload.assets]
+  if (mintExact) {
+    filtered = filtered.filter((a) => a.mint === mintExact || a.mint.startsWith(mintExact))
+  }
   if (kindFilter === 'lst') {
     filtered = filtered.filter((a) => a.kind === 'TOROSOL' || a.kind === 'LAUNCHED_LST')
   } else if (kindFilter === 'wrap') {
@@ -613,6 +653,7 @@ export const onRequestGet: PagesFunction<WorkerEnv> = async ({ request, env }) =
       aggro: url.searchParams.get('aggro'),
       sort: url.searchParams.get('sort'),
       q: url.searchParams.get('q'),
+      mint: url.searchParams.get('mint'),
     })
     return jsonResponse(data, 200, {
       'Cache-Control': 'public, max-age=5, stale-while-revalidate=20',

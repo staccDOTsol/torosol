@@ -10,22 +10,49 @@
  * - OUT_OF_RANGE / FUNDING_NEG blender_binary gamma-shield sizing for concentrated toroSOL CLMM bands
  */
 
-export const BLENDER_VAULTS_PROGRAM_ID = '8gyrzcYivmXj4itFgTTbXbdnusVUQRQ6AyqhQvqo8XXQ'
-export const BLENDER_BINARY_PROGRAM_ID = '55U6wiXKCSjh8YzN1hmcaag2cEmRKW7NXGVpC15dKwen'
-export const BLENDER_VENUE_PROGRAM_ID = '9ENg28pf5XrzQb9syLZyb9VWmUT4widnNyR3aaCN43k7'
-export const BLENDER_KERNEL_PROGRAM_ID = '2kCbCB4G2DZ4k6fCYTbVPAdAkDizsNgKrpAbQ7B356Xf'
+// Wave 3 sBPFv3 Live Mainnet Blender Suite (deployed slot 481079101..481080818, 22/22 LiteSVM PASS)
+export const BLENDER_VAULTS_PROGRAM_ID = 'HirHjxmZgxUyigcAPQQVwhu2Q1JxSAtxPcjhHfUKdBkM'
+export const BLENDER_BINARY_PROGRAM_ID = '9ThRixp46TwtAhjxn2apyojMogQr3vvXUCBCsNrhFSgC'
+export const BLENDER_VENUE_PROGRAM_ID = '34xEGh8xQdeovFrvP4owSYFsSFWRXyPbfeRe23qHWsbT'
+export const BLENDER_KERNEL_PROGRAM_ID = 'GWgQadxuMpB5J488acr45a2G4AiKiwhTuD1J1WZayq1v'
 export const PREDICT_PM_AMM_PROGRAM_ID = 'GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y'
 
+export const BLENDER_RETIRED_PROGRAM_IDS = [
+  '8gyrzcYivmXj4itFgTTbXbdnusVUQRQ6AyqhQvqo8XXQ',
+  '9ENg28pf5XrzQb9syLZyb9VWmUT4widnNyR3aaCN43k7',
+  '55U6wiXKCSjh8YzN1hmcaag2cEmRKW7NXGVpC15dKwen',
+  '2kCbCB4G2DZ4k6fCYTbVPAdAkDizsNgKrpAbQ7B356Xf',
+] as const
+
+export const BLENDER_WAVE3_DEPLOY_SIGS = [
+  '4B9hBbcYdEtmvSZQn8xCd67xGzhcjcdUNAyYtyh4LsuJvF3aE6XwT9WBUMrB13BJsHZfYYQqnumDiJC8uYN32rky',
+  '5yugFQmw4JUzCGCeC2vPEFm238GxZKMoUPkUhXMifGVyajH2faLBrLEf5qRBDXqSbiCUuE3L65xeydFBu3C6vNPZ',
+  '2KLo7XKdDwwZuzDzMwmeDyKsND2bsCFTVATJsRfCtJtwY2HnDNDCPtgv6zK3xmjGa9oboqBPMmMp5h8KTtoPGMuw',
+  '3KCBHPcKHir4jPUD9BEmZgJKMtwveayVaCPzzZ2Vr55UwN9UEkDUtB21opbzPbEALyCprVPp4jSGmYX5zZj17QPg',
+] as const
+
+export const BLENDER_GENESIS_TX_SIGS = [
+  '2raQuYzWYFARdKnpjC74TMgXNh6TGPEFxXsxaRnfBEkndKbntqZ4zUeBKWCmApD3W4ispcCq662vXau5q85fdETH',
+  '4abx1HLvnwgJhGMrfZ2TwKDrQgyvZNrW8iJfsBouhCHQApQCCEmq3zDH8WduQnNrHwHDi29cq445UpnyY9dGqytq',
+  '3dkEpVuk2gxe6d6iozhjademu4NLXBgPnSogmXTCJh4TnMZiYkZRULJgtK1BbYPfbqdUnLpKQzc3vhheavt4udY5',
+  '4ScLfRFCh1JDk26Svv6AC53YPPe934VDUt8Dp7H5sE2ZJ1A3DPHhKA3xd7XEaQyGrp697rPCgdqfnzKYTd7in1jo',
+  '27AA3zQfowi77EpDcNWBrABXKjX9Le12NgDCpLbwoUSbPnjgx98quhhubboHJx2dPKbeYe4zspBCY8iofGjPfr4a',
+] as const
+
+// Live Wave 3 sBPFv3 Genesis Mainnet PDAs (bootstrapped 2026-12-13, verified 36/36 on-chain)
 export const BLENDER_MAINNET_ACCOUNTS = {
-  vault: 'DjZvjPiaZKgmfmgZoypAME6xJKPware2RTb1d62bxFon',
-  vaultShareMint: '6gVze9WAr9e5qY8NQ2eZdw2BiGvLN7h3dFgJR7ZezkL6',
-  shortPool: 'GnsbrqxuWD2bgAow7DYxJAdnbEBFANmt2jjKBK7zWDJP',
-  shortShareMint: '85uVh4QS9aC3vwhbTaXE8K36QKaV64CRQctzkarysRTe',
-  venueMarket: 'FwX2X3iFyk41A6PwQAYnBfMCf313j4YbptgWWUbiyERi',
-  venueBank: 'DeNZ5P3ohEDJ4YjRKEMfTPYtDLVVF2BSyLrAYGQu3xuh',
-  binaryMarket: 'HnmDxSe9Bmn1cw6LkEhPa46w3avycMMVxjRVjLqCsdDJ',
-  perpPosition: '5FwcY6KVbQBKw3Sxe5fvvsv1uZkuZSU9VSfHRXgUW8hd',
-  lpPosition: 'Gy6fq3NZErM1vVxwwwW6ZXzFpAyXgiXTk8aN9KtcgNS1',
+  vault: '8d7DX9Cm5597g2u1cbmSCn9CMESouSUnMfFr1PTyDSYu',
+  vaultShareMint: '4bsncrdWDBLw3ou7MTYtqtDpe53irPgaF6EyfC5R6QDA',
+  vaultQuoteVault: 'DNNX251ry1upzgJ4J5jHcfnKpcEwLqCVHonDSLjZzjaA',
+  shortPool: '4GMosNshmdiXDScFwLktWMLLn6u9Z8CEnhykPnVywbMy',
+  shortShareMint: '68NpkGs8sv745TxecHBuj3eST6Cma3qkRxhQxmczEurh',
+  venueMarket: 'EYbeGUy84zdLysjmPqYQrF8JRiaQFQoD1jpMQ2wwLP8u',
+  venueBank: '5qYfrXj5eEt4iHshQ8BBdfKhzQxKNmuHxLkv1tQgpdhj',
+  binaryMarket: 'HN3AyB868bhP88weq8r9E5aq615pdr2xwzWgMjRkjxmV',
+  binaryPassMint: 'DuVqnDRHFTQZKD7PhRPWQe9oDXoCRbEcKdbG4A59ufpa',
+  binaryFailMint: 'G31fnu8y8b5j4ANB3BL64v7BYBnagryPGHKGdg7Ktujk',
+  perpPosition: '9QZ3GSDrjUsr5HpnhXrREG1QekQ2geq7hYXa1xvp8zXy',
+  lpPosition: 'Dt1wKzzdV3azxCYbxjfPwtfXDbkNo3nwZ3iHFEY4w82U',
 } as const
 
 export const BPS = 10_000n

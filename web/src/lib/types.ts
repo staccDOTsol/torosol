@@ -389,9 +389,15 @@ export interface WalletHookState {
   connected: ConnectedWallet | null
   connecting: boolean
   error: string | null
-  connect: (wallet: any) => Promise<void>
+  connect: (wallet: any) => Promise<ConnectedWallet | null>
+  connectOneTap: () => Promise<ConnectedWallet | null>
   disconnect: () => Promise<void>
-  signAndBroadcast: (unsignedTxBase64: string) => Promise<string>
+  signAndBroadcast: (unsignedTxBase64: string, walletOverride?: ConnectedWallet) => Promise<string>
+  signAndBroadcastBatch: (
+    unsignedTxsBase64: string[],
+    walletOverride?: ConnectedWallet,
+    onProgress?: (label: string) => void,
+  ) => Promise<string[]>
   solBalance: number | null
   toroBalance: number | null
   refreshBalances: () => Promise<void>
@@ -845,6 +851,7 @@ export interface LaunchedAssetItem {
   creator: string
   createdSlot: number
   liveOnChain: boolean
+  playableNow?: boolean
   imageUrl?: string
   metadataUrl?: string
   sparkline?: number[]
@@ -1029,11 +1036,21 @@ export interface CreateLaunchpadViewProps {
   initialAggro: AggroSlug
   initialUnderlying: string
   assets?: LaunchedAssetItem[]
+  rigs?: NonNullable<AssetsResponse['rigs']>
+  events?: ProtocolEventItem[]
   walletAddress: string | null
   walletConnected: boolean
   onOpenConnectWallet: () => void
-  onSignAndBroadcast?: (unsignedTxBase64: string) => Promise<string>
+  onConnectOneTap?: () => Promise<ConnectedWallet | null>
+  onRequestWalletLaunch?: (callback: (w: ConnectedWallet) => void) => void
+  onSignAndBroadcast?: (unsignedTxBase64: string, walletOverride?: ConnectedWallet) => Promise<string>
+  onSignAndBroadcastBatch?: (
+    unsignedTxsBase64: string[],
+    walletOverride?: ConnectedWallet,
+    onProgress?: (label: string) => void,
+  ) => Promise<string[]>
   onRefreshBalances?: () => Promise<void> | void
+  onRefreshAssets?: () => void
   onSyncQuery: (patch: { mode?: 'lst' | 'wrap'; aggro?: AggroSlug; underlying?: string }) => void
   onNavigateToken: (mint: string, opts?: { action?: TokenActionKey }) => void
   onNavigateExplore: () => void

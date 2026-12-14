@@ -17,17 +17,21 @@ head_sampling_rate = 0.05
 [assets]
 directory = "./dist"
 binding = "ASSETS"
-not_found_handling = "single-page-application"
+not_found_handling = "none"
 run_worker_first = [
   "/",
   "/og-torosol.png",
+  "/og.svg",
   "/favicon.ico",
   "/actions.json",
   "/.well-known/*",
   "/mcp",
+  "/mcp/server-card",
+  "/a2a",
   "/llms.txt",
   "/llms-full.txt",
   "/openapi.json",
+  "/swagger.json",
   "/skill.md",
   "/robots.txt",
   "/sitemap.xml",
@@ -41,6 +45,8 @@ run_worker_first = [
   "/crank/*",
   "/launch",
   "/launch/*",
+  "/wrap",
+  "/wrap/*",
   "/create",
   "/explore",
   "/router",

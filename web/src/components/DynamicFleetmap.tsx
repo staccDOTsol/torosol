@@ -113,9 +113,10 @@ export function DynamicFleetmap({
   const [cranking, setCranking] = useState(false)
   const [crankResult, setCrankResult] = useState<{ ok: boolean; msg: string; sig?: string } | null>(null)
 
-  const navGainPct = state?.prices.navGainPct ?? fleet?.summary.navGainPct ?? 113
-  const tvlSol = state?.backing.tvlSol ?? fleet?.summary.holosolStakedSol ?? 20.1
-  const activeEmpirePools = Math.max(178, fleet?.summary.activePools ?? 178)
+  const navSol = state?.prices.navSol ?? fleet?.summary.navSol ?? 3.2849
+  const navGainPct = state?.prices.navGainPct ?? fleet?.summary.navGainPct ?? 228.5
+  const tvlSol = state?.backing.tvlSol ?? fleet?.summary.holosolStakedSol ?? 23.69
+  const protocolClosed = state?.protocol?.programClosed ?? true
 
   const nodes: FleetNode[] = useMemo(() => {
     const byPool = new Map<string, FleetNode>()
@@ -334,9 +335,10 @@ export function DynamicFleetmap({
         <div className="d4-fleet-head-left">
           <h1 className="d4-title">Network</h1>
           <div className="d4-stat-pills">
-            <span className="d4-stat-chip pos">{liveToroCount} Active Pools</span>
-            <span className="d4-stat-chip cyan">{activeEmpirePools}+ Fleet Pools</span>
-            <span className="d4-stat-chip gold">Backing: {tvlSol.toFixed(2)} SOL</span>
+            <span className="d4-stat-chip pos">FLOOR {navSol.toFixed(4)} SOL (+{Math.round(navGainPct)}%)</span>
+            <span className="d4-stat-chip cyan">{liveToroCount} Active Rigs</span>
+            <span className="d4-stat-chip gold">TVL {tvlSol.toFixed(2)} SOL</span>
+            <span className="d4-stat-chip pos">BLENDER 4/4 + TORO v2 LIVE</span>
           </div>
         </div>
 
@@ -583,8 +585,14 @@ export function DynamicFleetmap({
                   )}
                 </div>
               )}
-              <button type="button" className="cta-sec" onClick={onOpenCreate}>
-                <Sparkles size={13} /> Plug New Token Into Hub
+              <button
+                type="button"
+                className="cta-sec"
+                disabled={protocolClosed}
+                style={protocolClosed ? { opacity: 0.55 } : undefined}
+                onClick={protocolClosed ? undefined : onOpenCreate}
+              >
+                <Sparkles size={13} /> {protocolClosed ? 'Hub Launch Closed (62c8kgj1)' : 'Plug New Token Into Hub'}
               </button>
             </div>
           </aside>

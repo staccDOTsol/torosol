@@ -8,3 +8,9 @@ state/
 *keypair*.json
 *vault*.json
 .DS_Store
+# Proprietary TradingView Charting Library (never commit to git; CF static assets only)
+charting_library/
+public/charting_library/
+dist/charting_library/
+web/public/charting_library/
+web/dist/charting_library/

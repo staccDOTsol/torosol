@@ -123,9 +123,9 @@ export function FleetArbTab({
   })
 
   const sum = fleet?.summary
-  const liveNavSol = state?.prices.navSol ?? sum?.navSol ?? 1.296
-  const liveNavGain = state?.prices.navGainPct ?? sum?.navGainPct ?? 29.6
-  const liveT22Bps = state?.backing.transferFeeBps ?? 200
+  const liveNavSol = state?.prices.navSol ?? sum?.navSol ?? 3.2849
+  const liveNavGain = state?.prices.navGainPct ?? sum?.navGainPct ?? 228.5
+  const liveT22Bps = state?.backing.transferFeeBps ?? 500
   const liveT22PctLabel = `${(liveT22Bps / 100).toFixed(liveT22Bps % 100 === 0 ? 0 : 2)}%`
   const liveBurnBaitRatio = (liveT22Bps / 12).toFixed(1)
   const stateHolosolSol = (state?.stakes ?? [])
@@ -256,7 +256,7 @@ export function FleetArbTab({
   const simBurnLeverage = simMuletaEdge > 0 ? simT22Bp / simMuletaEdge : 0
 
   return (
-    <div>
+    <div className="v2-fleet-page">
       {/* ================================================================= */}
       {/* (0) DYNAMIC INTERACTIVE HUB-AND-SPOKE FLEETMAP & HEATMAP          */}
       {/* ================================================================= */}
@@ -318,14 +318,16 @@ export function FleetArbTab({
 
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', gap: 16, flexWrap: 'wrap' }}>
           <div>
-            <h1 style={{ fontFamily: 'var(--font-display)', fontSize: 'clamp(1.55rem, 2.8vw, 2.25rem)', letterSpacing: '0.03em', lineHeight: 1.15 }}>
-              INDUCING ARBERS 24/7 ACROSS <span className="gold">{sum?.totalConfigs ?? 384} ORCA CONFIGS</span> &amp;{' '}
-              <span className="pos">SANCTUM MONOTONIC NAV</span>
+            <h1 style={{ fontFamily: 'var(--font-display)', fontSize: 'clamp(1.45rem, 2.6vw, 2.05rem)', letterSpacing: '0.03em', lineHeight: 1.15 }}>
+              <span className="gold">{sum?.totalConfigs ?? 384} ORCA CONFIGS</span> ·{' '}
+              <span className="pos">FLOOR {liveNavSol.toFixed(4)} SOL (+{liveNavGain.toFixed(0)}%)</span>
             </h1>
-            <p style={{ fontFamily: 'var(--font-mono)', fontSize: 12, color: 'var(--muted)', marginTop: 6, maxWidth: 880 }}>
-              Every fee lever under 12Nqk2jy &amp; 331nEBz4 tuned on-chain: 25% max protocol rake across {sum?.activePools ?? 130} active pools,
-              dynamic clearing-fee surfing, +6,496 bp FLY hook dislocation surveillance, 13 locked cross-AMM LPs, and toroSOL&apos;s 16.7x burn-to-bait Muleta engine.
-            </p>
+            <div className="tag-row" style={{ marginTop: 8 }}>
+              <span className="micro-tag green">25% MAX RAKE</span>
+              <span className="micro-tag cyan">{sum?.activePools ?? 130}+ ACTIVE POOLS</span>
+              <span className="micro-tag gold">{liveT22Bps}bp T22 BURN</span>
+              <span className="micro-tag green">BLENDER 4/4 + TORO v2 LIVE</span>
+            </div>
           </div>
           <div className="pill pill-live fleet-source-pill" style={{ fontSize: 11 }}>
             <span className="pulse-dot" />
@@ -822,7 +824,7 @@ export function FleetArbTab({
 
                 <div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontFamily: 'var(--font-mono)', fontSize: 10.5, marginBottom: 4 }}>
-                    <span style={{ color: 'var(--muted)' }}>SIMULATE LEVER</span>
+                    <span style={{ color: 'var(--muted)' }}>ADJUST LEVER</span>
                     <strong className="gold">{val} {lever.unit}</strong>
                   </div>
                   <input
@@ -833,7 +835,7 @@ export function FleetArbTab({
                     step={lever.maxVal <= 50 ? 1 : 5}
                     value={val}
                     onChange={(e) => setSimValues((prev) => ({ ...prev, [lever.id]: Number(e.target.value) }))}
-                    aria-label={`Simulate ${lever.name}`}
+                    aria-label={`Adjust ${lever.name}`}
                   />
                 </div>
 

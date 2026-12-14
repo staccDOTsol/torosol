@@ -138,13 +138,13 @@ export function YieldStrip({ state, navSol, solUsd }: YieldStripProps) {
           <div className="yield-tile-sub">
             {summary
               ? `Real +${realizedPnlSol.toFixed(2)} · Unreal +${unrealizedPnlSol.toFixed(2)} · ${totalHumans} wallets (${activeHumans} active) · ${driftLabel}`
-              : 'Indexing verified Sanctum NAV holder ledger...'}
+              : `100% SOL backed · ${driftLabel}`}
           </div>
         </div>
       </div>
 
       <div className="yield-strip-footnote">
-        Linear APR &amp; mathematical compounding at current burn velocity; daily % naturally normalizes as TVL scales.
+        Realized on-chain floor climb since Nov 24; future growth depends on live fee burns and staking yield.
       </div>
     </section>
   )

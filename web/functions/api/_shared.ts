@@ -46,10 +46,13 @@ export const LAST_RESORT_DEFAULT_WS = 'wss://api.mainnet-beta.solana.com'
 
 export const HOLOSOL_HEALTH_URL = 'https://rpc.holosol.xyz/health'
 export const HOLOSOL_DEFAULT_HTTP_URL = 'https://rpc.holosol.xyz/'
+export const HOLOSOL_CHI1_HEALTH_URL = 'https://chi1.holosol.xyz/health'
+export const HOLOSOL_CHI1_HTTP_URL = 'https://chi1.holosol.xyz/'
+export const HOLOSOL_EDGE_RPC_URL = 'https://holosol.xyz/rpc'
 export const HOLOSOL_WS_TICKET_URL = 'https://rpc.holosol.xyz/x402/ws-ticket'
 export const HOLOSOL_DEFAULT_WS_URL = 'wss://rpc.holosol.xyz/ws'
 export const HOLOSOL_HEALTH_TTL_MS = 30_000
-export const HOLOSOL_HEALTH_TIMEOUT_MS = 2_000
+export const HOLOSOL_HEALTH_TIMEOUT_MS = 1_200
 
 export const DEFAULT_RPC = PUBLIC_RPC_RACE_POOL[0]
 export const RPC_COOLDOWN_MS = 120_000
@@ -65,6 +68,7 @@ interface EndpointCooldown {
 export interface HolosolStatus {
   healthUrl: string
   rpcUrl: string
+  activeRpcUrl?: string
   wsUrl: string
   authConfigured: boolean
   leafHealthy: boolean
@@ -147,7 +151,12 @@ export function isHolosolEndpoint(url: string, env: WorkerEnv): boolean {
   if (customHttp && url === customHttp) return true
   try {
     const u = new URL(url)
-    return u.hostname === 'rpc.holosol.xyz'
+    return (
+      u.hostname === 'rpc.holosol.xyz' ||
+      u.hostname === 'chi1.holosol.xyz' ||
+      u.hostname === 'lt1.holosol.xyz' ||
+      (u.hostname === 'holosol.xyz' && u.pathname.startsWith('/rpc'))
+    )
   } catch {
     return false
   }
@@ -163,8 +172,10 @@ export function buildRpcRequestHeaders(
     const token = (overrideBearer ?? getOrderedHolosolKeys(env)[0]?.key ?? '').trim()
     if (token) {
       headers['Authorization'] = `Bearer ${token}`
+      headers['X-Holosol-Fleet-Token'] = token
     }
     headers['X-Holosol-App'] = 'torosol.fun'
+    headers['User-Agent'] = 'torosol-worker/2.3 (stacc-fleet)'
   }
   return headers
 }
@@ -363,7 +374,7 @@ export async function refreshHolosolHealth(env: WorkerEnv, force = false): Promi
   try {
     const res = await fetch(HOLOSOL_HEALTH_URL, {
       method: 'GET',
-      headers: { Accept: 'application/json' },
+      headers: { Accept: 'application/json', 'User-Agent': 'torosol-worker/2.3 (stacc-fleet)' },
       signal: AbortSignal.timeout(HOLOSOL_HEALTH_TIMEOUT_MS),
     })
       if (!res.ok) {
@@ -429,6 +440,7 @@ export async function refreshHolosolHealth(env: WorkerEnv, force = false): Promi
       const st: HolosolStatus = {
         healthUrl: HOLOSOL_HEALTH_URL,
         rpcUrl: redactRpcUrl(cand.httpUrl),
+        activeRpcUrl: cand.httpUrl,
         wsUrl: redactRpcUrl(cand.wsUrl),
         authConfigured: cand.hasAuth,
         leafHealthy,
@@ -441,6 +453,53 @@ export async function refreshHolosolHealth(env: WorkerEnv, force = false): Promi
       holosolCache = { status: st, atMs: Date.now() }
       return st
     } catch {
+      // Primary rpc.holosol.xyz unreachable/timed out: automatically fail over to sovereign chi1.holosol.xyz when fleet auth is configured
+      if (cand.hasAuth) {
+        try {
+          const chiRes = await fetch(HOLOSOL_CHI1_HEALTH_URL, {
+            method: 'GET',
+            headers: { Accept: 'application/json', 'User-Agent': 'torosol-worker/2.3 (stacc-fleet)' },
+            signal: AbortSignal.timeout(HOLOSOL_HEALTH_TIMEOUT_MS),
+          })
+          if (chiRes.ok) {
+            const chiData = (await chiRes.json()) as {
+              leaves?: Array<{ healthy?: boolean; slot?: number }>
+            }
+            const chiLeaves = Array.isArray(chiData?.leaves) ? chiData.leaves : []
+            const chiHealthy = chiLeaves.some((l) => Boolean(l?.healthy) && Number(l?.slot || 0) > 0)
+            const chiSlot = chiLeaves.reduce((mx, l) => Math.max(mx, Number(l?.slot || 0) || 0), 0)
+            if (chiHealthy && chiSlot > 0) {
+              const probe = await fetchRpcWithHolosolReplicaRetry(
+                env,
+                HOLOSOL_CHI1_HTTP_URL,
+                JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getSlot', params: [] }),
+                AbortSignal.timeout(HOLOSOL_HEALTH_TIMEOUT_MS),
+              )
+              if (probe.status === 200) {
+                const pj = (await probe.json()) as { result?: number; error?: unknown }
+                if (!pj.error && typeof pj.result === 'number' && pj.result > 0) {
+                  rpcCooldownMap.delete(HOLOSOL_CHI1_HTTP_URL)
+                  const st: HolosolStatus = {
+                    healthUrl: HOLOSOL_CHI1_HEALTH_URL,
+                    rpcUrl: redactRpcUrl(HOLOSOL_CHI1_HTTP_URL),
+                    activeRpcUrl: HOLOSOL_CHI1_HTTP_URL,
+                    wsUrl: redactRpcUrl(cand.wsUrl),
+                    authConfigured: true,
+                    leafHealthy: true,
+                    leafSlot: pj.result,
+                    autoPromoted: true,
+                    plane: 'chi1-failover',
+                    mode: 'promoted-auth',
+                    checkedAt,
+                  }
+                  holosolCache = { status: st, atMs: Date.now() }
+                  return st
+                }
+              }
+            }
+          }
+        } catch {}
+      }
       const st: HolosolStatus = {
         healthUrl: HOLOSOL_HEALTH_URL,
         rpcUrl: redactRpcUrl(cand.httpUrl),
@@ -632,13 +691,13 @@ function isMethodFailoverJsonRpcError(
   if (isTripWorthyJsonRpcError(err)) return true
   const msg = String(err.message || '')
   const code = Number(err.code)
+  if (code === -32603 || code === -32004 || code === -32005 || code === -32007 || code === -32009 || code === -32010) {
+    return true
+  }
   if (
     method === 'getProgramAccounts' &&
     (code === -32601 ||
       code === -32602 ||
-      code === -32004 ||
-      code === -32009 ||
-      code === -32010 ||
       /excluded from account secondary indexes|deprioritized|scan aborted|disabled|not available|not allowed|too large|method not found|limit exceeded|timed? ?out/i.test(
         msg,
       ))
@@ -646,7 +705,7 @@ function isMethodFailoverJsonRpcError(
     return true
   }
   if (
-    /node is behind|slot was skipped|block not available|internal error|temporarily unavailable|try again|timed? ?out|gateway/i.test(
+    /node is behind|slot was skipped|block not available|internal(?:\s+json-?rpc)?\s+error|server error|bad gateway|service unavailable|temporarily unavailable|try again|timed? ?out|gateway/i.test(
       msg,
     )
   ) {
@@ -657,9 +716,17 @@ function isMethodFailoverJsonRpcError(
 
 export function resolvePrimaryRpcEndpoints(env: WorkerEnv, now = Date.now()): string[] {
   const holosol = resolveHolosolCandidateUrls(env)
-  const holosolPromoted = Boolean(holosolCache?.status.autoPromoted) && !isRpcTripped(holosol.httpUrl, now)
+  const activeHolosolUrl = holosolCache?.status.activeRpcUrl || holosol.httpUrl
+  const holosolPromoted = Boolean(holosolCache?.status.autoPromoted) && !isRpcTripped(activeHolosolUrl, now)
+  const hasHolosolAuth = getHolosolApiKeys(env).length > 0
+  const holosolRejected402 = holosolCache?.status.mode === 'x402-payment-required'
+  const fleetFallbacks =
+    hasHolosolAuth && !holosolRejected402
+      ? [HOLOSOL_CHI1_HTTP_URL, HOLOSOL_EDGE_RPC_URL].filter((u) => !isRpcTripped(u, now))
+      : []
   const raw = [
-    ...(holosolPromoted ? [holosol.httpUrl] : []),
+    ...(holosolPromoted ? [activeHolosolUrl] : []),
+    ...fleetFallbacks,
     env.RPC_URL,
     env.SOLANA_RPC_URL,
     env.RPC_ENDPOINT,
@@ -793,10 +860,25 @@ export const ADDR = {
   ORCA_DROPIN_PIPPIN_POOL: 'J3pu5nkJpw3v7rQvErV5gQuurkt69MGf8Y7mmpkndAtV',
   ORCA_DROPIN_AVA_POOL: '9HNZs7XTfdScbD2gSK6UuTLbafHvhTCr33JRhc2y7PD3',
   ORCA_DROPIN_ORE_POOL: 'Vc86AV7jHnkA9kG8vMc2R66BHZ46YYHvfzRFFcsAPZp',
-  // Live 6-module Pinocchio monolith (0x043F: 0x01 wrap, 0x02 tranche, 0x03 lending, 0x04 perp, 0x05 bridge POL, 0x06 longtail, 0x07 toro_shim)
+  // Legacy 62c8kgj1 monolith (CLOSED on mainnet, archived read-only; never target for txs)
   TORO_PROTOCOL_PROGRAM: '62c8kgj1MYxCsXqVkxBuTcdKZaBu5rwvkrH1uRpLAiHm',
   TORO_PROTOCOL_PROGRAM_DATA: '5unAQ14P36XYearPrS4SMvmcYgGoy34q275RjRKuXkqv',
   TORO_PROTOCOL_CONFIG: '3sfxQh1CJWFrxAGY9z5fVkS38xxMArPHq4aFgZQ6rKXs',
+  // Wave 4 sBPFv3 toro_protocol replacement (LIVE on Solana mainnet slot 481081632 + Genesis PDAs live)
+  TORO_PROTOCOL_V2_PROGRAM: '62sN5ruWpmEssLxmfwgvEPpsE9oAcUAhJgtWeDdNahHP',
+  TORO_PROTOCOL_V2_PROGRAM_DATA: '5BB2Q8MtChtNcJVX89NNoy7nTZtUwi4DtvXUgDKhK3Sb',
+  TORO_PROTOCOL_V2_DEPLOY_SIG: '4hMS8aKKyMZgM1oLh3hWRBCG9pWDJoaSrj2JAh3SpkDsipL67TwyY6SYWmJ7kFkHmouqk6Y4d8k2WN8tWMEh4nEi',
+  TORO_PROTOCOL_V2_CONFIG: 'BGVjJcqdaGMJVZ1x8Ry4JqoF6bW2TQhtaJobZqKVVR1g',
+  TORO_PROTOCOL_V2_ROUTER_CONFIG: '8v2QTCfHZUPs44UsyvLuMfKdnWTw1V85FyjFcePJppE8',
+  TORO_PROTOCOL_V2_SINK_TOROSOL_ATA: '4NB3RfY8B2jPP98cz5mBxJJGjuJykyRpBCQVtoSqu3AR',
+  // Live toroSOL-upgraded ray-gauges ve(3,3) sBPFv3 programs + genesis PDAs
+  RAY_GAUGES_REACTOR_PROGRAM: '6cTQx6vvnJomCoKVa5buNyjzUGu2B8odyG4eD9D6mfwL',
+  RAY_GAUGES_REACTOR_CONFIG: '9regUVRgfHNG9EyxK976HbmxdgUj9NWKk4A252uZHe9n',
+  RAY_GAUGES_GAUGE_PROGRAM: '5KTyVWiK4uT5HXqZdg9Cr2vxERi6AFTjXvHjiYrc8YXH',
+  RAY_GAUGES_GAUGE_CONFIG: 'DdQg2S1iNq6rPaFoq93LVEhRk1HJZZCoNQ4tANg45BsC',
+  // Canonical sBPFv3 ecosystem rails (LIVE on Solana mainnet)
+  WRAP_NAV_PINOCCHIO_PROGRAM: 'Fwd8W2RJ3ptGutucK1aTUYfe8iXj37WtjQBzUx7awF9K',
+  DOUBLEMINT_V2_PROGRAM: 'HKiSnPXaozmjKS3LavS4ic6w5JghC15gQKX7RYAwC24V',
   TORO_ORCA_CONFIG: '2JFwRaPCGHEaMKBqHWzAx4bZS8ZRQ9GohUzG3fKYB52Z',
   // Live bootstrapped 62c8kgj1 assets
   TORO_KSH_MINT: '8ahJ2D1VBGACB5y6JTenzDitQqMdGfUfUvZ7m4CV2Cnt',
@@ -1209,8 +1291,10 @@ export async function rpcCall<T = any>(env: WorkerEnv, method: string, params: u
             throw new RpcAttemptError(msg, { retriable: true, tripEndpoint: true })
           }
           if (isMethodFailoverJsonRpcError(method, j.error)) {
+            const shouldTrip = isGpa || Number(j.error.code) === -32603
             if (isGpa) tripGpaEndpoint(url, msg, Number(j.error.code) || undefined)
-            throw new RpcAttemptError(msg, { retriable: true, tripEndpoint: isGpa })
+            else if (shouldTrip) tripRpcEndpoint(url, msg, Number(j.error.code) || undefined)
+            throw new RpcAttemptError(msg, { retriable: true, tripEndpoint: shouldTrip })
           }
           throw new RpcAttemptError(msg, { retriable: false, tripEndpoint: false })
         }
@@ -1360,10 +1444,12 @@ export async function proxyRpcRaw(
               throw new RpcAttemptError(msg, { retriable: true, tripEndpoint: true })
             }
             if (isMethodFailoverJsonRpcError(primaryMethod, decoded.error)) {
+              const shouldTrip = hasGpa || Number(decoded.error.code) === -32603
               if (hasGpa) tripGpaEndpoint(url, decoded.error.message || 'GPA rejected')
+              else if (shouldTrip) tripRpcEndpoint(url, decoded.error.message || 'Internal JSON-RPC error', Number(decoded.error.code) || undefined)
               throw new RpcAttemptError(decoded.error.message || 'RPC method rejected', {
                 retriable: true,
-                tripEndpoint: hasGpa,
+                tripEndpoint: shouldTrip,
               })
             }
           }

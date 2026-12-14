@@ -223,6 +223,9 @@ export async function buildArenaState(env: WorkerEnv) {
           ADDR.TORO_PROTOCOL_CONFIG,
           ADDR.TORO_PROTOCOL_PROGRAM_DATA,
           ...ORCA_POL_MESH_POOLS.map((p) => p.pool),
+          ADDR.TORO_PROTOCOL_V2_PROGRAM_DATA,
+          ADDR.TORO_PROTOCOL_V2_CONFIG,
+          ADDR.TORO_PROTOCOL_V2_ROUTER_CONFIG,
         ],
         { encoding: 'base64', commitment: 'confirmed' },
       ],
@@ -272,6 +275,30 @@ export async function buildArenaState(env: WorkerEnv) {
       protocolUpgradeAuthority = new PublicKey(protoProgDataBytes.subarray(13, 45)).toBase58()
     }
   }
+  const protoV2ProgDataIdx = 15 + ORCA_POL_MESH_POOLS.length
+  const protoV2ProgDataBytes = accs[protoV2ProgDataIdx]?.data?.[0]
+    ? base64ToBytes(accs[protoV2ProgDataIdx]!.data[0])
+    : null
+  const toroProtocolV2Live = Boolean(
+    protoV2ProgDataBytes && protoV2ProgDataBytes.length >= 45 && readU32LE(protoV2ProgDataBytes, 0) === 3,
+  )
+  const toroProtocolV2DeploySlot = toroProtocolV2Live ? Number(readU64LE(protoV2ProgDataBytes!, 4)) : 0
+  const protoV2CfgAcc = accs[protoV2ProgDataIdx + 1] ?? null
+  const protoV2CfgBytes = protoV2CfgAcc?.data?.[0] ? base64ToBytes(protoV2CfgAcc.data[0]) : null
+  const toroProtocolV2ConfigInitialized = Boolean(
+    toroProtocolV2Live &&
+      protoV2CfgAcc?.owner === ADDR.TORO_PROTOCOL_V2_PROGRAM &&
+      protoV2CfgBytes &&
+      protoV2CfgBytes.length >= 1440,
+  )
+  const protoV2RouterAcc = accs[protoV2ProgDataIdx + 2] ?? null
+  const protoV2RouterBytes = protoV2RouterAcc?.data?.[0] ? base64ToBytes(protoV2RouterAcc.data[0]) : null
+  const toroProtocolV2RouterInitialized = Boolean(
+    toroProtocolV2Live &&
+      protoV2RouterAcc?.owner === ADDR.TORO_PROTOCOL_V2_PROGRAM &&
+      protoV2RouterBytes &&
+      protoV2RouterBytes.length >= 1336,
+  )
   const polMeshPools = ORCA_POL_MESH_POOLS.map((spec, idx) => {
     const raw = accs[15 + idx]?.data?.[0] ? base64ToBytes(accs[15 + idx]!.data[0]) : null
     const wp = raw ? parseWhirlpoolBasic(raw) : null
@@ -843,6 +870,18 @@ export async function buildArenaState(env: WorkerEnv) {
       orcaPolConfig: ADDR.TORO_ORCA_CONFIG,
       bootstrappedAssets: MONOLITH_BOOTSTRAPPED_ASSETS,
       polMeshPools,
+      toroProtocolV2: {
+        programId: ADDR.TORO_PROTOCOL_V2_PROGRAM,
+        programData: ADDR.TORO_PROTOCOL_V2_PROGRAM_DATA,
+        protocolConfig: ADDR.TORO_PROTOCOL_V2_CONFIG,
+        routerConfig: ADDR.TORO_PROTOCOL_V2_ROUTER_CONFIG,
+        sinkTorosolAta: ADDR.TORO_PROTOCOL_V2_SINK_TOROSOL_ATA,
+        live: toroProtocolV2Live,
+        deploySlot: toroProtocolV2DeploySlot,
+        deployTxSig: ADDR.TORO_PROTOCOL_V2_DEPLOY_SIG,
+        configInitialized: toroProtocolV2ConfigInitialized,
+        routerConfigInitialized: toroProtocolV2RouterInitialized,
+      },
     },
     epoch: {
       current: epochInfo.epoch,

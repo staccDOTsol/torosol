@@ -166,7 +166,15 @@ export function HolderLeaderboard({ state, navSol }: HolderLeaderboardProps) {
       {/* Holder Rows */}
       <div className="holder-lb-list">
         {visibleEntries.length === 0 ? (
-          <div className="holder-lb-empty">Hydrating on-chain holder cost-basis ledger...</div>
+          <div className="holder-lb-empty">
+            {!state
+              ? 'Loading on-chain holder ledger...'
+              : filter === 'active_humans'
+                ? '0 active human positions'
+                : filter === 'all_time_humans'
+                  ? '0 historical human positions'
+                  : '0 active vault or operator positions'}
+          </div>
         ) : (
           visibleEntries.map((h, idx) => {
             const role = resolveRole(h)

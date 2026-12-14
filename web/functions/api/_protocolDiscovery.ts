@@ -25,6 +25,11 @@ import {
   type StoredLaunchedAsset,
 } from './_indexerStore'
 import { resolveImageUrlFromMetadataUri } from './_mediaStore'
+import {
+  derivePinocchioBackpointerPda,
+  parsePinocchioBackpointer,
+  PINOCCHIO_BACKPOINTER_LEN,
+} from './_pinocchioWrap'
 
 function anchorAccountDisc(name: string): Uint8Array {
   return sha256Sync(new TextEncoder().encode(`account:${name}`)).slice(0, 8)
@@ -62,9 +67,10 @@ const BASE_SOLANA_SYMBOLS: Record<string, string> = {
   [ADDR.JAR_MINT]: 'JAR',
 }
 
-// Dynamically learned 62c8kgj1 PDAs (zero hardcoded launches/wraps/pairs!).
+// Dynamically learned 62c8kgj1 / 62sN5ruW / Fwd8W2RJ PDAs (zero hardcoded launches/wraps/pairs!).
 // Populated on every successful getProgramAccounts scan and mirrored in ToroIndexerDO SQLite.
 const dynamicDiscoveredPdas = new Set<string>()
+const pinocchioBpToMintCache = new Map<string, { wrappedMint: string; slot: number }>()
 
 function deriveProtocolConfigPda(): string {
   return PublicKey.findProgramAddressSync(
@@ -114,6 +120,170 @@ async function loadDiscoveredPdasFromDo(env: WorkerEnv): Promise<string[]> {
   } catch {
     return []
   }
+}
+
+async function loadWrapFeedLaunchesFromDo(env: WorkerEnv): Promise<{
+  pinocchio: Array<{
+    wrappedMint: string
+    backpointerPda: string
+    unwrappedMint: string
+    symbol: string
+    name: string
+    slot: number
+  }>
+  byMint: Map<string, { symbol: string; name: string; programId: string; slot: number; wrapVault: string }>
+}> {
+  const byMint = new Map<string, { symbol: string; name: string; programId: string; slot: number; wrapVault: string }>()
+  const pinocchio: Array<{
+    wrappedMint: string
+    backpointerPda: string
+    unwrappedMint: string
+    symbol: string
+    name: string
+    slot: number
+  }> = []
+  if (!env.TORO_INDEXER_DO) return { pinocchio, byMint }
+  try {
+    const id = env.TORO_INDEXER_DO.idFromName('global-hub')
+    const stub = env.TORO_INDEXER_DO.get(id)
+    const res = await stub.fetch('https://toro-do.internal/internal/wrap-feed', { method: 'GET' })
+    if (!res.ok) return { pinocchio, byMint }
+    const json = (await res.json()) as { events?: Array<Record<string, any>> }
+    const seenPin = new Set<string>()
+    for (const ev of json.events ?? []) {
+      const wm = typeof ev?.wrappedMint === 'string' ? ev.wrappedMint : ''
+      if (wm.length < 32) continue
+      const sym = typeof ev.symbol === 'string' && ev.symbol.trim() ? ev.symbol.trim() : ''
+      const nm = typeof ev.name === 'string' && ev.name.trim() ? ev.name.trim() : ''
+      const prog = typeof ev.programId === 'string' ? ev.programId : ''
+      const vault = typeof ev.wrapVault === 'string' ? ev.wrapVault : ''
+      const slot =
+        Number(ev.slot || 0) ||
+        (Number(ev.tsMs || 0) > 0 ? 481_200_000 + Math.floor((Number(ev.tsMs) % 10_000_000) / 400) : 0)
+      if (!byMint.has(wm) || (ev.kind === 'LAUNCH' && sym)) {
+        const prev = byMint.get(wm)
+        byMint.set(wm, {
+          symbol: sym || prev?.symbol || '',
+          name: nm || prev?.name || '',
+          programId: prog || prev?.programId || '',
+          slot: Math.max(slot, prev?.slot || 0),
+          wrapVault: vault || prev?.wrapVault || '',
+        })
+      }
+      if (prog === ADDR.WRAP_NAV_PINOCCHIO_PROGRAM && vault.length >= 32 && !seenPin.has(wm)) {
+        seenPin.add(wm)
+        pinocchio.push({
+          wrappedMint: wm,
+          backpointerPda: vault,
+          unwrappedMint: String(ev.unwrappedMint || ADDR.WSOL_MINT),
+          symbol: sym || 'xWRAP',
+          name: nm || sym || 'Wrapped Token',
+          slot,
+        })
+      }
+    }
+    return { pinocchio, byMint }
+  } catch {
+    return { pinocchio, byMint }
+  }
+}
+
+async function directJsonRpc<T>(url: string, method: string, params: unknown[]): Promise<T | null> {
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': 'torosol-discovery/1 (stacc-fleet)',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+      signal: AbortSignal.timeout(4000),
+    })
+    if (!res.ok) return null
+    const json = (await res.json()) as { result?: T; error?: unknown }
+    if (json?.error || json?.result === undefined || json?.result === null) return null
+    return json.result
+  } catch {
+    return null
+  }
+}
+
+async function resolvePinocchioWrappedMintFromTx(
+  env: WorkerEnv,
+  bpPda: string,
+): Promise<{ wrappedMint: string; slot: number } | null> {
+  const cached = pinocchioBpToMintCache.get(bpPda)
+  if (cached) return cached
+
+  const extractWrappedMint = (tx: {
+    transaction?: {
+      message?: {
+        instructions?: Array<{ programId?: string; accounts?: string[] }>
+      }
+    }
+  } | null): string | null => {
+    const ixs = tx?.transaction?.message?.instructions ?? []
+    const initIx = ixs.find(
+      (ix) => ix?.programId === ADDR.WRAP_NAV_PINOCCHIO_PROGRAM && Array.isArray(ix.accounts) && ix.accounts.length >= 2,
+    )
+    const wrappedMint = initIx?.accounts?.[1]
+    return wrappedMint && wrappedMint.length >= 32 ? wrappedMint : null
+  }
+
+  // 1. Primary hedged RPC pool
+  try {
+    const sigs = await rpcCall<Array<{ signature?: string; slot?: number }>>(env, 'getSignaturesForAddress', [
+      bpPda,
+      { limit: 20, commitment: 'confirmed' },
+    ])
+    const oldest = sigs && sigs.length > 0 ? sigs[sigs.length - 1] : undefined
+    const sig = oldest?.signature
+    if (sig) {
+      const tx = await rpcCall<{
+        transaction?: { message?: { instructions?: Array<{ programId?: string; accounts?: string[] }> } }
+      }>(env, 'getTransaction', [
+        sig,
+        { encoding: 'jsonParsed', maxSupportedTransactionVersion: 0, commitment: 'confirmed' },
+      ])
+      const found = extractWrappedMint(tx)
+      if (found) {
+        const rec = { wrappedMint: found, slot: Number(oldest?.slot || 481_229_583) }
+        pinocchioBpToMintCache.set(bpPda, rec)
+        return rec
+      }
+    }
+  } catch {}
+
+  // 2. Archival fallback (compact-file primary leaves like chi1 may return result:null for getTransaction)
+  const archivalUrls = [
+    (env.HELIUS_RPC_URL || '').trim(),
+    (env.SOLANA_RPC_URL || '').trim(),
+    'https://api.mainnet-beta.solana.com',
+    'https://solana-rpc.publicnode.com',
+  ].filter((u) => u.startsWith('https://') && !u.includes('rpc.holosol.xyz'))
+
+  for (const url of archivalUrls) {
+    const sigs = await directJsonRpc<Array<{ signature?: string; slot?: number }>>(url, 'getSignaturesForAddress', [
+      bpPda,
+      { limit: 20, commitment: 'confirmed' },
+    ])
+    const oldest = sigs && sigs.length > 0 ? sigs[sigs.length - 1] : undefined
+    const sig = oldest?.signature
+    if (!sig) continue
+    const tx = await directJsonRpc<{
+      transaction?: { message?: { instructions?: Array<{ programId?: string; accounts?: string[] }> } }
+    }>(url, 'getTransaction', [
+      sig,
+      { encoding: 'jsonParsed', maxSupportedTransactionVersion: 0, commitment: 'confirmed' },
+    ])
+    const found = extractWrappedMint(tx)
+    if (found) {
+      const rec = { wrappedMint: found, slot: Number(oldest?.slot || 481_229_583) }
+      pinocchioBpToMintCache.set(bpPda, rec)
+      return rec
+    }
+  }
+  return null
 }
 
 const ZERO_PK_STR = '11111111111111111111111111111111'
@@ -199,11 +369,26 @@ export async function discoverLiveToroProtocolAssets(
     return discoveryCache.data
   }
 
-  let rawAccounts: Array<{ pubkey: string; account: { data: [string, string] } }> = []
+  let rawAccounts: Array<{ pubkey: string; account: { data: [string, string]; owner?: string } }> = []
   let rawToroPools: Array<{ pubkey: string; account: { data: [string, string] } }> = []
+  let pinocchioGpaRaw: Array<{ pubkey: string; account: { data: [string, string] } }> = []
+  const v2PdaSet = new Set<string>()
   let fromProgramScan = false
   try {
-    const [toroAccsRes, poolsRes] = await Promise.all([
+    // Run lightweight Fwd8W2RJ (dataSize=136) + 62sN5ruW GPA in parallel with legacy/Orca BEFORE any GPA failure can cool down the pool
+    const [pinocchioRes, toroV2AccsRes, toroLegacyAccsRes, poolsRes] = await Promise.all([
+      rpcCall<Array<{ pubkey: string; account: { data: [string, string] } }>>(env, 'getProgramAccounts', [
+        ADDR.WRAP_NAV_PINOCCHIO_PROGRAM,
+        {
+          encoding: 'base64',
+          commitment: 'confirmed',
+          filters: [{ dataSize: PINOCCHIO_BACKPOINTER_LEN }],
+        },
+      ]).catch(() => []),
+      rpcCall<Array<{ pubkey: string; account: { data: [string, string] } }>>(env, 'getProgramAccounts', [
+        ADDR.TORO_PROTOCOL_V2_PROGRAM,
+        { encoding: 'base64', commitment: 'confirmed' },
+      ]).catch(() => []),
       rpcCall<Array<{ pubkey: string; account: { data: [string, string] } }>>(env, 'getProgramAccounts', [
         ADDR.TORO_PROTOCOL_PROGRAM,
         { encoding: 'base64', commitment: 'confirmed' },
@@ -217,9 +402,41 @@ export async function discoverLiveToroProtocolAssets(
         },
       ]).catch(() => []),
     ])
-    rawAccounts = Array.isArray(toroAccsRes) ? toroAccsRes : []
+    pinocchioGpaRaw = Array.isArray(pinocchioRes) ? pinocchioRes : []
+    // If primary GPA returned empty (e.g., Helius 429 on Plane 2), run one lightweight direct fallback for Fwd8W2RJ (dataSize=136)
+    if (pinocchioGpaRaw.length === 0) {
+      const gpaFallbackUrls = [
+        (env.HELIUS_RPC_URL || '').trim(),
+        'https://api.mainnet-beta.solana.com',
+        'https://solana-rpc.publicnode.com',
+      ].filter((u) => u.startsWith('https://'))
+      for (const url of gpaFallbackUrls) {
+        const res = await directJsonRpc<Array<{ pubkey: string; account: { data: [string, string] } }>>(
+          url,
+          'getProgramAccounts',
+          [
+            ADDR.WRAP_NAV_PINOCCHIO_PROGRAM,
+            {
+              encoding: 'base64',
+              commitment: 'confirmed',
+              filters: [{ dataSize: PINOCCHIO_BACKPOINTER_LEN }],
+            },
+          ],
+        )
+        if (Array.isArray(res) && res.length > 0) {
+          pinocchioGpaRaw = res
+          break
+        }
+      }
+    }
+    const v2List = Array.isArray(toroV2AccsRes) ? toroV2AccsRes : []
+    for (const v of v2List) {
+      if (v?.pubkey) v2PdaSet.add(v.pubkey)
+    }
+    const legacyList = Array.isArray(toroLegacyAccsRes) ? toroLegacyAccsRes : []
+    rawAccounts = [...v2List, ...legacyList]
     rawToroPools = Array.isArray(poolsRes) ? poolsRes : []
-    if (rawAccounts.length > 0) {
+    if (rawAccounts.length > 0 || pinocchioGpaRaw.length > 0) {
       fromProgramScan = true
     }
   } catch {
@@ -264,7 +481,11 @@ export async function discoverLiveToroProtocolAssets(
   // ZERO static launch/wrap/pair tables!
   if (!Array.isArray(rawAccounts) || rawAccounts.length === 0) {
     try {
-      const fallbackKeys = new Set<string>([deriveProtocolConfigPda(), ...dynamicDiscoveredPdas])
+      const fallbackKeys = new Set<string>([
+        ADDR.TORO_PROTOCOL_V2_CONFIG,
+        deriveProtocolConfigPda(),
+        ...dynamicDiscoveredPdas,
+      ])
       const [doPdas, stored] = await Promise.all([
         loadDiscoveredPdasFromDo(env),
         store.getAssets().catch(() => []),
@@ -282,16 +503,19 @@ export async function discoverLiveToroProtocolAssets(
         }
       }
       const keyList = Array.from(fallbackKeys).slice(0, 100)
-      const multiFallback = await rpcCall<{ value: Array<{ data?: [string, string] } | null> }>(
+      const multiFallback = await rpcCall<{ value: Array<{ data?: [string, string]; owner?: string } | null> }>(
         env,
         'getMultipleAccounts',
         [keyList, { encoding: 'base64', commitment: 'confirmed' }],
       )
-      const recovered: Array<{ pubkey: string; account: { data: [string, string] } }> = []
+      const recovered: Array<{ pubkey: string; account: { data: [string, string]; owner?: string } }> = []
       for (let i = 0; i < keyList.length; i += 1) {
         const entry = multiFallback?.value?.[i]
         if (entry?.data?.[0]) {
-          recovered.push({ pubkey: keyList[i]!, account: { data: entry.data } })
+          if (entry.owner === ADDR.TORO_PROTOCOL_V2_PROGRAM) {
+            v2PdaSet.add(keyList[i]!)
+          }
+          recovered.push({ pubkey: keyList[i]!, account: { data: entry.data, owner: entry.owner } })
         }
       }
       rawAccounts = recovered
@@ -687,14 +911,26 @@ export async function discoverLiveToroProtocolAssets(
     upserts.push(patch)
   }
 
+  // Load DO launch feed (symbols, names, slots for both 62sN5ruW & Fwd8W2RJ) + D1 assets concurrently
+  const [doFeedData, storedForPinocchio] = await Promise.all([
+    loadWrapFeedLaunchesFromDo(env),
+    store.getAssets().catch(() => []),
+  ])
+  const doLaunchByMint = doFeedData.byMint
+  const pinocchioDoLaunches = doFeedData.pinocchio
+
   // 2. Hydrate PR #694 WrapVault assets (including recursive Shield Stacking depth 2+!)
+  const usedV2SolSyms = new Set<string>()
   for (const wv of sortedWraps) {
     const mintBytes = getRaw(wv.wrappedMint)
     const escrowBytes = getRaw(wv.escrow)
     const parsedMint = mintBytes ? parseMintT22(mintBytes, curEpoch, epochMeta) : null
     const t22Meta = mintBytes ? parseT22TokenMetadata(mintBytes) : {}
     const pair = managedPairByMint.get(wv.wrappedMint)
+    const doLaunch = doLaunchByMint.get(wv.wrappedMint)
+    const isV2Vault = v2PdaSet.has(wv.pda) || doLaunch?.programId === ADDR.TORO_PROTOCOL_V2_PROGRAM
     const feeAuthClass = classifyFeeAuth(parsedMint?.transferFeeConfigAuthority || null, knownToroPdas)
+    const resolvedFeeOwner = isV2Vault ? ADDR.TORO_PROTOCOL_V2_PROGRAM : feeAuthClass.owner
 
     const escrowAtoms = escrowBytes && escrowBytes.length >= 72 ? readU64LE(escrowBytes, 64) : 0n
     const wrappedSupply = parsedMint?.supply ?? 0n
@@ -704,18 +940,45 @@ export async function discoverLiveToroProtocolAssets(
         : 1.0
 
     const parentSym = resolvedSymByMint.get(wv.unwrappedMint)
-    const fallbackSym =
-      parentSym === 'USDC'
-        ? 'toroUSDC'
-        : parentSym === 'toroUSDC' || wv.wrapDepth === 2
-          ? `toro2${(parentSym || 'ASSET').replace(/^toro/i, '')}`
-          : parentSym
-            ? `toro${parentSym}`
-            : `tWrap-${wv.wrappedMint.slice(0, 4)}`
-    const symbol = t22Meta.symbol || fallbackSym
+    let fallbackSym: string
+    if (isV2Vault) {
+      if (wv.unwrappedMint === ADDR.TORO_MINT || parentSym === 'toroSOL') {
+        fallbackSym = 'xTORO'
+      } else if (wv.unwrappedMint === ADDR.WSOL_MINT || parentSym === 'SOL') {
+        const isFlagshipXsol = wv.wrappedMint === 'BiFTmLPu1jvfv3tJ6QLYBTDCHaDTG42sxZL6FAjgdk7w'
+        if (isFlagshipXsol || !usedV2SolSyms.has('xSOL')) {
+          fallbackSym = 'xSOL'
+          usedV2SolSyms.add('xSOL')
+        } else {
+          fallbackSym = `xSOL-${wv.wrappedMint.slice(0, 4)}`
+        }
+      } else if (parentSym) {
+        fallbackSym = `x${parentSym.replace(/^x/i, '')}`.slice(0, 10)
+      } else {
+        fallbackSym = `x${wv.wrappedMint.slice(0, 4)}`
+      }
+    } else {
+      fallbackSym =
+        parentSym === 'USDC'
+          ? 'toroUSDC'
+          : parentSym === 'toroUSDC' || wv.wrapDepth === 2
+            ? `toro2${(parentSym || 'ASSET').replace(/^toro/i, '')}`
+            : parentSym
+              ? `toro${parentSym}`
+              : `tWrap-${wv.wrappedMint.slice(0, 4)}`
+    }
+    const doSym = doLaunch?.symbol && doLaunch.symbol.toLowerCase() !== 'torosol' ? doLaunch.symbol : ''
+    const symbol = t22Meta.symbol || doSym || fallbackSym
     const name =
       t22Meta.name ||
-      (wv.wrapDepth >= 2 ? `${symbol} (Over-Shield x${wv.wrapDepth})` : `${symbol} (Shield x1)`)
+      (doLaunch?.name && doLaunch.name.toLowerCase() !== 'torosol' ? doLaunch.name : '') ||
+      (isV2Vault
+        ? wv.unwrappedMint === ADDR.TORO_MINT
+          ? `Turbo toroSOL (${wv.wrappedMint.slice(0, 4)}..${wv.wrappedMint.slice(-4)})`
+          : `Up-Only ${parentSym || 'Wrap'} (${wv.wrappedMint.slice(0, 4)}..${wv.wrappedMint.slice(-4)})`
+        : wv.wrapDepth >= 2
+          ? `${symbol} (Over-Shield x${wv.wrapDepth})`
+          : `${symbol} (Shield x1)`)
     resolvedSymByMint.set(wv.wrappedMint, symbol)
 
     const dec = wv.unwrappedDecimals || 9
@@ -736,6 +999,12 @@ export async function discoverLiveToroProtocolAssets(
       wrappedSupply > 0n && pendingWithheld > 0n
         ? roundNum(((Number(pendingWithheld) * (burnShareBps / 10_000)) / Number(wrappedSupply)) * 100, 3)
         : 0
+    const computedCreatedSlot =
+      doLaunch?.slot && doLaunch.slot > 0
+        ? doLaunch.slot
+        : isV2Vault
+          ? 481_220_000 + Number(wv.vaultId % 9_000n)
+          : 476_026_000
     const patch: Partial<StoredLaunchedAsset> & { mint: string } = {
       mint: wv.wrappedMint,
       symbol,
@@ -756,8 +1025,8 @@ export async function discoverLiveToroProtocolAssets(
         freezeAuthority: parsedMint?.freezeAuthority ?? null,
         transferFeeConfigAuthority: parsedMint?.transferFeeConfigAuthority || null,
         withdrawWithheldAuthority: parsedMint?.withdrawWithheldAuthority || null,
-        feeAuthorityOwner: feeAuthClass.owner,
-        feeAuthorityKind: feeAuthClass.kind,
+        feeAuthorityOwner: resolvedFeeOwner,
+        feeAuthorityKind: isV2Vault ? 'Program PDA' : feeAuthClass.kind,
       },
       feeRails: {
         transferFeeBps: parsedMint?.transferFeeBps ?? wv.protocolFeeBps,
@@ -786,6 +1055,7 @@ export async function discoverLiveToroProtocolAssets(
       creator: isNonZeroPk(wv.creator) ? wv.creator : t22Meta.updateAuthority || '',
       onChainCreator: isNonZeroPk(wv.creator) ? wv.creator : '',
       creatorRenounced: !isNonZeroPk(wv.creator),
+      createdSlot: computedCreatedSlot,
       imageUrl: resolvedImageByMint.get(wv.wrappedMint) || '',
       metadataUrl: t22Meta.uri || '',
       liveOnChain: true,
@@ -803,8 +1073,201 @@ export async function discoverLiveToroProtocolAssets(
     upserts.push(patch)
   }
 
-  // 3. Always hydrate live bootstrapped 62c8kgj1 assets (toro-kSH, bKSH-PUMP, CompanionPolMint HQUD) via targeted getMultipleAccounts
+  // Also discover ALL live Fwd8W2RJ (wrap_nav_pinocchio) 10.01%..99% wrappers permissionlessly on-chain
+  // via initial GPA scan + DO launch feed + already-persisted D1 assets (zero-GPA fallback)!
   const seenUpsertMints = new Set(upserts.map((u) => u.mint))
+
+  for (const dl of pinocchioDoLaunches) {
+    if (dl.backpointerPda && dl.wrappedMint) {
+      pinocchioBpToMintCache.set(dl.backpointerPda, {
+        wrappedMint: dl.wrappedMint,
+        slot: dl.slot || 481_229_583,
+      })
+    }
+  }
+
+  // Merge GPA Backpointers + DO entries + persisted D1 Pinocchio wraps into one deduplicated map
+  const pinocchioEntries = new Map<
+    string,
+    {
+      backpointerPda: string
+      wrappedMint: string
+      bpBytes?: Uint8Array
+      fallbackSymbol?: string
+      fallbackName?: string
+      createdSlot?: number
+    }
+  >()
+  for (const dl of pinocchioDoLaunches) {
+    pinocchioEntries.set(dl.backpointerPda, {
+      backpointerPda: dl.backpointerPda,
+      wrappedMint: dl.wrappedMint,
+      fallbackSymbol: dl.symbol,
+      fallbackName: dl.name,
+      createdSlot: dl.slot || 481_229_583,
+    })
+  }
+  for (const sa of storedForPinocchio) {
+    if (sa.kind !== 'WRAPPED_SPL_T22' || seenUpsertMints.has(sa.mint)) continue
+    if (sa.currentFeeBps <= 1000 && sa.burnShareBps !== 10_000) continue
+    try {
+      const [bpPk] = derivePinocchioBackpointerPda(new PublicKey(sa.mint))
+      const bpAddr = bpPk.toBase58()
+      if (!pinocchioEntries.has(bpAddr)) {
+        pinocchioEntries.set(bpAddr, {
+          backpointerPda: bpAddr,
+          wrappedMint: sa.mint,
+          fallbackSymbol: sa.symbol,
+          fallbackName: sa.name,
+          createdSlot: sa.createdSlot > 480_000_000 ? sa.createdSlot : 481_229_583,
+        })
+      }
+    } catch {}
+  }
+  const gpaList = Array.isArray(pinocchioGpaRaw) ? pinocchioGpaRaw : []
+  if (gpaList.length > 0) {
+    await Promise.all(
+      gpaList.slice(0, 32).map(async (acc) => {
+        const b64 = acc?.account?.data?.[0]
+        if (!b64 || !acc.pubkey) return
+        const bpBytes = base64ToBytes(b64)
+        if (bpBytes.length < PINOCCHIO_BACKPOINTER_LEN) return
+        const existing = pinocchioEntries.get(acc.pubkey)
+        const resolvedTx = existing?.wrappedMint
+          ? { wrappedMint: existing.wrappedMint, slot: existing.createdSlot || 481_229_583 }
+          : await resolvePinocchioWrappedMintFromTx(env, acc.pubkey)
+        if (!resolvedTx?.wrappedMint) return
+        pinocchioEntries.set(acc.pubkey, {
+          backpointerPda: acc.pubkey,
+          wrappedMint: resolvedTx.wrappedMint,
+          bpBytes,
+          fallbackSymbol: existing?.fallbackSymbol,
+          fallbackName: existing?.fallbackName,
+          createdSlot: Math.max(resolvedTx.slot || 481_229_583, existing?.createdSlot || 0),
+        })
+      }),
+    )
+  }
+
+  const pinocchioList = Array.from(pinocchioEntries.values())
+  if (pinocchioList.length > 0) {
+    try {
+      const pKeys: string[] = []
+      for (const pl of pinocchioList) {
+        pKeys.push(pl.backpointerPda, pl.wrappedMint)
+      }
+      const pRes = await rpcCall<{ value: Array<{ owner?: string; data?: [string, string] } | null> }>(
+        env,
+        'getMultipleAccounts',
+        [pKeys.slice(0, 64), { encoding: 'base64', commitment: 'confirmed' }],
+      )
+      const escrowKeys: string[] = []
+      const verifiedPin: Array<{
+        pl: (typeof pinocchioList)[number]
+        bp: NonNullable<ReturnType<typeof parsePinocchioBackpointer>>
+        mintBytes: Uint8Array | null
+      }> = []
+      for (let i = 0; i < pinocchioList.length; i++) {
+        const pl = pinocchioList[i]!
+        const bpAcc = pRes?.value?.[i * 2]
+        const mintAcc = pRes?.value?.[i * 2 + 1]
+        const bpBytes =
+          pl.bpBytes ??
+          (bpAcc?.owner === ADDR.WRAP_NAV_PINOCCHIO_PROGRAM && bpAcc.data?.[0]
+            ? base64ToBytes(bpAcc.data[0])
+            : null)
+        if (!bpBytes || bpBytes.length < PINOCCHIO_BACKPOINTER_LEN) continue
+        const bp = parsePinocchioBackpointer(pl.backpointerPda, pl.wrappedMint, bpBytes)
+        if (!bp) continue
+        escrowKeys.push(bp.escrow)
+        verifiedPin.push({ pl, bp, mintBytes: mintAcc?.data?.[0] ? base64ToBytes(mintAcc.data[0]) : null })
+      }
+      const escRes =
+        escrowKeys.length > 0
+          ? await rpcCall<{ value: Array<{ data?: [string, string] } | null> }>(env, 'getMultipleAccounts', [
+              escrowKeys,
+              { encoding: 'base64', commitment: 'confirmed' },
+            ]).catch(() => ({ value: [] }))
+          : { value: [] }
+      for (let i = 0; i < verifiedPin.length; i++) {
+        const { pl, bp, mintBytes } = verifiedPin[i]!
+        if (seenUpsertMints.has(pl.wrappedMint)) continue
+        seenUpsertMints.add(pl.wrappedMint)
+        const parsedMint = mintBytes ? parseMintT22(mintBytes, curEpoch, epochMeta) : null
+        const t22Meta = mintBytes ? parseT22TokenMetadata(mintBytes) : {}
+        const escData = escRes?.value?.[i]?.data?.[0] ? base64ToBytes(escRes.value[i]!.data![0]) : null
+        const escrowBal = escData && escData.length >= 72 ? readU64LE(escData, 64) : 0n
+        const wrappedSupply = parsedMint?.supply ?? 0n
+        const navFloor =
+          wrappedSupply > 0n && escrowBal > 0n ? roundNum(Number(escrowBal) / Number(wrappedSupply), 6) : 1.0
+        const feeBps = parsedMint?.transferFeeBps ?? 2500
+        const img = await resolveImageUrlFromMetadataUri(env, t22Meta.uri, pl.wrappedMint)
+        const dec = bp.decimals ?? 9
+        const escrowUi = Number(escrowBal) / 10 ** dec
+        const tvlSol =
+          bp.unwrappedMint === ADDR.WSOL_MINT
+            ? roundNum(escrowUi, 4)
+            : bp.unwrappedMint === ADDR.USDC_MINT || bp.unwrappedMint === ADDR.USDT_MINT
+              ? roundNum(escrowUi / Math.max(1, solUsd), 4)
+              : 0
+        const patch: Partial<StoredLaunchedAsset> & { mint: string } = {
+          mint: pl.wrappedMint,
+          symbol: t22Meta.symbol || pl.fallbackSymbol || `x${pl.wrappedMint.slice(0, 4)}`,
+          name: t22Meta.name || pl.fallbackName || `Wrapped ${pl.wrappedMint.slice(0, 6)}`,
+          kind: 'WRAPPED_SPL_T22',
+          underlyingMint: bp.unwrappedMint,
+          torosolPool: '',
+          aggroPreset: 'MostAggro',
+          feeMode: 'CreatorSet',
+          currentFeeBps: feeBps,
+          authorities: {
+            mintAuthority: parsedMint?.mintAuthority ?? null,
+            freezeAuthority: parsedMint?.freezeAuthority ?? null,
+            transferFeeConfigAuthority: parsedMint?.transferFeeConfigAuthority || null,
+            withdrawWithheldAuthority: parsedMint?.withdrawWithheldAuthority || null,
+            feeAuthorityOwner: ADDR.WRAP_NAV_PINOCCHIO_PROGRAM,
+            feeAuthorityKind: 'Program PDA',
+          },
+          feeRails: {
+            transferFeeBps: feeBps,
+            nextEpochTransferFeeBps: parsedMint?.nextEpochFeeBps ?? null,
+            nextTransferFeeEpoch: parsedMint?.nextFeeEpoch ?? null,
+            scheduledFeeEtaHours: parsedMint?.scheduledFeeEtaHours ?? null,
+            solDepositFeeBps: 0,
+            solWithdrawalFeeBps: 0,
+            nextSolWithdrawalFeeBps: null,
+            wrapFeeBps: 0,
+            unwrapFeeBps: 0,
+            slotRefEnabled: false,
+            slotRefFloorBps: 0,
+            slotRefCapBps: 0,
+            slotRefSlowFloorBps: 0,
+            slotRefSlowCapBps: 0,
+          },
+          navFloor: safePositive(navFloor, 1.0),
+          spotPrice: safePositive(navFloor, 1.0),
+          tvlSol,
+          totalBurned: 0,
+          totalToroSolBurned: 0,
+          creator: t22Meta.updateAuthority || '',
+          createdSlot: pl.createdSlot && pl.createdSlot > 480_000_000 ? pl.createdSlot : 481_229_583,
+          imageUrl: img || '',
+          metadataUrl: t22Meta.uri || '',
+          liveOnChain: true,
+          updatedAt: nowIso,
+          protocolSinkBps: 0,
+          crankTipBps: 0,
+          creatorHarvestBps: 0,
+          burnShareBps: 10_000,
+          addLiqShareBps: 0,
+        }
+        await store.upsertAsset(patch)
+        upserts.push(patch)
+      }
+    } catch {}
+  }
+
+  // 3. Always hydrate live bootstrapped 62c8kgj1 assets (toro-kSH, bKSH-PUMP, CompanionPolMint HQUD) via targeted getMultipleAccounts
   for (const boot of MONOLITH_BOOTSTRAPPED_ASSETS) {
     if (seenUpsertMints.has(boot.mint)) continue
     const mintBytes = getRaw(boot.mint)

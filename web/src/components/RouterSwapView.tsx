@@ -54,6 +54,9 @@ export interface RouterSwapViewProps {
 
 interface LiveRouteQuoteResponse {
   ok?: boolean
+  readOnly?: boolean
+  programClosed?: boolean
+  reason?: string
   error?: string
   txVersion?: 'v0' | 'v1' | 'legacy'
   txBytes?: number
@@ -90,11 +93,11 @@ interface LiveRouteQuoteResponse {
 }
 
 const PINNED_STAKEPOOL_PROGRAMS = [
-  { label: '62c8kgj1 Monolith (0x043F)', id: CHAIN.TORO_PROTOCOL_PROGRAM },
-  { label: 'Orca Whirlpools', id: CHAIN.ORCA_PROGRAM },
-  { label: 'Sanctum Single', id: CHAIN.SANCTUM_SINGLE_PROGRAM },
+  { label: 'Sanctum Single (Live)', id: CHAIN.SANCTUM_SINGLE_PROGRAM },
+  { label: 'Orca Whirlpools (Live)', id: CHAIN.ORCA_PROGRAM },
   { label: 'SPL StakePool', id: CHAIN.SPL_STAKE_POOL_PROGRAM },
   { label: 'Sanctum Multi', id: CHAIN.SANCTUM_MULTI_PROGRAM },
+  { label: '62c8kgj1 Monolith (Closed)', id: CHAIN.TORO_PROTOCOL_PROGRAM },
 ]
 
 export function RouterSwapView({
@@ -246,7 +249,9 @@ export function RouterSwapView({
     }
     const ctrl = new AbortController()
     setQuoteLoading(true)
+    let timeoutId: number | null = null
     const timer = window.setTimeout(async () => {
+      timeoutId = window.setTimeout(() => ctrl.abort(), 4000)
       try {
         const res = await fetch('/api/prepare-route', {
           method: 'POST',
@@ -263,8 +268,12 @@ export function RouterSwapView({
         })
         if (res.ok) {
           const json = (await res.json()) as LiveRouteQuoteResponse
-          if (!ctrl.signal.aborted && json?.ok && json.quote) {
-            setLiveRouteQuote(json)
+          if (!ctrl.signal.aborted) {
+            if (json?.ok && json.quote && !json.readOnly) {
+              setLiveRouteQuote(json)
+            } else {
+              setLiveRouteQuote(null)
+            }
           }
         } else if (!ctrl.signal.aborted) {
           setLiveRouteQuote(null)
@@ -272,11 +281,13 @@ export function RouterSwapView({
       } catch {
         if (!ctrl.signal.aborted) setLiveRouteQuote(null)
       } finally {
-        if (!ctrl.signal.aborted) setQuoteLoading(false)
+        if (timeoutId !== null) window.clearTimeout(timeoutId)
+        setQuoteLoading(false)
       }
     }, 220)
     return () => {
       window.clearTimeout(timer)
+      if (timeoutId !== null) window.clearTimeout(timeoutId)
       ctrl.abort()
     }
   }, [inMint, outMint, parsedAmt, walletAddress])
@@ -316,7 +327,13 @@ export function RouterSwapView({
   const displayRouterFeeBps = liveMatch ? liveMatch.routerFeeBps : localQuote.poolFeeBps
   const displayBurntToro = liveMatch ? liveMatch.estToroSolBurned : localQuote.burntToroSink
   const displayRouteLabel = liveMatch ? liveMatch.routeLabel : localQuote.routeLabel
-  const displayRouteProgram = liveMatch ? liveMatch.routeProgram : CHAIN.TORO_PROTOCOL_PROGRAM
+  const displayRouteProgram = liveMatch
+    ? liveMatch.routeProgram
+    : isDirectMintToro || isDirectRedeemToro
+      ? CHAIN.SANCTUM_SINGLE_PROGRAM
+      : CHAIN.TORO_PROTOCOL_PROGRAM
+  const routeTargetsClosed62c8 =
+    routerNeedsClosedProtocol || (protocolClosed && displayRouteProgram === CHAIN.TORO_PROTOCOL_PROGRAM)
   const displayHops =
     liveMatch?.routeHops && liveMatch.routeHops.length >= 2
       ? liveMatch.routeHops
@@ -332,7 +349,7 @@ export function RouterSwapView({
   const handleExecute = async () => {
     setTxErr(null)
     setTxSig(null)
-    if (routerNeedsClosedProtocol) {
+    if (routeTargetsClosed62c8) {
       setTxErr('62c8kgj1 monolith is closed on mainnet (read-only). Direct SOL <-> toroSOL mint/redeem remains live.')
       return
     }
@@ -441,7 +458,7 @@ export function RouterSwapView({
               Swap
             </h1>
           )}
-          {routerNeedsClosedProtocol && (
+          {routeTargetsClosed62c8 && (
             <span
               data-testid="monolith-closed-badge"
               style={{
@@ -580,7 +597,7 @@ export function RouterSwapView({
         <div className="v2-swap-box-top">
           <span>Receive</span>
           <span className="mono pos">
-            {quoteLoading ? 'Quoting...' : formatUsd(displayNetOutUsd)}
+            {quoteLoading && displayNetOutUsd <= 0 ? 'Quoting...' : formatUsd(displayNetOutUsd)}
           </span>
         </div>
         <div className="v2-swap-input-row">
@@ -629,12 +646,12 @@ export function RouterSwapView({
       <button
         type="button"
         className="cta-primary"
-        disabled={busy || routerNeedsClosedProtocol}
+        disabled={busy || routeTargetsClosed62c8}
         onClick={() => void handleExecute()}
-        style={routerNeedsClosedProtocol ? { opacity: 0.55 } : undefined}
+        style={routeTargetsClosed62c8 ? { opacity: 0.55 } : undefined}
       >
         {walletConnected ? <Zap size={16} /> : <Wallet size={16} />}
-        {routerNeedsClosedProtocol
+        {routeTargetsClosed62c8
           ? '62c8kgj1 Closed · Read-Only'
           : busy
             ? 'Confirming...'
@@ -826,7 +843,7 @@ export function RouterSwapView({
   }
 
   return (
-    <section className="d4-router-center" aria-label="62c8kgj1 Permissionless Router">
+    <section className="d4-router-center" aria-label="toroSOL Permissionless Swap Router">
       <div className="card d4-swap-card">{inner}</div>
     </section>
   )

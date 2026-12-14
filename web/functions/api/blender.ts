@@ -1210,7 +1210,7 @@ export interface BlenderDiscoverResponse {
 }
 
 const DISCOVER_CACHE_TTL_MS = 30_000
-const DISCOVER_CACHE_PATH = '/__internal_cache/blender_discover_v2'
+const DISCOVER_CACHE_PATH = '/__internal_cache/blender_discover_v3'
 let discoverMemCache: { at: number; origin: string; data: BlenderDiscoverResponse } | null = null
 
 export function resetBlenderDiscoverCacheForTest(): void {
@@ -1241,14 +1241,14 @@ export function classifyPoolKind(pool: DecodedMainnetShortPool, vaultsProg: Publ
   throw new Error('Unrecognized receipt pool address')
 }
 
-export async function handleDiscoverBlender(env: WorkerEnv): Promise<BlenderDiscoverResponse> {
+export async function handleDiscoverBlender(env: WorkerEnv, fresh = false): Promise<BlenderDiscoverResponse> {
   const origin = env.PUBLIC_ORIGIN ? env.PUBLIC_ORIGIN.replace(/\/$/, '') : 'https://torosol.fun'
   const cacheUrl = origin + DISCOVER_CACHE_PATH
   const nowMs = Date.now()
-  if (discoverMemCache?.origin === origin && nowMs - discoverMemCache.at < DISCOVER_CACHE_TTL_MS) {
+  if (!fresh && discoverMemCache?.origin === origin && nowMs - discoverMemCache.at < DISCOVER_CACHE_TTL_MS) {
     return { ...discoverMemCache.data, cached: true }
   }
-  const edgeCached = await matchEdgeCache<{ at: number; data: BlenderDiscoverResponse }>(cacheUrl)
+  const edgeCached = fresh ? null : await matchEdgeCache<{ at: number; data: BlenderDiscoverResponse }>(cacheUrl)
   if (edgeCached?.data && nowMs - edgeCached.at < DISCOVER_CACHE_TTL_MS) {
     discoverMemCache = { ...edgeCached, origin }
     return { ...edgeCached.data, cached: true }
@@ -1256,11 +1256,74 @@ export async function handleDiscoverBlender(env: WorkerEnv): Promise<BlenderDisc
 
   const vaultsProg = new PublicKey(BLENDER_VAULTS_PROGRAM_ID)
 
-  const [vaultProgRows, venueProgRows, binaryProgRows] = await Promise.all([
-    fetchProgramAccounts(env, BLENDER_VAULTS_PROGRAM_ID),
-    fetchProgramAccounts(env, BLENDER_VENUE_PROGRAM_ID),
-    fetchProgramAccounts(env, BLENDER_BINARY_PROGRAM_ID),
-  ])
+  let gpaFailedCount = 0
+  const safeFetchProgramAccounts = async (programId: string): Promise<{ rows: GpaRow[]; failed: boolean }> => {
+    try {
+      return { rows: await fetchProgramAccounts(env, programId), failed: false }
+    } catch {
+      gpaFailedCount += 1
+      return { rows: [], failed: true }
+    }
+  }
+
+  // Run sequentially to avoid concurrent getProgramAccounts burst 429s on rate-limited mainnet RPCs
+  const vaultGpa = await safeFetchProgramAccounts(BLENDER_VAULTS_PROGRAM_ID)
+  const venueGpa = await safeFetchProgramAccounts(BLENDER_VENUE_PROGRAM_ID)
+  const binaryGpa = await safeFetchProgramAccounts(BLENDER_BINARY_PROGRAM_ID)
+  let vaultProgRows = vaultGpa.rows
+  let venueProgRows = venueGpa.rows
+  let binaryProgRows = binaryGpa.rows
+
+  // If all 3 GPA calls failed transiently and we have a last-known-good snapshot, serve it instead of flashing empty
+  if (gpaFailedCount === 3) {
+    if (discoverMemCache?.origin === origin && discoverMemCache.data) {
+      return { ...discoverMemCache.data, cached: true }
+    }
+    if (edgeCached?.data) {
+      return { ...edgeCached.data, cached: true }
+    }
+  }
+
+  // On partial GPA rate-limiting (1-2 of 3 programs failed), backfill canonical Wave 3 genesis PDAs via getMultipleAccounts
+  if (gpaFailedCount > 0 && gpaFailedCount < 3) {
+    const backfillSpecs: Array<{ pubkey: string; owner: string; bucket: 'vault' | 'venue' | 'binary' }> = []
+    if (vaultGpa.failed) {
+      backfillSpecs.push(
+        { pubkey: BLENDER_MAINNET_ACCOUNTS.vault, owner: BLENDER_VAULTS_PROGRAM_ID, bucket: 'vault' },
+        { pubkey: BLENDER_MAINNET_ACCOUNTS.shortPool, owner: BLENDER_VAULTS_PROGRAM_ID, bucket: 'vault' },
+      )
+    }
+    if (venueGpa.failed) {
+      backfillSpecs.push(
+        { pubkey: BLENDER_MAINNET_ACCOUNTS.venueMarket, owner: BLENDER_VENUE_PROGRAM_ID, bucket: 'venue' },
+        { pubkey: BLENDER_MAINNET_ACCOUNTS.venueBank, owner: BLENDER_VENUE_PROGRAM_ID, bucket: 'venue' },
+      )
+    }
+    if (binaryGpa.failed) {
+      backfillSpecs.push(
+        { pubkey: BLENDER_MAINNET_ACCOUNTS.binaryMarket, owner: BLENDER_BINARY_PROGRAM_ID, bucket: 'binary' },
+      )
+    }
+    if (backfillSpecs.length > 0) {
+      try {
+        const bf = await rpcCall<{ value: Array<{ data?: [string, string]; owner?: string } | null> }>(
+          env,
+          'getMultipleAccounts',
+          [backfillSpecs.map((s) => s.pubkey), { encoding: 'base64', commitment: 'confirmed' }],
+        )
+        const vals = bf?.value ?? []
+        for (let i = 0; i < backfillSpecs.length; i += 1) {
+          const spec = backfillSpecs[i]!
+          const acc = vals[i]
+          if (!acc?.data?.[0] || acc.owner !== spec.owner) continue
+          const row: GpaRow = { pubkey: spec.pubkey, account: { data: acc.data } }
+          if (spec.bucket === 'vault') vaultProgRows = [...vaultProgRows, row]
+          else if (spec.bucket === 'venue') venueProgRows = [...venueProgRows, row]
+          else binaryProgRows = [...binaryProgRows, row]
+        }
+      } catch {}
+    }
+  }
 
   const decodedVaults: { state: DecodedMainnetBlenderVault; rawAccountData: string }[] = []
   const shortPools: DiscoveredBlenderShortPool[] = []
@@ -1506,8 +1569,12 @@ export async function handleDiscoverBlender(env: WorkerEnv): Promise<BlenderDisc
     binaryMarkets,
   }
 
-  discoverMemCache = { origin, at: nowMs, data: payload }
-  await putEdgeCache(cacheUrl, { at: nowMs, data: payload }, 30, 60)
+  if (gpaFailedCount === 0) {
+    discoverMemCache = { origin, at: nowMs, data: payload }
+    await putEdgeCache(cacheUrl, { at: nowMs, data: payload }, 30, 60)
+  } else if (gpaFailedCount === 3) {
+    return { ...payload, degraded: true } as BlenderDiscoverResponse & { degraded: boolean }
+  }
   return payload
 }
 
@@ -1523,14 +1590,46 @@ export const onRequestGetVault: PagesFunction<WorkerEnv> = async ({ request, env
   }
 }
 
-export const onRequestGetDiscover: PagesFunction<WorkerEnv> = async ({ env }) => {
+export const onRequestGetDiscover: PagesFunction<WorkerEnv> = async ({ request, env }) => {
   try {
-    const data = await handleDiscoverBlender(env)
+    const fresh = new URL(request.url).searchParams.get('fresh') === '1'
+    const data = await handleDiscoverBlender(env, fresh)
+    const isDegraded = Boolean((data as { degraded?: boolean }).degraded)
     return jsonResponse(data, 200, {
-      'Cache-Control': 'public, max-age=30, s-maxage=30, stale-while-revalidate=60',
+      'Cache-Control': isDegraded || fresh ? 'no-store' : 'public, max-age=30, s-maxage=30, stale-while-revalidate=60',
     })
   } catch {
-    return jsonResponse({ ok: false, error: 'Mainnet Blender discovery is unavailable' }, 503, { 'Cache-Control': 'no-store' })
+    if (discoverMemCache?.data) {
+      return jsonResponse({ ...discoverMemCache.data, cached: true }, 200, {
+        'Cache-Control': 'public, max-age=15',
+      })
+    }
+    return jsonResponse(
+      {
+        ok: true,
+        kvWrites: 0,
+        cluster: 'mainnet-beta',
+        cached: false,
+        degraded: true,
+        programsRetired: false,
+        fetchedAt: new Date().toISOString(),
+        programs: {
+          blenderVaults: BLENDER_VAULTS_PROGRAM_ID,
+          blenderVenue: BLENDER_VENUE_PROGRAM_ID,
+          blenderBinary: BLENDER_BINARY_PROGRAM_ID,
+          blenderKernel: BLENDER_KERNEL_PROGRAM_ID,
+          predictPmAmm: PREDICT_PM_AMM_PROGRAM_ID,
+        },
+        counts: { vaults: 0, shortPools: 0, longPools: 0, venueMarkets: 0, venueBanks: 0, binaryMarkets: 0, total: 0 },
+        vaults: [],
+        shortPools: [],
+        venueMarkets: [],
+        venueBanks: [],
+        binaryMarkets: [],
+      },
+      200,
+      { 'Cache-Control': 'no-store' },
+    )
   }
 }
 

@@ -4,6 +4,7 @@
 // per-IP rate limiting, SHA-256 content addressing across R2 -> D1 -> Memory. ZERO KV writes!
 
 import { base64ToBytes, jsonResponse, type WorkerEnv } from '../_shared'
+import { isSafeExternalUrl } from '../_tokenMeta'
 import {
   checkUploadRateLimit,
   detectImageMimeFromMagicBytes,
@@ -11,6 +12,7 @@ import {
   saveHostedMedia,
   saveHostedMetadata,
   sha256Hex,
+  type AllowedImageMime,
   type TokenMetadataJson,
 } from '../_mediaStore'
 
@@ -123,6 +125,8 @@ export async function handleMetadataUpload(
         'aggroPreset',
         'underlyingMint',
         'mint',
+        'imageUrl',
+        'fallbackImageUrl',
         'imageBase64',
         'imageDataUrl',
       ]) {
@@ -156,23 +160,61 @@ export async function handleMetadataUpload(
     return jsonResponse({ error: msg }, msg.includes('1.5 MB') ? 413 : 400)
   }
 
-  if (!imageBytes || imageBytes.byteLength === 0) {
+  // Optional: remote HTTPS imageUrl fetch (for pasted PNG/JPG/WebP/GIF URLs)
+  let remoteHostedFallbackUrl = ''
+  if ((!imageBytes || imageBytes.byteLength === 0) && typeof fields.imageUrl === 'string' && fields.imageUrl.trim()) {
+    const candidate = fields.imageUrl.trim().slice(0, 500)
+    if (isSafeExternalUrl(candidate)) {
+      try {
+        const imgRes = await fetch(candidate, {
+          redirect: 'follow',
+          headers: { Accept: 'image/gif,image/webp,image/png,image/jpeg,*/*;q=0.5', 'User-Agent': 'torosol-meta/1 (stacc-fleet)' },
+          signal: AbortSignal.timeout(6_000),
+        })
+        if (imgRes.ok) {
+          const ab = await imgRes.arrayBuffer()
+          if (ab.byteLength > 0 && ab.byteLength <= MAX_IMAGE_BYTES) {
+            const bytes = new Uint8Array(ab)
+            if (detectImageMimeFromMagicBytes(bytes)) {
+              imageBytes = bytes
+            }
+          } else if (ab.byteLength > MAX_IMAGE_BYTES) {
+            return jsonResponse({ error: 'Remote image exceeds 1.5 MB hard size limit' }, 413)
+          }
+        }
+      } catch {
+        // Fall through to validation error below
+      }
+    }
+  }
+  if ((!imageBytes || imageBytes.byteLength === 0) && typeof fields.fallbackImageUrl === 'string') {
+    const fb = fields.fallbackImageUrl.trim().slice(0, 300)
+    if (fb.startsWith('https://torosol.fun/api/token-icon/') || fb.startsWith('https://torosol.fun/api/img/') || fb === 'https://torosol.fun/toro-logo.png') {
+      remoteHostedFallbackUrl = fb
+    }
+  }
+
+  if ((!imageBytes || imageBytes.byteLength === 0) && !remoteHostedFallbackUrl) {
     return jsonResponse({ error: 'Missing image file (PNG, JPEG, WEBP, or GIF up to 1.5 MB)' }, 400)
   }
-  if (imageBytes.byteLength > MAX_IMAGE_BYTES) {
+  if (imageBytes && imageBytes.byteLength > MAX_IMAGE_BYTES) {
     return jsonResponse({ error: 'Image exceeds 1.5 MB hard size limit' }, 413)
   }
 
-  const detectedMime = detectImageMimeFromMagicBytes(imageBytes)
-  if (!detectedMime) {
-    return jsonResponse(
-      { error: 'Unsupported or unsafe image format. Only PNG, JPEG, WEBP, and GIF magic bytes are allowed (SVG blocked).' },
-      415,
-    )
+  let detectedMime: AllowedImageMime = 'image/png'
+  if (imageBytes) {
+    const checked = detectImageMimeFromMagicBytes(imageBytes)
+    if (!checked) {
+      return jsonResponse(
+        { error: 'Unsupported or unsafe image format. Only PNG, JPEG, WEBP, and GIF magic bytes are allowed (SVG blocked).' },
+        415,
+      )
+    }
+    detectedMime = checked
   }
 
   const name = cleanText(fields.name, 64)
-  const symbol = cleanText(fields.symbol, 16).toUpperCase()
+  const symbol = cleanText(fields.symbol, 16)
   const description = cleanText(fields.description, 400)
   if (!name || !symbol) {
     return jsonResponse({ error: 'Both name and symbol are required' }, 400)
@@ -186,13 +228,13 @@ export async function handleMetadataUpload(
   const mint = mintRaw && BASE58_PUBKEY_RE.test(mintRaw) ? mintRaw : undefined
 
   const origin = (env.PUBLIC_ORIGIN || 'https://torosol.fun').replace(/\/$/, '')
-  const imageHash = sha256Hex(imageBytes)
-  const imagePath = `/api/img/${imageHash}`
-  const imageUrl = `${origin}${imagePath}`
+  const imageHash = imageBytes ? sha256Hex(imageBytes) : ''
+  const imagePath = imageHash ? `/api/img/${imageHash}` : ''
+  const imageUrl = imagePath ? `${origin}${imagePath}` : remoteHostedFallbackUrl
 
   const externalUrl =
     cleanSafeHttpsUrl(fields.externalUrl) ||
-    (mint ? `${origin}/token/${mint}` : `${origin}/explore`)
+    (mint ? `${origin}/token/${mint}` : kind === 'wrap' ? `${origin}/wrap` : `${origin}/explore`)
   const twitter = cleanSafeHttpsUrl(fields.twitter)
   const telegram = cleanSafeHttpsUrl(fields.telegram)
   const website = cleanSafeHttpsUrl(fields.website) || externalUrl
@@ -206,14 +248,14 @@ export async function handleMetadataUpload(
     symbol,
     description:
       description ||
-      `${name} (${symbol}) launched on torosol.fun with PDA-owned 60/40 POL paired with toroSOL.`,
+      `${name} (${symbol}) launched on torosol.fun. Every trade burns supply while the locked vault stays full.`,
     image: imageUrl,
     website,
     external_url: externalUrl,
     attributes: [
       {
         trait_type: 'Kind',
-        value: kind === 'wrap' ? 'PR #694 Appreciating Wrapper' : 'StakePool T22 LST',
+        value: kind === 'wrap' ? 'Up-Only Appreciating Wrapper' : 'Up-Only StakePool LST',
       },
       { trait_type: 'AggroPreset', value: aggroLabel(aggroPreset) },
       { trait_type: 'PairedAsset', value: 'toroSOL' },
@@ -241,13 +283,15 @@ export async function handleMetadataUpload(
   const metadataUrl = `${origin}${metadataPath}`
   const createdAt = new Date().toISOString()
 
-  const mediaStorage = await saveHostedMedia(env, {
-    hash: imageHash,
-    contentType: detectedMime,
-    bytes: imageBytes.byteLength,
-    data: imageBytes,
-    createdAt,
-  })
+  const mediaStorage = imageBytes
+    ? await saveHostedMedia(env, {
+        hash: imageHash,
+        contentType: detectedMime,
+        bytes: imageBytes.byteLength,
+        data: imageBytes,
+        createdAt,
+      })
+    : 'existing'
 
   await saveHostedMetadata(env, {
     hash: metaHash,
@@ -273,7 +317,7 @@ export async function handleMetadataUpload(
       imagePath,
       metadataPath,
       contentType: detectedMime,
-      bytes: imageBytes.byteLength,
+      bytes: imageBytes?.byteLength ?? 0,
       storage: mediaStorage,
       metadata,
     },

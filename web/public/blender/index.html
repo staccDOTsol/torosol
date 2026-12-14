@@ -3,10 +3,10 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>BlenderVaults | Solana Mainnet</title>
+    <title>BlenderVaults | Wave 3 sBPFv3 Live on Solana Mainnet</title>
     <meta
       name="description"
-      content="Explore Solana mainnet vaults, mint leveraged receipts, trade binary outcomes, and launch permissionless blends."
+      content="Wave 3 sBPFv3 Blender Suite (4/4 live on Solana mainnet) + toroSOL monotonic SOL floor."
     />
     <link
       rel="icon"
@@ -19,10 +19,53 @@
       href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap"
       rel="stylesheet"
     />
+    <style>
+      .bv-live-bar{box-sizing:border-box;width:100%;max-width:100vw;overflow-x:hidden;background:linear-gradient(135deg,#0c1320,#070910);border-bottom:1px solid rgba(16,229,160,.28);padding:10px 14px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;font-family:'JetBrains Mono',monospace;color:#f4f6fb;font-size:11.5px}
+      .bv-live-left{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+      .bv-floor-big{font-family:'Space Grotesk',sans-serif;font-size:17px;font-weight:700;color:#10e5a0;white-space:nowrap}
+      .bv-pill{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:999px;border:1px solid rgba(16,229,160,.36);background:rgba(16,229,160,.1);color:#10e5a0;font-weight:700;font-size:10.5px;text-decoration:none;white-space:nowrap}
+      .bv-pill.gold{border-color:rgba(255,184,0,.42);background:rgba(255,184,0,.1);color:#ffb800}
+      .bv-pill.cyan{border-color:rgba(0,229,255,.35);background:rgba(0,229,255,.08);color:#00e5ff}
+      .bv-dot{width:6px;height:6px;border-radius:999px;background:#10e5a0;box-shadow:0 0 8px #10e5a0;display:inline-block}
+      .bv-live-right{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+      .bv-cta{display:inline-flex;align-items:center;gap:5px;padding:6px 12px;border-radius:9px;background:linear-gradient(135deg,#00ff94,#00e5ff);color:#050508;font-family:'Space Grotesk',sans-serif;font-size:12px;font-weight:700;text-decoration:none;white-space:nowrap}
+      .bv-cta:hover{filter:brightness(1.08)}
+      #blender-program-navigation{display:none!important}
+      .board-filter{display:flex!important;flex-wrap:wrap!important;gap:8px!important;max-width:100%!important;overflow:visible!important}
+      .board-filter > div[aria-label="Product type"]{display:flex!important;flex-wrap:wrap!important;gap:6px!important;max-width:100%!important;overflow:visible!important}
+      .board-filter > div[aria-label="Product type"] button{flex:0 1 auto!important;white-space:nowrap!important}
+      @media(max-width:640px){.bv-live-bar{padding:8px 10px;gap:8px}.bv-live-right{width:100%}.bv-cta{flex:1 1 auto;justify-content:center}.product-nav{flex-wrap:wrap!important;overflow:visible!important}.product-nav button{min-height:32px!important;padding:5px 9px!important;font-size:12px!important}.board-filter > div[aria-label="Product type"] button{padding:5px 9px!important;font-size:12px!important;min-height:32px!important}}
+    </style>
     <script type="module" crossorigin src="/blender/assets/index-CjVtXHU9.js"></script>
     <link rel="stylesheet" crossorigin href="/blender/assets/index-CmaqOdSH.css">
   </head>
   <body>
+    <div class="bv-live-bar" role="region" aria-label="Wave 3 sBPFv3 Blender Live Status">
+      <div class="bv-live-left">
+        <span class="bv-pill"><i class="bv-dot"></i>BLENDER 4/4 sBPFv3 LIVE · 5/5 PDAs</span>
+        <span class="bv-floor-big" id="bv-floor-val">toroSOL FLOOR 3.2851 SOL</span>
+        <span class="bv-pill gold" id="bv-gain-val">+228% REALIZED</span>
+        <a class="bv-pill cyan" href="https://solscan.io/account/8d7DX9Cm5597g2u1cbmSCn9CMESouSUnMfFr1PTyDSYu" target="_blank" rel="noreferrer">Vault #1 8d7DX9</a>
+        <a class="bv-pill cyan" href="https://solscan.io/account/EYbeGUy84zdLysjmPqYQrF8JRiaQFQoD1jpMQ2wwLP8u" target="_blank" rel="noreferrer">Venue EYbeGU</a>
+        <a class="bv-pill cyan" href="https://solscan.io/account/4GMosNshmdiXDScFwLktWMLLn6u9Z8CEnhykPnVywbMy" target="_blank" rel="noreferrer">Short 4GMosN</a>
+        <a class="bv-pill cyan" href="https://solscan.io/account/HN3AyB868bhP88weq8r9E5aq615pdr2xwzWgMjRkjxmV" target="_blank" rel="noreferrer">Binary HN3AyB</a>
+      </div>
+      <div class="bv-live-right">
+        <a class="bv-cta" href="/">MINT toroSOL · 0% FEE</a>
+        <a class="bv-pill gold" href="https://starswar.holosol.xyz" target="_blank" rel="noreferrer">Stars War #1123</a>
+        <a class="bv-pill cyan" href="https://holosol.xyz/api/x402/t22/CbVwNM5WuBhrGbZTc1Yfxy8Ec2r85trYznuZe4uJb24D" target="_blank" rel="noreferrer">HX402</a>
+        <a class="bv-pill" href="https://holosol.xyz/pulse" target="_blank" rel="noreferrer">PULSE LIVE</a>
+      </div>
+    </div>
+    <script>
+      fetch('/api/x402/games').then(function(r){return r.ok?r.json():null}).then(function(d){
+        if(!d||!d.summary)return;
+        var f=document.getElementById('bv-floor-val');
+        var g=document.getElementById('bv-gain-val');
+        if(f&&d.summary.navFloorSol>0)f.textContent='toroSOL FLOOR '+Number(d.summary.navFloorSol).toFixed(4)+' SOL';
+        if(g&&d.summary.navGainSinceGenesisPct>0)g.textContent='+'+Math.round(d.summary.navGainSinceGenesisPct)+'% REALIZED';
+      }).catch(function(){});
+    </script>
     <div id="root"></div>
   </body>
 </html>

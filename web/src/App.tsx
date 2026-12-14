@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
   ArrowRightLeft,
@@ -14,6 +14,7 @@ import {
   Zap,
 } from 'lucide-react'
 import { CreateLaunchpadView } from './components/CreateLaunchpadView'
+import { HowCursorTour, buildCurrentHowShareUrl, readHowStepFromUrl } from './components/HowCursorTour'
 import { ExploreDiscoveryView } from './components/ExploreDiscoveryView'
 import { FleetArbTab } from './components/FleetArbTab'
 import { HolderLeaderboard } from './components/HolderLeaderboard'
@@ -22,6 +23,7 @@ import { PortfolioView } from './components/PortfolioView'
 import { RouterSwapView } from './components/RouterSwapView'
 import { SwapModal, SwapModalContext, type SwapModalOpenOptions } from './components/SwapModal'
 import { TerminalChartView } from './components/TerminalChartView'
+import { X402GamesStrip, type MintCtaStage, type ThreeWayReceipt } from './components/X402GamesStrip'
 import { YieldStrip } from './components/YieldStrip'
 import { useArenaLive } from './hooks/useArenaLive'
 import { useFleetData } from './hooks/useFleetData'
@@ -52,11 +54,28 @@ export function App() {
   const [route, setRoute] = useState<AppRoute>(() => parseRouteFromLocation())
   const [mintSubTab, setMintSubTab] = useState<MintSubTab>(getInitialMintSubTab)
   const [walletMenuOpen, setWalletMenuOpen] = useState(false)
+  const initialTermHow = useMemo(() => readHowStepFromUrl(), [])
+  const [termHowOpen, setTermHowOpen] = useState<boolean>(initialTermHow.open)
+  const [termHowStep, setTermHowStep] = useState<number>(initialTermHow.stepIdx)
+  const [termHowCopied, setTermHowCopied] = useState(false)
 
-  const [solInput, setSolInput] = useState('1.0')
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined
+    const onPop = () => {
+      const h = readHowStepFromUrl()
+      setTermHowOpen(h.open)
+      setTermHowStep(h.stepIdx)
+    }
+    window.addEventListener('popstate', onPop)
+    return () => window.removeEventListener('popstate', onPop)
+  }, [])
+
+  const [solInput, setSolInput] = useState('1')
   const [mintBusy, setMintBusy] = useState(false)
+  const [mintStage, setMintStage] = useState<MintCtaStage>('idle')
   const [mintErr, setMintErr] = useState<string | null>(null)
   const [mintTx, setMintTx] = useState<string | null>(null)
+  const [threeWayReceipt, setThreeWayReceipt] = useState<ThreeWayReceipt | null>(null)
 
   // 1-Click Instant Redeem (ReserveStake + SanctumReserve)
   const [redeemInput, setRedeemInput] = useState('0.5')
@@ -68,6 +87,8 @@ export function App() {
   const [redeemTx, setRedeemTx] = useState<string | null>(null)
 
   const [showWalletPicker, setShowWalletPicker] = useState(false)
+  const [pendingWalletAction, setPendingWalletAction] = useState<'mint' | 'redeem' | 'launch' | null>(null)
+  const pendingLaunchCbRef = useRef<((w: import('./lib/types').ConnectedWallet) => void) | null>(null)
 
   useEffect(() => {
     if (!showWalletPicker) return undefined
@@ -211,32 +232,111 @@ export function App() {
     window.setTimeout(() => setCopiedKey((curr) => (curr === key ? null : curr)), 1400)
   }
 
-  const executeBuyMint = async () => {
-    if (!wallet.connected) {
-      setShowWalletPicker(true)
-      return
-    }
+  const emitPulseLoopBeacon = useCallback(
+    (payload: {
+      kind: 'ui_cta' | 'onchain_sim' | 'x402_paid'
+      slot?: number
+      evBps?: number
+      txSig?: string | null
+      action?: string
+      amount?: string
+      player?: string
+    }) => {
+      try {
+        void fetch('https://holosol.xyz/pulse/api/ingest', {
+          method: 'POST',
+          keepalive: true,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            origin: 'torosol.fun',
+            kind: payload.kind,
+            slot: payload.slot ?? live.liveSlot ?? 0,
+            evBps: payload.evBps ?? 0,
+            txSig: payload.txSig ?? null,
+            ...(payload.action ? { action: payload.action } : {}),
+            ...(payload.amount ? { amount: payload.amount } : {}),
+            ...(payload.player ? { player: payload.player } : {}),
+            source: typeof navigator !== 'undefined' && navigator.webdriver ? 'house' : 'outside',
+          }),
+        }).catch(() => {})
+      } catch {
+        // Non-fatal fire-and-forget beacon
+      }
+    },
+    [live.liveSlot],
+  )
+
+  const executeBuyMint = async (walletOverride?: import('./lib/types').ConnectedWallet | null) => {
     const num = Number(solInput)
     if (!Number.isFinite(num) || num <= 0) {
       setMintErr('Enter a positive SOL amount')
       return
     }
     setMintBusy(true)
+    setMintStage(walletOverride || wallet.connected ? 'simulating' : 'wallet')
     setMintErr(null)
     setMintTx(null)
+    emitPulseLoopBeacon({
+      kind: 'ui_cta',
+      slot: live.liveSlot,
+      action: 'MINT_TAP',
+      amount: `${num} SOL`,
+    })
     try {
+      const activeWallet = walletOverride ?? (await wallet.connectOneTap())
+      if (!activeWallet) {
+        // 2+ wallets installed (no remembered choice) or 0 installed: open neutral Multi-Wallet Modal
+        setMintStage('idle')
+        setPendingWalletAction('mint')
+        setShowWalletPicker(true)
+        return
+      }
+      setMintStage('simulating')
       const res = await fetch('/api/prepare-mint', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ payer: wallet.connected.address, solAmount: num }),
+        body: JSON.stringify({ payer: activeWallet.address, solAmount: num }),
       })
       const json = (await res.json()) as PrepareMintResponse & { error?: string }
       if (!res.ok) throw new Error(json.error || 'Could not prepare buy transaction')
       if (json.simulation && !json.simulation.ok) {
         throw new Error(`Simulation failed: ${JSON.stringify(json.simulation.err ?? 'insufficient balance')}`)
       }
-      const sig = await wallet.signAndBroadcast(json.unsignedTxBase64)
+      setThreeWayReceipt({
+        status: 'sim',
+        slot: live.liveSlot,
+        label: 'SIM OK',
+        detail: `${json.solAmount.toFixed(3)} SOL -> +${json.estimatedToroOut.toFixed(4)} toroSOL`,
+      })
+      setMintStage('signing')
+      emitPulseLoopBeacon({
+        kind: 'onchain_sim',
+        slot: live.liveSlot,
+        action: 'MINT_SIM',
+        amount: `${json.solAmount.toFixed(3)} SOL`,
+        player: shortAddr(activeWallet.address, 4),
+      })
+      const sig = await wallet.signAndBroadcast(json.unsignedTxBase64, activeWallet)
       setMintTx(sig)
+      setMintStage('confirmed')
+      window.setTimeout(() => {
+        setMintStage((curr) => (curr === 'confirmed' ? 'idle' : curr))
+      }, 2400)
+      setThreeWayReceipt({
+        status: 'confirmed',
+        slot: live.liveSlot,
+        label: 'TX CONFIRMED',
+        detail: `${json.solAmount.toFixed(3)} SOL -> +${json.estimatedToroOut.toFixed(4)} toroSOL`,
+        txSig: sig,
+      })
+      emitPulseLoopBeacon({
+        kind: 'onchain_sim',
+        slot: live.liveSlot,
+        action: 'MINT_CONFIRMED',
+        amount: `${json.solAmount.toFixed(3)} SOL`,
+        player: shortAddr(activeWallet.address, 4),
+        txSig: sig,
+      })
       live.injectLocalEvent({
         id: sig,
         signature: sig,
@@ -247,23 +347,23 @@ export function App() {
         detail: `${json.solAmount.toFixed(4)} SOL -> ${json.estimatedToroOut.toFixed(4)} toroSOL`,
         toroDelta: json.estimatedToroOut,
         solDelta: -json.solAmount,
-        actor: wallet.connected.address,
+        actor: activeWallet.address,
         err: false,
       })
       void live.refresh()
       void wallet.refreshBalances()
     } catch (e: any) {
+      setMintStage('error')
+      window.setTimeout(() => {
+        setMintStage((curr) => (curr === 'error' ? 'idle' : curr))
+      }, 1600)
       setMintErr(e?.message || 'Buy transaction failed')
     } finally {
       setMintBusy(false)
     }
   }
 
-  const executeRedeem = async () => {
-    if (!wallet.connected) {
-      setShowWalletPicker(true)
-      return
-    }
+  const executeRedeem = async (walletOverride?: import('./lib/types').ConnectedWallet | null) => {
     const num = Number(redeemInput)
     if (!Number.isFinite(num) || num <= 0) {
       setRedeemErr('Enter a positive toroSOL amount to redeem')
@@ -272,13 +372,20 @@ export function App() {
     setRedeemBusy(true)
     setRedeemErr(null)
     setRedeemTx(null)
+    emitPulseLoopBeacon({ kind: 'ui_cta', slot: live.liveSlot })
     try {
+      const activeWallet = walletOverride ?? (await wallet.connectOneTap())
+      if (!activeWallet) {
+        setPendingWalletAction('redeem')
+        setShowWalletPicker(true)
+        return
+      }
       const res = await fetch('/api/prepare-burn', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           mode: 'redeem',
-          payer: wallet.connected.address,
+          payer: activeWallet.address,
           toroAmount: num,
         }),
       })
@@ -290,8 +397,16 @@ export function App() {
       }
       const b64 = json.txBase64 || json.unsignedTxBase64
       if (!b64) throw new Error('Missing transaction payload from redeem router')
-      const sig = await wallet.signAndBroadcast(b64)
+      const sig = await wallet.signAndBroadcast(b64, activeWallet)
       setRedeemTx(sig)
+      setThreeWayReceipt({
+        status: 'confirmed',
+        slot: live.liveSlot,
+        label: 'REDEEM CONFIRMED',
+        detail: `${num.toFixed(4)} toroSOL -> ${json.estSolOut.toFixed(4)} SOL`,
+        txSig: sig,
+      })
+      emitPulseLoopBeacon({ kind: 'onchain_sim', slot: live.liveSlot, txSig: sig })
       live.injectLocalEvent({
         id: sig,
         signature: sig,
@@ -309,7 +424,7 @@ export function App() {
         detail: `${num.toFixed(4)} toroSOL -> ${json.estSolOut.toFixed(4)} SOL (${json.feeBreakdown.totalFeeBps.toFixed(1)}bp)`,
         toroDelta: -num,
         solDelta: json.estSolOut,
-        actor: wallet.connected.address,
+        actor: activeWallet.address,
         err: false,
       })
       void live.refresh()
@@ -344,11 +459,11 @@ export function App() {
         torosolPool: CHAIN.ORCA_SOL_POOL,
         aggroPreset: 'MostAggro',
         feeMode: 'AutoTwap',
-        currentFeeBps: state?.backing.transferFeeBps ?? 200,
-        navFloorSol: state?.prices.navSol ?? 2.36,
-        spotPriceSol: state?.pools.solToro.spotSolPerToro ?? state?.prices.navSol ?? 2.38,
-        premiumBps: 140,
-        tvlSol: state?.backing.tvlSol ?? 22.6,
+        currentFeeBps: state?.backing.transferFeeBps ?? 500,
+        navFloorSol: state?.prices.navSol ?? 3.2849,
+        spotPriceSol: state?.pools.solToro.spotSolPerToro ?? state?.prices.navSol ?? 3.4649,
+        premiumBps: 548,
+        tvlSol: state?.backing.tvlSol ?? 23.69,
         vol24hUsd: state?.prices.vol24hUsd ?? 0,
         totalBurned: indexer.totalBurntToroSol,
         totalToroSolBurned: indexer.totalBurntToroSol,
@@ -359,8 +474,8 @@ export function App() {
     )
   }, [indexer.assets, indexer.totalBurntToroSol, activeTerminalMint, state])
 
-  const navSol = state?.prices.navSol ?? fleetData.fleet?.summary.navSol ?? 2.36
-  const solUsd = state?.prices.solUsd ?? 72.15
+  const navSol = state?.prices.navSol ?? fleetData.fleet?.summary.navSol ?? 3.2849
+  const solUsd = state?.prices.solUsd ?? 57.5
   const solAmtNum = Number(solInput)
   const estToroOut = Number.isFinite(solAmtNum) && solAmtNum > 0 && navSol > 0 ? solAmtNum / navSol : 0
   const redeemAmtNum = Number(redeemInput)
@@ -399,11 +514,65 @@ export function App() {
     signAndBroadcast: wallet.signAndBroadcast,
   }
 
+  const isCreamForgeRoute = route.view === 'create'
+
   return (
     <FxContext.Provider value={false}>
       <SwapModalContext.Provider value={swapModalCtx}>
+      {isCreamForgeRoute ? (
+        <CreateLaunchpadView
+          initialMode={route.mode}
+          initialAggro={route.aggro}
+          initialUnderlying={route.underlying}
+          assets={indexer.assets}
+          rigs={indexer.rigs}
+          events={indexer.events}
+          walletAddress={wallet.connected?.address ?? null}
+          walletConnected={Boolean(wallet.connected)}
+          onOpenConnectWallet={() => {
+            pendingLaunchCbRef.current = null
+            setPendingWalletAction(null)
+            setShowWalletPicker(true)
+          }}
+          onConnectOneTap={wallet.connectOneTap}
+          onRequestWalletLaunch={(cb) => {
+            pendingLaunchCbRef.current = cb
+            setPendingWalletAction('launch')
+            setShowWalletPicker(true)
+          }}
+          onSignAndBroadcast={wallet.signAndBroadcast}
+          onSignAndBroadcastBatch={wallet.signAndBroadcastBatch}
+          onRefreshBalances={wallet.refreshBalances}
+          onRefreshAssets={indexer.refreshAll}
+          onSyncQuery={(patch) =>
+            navigate(
+              {
+                ...route,
+                mode: patch.mode ?? route.mode,
+                aggro: patch.aggro ?? route.aggro,
+                underlying: patch.underlying ?? route.underlying,
+              },
+              true,
+            )
+          }
+          onNavigateToken={(mint, opts) =>
+            navigate({
+              view: 'terminal',
+              mint,
+              tf: '15m',
+              action: opts?.action ?? 'trade',
+              ref: wallet.connected?.address ?? null,
+            })
+          }
+          onNavigateExplore={() =>
+            navigate({ view: 'explore', sort: 'new', kind: 'all', aggro: 'all', q: '' })
+          }
+          toroNavSol={navSol}
+          solUsd={solUsd}
+        />
+      ) : (
       <div className="arena-shell" data-fx="off">
-        {/* SINGLE-ROW CONSUMER HEADER: Brand + 4 Plain Links + Connect */}
+        {/* SINGLE-ROW CONSUMER HEADER: Brand + Links + Cream-Candy Wrap Forge Pill + Connect */}
         <header className="hud-bar">
           <div className="hud-left">
             <a
@@ -441,6 +610,17 @@ export function App() {
                 <Flame size={13} />
                 Buy
               </button>
+              <a
+                href="/wrap"
+                className="site-nav-btn cc-candy-nav"
+                style={{ textDecoration: 'none' }}
+                onClick={(e) => {
+                  e.preventDefault()
+                  navigate({ view: 'create', mode: 'wrap', aggro: 'aggro', underlying: CHAIN.TORO_MINT })
+                }}
+              >
+                wrap forge
+              </a>
               <button
                 type="button"
                 className={`site-nav-btn ${route.view === 'explore' ? 'active' : ''}`}
@@ -459,11 +639,11 @@ export function App() {
               </button>
               <button
                 type="button"
-                className={`site-nav-btn ${route.view === 'create' ? 'active' : ''}`}
-                onClick={() => navigate({ view: 'create', mode: 'lst', aggro: 'aggro', underlying: '' })}
+                className={`site-nav-btn ${route.view === 'fleet' ? 'active' : ''}`}
+                onClick={() => navigate({ view: 'fleet', rig: null, subview: 'map' })}
               >
                 <Rocket size={13} />
-                Launch
+                Fleet
               </button>
               <a
                 href="/blender/"
@@ -487,6 +667,40 @@ export function App() {
           </div>
 
           <div className="hud-right">
+            <div className="hud-how-group">
+              <button
+                type="button"
+                className="hud-how-btn"
+                data-testid="header-how-btn"
+                title="Play interactive ?how tour"
+                onClick={() => {
+                  setTermHowStep(0)
+                  setTermHowOpen(true)
+                  if (typeof window !== 'undefined') {
+                    const u = new URL(window.location.href)
+                    u.searchParams.set('how', '1')
+                    window.history.pushState(null, '', u.pathname + '?' + u.searchParams.toString())
+                  }
+                }}
+              >
+                ? how
+              </button>
+              <button
+                type="button"
+                className="hud-how-copy"
+                data-testid="header-copy-how-btn"
+                title="Copy shareable ?how tour link"
+                onClick={() => {
+                  const link = buildCurrentHowShareUrl(1)
+                  navigator.clipboard?.writeText(link).catch(() => {})
+                  setTermHowCopied(true)
+                  window.setTimeout(() => setTermHowCopied(false), 1500)
+                }}
+              >
+                {termHowCopied ? <Check size={11} className="pos" /> : <Copy size={11} />}
+                <span>{termHowCopied ? 'copied ?how!' : 'link ?how'}</span>
+              </button>
+            </div>
             {wallet.connected ? (
               <div className="d4-wallet-wrap">
                 <button
@@ -538,6 +752,35 @@ export function App() {
         </header>
 
         <main className="container">
+          <X402GamesStrip
+            state={state}
+            liveSlot={live.liveSlot}
+            events={live.events}
+            solInput={solInput}
+            onChangeSolInput={(v) => {
+              setSolInput(v)
+              setMintSubTab('mint')
+            }}
+            onMintNow={() => {
+              setMintSubTab('mint')
+              if (route.view !== 'terminal') {
+                navigate({ view: 'terminal', mint: CHAIN.TORO_MINT, tf: '15m', action: 'mint', ref: null })
+              }
+              void executeBuyMint()
+            }}
+            mintBusy={mintBusy}
+            mintStage={mintStage}
+            mintErr={mintErr}
+            walletConnected={Boolean(wallet.connected)}
+            walletAddress={wallet.connected?.address ?? null}
+            walletName={wallet.connected?.name ?? null}
+            onOpenWalletModal={() => {
+              setPendingWalletAction(null)
+              setShowWalletPicker(true)
+            }}
+            receipt={threeWayReceipt}
+          />
+
           {live.error && (
             <div className="sim-box bad" style={{ marginBottom: 14 }}>
               Live RPC sync notice: {live.error}. Retrying automatically.
@@ -667,11 +910,13 @@ export function App() {
                             <span className="token-pill">SOL</span>
                           </div>
                           <div className="d4-chip-row">
-                            {(wallet.solBalance !== null && wallet.solBalance > 0.015
-                              ? ['0.5', '1']
-                              : ['0.1', '0.5', '1']
-                            ).map((v) => (
-                              <button key={v} type="button" className="copy-mini" onClick={() => setSolInput(v)}>
+                            {(['0.1', '1', '5'] as const).map((v) => (
+                              <button
+                                key={v}
+                                type="button"
+                                className={`copy-mini ${Number(solInput) === Number(v) ? 'x402-dock-chip-active' : ''}`}
+                                onClick={() => setSolInput(v)}
+                              >
                                 {v} SOL
                               </button>
                             ))}
@@ -705,14 +950,15 @@ export function App() {
                         <button
                           type="button"
                           className="cta-primary"
+                          data-how-step="term-cta"
                           disabled={mintBusy}
                           onClick={() => void executeBuyMint()}
                         >
                           <Zap size={15} />
-                          {mintBusy ? 'Confirming...' : 'Buy toroSOL'}
+                          {mintBusy ? 'Confirming...' : 'MINT toroSOL · 0% FEE'}
                         </button>
                         <div className="d4-micro-note">
-                          Backed 100% in SOL · 0% mint fee
+                          SP12tWFx 100% SOL · 0% mint · 0.15% floor exit · non-custodial wallet sign
                         </div>
                       </>
                     ) : (
@@ -937,46 +1183,6 @@ export function App() {
                 openSwapModal({ inMint: inM, outMint: outM, amount: amt || '0.05' })
               }
             />
-          ) : route.view === 'create' ? (
-            /* =============================================================== */
-            /* ROUTE 3: LAUNCHPAD CREATE FLOW (/create)                        */
-            /* =============================================================== */
-            <CreateLaunchpadView
-              initialMode={route.mode}
-              initialAggro={route.aggro}
-              initialUnderlying={route.underlying}
-              assets={indexer.assets}
-              walletAddress={wallet.connected?.address ?? null}
-              walletConnected={Boolean(wallet.connected)}
-              onOpenConnectWallet={() => setShowWalletPicker(true)}
-              onSignAndBroadcast={wallet.signAndBroadcast}
-              onRefreshBalances={wallet.refreshBalances}
-              onSyncQuery={(patch) =>
-                navigate(
-                  {
-                    ...route,
-                    mode: patch.mode ?? route.mode,
-                    aggro: patch.aggro ?? route.aggro,
-                    underlying: patch.underlying ?? route.underlying,
-                  },
-                  true,
-                )
-              }
-              onNavigateToken={(mint, opts) =>
-                navigate({
-                  view: 'terminal',
-                  mint,
-                  tf: '15m',
-                  action: opts?.action ?? 'trade',
-                  ref: wallet.connected?.address ?? null,
-                })
-              }
-              onNavigateExplore={() =>
-                navigate({ view: 'explore', sort: 'new', kind: 'all', aggro: 'all', q: '' })
-              }
-              toroNavSol={navSol}
-              solUsd={solUsd}
-            />
           ) : route.view === 'router' ? (
             /* =============================================================== */
             /* ROUTE 4: PERMISSIONLESS ROUTER (/router)                        */
@@ -1174,8 +1380,8 @@ export function App() {
               <a href="/.well-known/mcp.json" target="_blank" rel="noopener noreferrer">MCP</a>
               <a href={LINKS.GITHUB} target="_blank" rel="noreferrer">GitHub</a>
               <a href={LINKS.STACCGOLDMINE} target="_blank" rel="noreferrer">staccgoldmine.fun</a>
-              <a href={LINKS.SOLSCAN_PROTOCOL} target="_blank" rel="noreferrer" title="Program closed on mainnet (read-only archive)">
-                {`${CHAIN.TORO_PROTOCOL_PROGRAM.slice(0, 8)}...${CHAIN.TORO_PROTOCOL_PROGRAM.slice(-4)} (closed)`}
+              <a href={LINKS.SOLSCAN_PROTOCOL_V2} target="_blank" rel="noreferrer" title="Wave 4 sBPFv3 toro_protocol live executable on Solana mainnet">
+                {`${CHAIN.TORO_PROTOCOL_V2_PROGRAM.slice(0, 8)}...${CHAIN.TORO_PROTOCOL_V2_PROGRAM.slice(-4)} (v2 live)`}
               </a>
               <a href={LINKS.GITHUB_PROTOCOL} target="_blank" rel="noreferrer">Protocol</a>
               <a href={LINKS.LEAN_PROTOCOL} target="_blank" rel="noreferrer">Proofs</a>
@@ -1233,6 +1439,7 @@ export function App() {
           </footer>
         </main>
       </div>
+      )}
 
       <SwapModal
         open={swapModal.open}
@@ -1265,27 +1472,34 @@ export function App() {
       />
 
       {showWalletPicker &&
-        !wallet.connected &&
         typeof document !== 'undefined' &&
         createPortal(
           <div
-            className="d4-wallet-modal-backdrop"
+            className={`d4-wallet-modal-backdrop ${isCreamForgeRoute ? 'cc-modal-theme' : ''}`}
             role="dialog"
             aria-modal="true"
-            aria-label="Connect Solana Wallet"
-            onClick={() => setShowWalletPicker(false)}
+            aria-label="Choose Solana Wallet"
+            onClick={() => {
+              pendingLaunchCbRef.current = null
+              setPendingWalletAction(null)
+              setShowWalletPicker(false)
+            }}
           >
             <div className="d4-wallet-modal-card" onClick={(e) => e.stopPropagation()}>
               <div className="d4-wallet-modal-head">
                 <div className="d4-wallet-modal-title">
-                  <Wallet size={16} style={{ color: 'var(--gold)' }} />
-                  <span>Connect Solana Wallet</span>
+                  <Wallet size={16} style={{ color: isCreamForgeRoute ? '#F06292' : 'var(--gold)' }} />
+                  <span>{wallet.connected ? 'Switch Solana Wallet' : 'Choose Solana Wallet'}</span>
                 </div>
                 <button
                   type="button"
                   className="d4-swap-modal-close"
                   aria-label="Close wallet dialog"
-                  onClick={() => setShowWalletPicker(false)}
+                  onClick={() => {
+                    pendingLaunchCbRef.current = null
+                    setPendingWalletAction(null)
+                    setShowWalletPicker(false)
+                  }}
                 >
                   <X size={15} />
                 </button>
@@ -1293,34 +1507,73 @@ export function App() {
 
               {wallet.wallets.length > 0 ? (
                 <div className="d4-wallet-modal-list">
-                  {wallet.wallets.map((w) => (
+                  {wallet.wallets.map((w) => {
+                    const isCurrent = wallet.connected?.name === w.name
+                    return (
+                      <button
+                        key={w.name}
+                        type="button"
+                        className="d4-wallet-modal-item"
+                        onClick={async () => {
+                          const nextAction = pendingWalletAction
+                          const nextLaunchCb = pendingLaunchCbRef.current
+                          pendingLaunchCbRef.current = null
+                          setPendingWalletAction(null)
+                          const nextWallet = await wallet.connect(w)
+                          setShowWalletPicker(false)
+                          if (nextWallet && nextAction === 'mint') {
+                            void executeBuyMint(nextWallet)
+                          } else if (nextWallet && nextAction === 'redeem') {
+                            void executeRedeem(nextWallet)
+                          } else if (nextWallet && nextAction === 'launch' && nextLaunchCb) {
+                            nextLaunchCb(nextWallet)
+                          }
+                        }}
+                      >
+                        <span className="d4-wallet-modal-item-left">
+                          {w.icon ? (
+                            <img src={w.icon} alt="" className="d4-wallet-modal-icon" />
+                          ) : (
+                            <Wallet size={18} style={{ color: 'var(--gold)' }} />
+                          )}
+                          <span>{w.name}</span>
+                        </span>
+                        <span className="d4-wallet-modal-tag">
+                          {isCurrent ? 'Active' : pendingWalletAction ? 'Connect & Sign' : 'Connect'}
+                        </span>
+                      </button>
+                    )
+                  })}
+                  {wallet.connected && (
                     <button
-                      key={w.name}
                       type="button"
                       className="d4-wallet-modal-item"
                       onClick={async () => {
-                        await wallet.connect(w)
+                        setPendingWalletAction(null)
+                        await wallet.disconnect()
                         setShowWalletPicker(false)
                       }}
                     >
                       <span className="d4-wallet-modal-item-left">
-                        {w.icon ? (
-                          <img src={w.icon} alt="" className="d4-wallet-modal-icon" />
-                        ) : (
-                          <Wallet size={18} style={{ color: 'var(--gold)' }} />
-                        )}
-                        <span>{w.name}</span>
+                        <X size={16} style={{ color: '#ff7b91' }} />
+                        <span>Disconnect {shortAddr(wallet.connected.address, 4)}</span>
                       </span>
-                      <span className="d4-wallet-modal-tag">Connect</span>
+                      <span className="d4-wallet-modal-tag">Exit</span>
                     </button>
-                  ))}
+                  )}
                 </div>
               ) : (
                 <div className="d4-wallet-modal-list">
                   {[
-                    { name: 'Solflare', url: 'https://solflare.com/download' },
-                    { name: 'Phantom', url: 'https://phantom.app/download' },
-                    { name: 'Backpack', url: 'https://backpack.app/downloads' },
+                    {
+                      name: 'Dial.to Solana Blink (0% Mint)',
+                      url: `https://dial.to/?action=${encodeURIComponent(`solana-action:https://torosol.fun/api/actions/mint?amount=${Number(solInput) || 1}`)}`,
+                      tag: 'Open Blink',
+                    },
+                    { name: 'Backpack', url: 'https://backpack.app/downloads', tag: 'Install' },
+                    { name: 'Solflare', url: 'https://solflare.com/download', tag: 'Install' },
+                    { name: 'Phantom', url: 'https://phantom.app/download', tag: 'Install' },
+                    { name: 'Jupiter Wallet', url: 'https://jup.ag', tag: 'Install' },
                   ].map((item) => (
                     <a
                       key={item.name}
@@ -1328,13 +1581,17 @@ export function App() {
                       target="_blank"
                       rel="noreferrer"
                       className="d4-wallet-modal-item"
+                      onClick={() => {
+                        setPendingWalletAction(null)
+                        setShowWalletPicker(false)
+                      }}
                     >
                       <span className="d4-wallet-modal-item-left">
                         <Wallet size={16} style={{ color: 'var(--gold)' }} />
                         <span>{item.name}</span>
                       </span>
                       <span className="d4-wallet-modal-tag">
-                        Install <ExternalLink size={11} />
+                        {item.tag} <ExternalLink size={11} />
                       </span>
                     </a>
                   ))}
@@ -1349,6 +1606,32 @@ export function App() {
             </div>
           </div>,
           document.body,
+        )}
+        {route.view !== 'create' && termHowOpen && (
+          <HowCursorTour
+            open={termHowOpen}
+            view="terminal"
+            initialStep={termHowStep}
+            onClose={() => {
+              setTermHowOpen(false)
+              if (typeof window !== 'undefined') {
+                const u = new URL(window.location.href)
+                if (u.searchParams.has('how')) {
+                  u.searchParams.delete('how')
+                  const qs = u.searchParams.toString()
+                  window.history.replaceState(null, '', u.pathname + (qs ? `?${qs}` : ''))
+                }
+              }
+            }}
+            onStepUrlSync={(step1) => {
+              if (typeof window === 'undefined') return
+              const u = new URL(window.location.href)
+              if (u.searchParams.has('how')) {
+                u.searchParams.set('how', String(step1))
+                window.history.replaceState(null, '', u.pathname + '?' + u.searchParams.toString())
+              }
+            }}
+          />
         )}
       </SwapModalContext.Provider>
     </FxContext.Provider>

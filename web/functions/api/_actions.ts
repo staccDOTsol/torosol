@@ -15,14 +15,15 @@ import { handlePrepareMint } from './prepare-mint'
 import { handlePrepareRoute } from './prepare-route'
 import { handlePrepareCrank, type CrankActionKind } from './prepare-crank'
 import { handlePrepareCreate } from './prepare-create'
+import { handlePrepareWrapTrade } from './prepare-wrap-trade'
 import { handleGetAssets, type AssetScreenerItem } from './assets'
 import { renderBlinkCardPng } from '../../src/lib/ogImage'
 
 // ---------------------------------------------------------------------------
-// 1. Solana Actions Spec v2.2 Constants, Headers & Strict Types (0 npm deps)
+// 1. Solana Actions Spec v2.4 Constants, Headers & Strict Types (0 npm deps)
 // ---------------------------------------------------------------------------
 
-export const ACTION_SPEC_VERSION = '2.2'
+export const ACTION_SPEC_VERSION = '2.4'
 export const SOLANA_MAINNET_CAIP2 = 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp'
 export const MAX_BLINK_TX_BYTES = 1232
 
@@ -154,6 +155,10 @@ export const ACTIONS_JSON_PAYLOAD = {
     { pathPattern: '/launch', apiPath: '/api/actions/launch' },
     { pathPattern: '/launch/**', apiPath: '/api/actions/launch/**' },
     { pathPattern: '/create', apiPath: '/api/actions/launch' },
+    { pathPattern: '/wrap', apiPath: '/api/actions/wrap-trade' },
+    { pathPattern: '/wrap/coin/*', apiPath: '/api/actions/wrap-trade/*' },
+    { pathPattern: '/wrap/launch', apiPath: '/api/actions/wrap-launch' },
+    { pathPattern: '/wrap/launch/**', apiPath: '/api/actions/wrap-launch/**' },
     { pathPattern: '/deposit', apiPath: '/api/actions/deposit' },
     { pathPattern: '/short', apiPath: '/api/actions/short' },
     { pathPattern: '/long', apiPath: '/api/actions/long' },
@@ -1080,6 +1085,215 @@ export async function handleActionsLaunch(
     return actionJson(out, 200, { 'Cache-Control': 'no-store' })
   } catch (e: unknown) {
     return actionError(e instanceof Error ? e.message : 'Launch action failed', 400)
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 8b. /wrap Trade & Launch Blinks (Actions v2.4: SP12tWFx / 62sN5ruW / Fwd8W2RJ + ETZVHjJs)
+// ---------------------------------------------------------------------------
+
+export async function handleActionsWrapTrade(
+  request: Request,
+  env: WorkerEnv,
+  targetMint = '',
+): Promise<Response> {
+  if (request.method === 'OPTIONS') return actionOptions()
+  const origin = (env.PUBLIC_ORIGIN || 'https://torosol.fun').replace(/\/$/, '')
+  const url = new URL(request.url)
+  const rawMint = (targetMint || url.searchParams.get('mint') || '9XNZc3f2j4eYSPPF5YYbZ8JuCXBgCpk1giSpAdWK5QB').trim()
+  const mint = /^[1-9A-HJ-NP-Za-km-z]{32,48}$/.test(rawMint) ? rawMint : ADDR.TORO_MINT
+
+  if (request.method === 'GET' || request.method === 'HEAD') {
+    let symbol = mint === ADDR.TORO_MINT ? 'toroSOL' : 'xUSDC'
+    let floorStr = '1.0000x'
+    let burnPctStr = '10%'
+    try {
+      const assetsRes = await handleGetAssets(env)
+      const hit = assetsRes?.assets?.find((a) => a.mint === mint && a.playableNow)
+      if (hit) {
+        symbol = hit.symbol
+        floorStr = `${Number(hit.navFloorSol || 1).toFixed(4)}x`
+        burnPctStr = `${(Number(hit.currentFeeBps || 0) / 100).toFixed(Number(hit.currentFeeBps || 0) % 100 ? 1 : 0)}%`
+      }
+    } catch {}
+
+    const baseHref = `/api/actions/wrap-trade/${mint}`
+    const payload: ActionGetResponse = {
+      type: 'action',
+      icon: `${origin}/og-wrap.png`,
+      title: `Cook ${symbol} on torosol.fun/wrap (${floorStr} floor, ${burnPctStr} burn)`,
+      description: `Single-approval atomic ETZVHjJs trade for ${symbol}. Every transfer burns supply while locked backing stays full.`,
+      label: `Cook 0.25 SOL -> ${symbol}`,
+      links: {
+        actions: [
+          { type: 'transaction', label: `Cook 0.25 SOL`, href: `${baseHref}?action=cook&amount=0.25` },
+          { type: 'transaction', label: `Cook 0.5 SOL`, href: `${baseHref}?action=cook&amount=0.5` },
+          { type: 'transaction', label: `Cook 1 SOL`, href: `${baseHref}?action=cook&amount=1` },
+          {
+            type: 'transaction',
+            label: `Cook Custom SOL`,
+            href: `${baseHref}?action=cook&amount={amount}`,
+            parameters: [
+              { type: 'number', name: 'amount', label: 'SOL amount (e.g. 0.25)', required: true, min: 0.01, max: 100 },
+            ],
+          },
+          {
+            type: 'transaction',
+            label: `Unwrap ${symbol} -> SOL`,
+            href: `${baseHref}?action=uncook&amount={amount}`,
+            parameters: [
+              { type: 'number', name: 'amount', label: `${symbol} amount to unwrap`, required: true, min: 0.001 },
+            ],
+          },
+        ],
+      },
+    }
+    const res = actionJson(payload, 200, { 'Cache-Control': 'public, max-age=30' })
+    return request.method === 'HEAD' ? new Response(null, { status: 200, headers: res.headers }) : res
+  }
+
+  if (request.method !== 'POST') return actionError(`Method ${request.method} not allowed`, 405)
+
+  try {
+    const body = (await request.json().catch(() => null)) as ActionPostRequest | null
+    const account = String(body?.account || '').trim()
+    if (!account || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(account)) {
+      return actionError('Missing or invalid Solana account pubkey', 400)
+    }
+    const rawAction = String(url.searchParams.get('action') || body?.data?.action || 'cook').toLowerCase()
+    const action: 'cook' | 'uncook' | 'crank' =
+      rawAction === 'uncook' || rawAction === 'unwrap' ? 'uncook' : rawAction === 'crank' ? 'crank' : 'cook'
+    const amount = Number(url.searchParams.get('amount') ?? body?.data?.amount ?? 0.25)
+    if (!Number.isFinite(amount) || amount <= 0) {
+      return actionError('Invalid amount; must be > 0', 400)
+    }
+
+    const built = (await handlePrepareWrapTrade(env, {
+      action,
+      mint,
+      payer: account,
+      amount,
+      fundingMode: action === 'cook' ? 'sol' : 'auto',
+      outputMode: 'sol',
+      slippageBps: 150,
+    })) as Record<string, unknown>
+
+    if (!built.ok || !built.playableNow || typeof built.unsignedTxBase64 !== 'string') {
+      return actionError(String(built.error || 'Unable to build unsigned /wrap transaction'), 400)
+    }
+    const txBytes = base64ToBytes(built.unsignedTxBase64).length
+    if (txBytes > MAX_BLINK_TX_BYTES) {
+      return actionError(`Built tx exceeds ${MAX_BLINK_TX_BYTES}B Solana Blink limit (${txBytes}B)`, 400)
+    }
+
+    const out: ActionPostResponse = {
+      type: 'transaction',
+      transaction: built.unsignedTxBase64,
+      message: `${action === 'cook' ? 'Cook' : action === 'uncook' ? 'Unwrap' : 'Crank'} ${mint.slice(0, 6)}... via ${String(built.composedVia || built.programId || 'torosol.fun').slice(0, 8)} (${txBytes}B)`,
+    }
+    return actionJson(out, 200, { 'Cache-Control': 'no-store' })
+  } catch (e: unknown) {
+    return actionError(e instanceof Error ? e.message : 'Wrap trade Blink failed', 400)
+  }
+}
+
+export async function handleActionsWrapLaunch(
+  request: Request,
+  env: WorkerEnv,
+  _sub = '',
+): Promise<Response> {
+  if (request.method === 'OPTIONS') return actionOptions()
+  const origin = (env.PUBLIC_ORIGIN || 'https://torosol.fun').replace(/\/$/, '')
+  const url = new URL(request.url)
+
+  if (request.method === 'GET' || request.method === 'HEAD') {
+    const payload: ActionGetResponse = {
+      type: 'action',
+      icon: `${origin}/og-wrap.png`,
+      title: 'Launch an Up-Only /wrap Coin on torosol.fun (0..99% Burn Tax)',
+      description:
+        'Pick any SPL or Token-2022 coin and burn tax (0..99%). Auto-routes to live 62sN5ruW (<=10%) or Fwd8W2RJ (>10%..99%) in 1 wallet signature.',
+      label: 'Launch 5% Burn xUSDC',
+      links: {
+        actions: [
+          {
+            type: 'transaction',
+            label: 'Launch 5% xUSDC (62sN5ruW)',
+            href: `/api/actions/wrap-launch?underlyingMint=${ADDR.USDC_MINT}&symbol=xUSDC&name=UpOnly+USDC&transferFeeBps=500`,
+          },
+          {
+            type: 'transaction',
+            label: 'Launch 10% xSOL (62sN5ruW)',
+            href: `/api/actions/wrap-launch?underlyingMint=${ADDR.WSOL_MINT}&symbol=xSOL&name=UpOnly+SOL&transferFeeBps=1000`,
+          },
+          {
+            type: 'transaction',
+            label: 'Launch 25% sUSDC (Fwd8W2RJ)',
+            href: `/api/actions/wrap-launch?underlyingMint=${ADDR.USDC_MINT}&symbol=sUSDC&name=Spicy+USDC&transferFeeBps=2500`,
+          },
+          {
+            type: 'transaction',
+            label: 'Launch Custom /wrap Coin',
+            href: '/api/actions/wrap-launch?underlyingMint={underlyingMint}&symbol={symbol}&burnTaxPct={burnTaxPct}',
+            parameters: [
+              { type: 'text', name: 'underlyingMint', label: 'Underlying mint pubkey (e.g. USDC/SOL)', required: true },
+              { type: 'text', name: 'symbol', label: 'Ticker symbol (e.g. xBONK)', required: true },
+              { type: 'number', name: 'burnTaxPct', label: 'Burn tax % (0 to 99)', required: true, min: 0, max: 99 },
+            ],
+          },
+        ],
+      },
+    }
+    const res = actionJson(payload, 200, { 'Cache-Control': 'public, max-age=30' })
+    return request.method === 'HEAD' ? new Response(null, { status: 200, headers: res.headers }) : res
+  }
+
+  if (request.method !== 'POST') return actionError(`Method ${request.method} not allowed`, 405)
+
+  try {
+    const body = (await request.json().catch(() => null)) as ActionPostRequest | null
+    const account = String(body?.account || '').trim()
+    if (!account || !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(account)) {
+      return actionError('Missing or invalid Solana account pubkey', 400)
+    }
+    const underlyingMint = String(url.searchParams.get('underlyingMint') || body?.data?.underlyingMint || ADDR.USDC_MINT).trim()
+    const symbol = String(url.searchParams.get('symbol') || body?.data?.symbol || 'xWRAP').trim().slice(0, 10)
+    const name = String(url.searchParams.get('name') || body?.data?.name || `Up-Only ${symbol}`).trim().slice(0, 32)
+    const rawBps = url.searchParams.get('transferFeeBps')
+    const rawPct = url.searchParams.get('burnTaxPct') ?? body?.data?.burnTaxPct
+    const transferFeeBps =
+      rawBps !== null
+        ? Math.max(0, Math.min(9900, Math.round(Number(rawBps))))
+        : rawPct !== undefined
+          ? Math.max(0, Math.min(9900, Math.round(Number(rawPct) * 100)))
+          : 500
+
+    const created = await handlePrepareCreate(env, {
+      creator: account,
+      mode: 'wrap',
+      underlyingMint,
+      symbol,
+      name,
+      transferFeeBps,
+      bootstrapPool: false,
+    })
+
+    if (!created.unsignedTxBase64) {
+      return actionError('Failed to build unsigned /wrap launch transaction', 400)
+    }
+    const txBytes = base64ToBytes(created.unsignedTxBase64).length
+    if (txBytes > MAX_BLINK_TX_BYTES) {
+      return actionError(`Built tx exceeds ${MAX_BLINK_TX_BYTES}B Solana Blink limit (${txBytes}B)`, 400)
+    }
+
+    const out: ActionPostResponse = {
+      type: 'transaction',
+      transaction: created.unsignedTxBase64,
+      message: `Launch ${symbol} (${(transferFeeBps / 100).toFixed(1)}% burn tax, mint ${created.mint.slice(0, 8)}..., ${txBytes}B)`,
+    }
+    return actionJson(out, 200, { 'Cache-Control': 'no-store' })
+  } catch (e: unknown) {
+    return actionError(e instanceof Error ? e.message : 'Wrap launch Blink failed', 400)
   }
 }
 
