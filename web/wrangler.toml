@@ -35,6 +35,7 @@ run_worker_first = [
   "/skill.md",
   "/robots.txt",
   "/sitemap.xml",
+  "/privacy",
   "/api/*",
   "/token/*",
   "/mint",

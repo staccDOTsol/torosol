@@ -94,6 +94,7 @@ interface McpToolDef {
   title: string
   description: string
   annotations: {
+    title?: string
     readOnlyHint: boolean
     destructiveHint: boolean
     idempotentHint: boolean
@@ -795,7 +796,16 @@ async function handleSingleJsonRpc(
       case 'ping':
         return { jsonrpc: '2.0', id, result: {} }
       case 'tools/list':
-        return { jsonrpc: '2.0', id, result: { tools: MCP_TOOLS } }
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            tools: MCP_TOOLS.map((t) => ({
+              ...t,
+              annotations: { title: t.title, ...t.annotations },
+            })),
+          },
+        }
       case 'tools/call': {
         const toolName = String(params.name || '')
         const toolArgs = (params.arguments && typeof params.arguments === 'object' ? params.arguments : {}) as Record<string, any>
@@ -981,7 +991,12 @@ export function buildMcpServerCard(origin = 'https://torosol.fun') {
     ],
     authentication: { required: false, schemes: [] },
     capabilities: { tools: { listChanged: false }, resources: { listChanged: false }, prompts: { listChanged: false } },
-    tools: MCP_TOOLS.map((t) => ({ name: t.name, title: t.title, description: t.description, annotations: t.annotations })),
+    tools: MCP_TOOLS.map((t) => ({
+      name: t.name,
+      title: t.title,
+      description: t.description,
+      annotations: { title: t.title, ...t.annotations },
+    })),
     resources: MCP_RESOURCES.map((r) => r.uri),
     prompts: MCP_PROMPTS.map((p) => p.name),
   }

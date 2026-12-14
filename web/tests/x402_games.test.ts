@@ -1774,6 +1774,31 @@ describe('torosol.fun holosol.game.v1 Verifiable x402 Games, Parlay Wares & Disc
       expect(robRes.headers.get('Link')).not.toContain('holosol.xyz')
       expect(await robRes.text()).toContain('Content-Signal: search=yes, ai-input=yes, ai-train=yes')
 
+      // Claude Connector 0-suggestions readiness: /privacy 200 text/html + sitemap + annotations.title on 100% tools (#1348)
+      const privRes = await worker.fetch(new Request('https://torosol.fun/privacy'), env, makeCtx())
+      expect(privRes.status).toBe(200)
+      expect(privRes.headers.get('Content-Type')).toContain('text/html')
+      const smTxt = await (await worker.fetch(new Request('https://torosol.fun/sitemap.xml'), env, makeCtx())).text()
+      expect(smTxt).toContain('https://torosol.fun/privacy')
+      const mcpToolsCheck = await (
+        await worker.fetch(
+          new Request('https://torosol.fun/mcp', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ jsonrpc: '2.0', id: 77, method: 'tools/list', params: {} }),
+          }),
+          env,
+          makeCtx(),
+        )
+      ).json() as any
+      for (const tool of mcpToolsCheck.result.tools) {
+        expect(tool.annotations?.title).toBe(tool.title)
+        expect(typeof tool.annotations?.readOnlyHint).toBe('boolean')
+        expect(typeof tool.annotations?.destructiveHint).toBe('boolean')
+        expect(typeof tool.annotations?.idempotentHint).toBe('boolean')
+        expect(typeof tool.annotations?.openWorldHint).toBe('boolean')
+      }
+
       // 7f. Schema.org WebAPI JSON-LD & WebMCP source verification
       const indexHtml = fs.readFileSync(path.join(import.meta.dir, '..', 'index.html'), 'utf8')
       expect(indexHtml).toContain('application/ld+json')

@@ -1903,6 +1903,19 @@ export default {
     if (pathname === '/sitemap.xml') {
       return handleSitemapRoute(request, env)
     }
+    if (pathname === '/privacy' || pathname === '/privacy/') {
+      const origin = (env.PUBLIC_ORIGIN || 'https://torosol.fun').replace(/\/$/, '')
+      const privacyHtml = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Privacy Policy | torosol.fun</title><style>body{margin:0;background:#0a0d12;color:#f8fafc;font:15px/1.6 system-ui,-apple-system,sans-serif;padding:32px 16px}main{max-width:720px;margin:0 auto;background:#111722;border:1px solid rgba(148,163,184,.18);border-radius:16px;padding:24px}h1{margin-top:0;font-size:22px}h2{font-size:16px;color:#14f195}a{color:#38bdf8}</style></head><body><main><h1>torosol.fun Privacy &amp; Data Handling Policy</h1><p>torosol.fun is a non-custodial Solana Token-2022 Up-Only LST, /wrap coin launcher, Sanctum SP12tWFx analytics, and x402 v2 MCP service operated by Dunn Creative Services / Holosol.</p><h2>1. Non-Custodial Wallet Operations</h2><p>We never ask for, receive, store, or transmit wallet private keys or seed phrases. Every transaction endpoint returns an unsigned Solana transaction for explicit signature in your own wallet.</p><h2>2. Minimal Ephemeral Operational Telemetry</h2><p>Caller IPs are hashed in an ephemeral 24-hour Cloudflare Durable Object counter solely to enforce the 3-call free trial on paid x402 game routes. Cumulative service funnel counters store aggregate counts only with zero raw IPs and zero personal credentials.</p><h2>3. No Sale of Personal Data</h2><p>We do not sell user data, embed third-party ad trackers, or retain private prompts. Contact via <a href="https://dcssquared.com">dcssquared.com</a> or <a href="${origin}/">${origin}</a>.</p></main></body></html>`
+      return new Response(request.method === 'HEAD' ? null : privacyHtml, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'public, max-age=300',
+          'Access-Control-Allow-Origin': '*',
+          Link: `<${origin}/.well-known/x402.json>; rel="payment", <${origin}/.well-known/agent-card.json>; rel="describedby", <${origin}/.well-known/api-catalog>; rel="api-catalog", <${origin}/openapi.json>; rel="service-desc", <${origin}/llms.txt>; rel="service-doc", <${origin}/.well-known/mcp/server-card.json>; rel="https://modelcontextprotocol.io/rel/server-card"`,
+        },
+      })
+    }
 
     // Standardized cumulative multi-rail funnel telemetry (0 KV writes, #1324)
     if (pathname === '/api/funnel') {

@@ -954,6 +954,7 @@ export async function handleSitemapRoute(request: Request, env: WorkerEnv): Prom
     { path: '/create', priority: '0.9', freq: 'daily' },
     { path: '/fleet', priority: '0.8', freq: 'hourly' },
     { path: '/blender/', priority: '0.95', freq: 'daily' },
+    { path: '/privacy', priority: '0.5', freq: 'monthly' },
     { path: '/portfolio', priority: '0.7', freq: 'daily' },
     { path: '/llms.txt', priority: '0.8', freq: 'hourly' },
     { path: '/openapi.json', priority: '0.8', freq: 'daily' },
