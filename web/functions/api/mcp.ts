@@ -4,6 +4,7 @@
 // 3 resources, 2 prompts, ZERO npm deps, ZERO KV writes, ZERO server signing keys!
 
 import { ADDR, rpcCall, type WorkerEnv } from './_shared'
+import { recordToroFunnelMetric } from './_funnel'
 import { buildArenaState } from './state'
 import { handleGetAssets } from './assets'
 import { handleGetCandles } from './candles'
@@ -1491,6 +1492,7 @@ export async function handleWellKnownDiscovery(
     return wellKnownJson(request, buildWellKnownX402(origin), 200, 300, 'application/json; charset=utf-8', origin)
   }
   if (path === '/.well-known/agent-card.json' || path === '/.well-known/agent.json') {
+    if (request.method === 'GET') await recordToroFunnelMetric(env, 'a2a', 'cardFetches')
     return wellKnownJson(request, buildAgentCard(origin), 200, 300, 'application/json; charset=utf-8', origin)
   }
   if (path === '/.well-known/mcp/server-card.json' || path === '/.well-known/mcp/server-card') {
@@ -1665,7 +1667,10 @@ export async function handleMcpEndpoint(
       allowTrial: false,
       requireNonEmptyBodyForTrial: true,
     })
-    if (auth.response402) return auth.response402
+    if (auth.response402) {
+      await recordToroFunnelMetric(env, 'x402', 'challenged_402')
+      return auth.response402
+    }
   }
 
   const waresLine = buildCompactWaresLine(wares)
@@ -1715,7 +1720,11 @@ export async function handleMcpEndpoint(
     'MCP-Protocol-Version': negotiatedVersion,
   }
   let trialRemaining: number | undefined
-  if (method === 'tools/call') {
+  if (method === 'initialize') {
+    await recordToroFunnelMetric(env, 'mcp', 'initializeCalls')
+  } else if (method === 'tools/list') {
+    await recordToroFunnelMetric(env, 'mcp', 'toolsListCalls')
+  } else if (method === 'tools/call') {
     const toolName = String(params.name || '')
     const gatedSpec = MCP_GATED_GAME_SPECS[toolName]
     const mustGate = Boolean(gatedSpec) || isForce402Request(request) || isScannerUserAgent(request)
@@ -1738,10 +1747,21 @@ export async function handleMcpEndpoint(
         requireNonEmptyBodyForTrial: false,
       })
       if (!auth.authorized && auth.response402) {
+        await recordToroFunnelMetric(env, 'mcp', 'toolsCall402')
+        await recordToroFunnelMetric(env, 'x402', 'challenged_402')
         return auth.response402
+      }
+      if (auth.mode === 'x402-paid' || auth.mode === 'session' || auth.mode === 'fleet') {
+        await recordToroFunnelMetric(env, 'mcp', 'toolsCallPaid')
+        await recordToroFunnelMetric(env, 'x402', 'settled_200')
+      } else if (auth.mode === 'free-trial') {
+        await recordToroFunnelMetric(env, 'mcp', 'toolsCallFree')
+        await recordToroFunnelMetric(env, 'trial', 'trialCallsServed')
       }
       extraHeaders = { ...auth.responseHeaders, 'MCP-Protocol-Version': negotiatedVersion }
       trialRemaining = auth.trialRemaining
+    } else {
+      await recordToroFunnelMetric(env, 'mcp', 'toolsCallFree')
     }
   }
 
@@ -1770,6 +1790,7 @@ export async function handleA2aEndpoint(
   }
 
   if (request.method === 'GET' || request.method === 'HEAD') {
+    if (request.method === 'GET') await recordToroFunnelMetric(env, 'a2a', 'cardFetches')
     const card = buildAgentCard(origin)
     return new Response(request.method === 'HEAD' ? null : JSON.stringify(card), {
       status: 200,
@@ -1819,6 +1840,7 @@ export async function handleA2aEndpoint(
     method === 'SendMessage' ||
     method === 'SendStreamingMessage'
   ) {
+    await recordToroFunnelMetric(env, 'a2a', 'sendMessageCalls')
     const msg = (params.message && typeof params.message === 'object' ? params.message : {}) as Record<string, unknown>
     const parts = Array.isArray(msg.parts) ? (msg.parts as Array<Record<string, unknown>>) : []
     const userText = parts

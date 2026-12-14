@@ -1,4 +1,5 @@
 import { blenderStream } from '../functions/api/_blenderStream'
+import { ALLOWED_TORO_FUNNEL_KEYS, getToroFunnelSnapshot } from '../functions/api/_funnel'
 import { ADDR, base64ToBytes, jsonResponse, parseStakePool, rpcCall, type WorkerEnv } from '../functions/api/_shared'
 import { escapeHtmlAttr, injectOgTagsIntoHtml, type OgMetaTags } from '../functions/api/_ogInject'
 import {
@@ -250,6 +251,18 @@ export class ToroIndexerDO {
             mint TEXT PRIMARY KEY,
             payload TEXT NOT NULL,
             updated_at_ms INTEGER NOT NULL
+          );
+
+          CREATE TABLE IF NOT EXISTS do_funnel_counters (
+            k TEXT PRIMARY KEY,
+            v INTEGER NOT NULL,
+            updated_at TEXT NOT NULL
+          );
+
+          CREATE TABLE IF NOT EXISTS do_funnel_meta (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            started_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
           );
         `)
       } catch {
@@ -694,6 +707,67 @@ export class ToroIndexerDO {
         )
       } catch (err) {
         return jsonResponse({ error: err instanceof Error ? err.message : 'DO trial check failed' }, 500)
+      }
+    }
+
+    // Cumulative durable multi-rail funnel counters (0 KV writes, #1324)
+    if (url.pathname === '/internal/funnel-inc' && request.method === 'POST') {
+      const body = (await request.json().catch(() => null)) as { key?: string; delta?: number } | null
+      const key = typeof body?.key === 'string' ? body.key.trim() : ''
+      if (!ALLOWED_TORO_FUNNEL_KEYS.has(key)) {
+        return jsonResponse({ error: 'Invalid funnel key' }, 400)
+      }
+      const delta = Number.isFinite(body?.delta) && Number(body?.delta) > 0 ? Math.floor(Number(body?.delta)) : 1
+      const nowIso = new Date().toISOString()
+      try {
+        this.state.storage.sql.exec(
+          'INSERT OR IGNORE INTO do_funnel_meta (id, started_at, updated_at) VALUES (1, ?1, ?1)',
+          nowIso,
+        )
+        this.state.storage.sql.exec(
+          'UPDATE do_funnel_meta SET updated_at = ?1 WHERE id = 1',
+          nowIso,
+        )
+        this.state.storage.sql.exec(
+          `INSERT INTO do_funnel_counters (k, v, updated_at) VALUES (?1, ?2, ?3)
+           ON CONFLICT(k) DO UPDATE SET v = v + excluded.v, updated_at = excluded.updated_at`,
+          key,
+          delta,
+          nowIso,
+        )
+        return jsonResponse({ ok: true, key, updatedAt: nowIso }, 200)
+      } catch (err) {
+        return jsonResponse({ error: err instanceof Error ? err.message : 'DO funnel inc failed' }, 500)
+      }
+    }
+
+    if (url.pathname === '/internal/funnel-get' && request.method === 'GET') {
+      const nowIso = new Date().toISOString()
+      try {
+        this.state.storage.sql.exec(
+          'INSERT OR IGNORE INTO do_funnel_meta (id, started_at, updated_at) VALUES (1, ?1, ?1)',
+          nowIso,
+        )
+        const meta = this.state.storage.sql
+          .exec<{ started_at: string; updated_at: string }>(
+            'SELECT started_at, updated_at FROM do_funnel_meta WHERE id = 1 LIMIT 1',
+          )
+          .toArray()[0]
+        const rows = this.state.storage.sql
+          .exec<{ k: string; v: number }>('SELECT k, v FROM do_funnel_counters')
+          .toArray()
+          .map((r) => ({ k: String(r.k), v: Number(r.v) || 0 }))
+        return jsonResponse(
+          {
+            ok: true,
+            startedAt: meta?.started_at || nowIso,
+            updatedAt: meta?.updated_at || nowIso,
+            rows,
+          },
+          200,
+        )
+      } catch (err) {
+        return jsonResponse({ error: err instanceof Error ? err.message : 'DO funnel get failed' }, 500)
       }
     }
 
@@ -1820,6 +1894,33 @@ export default {
     }
     if (pathname === '/sitemap.xml') {
       return handleSitemapRoute(request, env)
+    }
+
+    // Standardized cumulative multi-rail funnel telemetry (0 KV writes, #1324)
+    if (pathname === '/api/funnel') {
+      const origin = (env.PUBLIC_ORIGIN || 'https://torosol.fun').replace(/\/$/, '')
+      if (request.method === 'OPTIONS') {
+        return new Response(null, {
+          status: 204,
+          headers: {
+            'Access-Control-Allow-Origin': '*',
+            'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+            'Access-Control-Allow-Headers': 'Content-Type',
+          },
+        })
+      }
+      if (request.method !== 'GET' && request.method !== 'HEAD') {
+        return jsonResponse({ error: `Method ${request.method} not allowed` }, 405)
+      }
+      const funnel = await getToroFunnelSnapshot(env, origin)
+      return new Response(request.method === 'HEAD' ? null : JSON.stringify(funnel), {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'Access-Control-Allow-Origin': '*',
+        },
+      })
     }
 
     // Standardized holosol.game.v1 Verifiable x402 v2 Capital-Allocation Games

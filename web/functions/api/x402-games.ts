@@ -4,6 +4,7 @@
 // and dynamic aggregate wares headers + 402 body (#543 + #554). ZERO KV writes.
 
 import { ADDR, rpcCall, type WorkerEnv } from './_shared'
+import { recordToroFunnelMetric } from './_funnel'
 import { matchEdgeCache, putEdgeCache } from './_indexerStore'
 import {
   buildHolosolGameV1Scoreboard,
@@ -309,7 +310,13 @@ export async function handlePostX402Game(
   })
 
   if (!auth.authorized && auth.response402) {
+    await recordToroFunnelMetric(env, 'x402', 'challenged_402')
     return auth.response402
+  }
+  if (auth.mode === 'x402-paid' || auth.mode === 'session' || auth.mode === 'fleet') {
+    await recordToroFunnelMetric(env, 'x402', 'settled_200')
+  } else if (auth.mode === 'free-trial') {
+    await recordToroFunnelMetric(env, 'trial', 'trialCallsServed')
   }
 
   try {
@@ -624,6 +631,8 @@ async function handlePostX402WrapEndpoint(args: {
     wares = await getHolosolWares(ctx)
     const consumed = await consumeWrapRebuildToken(env, suppliedRebuildToken, fingerprint)
     if (!consumed.valid) {
+      await recordToroFunnelMetric(env, 'x402', 'challenged_402')
+      await recordToroFunnelMetric(env, 'wrap', endpoint === 'trade' ? 'trade402' : 'launch402')
       return build402Response({
         spec,
         origin,
@@ -657,6 +666,8 @@ async function handlePostX402WrapEndpoint(args: {
       deferSettlement: true,
     })
     if (!auth.authorized && auth.response402) {
+      await recordToroFunnelMetric(env, 'x402', 'challenged_402')
+      await recordToroFunnelMetric(env, 'wrap', endpoint === 'trade' ? 'trade402' : 'launch402')
       return auth.response402
     }
     authMode = auth.mode === 'payment-required' ? 'free-trial' : auth.mode
@@ -709,6 +720,8 @@ async function handlePostX402WrapEndpoint(args: {
   if (pendingSettlement) {
     const settled = await settleVerifiedX402Payment(pendingSettlement)
     if (!settled.ok) {
+      await recordToroFunnelMetric(env, 'x402', 'challenged_402')
+      await recordToroFunnelMetric(env, 'wrap', endpoint === 'trade' ? 'trade402' : 'launch402')
       return build402Response({
         spec,
         origin,
@@ -721,6 +734,13 @@ async function handlePostX402WrapEndpoint(args: {
     if (settled.paymentResponseHeader) {
       responseHeaders['PAYMENT-RESPONSE'] = settled.paymentResponseHeader
     }
+  }
+
+  if (settledFlag || authMode === 'x402-paid' || authMode === 'session' || authMode === 'fleet') {
+    await recordToroFunnelMetric(env, 'x402', 'settled_200')
+    await recordToroFunnelMetric(env, 'wrap', endpoint === 'trade' ? 'tradePaid' : 'launchPaid')
+  } else if (authMode === 'free-trial') {
+    await recordToroFunnelMetric(env, 'trial', 'trialCallsServed')
   }
 
   // Issue fresh 120s / 2-use rebuildToken on non-rebuild calls (0 KV writes)

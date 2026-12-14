@@ -1787,4 +1787,83 @@ describe('torosol.fun holosol.game.v1 Verifiable x402 Games, Parlay Wares & Disc
       restore()
     }
   })
+
+  test('8. Cumulative GET /api/funnel (#1324) tracks x402, wrap, mcp, a2a, and trial monotonically with 0 KV writes', async () => {
+    const restore = installDeterministicMainnetMock()
+    try {
+      const env = makeZeroKvEnv()
+      const before = (await (await worker.fetch(new Request('https://torosol.fun/api/funnel'), env, makeCtx())).json()) as any
+      expect(before.schema).toBe('holosol.funnel.v1')
+      expect(before.cumulative).toBe(true)
+      expect(before.kvWrites).toBe(0)
+
+      await worker.fetch(
+        new Request('https://torosol.fun/api/x402/game/kelly-allocator', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Holosol-Force-402': '1' },
+          body: '{}',
+        }),
+        env,
+        makeCtx(),
+      )
+      await worker.fetch(
+        new Request('https://torosol.fun/api/x402/wrap/trade', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Holosol-Force-402': '1' },
+          body: '{}',
+        }),
+        env,
+        makeCtx(),
+      )
+      await worker.fetch(
+        new Request('https://torosol.fun/api/x402/wrap/launch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Holosol-Force-402': '1' },
+          body: '{}',
+        }),
+        env,
+        makeCtx(),
+      )
+      await worker.fetch(
+        new Request('https://torosol.fun/mcp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2026-07-28' } }),
+        }),
+        env,
+        makeCtx(),
+      )
+      await worker.fetch(
+        new Request('https://torosol.fun/mcp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Holosol-Force-402': '1' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'torosol_game_kelly_allocator', arguments: {} } }),
+        }),
+        env,
+        makeCtx(),
+      )
+      await worker.fetch(new Request('https://torosol.fun/.well-known/agent-card.json'), env, makeCtx())
+      await worker.fetch(
+        new Request('https://torosol.fun/a2a', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'A2A-Version': '1.0' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 'f1', method: 'SendMessage', params: { message: { messageId: 'm1', role: 'ROLE_USER', parts: [{ text: 'status' }] } } }),
+        }),
+        env,
+        makeCtx(),
+      )
+
+      const after = (await (await worker.fetch(new Request('https://torosol.fun/api/funnel'), env, makeCtx())).json()) as any
+      expect(after.x402.challenged_402).toBe(before.x402.challenged_402 + 4)
+      expect(after.wrap.trade402).toBe(before.wrap.trade402 + 1)
+      expect(after.wrap.launch402).toBe(before.wrap.launch402 + 1)
+      expect(after.mcp.initializeCalls).toBe(before.mcp.initializeCalls + 1)
+      expect(after.mcp.toolsCall402).toBe(before.mcp.toolsCall402 + 1)
+      expect(after.a2a.cardFetches).toBe(before.a2a.cardFetches + 1)
+      expect(after.a2a.sendMessageCalls).toBe(before.a2a.sendMessageCalls + 1)
+      expect(env.kvWrites()).toBe(0)
+    } finally {
+      restore()
+    }
+  })
 })
