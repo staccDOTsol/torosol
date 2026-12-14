@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Check, Copy, RotateCcw, X } from 'lucide-react'
 
 export type HowTourView = 'discover' | 'launch' | 'coin' | 'kitchens' | 'plate' | 'terminal'
@@ -107,7 +107,9 @@ export function HowCursorTour({
   const [stepIdx, setStepIdx] = useState(0)
   const [paused, setPaused] = useState(false)
   const [copied, setCopied] = useState(false)
-  const [spot, setSpot] = useState<{ x: number; y: number; w: number; h: number; cx: number; cy: number } | null>(null)
+  const [spot, setSpot] = useState<{ x: number; y: number; w: number; h: number; cx: number; cy: number; vw: number; vh: number } | null>(null)
+  const [calloutSize, setCalloutSize] = useState<{ w: number; h: number } | null>(null)
+  const calloutRef = useRef<HTMLDivElement | null>(null)
   const timerRef = useRef<number | null>(null)
 
   useEffect(() => {
@@ -121,32 +123,45 @@ export function HowCursorTour({
 
   const measureAnchor = useCallback(() => {
     if (!open || typeof document === 'undefined') return
+    const vw = window.innerWidth
+    const vh = window.innerHeight
     const el = document.querySelector(`[data-how-step="${activeStep.anchor}"]`) as HTMLElement | null
     if (!el) {
       setSpot({
-        x: window.innerWidth / 2 - 120,
-        y: window.innerHeight / 2 - 40,
-        w: 240,
+        x: Math.max(6, vw / 2 - 120),
+        y: Math.max(6, vh / 2 - 40),
+        w: Math.min(vw - 12, 240),
         h: 80,
-        cx: window.innerWidth / 2,
-        cy: window.innerHeight / 2,
+        cx: Math.min(vw - 44, Math.max(12, vw / 2)),
+        cy: Math.min(vh - 150, Math.max(68, vh / 2)),
+        vw,
+        vh,
       })
       return
     }
     const r = el.getBoundingClientRect()
     // Gently scroll anchor into clear viewport sight if off-screen
-    if (r.top < 72 || r.bottom > window.innerHeight - 100) {
+    if (r.top < 72 || r.bottom > vh - 120) {
       el.scrollIntoView({ behavior: 'smooth', block: 'center' })
     }
     const pad = 6
     const x = Math.max(6, r.left - pad)
     const y = Math.max(6, r.top - pad)
-    const w = Math.min(window.innerWidth - 12, r.width + pad * 2)
-    const h = Math.min(window.innerHeight - 12, r.height + pad * 2)
-    const cx = Math.min(window.innerWidth - 40, Math.max(24, r.left + r.width * 0.62))
-    const cy = Math.min(window.innerHeight - 96, Math.max(76, r.top + r.height * 0.56))
-    setSpot({ x, y, w, h, cx, cy })
+    const w = Math.min(vw - 12, r.width + pad * 2)
+    const h = Math.min(vh - 12, r.height + pad * 2)
+    const cx = Math.min(vw - 44, Math.max(12, r.left + r.width * 0.62))
+    const cy = Math.min(vh - 150, Math.max(68, r.top + r.height * 0.56))
+    setSpot({ x, y, w, h, cx, cy, vw, vh })
   }, [open, activeStep.anchor])
+
+  useLayoutEffect(() => {
+    if (!open || !spot || !calloutRef.current) return
+    const w = Math.ceil(calloutRef.current.offsetWidth)
+    const h = Math.ceil(calloutRef.current.offsetHeight)
+    if (w > 0 && h > 0) {
+      setCalloutSize((prev) => (prev && Math.abs(prev.w - w) <= 1 && Math.abs(prev.h - h) <= 1 ? prev : { w, h }))
+    }
+  }, [open, stepIdx, activeStep.bubble, spot?.vw, spot?.vh])
 
   useEffect(() => {
     if (!open) return undefined
@@ -199,7 +214,30 @@ export function HowCursorTour({
 
   if (!open || !spot) return null
 
-  const bubbleOnLeft = spot.cx > (typeof window !== 'undefined' ? window.innerWidth * 0.62 : 700)
+  const edgePad = 10
+  const maxCalloutW = Math.min(300, Math.max(180, spot.vw - edgePad * 2))
+  const estW = Math.min(maxCalloutW, Math.max(140, Math.ceil(activeStep.bubble.length * 8.2 + 34)))
+  const bubbleW = Math.min(maxCalloutW, calloutSize?.w ?? estW)
+  const bubbleH = calloutSize?.h ?? 42
+  const bottomBarSafe = spot.vw <= 760 ? 132 : 88
+
+  let calloutX: number
+  let calloutY: number
+  if (spot.cx + 36 + bubbleW <= spot.vw - edgePad) {
+    calloutX = spot.cx + 36
+    calloutY = Math.max(edgePad, Math.min(spot.vh - bottomBarSafe - bubbleH, spot.cy + 10))
+  } else if (spot.cx - 10 - bubbleW >= edgePad) {
+    calloutX = spot.cx - 10 - bubbleW
+    calloutY = Math.max(edgePad, Math.min(spot.vh - bottomBarSafe - bubbleH, spot.cy + 10))
+  } else {
+    calloutX = Math.max(edgePad, Math.min(spot.vw - edgePad - bubbleW, Math.round(spot.cx - bubbleW / 2 + 16)))
+    const belowY = spot.cy + 38
+    const aboveY = spot.cy - bubbleH - 10
+    calloutY =
+      belowY + bubbleH <= spot.vh - bottomBarSafe
+        ? belowY
+        : Math.max(edgePad, aboveY)
+  }
 
   const handleCopyHow = () => {
     const share = buildCurrentHowShareUrl(stepIdx + 1)
@@ -234,23 +272,34 @@ export function HowCursorTour({
         }}
       />
 
-      {/* Animated LMGTFY gliding cursor + crisp 4-7 word speech bubble */}
-      <div
-        className={`cc-how-cursor-wrap ${activeStep.isCta ? 'cta' : ''}`}
+      {/* Animated LMGTFY gliding pointer + viewport-clamped speech bubble */}
+      <svg
+        className="cc-how-pointer"
+        width="32"
+        height="34"
+        viewBox="0 0 32 34"
+        aria-hidden="true"
         style={{
           transform: `translate3d(${spot.cx}px, ${spot.cy}px, 0)`,
         }}
       >
-        <svg className="cc-how-pointer" width="32" height="34" viewBox="0 0 32 34" aria-hidden="true">
-          <path
-            d="M4 3L27 14.5L16.8 18.2L12.5 29L4 3Z"
-            fill="#F06292"
-            stroke="#3A2418"
-            strokeWidth="2.4"
-            strokeLinejoin="round"
-          />
-        </svg>
-        <div className={`cc-how-bubble ${bubbleOnLeft ? 'left' : ''} ${activeStep.isCta ? 'cta' : ''}`}>
+        <path
+          d="M4 3L27 14.5L16.8 18.2L12.5 29L4 3Z"
+          fill="#F06292"
+          stroke="#3A2418"
+          strokeWidth="2.4"
+          strokeLinejoin="round"
+        />
+      </svg>
+      <div
+        ref={calloutRef}
+        className={`cc-how-cursor-wrap ${activeStep.isCta ? 'cta' : ''}`}
+        style={{
+          transform: `translate3d(${calloutX}px, ${calloutY}px, 0)`,
+          maxWidth: `${maxCalloutW}px`,
+        }}
+      >
+        <div className={`cc-how-bubble ${activeStep.isCta ? 'cta' : ''}`}>
           {activeStep.bubble}
         </div>
       </div>
@@ -270,7 +319,7 @@ export function HowCursorTour({
           ◀
         </button>
         <span className="cc-how-count">
-          {stepIdx + 1} / {steps.length}
+          {stepIdx + 1}/{steps.length}
         </span>
         <button
           type="button"
@@ -286,7 +335,8 @@ export function HowCursorTour({
         </button>
         <button
           type="button"
-          className="cc-how-btn"
+          className="cc-how-btn replay"
+          aria-label="Replay walkthrough"
           title="Replay walkthrough"
           onClick={() => {
             setStepIdx(0)
@@ -294,7 +344,7 @@ export function HowCursorTour({
           }}
         >
           <RotateCcw size={13} />
-          <span>replay</span>
+          <span className="cc-how-replay-label">replay</span>
         </button>
         <button
           type="button"
@@ -303,7 +353,8 @@ export function HowCursorTour({
           onClick={handleCopyHow}
         >
           {copied ? <Check size={13} /> : <Copy size={13} />}
-          <span>{copied ? 'copied' : 'copy ?how link'}</span>
+          <span className="cc-how-share-full">{copied ? 'copied' : 'copy ?how link'}</span>
+          <span className="cc-how-share-short">{copied ? 'copied' : 'copy ?how'}</span>
         </button>
         <button
           type="button"
