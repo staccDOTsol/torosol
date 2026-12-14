@@ -44,10 +44,6 @@ import {
   HOLOSOL_ARENA_URL,
   isForce402Request,
   isScannerUserAgent,
-  MPP_SOLANA_DEPOSIT_ADDRESS,
-  MPP_STRIPE_PROFILE_ID,
-  MPP_TEMPO_DEPOSIT_ADDRESS,
-  MPP_TEMPO_USDCE,
   X402_BASE_CAIP2,
   X402_BASE_USDC,
   X402_CLAIM_URL,
@@ -88,7 +84,7 @@ export const MCP_CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Headers':
     'Content-Type, Accept, Authorization, MCP-Protocol-Version, Mcp-Protocol-Version, Mcp-Session-Id, Last-Event-ID, A2A-Version, X-A2A-Extensions, PAYMENT-SIGNATURE, X-PAYMENT, SIGN-IN-WITH-X, X-Holosol-Session, X-Holosol-Force-402, X-Holosol-Fleet-Token, X-Wrap-Rebuild-Token',
   'Access-Control-Expose-Headers':
-    'Mcp-Session-Id, MCP-Protocol-Version, A2A-Version, X-A2A-Extensions, PAYMENT-REQUIRED, PAYMENT-RESPONSE, WWW-Authenticate, Payment-Receipt, X-Holosol-Arena, X-Holosol-Wares, X-Holosol-Top-EV, X-Torosol-Trial, X-Torosol-Trial-Remaining, X-Torosol-Zero-SDK-Claim, X-Wrap-Rebuild-Token, X-Wrap-Rebuild-Remaining',
+    'Mcp-Session-Id, MCP-Protocol-Version, A2A-Version, X-A2A-Extensions, PAYMENT-REQUIRED, PAYMENT-RESPONSE, X-Holosol-Arena, X-Holosol-Wares, X-Holosol-Top-EV, X-Torosol-Trial, X-Torosol-Trial-Remaining, X-Torosol-Zero-SDK-Claim, X-Wrap-Rebuild-Token, X-Wrap-Rebuild-Remaining',
   'MCP-Protocol-Version': MCP_PROTOCOL_VERSION,
 }
 
@@ -1058,8 +1054,8 @@ export function buildAgentSkillMd(origin = 'https://torosol.fun'): string {
     '## Quickstart',
     `- Free verifiable games scoreboard: \`GET ${cleanOrigin}/api/x402/games\``,
     `- Live playable /wrap coins (SP12tWFx, 62sN5ruW, Fwd8W2RJ): \`GET ${cleanOrigin}/api/assets\``,
-    `- Paid x402 v2 / MPP /wrap 1-tx trade ($0.0001 USDC, Verify -> Build -> Settle, 120s/2x free rebuild grace): \`POST ${cleanOrigin}/api/x402/wrap/trade\``,
-    `- Paid x402 v2 / MPP /wrap 0..99% launch ($0.0001 USDC): \`POST ${cleanOrigin}/api/x402/wrap/launch\``,
+    `- Paid x402 v2 /wrap 1-tx trade ($0.0001 USDC, Verify -> Build -> Settle, 120s/2x free rebuild grace): \`POST ${cleanOrigin}/api/x402/wrap/trade\``,
+    `- Paid x402 v2 /wrap 0..99% launch ($0.0001 USDC): \`POST ${cleanOrigin}/api/x402/wrap/launch\``,
     `- Streamable HTTP MCP (${MCP_TOOLS.length} titled tools): \`POST ${cleanOrigin}/mcp\``,
     `- A2A v1.0 / v0.3 JSON-RPC: \`POST ${cleanOrigin}/a2a\``,
     `- Solana Actions v2.4 Blinks: \`GET ${cleanOrigin}/actions.json\``,
@@ -1234,14 +1230,6 @@ export function buildWellKnownX402(origin = 'https://torosol.fun') {
     freeTrialPerIp: 3,
     resources: manifestSpecs.map((spec) => `${cleanOrigin}${spec.path}`),
     accepts,
-    mpp: {
-      protocol: 'draft-ryan-httpauth-payment-01',
-      stripeProfileId: MPP_STRIPE_PROFILE_ID,
-      tempoDepositAddress: MPP_TEMPO_DEPOSIT_ADDRESS,
-      tempoAsset: MPP_TEMPO_USDCE,
-      solanaDepositAddress: MPP_SOLANA_DEPOSIT_ADDRESS,
-      hostedFeePayer: true,
-    },
     wrapLaunchpad: {
       ui: `${cleanOrigin}/wrap`,
       launchUi: `${cleanOrigin}/wrap/launch`,
@@ -1318,7 +1306,7 @@ export function buildWellKnownX402(origin = 'https://torosol.fun') {
 export function buildAgentCard(origin = 'https://torosol.fun') {
   const cleanOrigin = origin.replace(/\/$/, '')
   return {
-    protocolVersion: '0.3.0',
+    protocolVersion: '1.0.0',
     preferredTransport: 'HTTP+JSON',
     additionalInterfaces: [
       { url: `${cleanOrigin}/a2a`, transport: 'JSONRPC' },
@@ -1846,7 +1834,7 @@ export async function handleA2aEndpoint(
     const replyText = [
       `torosol.fun A2A ${isV1 ? 'v1.0.1' : 'v0.3.0'} ready (${origin}).`,
       `Free live holosol.game.v1 scoreboard: GET ${origin}/api/x402/games.`,
-      `Paid x402 v2 & MPP games & /wrap builders (Solana USDC + Base USDC + X Layer USDt0): POST ${origin}/api/x402/game/{floor-arb,burn-crank,clmm-range,blender-carry,kelly-allocator,starswar-lst-pot,wrap-forge} and POST ${origin}/api/x402/wrap/{trade,launch}.`,
+      `Paid x402 v2 games & /wrap builders (Solana USDC + Base USDC + X Layer USDt0): POST ${origin}/api/x402/game/{floor-arb,burn-crank,clmm-range,blender-carry,kelly-allocator,starswar-lst-pot,wrap-forge} and POST ${origin}/api/x402/wrap/{trade,launch}.`,
       `Streamable HTTP MCP (${MCP_TOOLS.length} titled tools incl. prepare_wrap_trade & prepare_wrap_launch): POST ${origin}/mcp.`,
       `Live fleet pulse: https://holosol.xyz/pulse | First mainnet T22 x402 v2 mint HX402: CbVwNM5WuBhrGbZTc1Yfxy8Ec2r85trYznuZe4uJb24D.`,
       userText ? `Received query: ${userText.slice(0, 200)}` : '',

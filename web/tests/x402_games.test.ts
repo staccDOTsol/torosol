@@ -763,7 +763,7 @@ describe('torosol.fun holosol.game.v1 Verifiable x402 Games, Parlay Wares & Disc
         expect(xlayerAccepts.length).toBe(1)
         expect(xlayerAccepts[0].asset).toBe('0x779Ded0c9e1022225f8E0630b35a9b54bE713736')
         expect(xlayerAccepts[0].payTo).toBe('0x8A193833B5a78dB53E70e3a4a4f9bbb5975F3FC1')
-        expect(res.headers.get('WWW-Authenticate')).toContain('Payment ')
+        expect(res.headers.get('WWW-Authenticate')).toBeNull()
 
         const body = (await res.json()) as any
         expect(body.error.zeroSdkClaimEndpoint).toBe(X402_CLAIM_URL)
@@ -952,7 +952,7 @@ describe('torosol.fun holosol.game.v1 Verifiable x402 Games, Parlay Wares & Disc
         expect(cardTxt).toContain('HX402')
         expect(cardTxt).toContain('CbVwNM5WuBhrGbZTc1Yfxy8Ec2r85trYznuZe4uJb24D')
         const card = JSON.parse(cardTxt) as any
-        expect(card.protocolVersion).toBe('0.3.0')
+        expect(card.protocolVersion).toBe('1.0.0')
         expect(card.preferredTransport).toBe('HTTP+JSON')
         expect(card.securitySchemes?.x402Payment).toBeDefined()
         expect(card.authentication).toBeUndefined()

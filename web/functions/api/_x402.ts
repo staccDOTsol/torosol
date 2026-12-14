@@ -13,10 +13,6 @@ export const X402_BASE_CAIP2 = 'eip155:8453'
 export const X402_BASE_USDC = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913'
 export const X402_XLAYER_CAIP2 = 'eip155:196'
 export const X402_XLAYER_USDT0 = '0x779Ded0c9e1022225f8E0630b35a9b54bE713736'
-export const MPP_STRIPE_PROFILE_ID = 'profile_61VvncYWLaGrajRu3A6VvncX1ESQqwZXWbNCPSBBgSWm'
-export const MPP_TEMPO_DEPOSIT_ADDRESS = '0x496bbc96b4859ad9824849f0de8a23a28ff73a3c'
-export const MPP_TEMPO_USDCE = '0x20c000000000000000000000b9537d11c60e8b50'
-export const MPP_SOLANA_DEPOSIT_ADDRESS = 'FwsFqzjWC7orL3pJ2GvsZz6EYEVm43zY613pGzByy2GB'
 export const X402_CLAIM_URL = 'https://holosol.xyz/x402/claim'
 export const HOLOSOL_ARENA_URL = 'https://holosol.xyz/api/x402/arena'
 export const HOLOSOL_WARES_URL = 'https://holosol.xyz/api/x402/wares.json'
@@ -586,8 +582,6 @@ export function applyWaresHeadersToResponse(
   for (const h of [
     'PAYMENT-REQUIRED',
     'PAYMENT-RESPONSE',
-    'WWW-Authenticate',
-    'Payment-Receipt',
     'X-Holosol-Arena',
     'X-Holosol-Wares',
     'X-Holosol-Top-EV',
@@ -1378,44 +1372,6 @@ export interface X402AuthResult {
   wares: HolosolWaresSnapshot
 }
 
-function toBase64Url(input: string): string {
-  return bytesToBase64(new TextEncoder().encode(input))
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_')
-    .replace(/=+$/g, '')
-}
-
-/**
- * Emits standard Machine Payments Protocol (draft-ryan-httpauth-payment-01) challenge header
- * alongside x402 PAYMENT-REQUIRED without altering PayAI x402 payTo (#1201).
- */
-export async function buildMppAuthenticateHeader(
-  spec: X402GameRouteSpec,
-  origin = 'https://torosol.fun',
-): Promise<string> {
-  const cleanOrigin = origin.replace(/\/$/, '')
-  let realm = 'torosol.fun'
-  try {
-    realm = new URL(cleanOrigin).host
-  } catch {}
-  const resourceUrl = `${cleanOrigin}${spec.path}`
-  const challengeId = (await sha256Hex(`mpp-v1:${resourceUrl}:${spec.priceUsdcMicro}:${Math.floor(Date.now() / 60_000)}`)).slice(0, 24)
-  const reqObj = {
-    amount: String(spec.priceUsdcMicro),
-    currency: MPP_TEMPO_USDCE,
-    decimals: 6,
-    recipient: MPP_TEMPO_DEPOSIT_ADDRESS,
-    network: 'tempo',
-    hostedFeePayer: true,
-    stripeProfileId: MPP_STRIPE_PROFILE_ID,
-    solanaDepositAddress: MPP_SOLANA_DEPOSIT_ADDRESS,
-    resource: resourceUrl,
-    description: spec.description,
-  }
-  const reqB64Url = toBase64Url(JSON.stringify(reqObj))
-  return `Payment id="${challengeId}", realm="${realm}", method="tempo", intent="session", request="${reqB64Url}"`
-}
-
 export async function build402Response(args: {
   spec: X402GameRouteSpec
   origin: string
@@ -1425,7 +1381,6 @@ export async function build402Response(args: {
   recordLocal402Challenge()
   const requirements = buildPaymentRequirements(args.spec, args.origin)
   const paymentRequiredB64 = encodePaymentRequiredHeader(requirements)
-  const mppAuthenticate = await buildMppAuthenticateHeader(args.spec, args.origin)
   const priceUsd = args.spec.priceUsdcMicro / 1_000_000
   const parlay = selectWaresParlay(args.wares, args.spec.gameId)
   const waresWithParlay: HolosolWaresSnapshot = {
@@ -1474,9 +1429,8 @@ export async function build402Response(args: {
       'Access-Control-Allow-Headers':
         'Content-Type, Accept, Authorization, PAYMENT-SIGNATURE, X-PAYMENT, SIGN-IN-WITH-X, X-Holosol-Session, X-Holosol-Force-402, X-Holosol-Fleet-Token, X-Wrap-Rebuild-Token',
       'Access-Control-Expose-Headers':
-        'PAYMENT-REQUIRED, PAYMENT-RESPONSE, WWW-Authenticate, Payment-Receipt, X-Holosol-Arena, X-Holosol-Wares, X-Holosol-Top-EV, X-Torosol-Trial, X-Torosol-Trial-Remaining, X-Torosol-Zero-SDK-Claim, X-Wrap-Rebuild-Token, X-Wrap-Rebuild-Remaining',
+        'PAYMENT-REQUIRED, PAYMENT-RESPONSE, X-Holosol-Arena, X-Holosol-Wares, X-Holosol-Top-EV, X-Torosol-Trial, X-Torosol-Trial-Remaining, X-Torosol-Zero-SDK-Claim, X-Wrap-Rebuild-Token, X-Wrap-Rebuild-Remaining',
       'PAYMENT-REQUIRED': paymentRequiredB64,
-      'WWW-Authenticate': mppAuthenticate,
       'X-Torosol-Zero-SDK-Claim': X402_CLAIM_URL,
       ...waresHeaders,
     },
