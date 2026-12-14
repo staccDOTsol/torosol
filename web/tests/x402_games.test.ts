@@ -1854,6 +1854,7 @@ describe('torosol.fun holosol.game.v1 Verifiable x402 Games, Parlay Wares & Disc
       )
 
       const after = (await (await worker.fetch(new Request('https://torosol.fun/api/funnel'), env, makeCtx())).json()) as any
+      expect(after.ok).toBe(true)
       expect(after.x402.challenged_402).toBe(before.x402.challenged_402 + 4)
       expect(after.wrap.trade402).toBe(before.wrap.trade402 + 1)
       expect(after.wrap.launch402).toBe(before.wrap.launch402 + 1)
@@ -1861,6 +1862,35 @@ describe('torosol.fun holosol.game.v1 Verifiable x402 Games, Parlay Wares & Disc
       expect(after.mcp.toolsCall402).toBe(before.mcp.toolsCall402 + 1)
       expect(after.a2a.cardFetches).toBe(before.a2a.cardFetches + 1)
       expect(after.a2a.sendMessageCalls).toBe(before.a2a.sendMessageCalls + 1)
+      expect(after.staccInternal.total).toBe(before.staccInternal.total)
+
+      // Internal worker/probe calls MUST route to staccInternal and NEVER inflate external counts (#1334)
+      await worker.fetch(
+        new Request('https://torosol.fun/api/x402/game/kelly-allocator', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Holosol-Force-402': '1',
+            'User-Agent': 'adv-proto-verify/1 (stacc-fleet)',
+          },
+          body: '{}',
+        }),
+        env,
+        makeCtx(),
+      )
+      await worker.fetch(
+        new Request('https://torosol.fun/.well-known/agent-card.json', {
+          headers: { 'X-Holosol-Probe': '1' },
+        }),
+        env,
+        makeCtx(),
+      )
+      const afterInternal = (await (await worker.fetch(new Request('https://torosol.fun/api/funnel'), env, makeCtx())).json()) as any
+      expect(afterInternal.x402.challenged_402).toBe(after.x402.challenged_402)
+      expect(afterInternal.a2a.cardFetches).toBe(after.a2a.cardFetches)
+      expect(afterInternal.staccInternal.x402).toBe(after.staccInternal.x402 + 1)
+      expect(afterInternal.staccInternal.a2a).toBe(after.staccInternal.a2a + 1)
+      expect(afterInternal.staccInternal.total).toBe(after.staccInternal.total + 2)
       expect(env.kvWrites()).toBe(0)
     } finally {
       restore()

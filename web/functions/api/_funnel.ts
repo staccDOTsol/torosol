@@ -1,10 +1,12 @@
-// Strictly cumulative multi-rail funnel telemetry for torosol.fun (#1324).
+// Strictly cumulative multi-rail funnel telemetry for torosol.fun (#1324 + #1334).
 // Persisted atomically in ToroIndexerDO SQLite (ZERO KV writes!).
+// Internal worker/probe traffic routes strictly into `staccInternal` and never inflates external counters.
 
 import type { WorkerEnv } from './_shared'
 
 export interface ToroFunnelState {
   schema: 'holosol.funnel.v1'
+  ok: true
   site: string
   storage: 'ToroIndexerDO'
   cumulative: true
@@ -35,9 +37,30 @@ export interface ToroFunnelState {
   trial: {
     trialCallsServed: number
   }
+  staccInternal: {
+    total: number
+    x402: number
+    wrap: number
+    mcp: number
+    a2a: number
+    trial: number
+  }
 }
 
-export type ToroFunnelBucket = 'x402' | 'wrap' | 'mcp' | 'a2a' | 'trial'
+export type ToroFunnelBucket = 'x402' | 'wrap' | 'mcp' | 'a2a' | 'trial' | 'staccInternal'
+
+const INTERNAL_UA_RE =
+  /stacc-fleet|adv-proto-verify|adv-ui-e2e|holosol-|surebets-x402|torosol-worker|torosol-funnel-verify|staccstake-/i
+
+export function isStaccInternalRequest(request?: Request): boolean {
+  if (!request) return false
+  const caller = (request.headers.get('X-Holosol-Caller') || '').trim().toLowerCase()
+  if (caller === 'stacc-fleet') return true
+  const probe = (request.headers.get('X-Holosol-Probe') || '').trim()
+  if (probe === '1' || probe.toLowerCase() === 'true') return true
+  const ua = request.headers.get('User-Agent') || ''
+  return INTERNAL_UA_RE.test(ua)
+}
 
 export const ALLOWED_TORO_FUNNEL_KEYS = new Set<string>([
   'x402.challenged_402',
@@ -54,12 +77,19 @@ export const ALLOWED_TORO_FUNNEL_KEYS = new Set<string>([
   'a2a.cardFetches',
   'a2a.sendMessageCalls',
   'trial.trialCallsServed',
+  'staccInternal.total',
+  'staccInternal.x402',
+  'staccInternal.wrap',
+  'staccInternal.mcp',
+  'staccInternal.a2a',
+  'staccInternal.trial',
 ])
 
 export function createEmptyToroFunnel(origin = 'https://torosol.fun'): ToroFunnelState {
   const now = new Date().toISOString()
   return {
     schema: 'holosol.funnel.v1',
+    ok: true,
     site: origin,
     storage: 'ToroIndexerDO',
     cumulative: true,
@@ -77,6 +107,7 @@ export function createEmptyToroFunnel(origin = 'https://torosol.fun'): ToroFunne
     },
     a2a: { cardFetches: 0, sendMessageCalls: 0 },
     trial: { trialCallsServed: 0 },
+    staccInternal: { total: 0, x402: 0, wrap: 0, mcp: 0, a2a: 0, trial: 0 },
   }
 }
 
@@ -104,18 +135,22 @@ let isolateFallbackFunnel: ToroFunnelState | null = null
 
 export async function recordToroFunnelMetric(
   env: WorkerEnv,
-  bucket: ToroFunnelBucket,
+  bucket: Exclude<ToroFunnelBucket, 'staccInternal'>,
   metric: string,
+  request?: Request,
   delta = 1,
 ): Promise<void> {
-  const key = `${bucket}.${metric}`
+  const internal = isStaccInternalRequest(request)
+  const effectiveBucket: ToroFunnelBucket = internal ? 'staccInternal' : bucket
+  const effectiveMetric = internal ? bucket : metric
+  const key = `${effectiveBucket}.${effectiveMetric}`
   if (!ALLOWED_TORO_FUNNEL_KEYS.has(key)) return
   const safeDelta = Number.isFinite(delta) && delta > 0 ? Math.floor(delta) : 1
 
   if (env.TORO_INDEXER_DO) {
     try {
       const stub = env.TORO_INDEXER_DO.get(env.TORO_INDEXER_DO.idFromName('global-v2'))
-      const res = await stub.fetch('https://toro-do/internal/funnel-inc', {
+      const res = await stub.fetch('https://toro-do/internal/funnel-inc-v2', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ key, delta: safeDelta }),
@@ -129,8 +164,11 @@ export async function recordToroFunnelMetric(
   if (!isolateFallbackFunnel) {
     isolateFallbackFunnel = createEmptyToroFunnel((env.PUBLIC_ORIGIN || 'https://torosol.fun').replace(/\/$/, ''))
   }
-  const target = isolateFallbackFunnel[bucket] as Record<string, number>
-  target[metric] = (Number(target[metric]) || 0) + safeDelta
+  const target = isolateFallbackFunnel[effectiveBucket] as Record<string, number>
+  target[effectiveMetric] = (Number(target[effectiveMetric]) || 0) + safeDelta
+  if (effectiveBucket === 'staccInternal' && effectiveMetric !== 'total') {
+    isolateFallbackFunnel.staccInternal.total = (Number(isolateFallbackFunnel.staccInternal.total) || 0) + safeDelta
+  }
   isolateFallbackFunnel.updatedAt = new Date().toISOString()
 }
 
@@ -139,7 +177,7 @@ export async function getToroFunnelSnapshot(env: WorkerEnv, origin: string): Pro
   if (env.TORO_INDEXER_DO) {
     try {
       const stub = env.TORO_INDEXER_DO.get(env.TORO_INDEXER_DO.idFromName('global-v2'))
-      const res = await stub.fetch('https://toro-do/internal/funnel-get', { method: 'GET' })
+      const res = await stub.fetch('https://toro-do/internal/funnel-get-v2', { method: 'GET' })
       if (res.ok) {
         const data = (await res.json()) as {
           rows?: Array<{ k: string; v: number }>
@@ -155,5 +193,5 @@ export async function getToroFunnelSnapshot(env: WorkerEnv, origin: string): Pro
   if (!isolateFallbackFunnel) {
     isolateFallbackFunnel = createEmptyToroFunnel(cleanOrigin)
   }
-  return { ...isolateFallbackFunnel, site: cleanOrigin }
+  return { ...isolateFallbackFunnel, ok: true, site: cleanOrigin }
 }

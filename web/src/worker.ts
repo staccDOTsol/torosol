@@ -253,13 +253,13 @@ export class ToroIndexerDO {
             updated_at_ms INTEGER NOT NULL
           );
 
-          CREATE TABLE IF NOT EXISTS do_funnel_counters (
+          CREATE TABLE IF NOT EXISTS do_funnel_counters_v2 (
             k TEXT PRIMARY KEY,
             v INTEGER NOT NULL,
             updated_at TEXT NOT NULL
           );
 
-          CREATE TABLE IF NOT EXISTS do_funnel_meta (
+          CREATE TABLE IF NOT EXISTS do_funnel_meta_v2 (
             id INTEGER PRIMARY KEY CHECK (id = 1),
             started_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
@@ -710,8 +710,8 @@ export class ToroIndexerDO {
       }
     }
 
-    // Cumulative durable multi-rail funnel counters (0 KV writes, #1324)
-    if (url.pathname === '/internal/funnel-inc' && request.method === 'POST') {
+    // Cumulative durable multi-rail funnel counters v2 (clean external baseline + staccInternal bucket, 0 KV writes, #1324 + #1334)
+    if (url.pathname === '/internal/funnel-inc-v2' && request.method === 'POST') {
       const body = (await request.json().catch(() => null)) as { key?: string; delta?: number } | null
       const key = typeof body?.key === 'string' ? body.key.trim() : ''
       if (!ALLOWED_TORO_FUNNEL_KEYS.has(key)) {
@@ -721,40 +721,48 @@ export class ToroIndexerDO {
       const nowIso = new Date().toISOString()
       try {
         this.state.storage.sql.exec(
-          'INSERT OR IGNORE INTO do_funnel_meta (id, started_at, updated_at) VALUES (1, ?1, ?1)',
+          'INSERT OR IGNORE INTO do_funnel_meta_v2 (id, started_at, updated_at) VALUES (1, ?1, ?1)',
           nowIso,
         )
         this.state.storage.sql.exec(
-          'UPDATE do_funnel_meta SET updated_at = ?1 WHERE id = 1',
+          'UPDATE do_funnel_meta_v2 SET updated_at = ?1 WHERE id = 1',
           nowIso,
         )
         this.state.storage.sql.exec(
-          `INSERT INTO do_funnel_counters (k, v, updated_at) VALUES (?1, ?2, ?3)
+          `INSERT INTO do_funnel_counters_v2 (k, v, updated_at) VALUES (?1, ?2, ?3)
            ON CONFLICT(k) DO UPDATE SET v = v + excluded.v, updated_at = excluded.updated_at`,
           key,
           delta,
           nowIso,
         )
+        if (key.startsWith('staccInternal.') && key !== 'staccInternal.total') {
+          this.state.storage.sql.exec(
+            `INSERT INTO do_funnel_counters_v2 (k, v, updated_at) VALUES ('staccInternal.total', ?1, ?2)
+             ON CONFLICT(k) DO UPDATE SET v = v + excluded.v, updated_at = excluded.updated_at`,
+            delta,
+            nowIso,
+          )
+        }
         return jsonResponse({ ok: true, key, updatedAt: nowIso }, 200)
       } catch (err) {
         return jsonResponse({ error: err instanceof Error ? err.message : 'DO funnel inc failed' }, 500)
       }
     }
 
-    if (url.pathname === '/internal/funnel-get' && request.method === 'GET') {
+    if (url.pathname === '/internal/funnel-get-v2' && request.method === 'GET') {
       const nowIso = new Date().toISOString()
       try {
         this.state.storage.sql.exec(
-          'INSERT OR IGNORE INTO do_funnel_meta (id, started_at, updated_at) VALUES (1, ?1, ?1)',
+          'INSERT OR IGNORE INTO do_funnel_meta_v2 (id, started_at, updated_at) VALUES (1, ?1, ?1)',
           nowIso,
         )
         const meta = this.state.storage.sql
           .exec<{ started_at: string; updated_at: string }>(
-            'SELECT started_at, updated_at FROM do_funnel_meta WHERE id = 1 LIMIT 1',
+            'SELECT started_at, updated_at FROM do_funnel_meta_v2 WHERE id = 1 LIMIT 1',
           )
           .toArray()[0]
         const rows = this.state.storage.sql
-          .exec<{ k: string; v: number }>('SELECT k, v FROM do_funnel_counters')
+          .exec<{ k: string; v: number }>('SELECT k, v FROM do_funnel_counters_v2')
           .toArray()
           .map((r) => ({ k: String(r.k), v: Number(r.v) || 0 }))
         return jsonResponse(

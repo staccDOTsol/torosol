@@ -1492,7 +1492,7 @@ export async function handleWellKnownDiscovery(
     return wellKnownJson(request, buildWellKnownX402(origin), 200, 300, 'application/json; charset=utf-8', origin)
   }
   if (path === '/.well-known/agent-card.json' || path === '/.well-known/agent.json') {
-    if (request.method === 'GET') await recordToroFunnelMetric(env, 'a2a', 'cardFetches')
+    if (request.method === 'GET') await recordToroFunnelMetric(env, 'a2a', 'cardFetches', request)
     return wellKnownJson(request, buildAgentCard(origin), 200, 300, 'application/json; charset=utf-8', origin)
   }
   if (path === '/.well-known/mcp/server-card.json' || path === '/.well-known/mcp/server-card') {
@@ -1668,7 +1668,7 @@ export async function handleMcpEndpoint(
       requireNonEmptyBodyForTrial: true,
     })
     if (auth.response402) {
-      await recordToroFunnelMetric(env, 'x402', 'challenged_402')
+      await recordToroFunnelMetric(env, 'x402', 'challenged_402', request)
       return auth.response402
     }
   }
@@ -1721,9 +1721,9 @@ export async function handleMcpEndpoint(
   }
   let trialRemaining: number | undefined
   if (method === 'initialize') {
-    await recordToroFunnelMetric(env, 'mcp', 'initializeCalls')
+    await recordToroFunnelMetric(env, 'mcp', 'initializeCalls', request)
   } else if (method === 'tools/list') {
-    await recordToroFunnelMetric(env, 'mcp', 'toolsListCalls')
+    await recordToroFunnelMetric(env, 'mcp', 'toolsListCalls', request)
   } else if (method === 'tools/call') {
     const toolName = String(params.name || '')
     const gatedSpec = MCP_GATED_GAME_SPECS[toolName]
@@ -1747,21 +1747,21 @@ export async function handleMcpEndpoint(
         requireNonEmptyBodyForTrial: false,
       })
       if (!auth.authorized && auth.response402) {
-        await recordToroFunnelMetric(env, 'mcp', 'toolsCall402')
-        await recordToroFunnelMetric(env, 'x402', 'challenged_402')
+        await recordToroFunnelMetric(env, 'mcp', 'toolsCall402', request)
+        await recordToroFunnelMetric(env, 'x402', 'challenged_402', request)
         return auth.response402
       }
       if (auth.mode === 'x402-paid' || auth.mode === 'session' || auth.mode === 'fleet') {
-        await recordToroFunnelMetric(env, 'mcp', 'toolsCallPaid')
-        await recordToroFunnelMetric(env, 'x402', 'settled_200')
+        await recordToroFunnelMetric(env, 'mcp', 'toolsCallPaid', request)
+        await recordToroFunnelMetric(env, 'x402', 'settled_200', request)
       } else if (auth.mode === 'free-trial') {
-        await recordToroFunnelMetric(env, 'mcp', 'toolsCallFree')
-        await recordToroFunnelMetric(env, 'trial', 'trialCallsServed')
+        await recordToroFunnelMetric(env, 'mcp', 'toolsCallFree', request)
+        await recordToroFunnelMetric(env, 'trial', 'trialCallsServed', request)
       }
       extraHeaders = { ...auth.responseHeaders, 'MCP-Protocol-Version': negotiatedVersion }
       trialRemaining = auth.trialRemaining
     } else {
-      await recordToroFunnelMetric(env, 'mcp', 'toolsCallFree')
+      await recordToroFunnelMetric(env, 'mcp', 'toolsCallFree', request)
     }
   }
 
@@ -1790,7 +1790,7 @@ export async function handleA2aEndpoint(
   }
 
   if (request.method === 'GET' || request.method === 'HEAD') {
-    if (request.method === 'GET') await recordToroFunnelMetric(env, 'a2a', 'cardFetches')
+    if (request.method === 'GET') await recordToroFunnelMetric(env, 'a2a', 'cardFetches', request)
     const card = buildAgentCard(origin)
     return new Response(request.method === 'HEAD' ? null : JSON.stringify(card), {
       status: 200,
@@ -1840,7 +1840,7 @@ export async function handleA2aEndpoint(
     method === 'SendMessage' ||
     method === 'SendStreamingMessage'
   ) {
-    await recordToroFunnelMetric(env, 'a2a', 'sendMessageCalls')
+    await recordToroFunnelMetric(env, 'a2a', 'sendMessageCalls', request)
     const msg = (params.message && typeof params.message === 'object' ? params.message : {}) as Record<string, unknown>
     const parts = Array.isArray(msg.parts) ? (msg.parts as Array<Record<string, unknown>>) : []
     const userText = parts
