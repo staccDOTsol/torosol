@@ -2,6 +2,9 @@ name = "torosol"
 main = "src/worker.ts"
 compatibility_date = "2025-02-14"
 compatibility_flags = ["nodejs_compat"]
+# No public address besides torosol.fun. Left out, Wrangler turns workers.dev on.
+workers_dev = false
+preview_urls = false
 
 [observability]
 enabled = true
