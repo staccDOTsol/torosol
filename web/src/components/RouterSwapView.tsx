@@ -1,4 +1,4 @@
-import { derive, show, feePct } from '../lib/nullable'
+import { derive, show, feePct, needsNewLook } from '../lib/nullable'
 import { useEffect, useMemo, useState } from 'react'
 import {
   ArrowDownUp,
@@ -427,6 +427,9 @@ export function RouterSwapView({
             ? `Insufficient ${displayInSym} or SOL rent balance for this swap (${errStr}).`
             : `Pre-flight simulation failed: ${errStr}`,
         )
+      }
+      if (needsNewLook(displayNetOut, json.quote?.netOutPostT22, 150)) {
+        throw new Error(json.quote ? `The price or fee changed. You now receive ${json.quote.netOutPostT22.toFixed(6)} ${displayOutSym}. Check it and swap again.` : 'No live quote, so nothing was sent for signing. Try again shortly.')
       }
       const b64 = json.unsignedTxBase64 || json.txBase64
       if (!b64) {

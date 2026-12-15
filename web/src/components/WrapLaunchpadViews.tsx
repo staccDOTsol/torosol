@@ -1,4 +1,4 @@
-import { byKnownDesc, derive, finiteOrNull, firstKnown, show } from '../lib/nullable'
+import { byKnownDesc, derive, finiteOrNull, firstKnown, needsNewLook, show } from '../lib/nullable'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
@@ -922,6 +922,20 @@ export function CoinDetailView({
     return { netOut: derive([gross, fee], (g, f) => Math.max(0, g - f)), feeAmount: fee, feeBps: dish.uncookFeeBps }
   }, [side, amtNum, dish])
 
+  const toLiveQuote = (json: any) => ({
+    netOut: amtNum > 0 ? finiteOrNull(json.quote.netOut ?? instantEstimate.netOut) : instantEstimate.netOut,
+    feeAmount: amtNum > 0 ? finiteOrNull(json.quote.feeAmount ?? instantEstimate.feeAmount) : instantEstimate.feeAmount,
+    feeBps: firstKnown(json.quote.feeBps, instantEstimate.feeBps),
+    backing: finiteOrNull(json.quote.backing ?? dish.backing),
+    outSymbol: typeof json.quote.outSymbol === 'string' ? json.quote.outSymbol : undefined,
+    playableNow: Boolean(json.playableNow),
+    readOnly: Boolean(json.readOnly),
+    reason: typeof json.reason === 'string' ? json.reason : undefined,
+    pendingWithheld: Number(json.quote.pendingWithheldToro ?? json.quote.totalPendingUi ?? 0),
+    floorLiftBps: Number(json.quote.floorLiftBpsIfBurned ?? json.quote.floorLiftBps ?? 0),
+    fundingPlan: json.fundingPlan ?? json.quote.fundingPlan ?? null,
+  })
+
   useEffect(() => {
     const ctrl = new AbortController()
     const t = window.setTimeout(async () => {
@@ -944,19 +958,7 @@ export function CoinDetailView({
         const json = (await res.json()) as any
         if (ctrl.signal.aborted) return
         if (json?.quote) {
-          setLiveQuote({
-            netOut: amtNum > 0 ? finiteOrNull(json.quote.netOut ?? instantEstimate.netOut) : instantEstimate.netOut,
-            feeAmount: amtNum > 0 ? finiteOrNull(json.quote.feeAmount ?? instantEstimate.feeAmount) : instantEstimate.feeAmount,
-            feeBps: firstKnown(json.quote.feeBps, instantEstimate.feeBps),
-            backing: finiteOrNull(json.quote.backing ?? dish.backing),
-            outSymbol: typeof json.quote.outSymbol === 'string' ? json.quote.outSymbol : undefined,
-            playableNow: Boolean(json.playableNow),
-            readOnly: Boolean(json.readOnly),
-            reason: typeof json.reason === 'string' ? json.reason : undefined,
-            pendingWithheld: Number(json.quote.pendingWithheldToro ?? json.quote.totalPendingUi ?? 0),
-            floorLiftBps: Number(json.quote.floorLiftBpsIfBurned ?? json.quote.floorLiftBps ?? 0),
-            fundingPlan: json.fundingPlan ?? json.quote.fundingPlan ?? null,
-          })
+          setLiveQuote(toLiveQuote(json))
         }
       } catch {}
     }, 180)
@@ -1001,6 +1003,11 @@ export function CoinDetailView({
       }
       if (json.readOnly || (!json.unsignedTxBase64 && !json.walletTransactions?.length)) {
         throw new Error(json.reason || 'This vault is read-only; launch a fresh wrapper on /wrap/launch.')
+      }
+      const freshOut = finiteOrNull(json.quote?.netOut)
+      if (side !== 'crank' && needsNewLook(shownOut, freshOut, 200)) {
+        if (freshOut !== null) setLiveQuote(toLiveQuote(json))
+        throw new Error(freshOut === null ? 'No live quote, so nothing was sent for signing. Try again shortly.' : `The price or fee changed. You now receive ${freshOut}. Check it and try again.`)
       }
       const steps: Array<{ step: number; totalSteps: number; label: string; unsignedTxBase64: string }> =
         Array.isArray(json.walletTransactions) && json.walletTransactions.length > 0

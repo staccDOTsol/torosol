@@ -401,6 +401,8 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
           tokenMaxB: quote.tokenMaxB.toString(),
           wrapSolLamports: wrapSolLamports.toString(),
           autoMintSolLamports: autoMintToroSol ? quote.autoMintSolLamports.toString() : '0',
+          quotedFeeBpsA: pool.t22FeeBpsA,
+          quotedFeeBpsB: pool.t22FeeBpsB,
         })
 
         if (!prep.simulation.ok) {

@@ -244,7 +244,7 @@ export async function fetchLiveActionSnapshot(env: WorkerEnv): Promise<LiveActio
   const spRaw = coreAccs?.value?.[0]?.data?.[0]
   const mintRaw = coreAccs?.value?.[1]?.data?.[0]
   const sp = spRaw ? parseStakePool(base64ToBytes(spRaw)) : null
-  const mint = mintRaw ? parseMintT22(base64ToBytes(mintRaw), sp?.lastUpdateEpoch ?? 1102) : null
+  const mint = mintRaw ? parseMintT22(base64ToBytes(mintRaw), null) : null
 
   const toroAsset = assetsRes?.assets.find((a) => a.mint === ADDR.TORO_MINT || a.kind === 'TOROSOL')
   const navSol = sp?.navSol ?? toroAsset?.navFloorSol ?? null

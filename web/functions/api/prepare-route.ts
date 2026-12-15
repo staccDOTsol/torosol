@@ -1669,6 +1669,8 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
     const hit = mintCache.get(mintStr)
     if (hit) return hit
     const raw = getB2(mintStr)
+    // Its transfer fee must come from the chain, never from the 0% below.
+    if (mintStr === ADDR.TORO_MINT && (!raw || raw.bytes.length < 82)) throw new Error(ROUTE_UNREAD)
     if (!raw || raw.bytes.length < 82) {
       const def = {
         tokenProgram: TOKEN_PROGRAM_PK,

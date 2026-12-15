@@ -1,4 +1,4 @@
-import { byKnownDesc, derive } from './nullable'
+import { assertFeesAsQuoted, byKnownDesc, derive } from './nullable'
 import { Buffer } from 'buffer'
 import {
   ComputeBudgetProgram,
@@ -1916,6 +1916,9 @@ export interface PrepareLpOpenRequest {
   tokenMaxB: string
   wrapSolLamports: string
   autoMintSolLamports?: string
+  /** Transfer fees the amounts above were sized with. */
+  quotedFeeBpsA?: number | null
+  quotedFeeBpsB?: number | null
 }
 
 export interface PrepareLpCollectRequest {
@@ -2005,6 +2008,7 @@ export async function buildLpTxOnChain(
   if (!mintAAcc || !mintBAcc) throw new Error('Failed to load pool mint accounts')
   const mintA = parseMintAccount(wp.tokenMintA, mintAAcc.owner, mintAAcc.data, epochInfo.epoch)
   const mintB = parseMintAccount(wp.tokenMintB, mintBAcc.owner, mintBAcc.data, epochInfo.epoch)
+  if (req.action === 'open_and_deposit') assertFeesAsQuoted([req.quotedFeeBpsA, req.quotedFeeBpsB], [mintA.transferFeeBps, mintB.transferFeeBps])
 
   const userAtaA = deriveAta(payer, wp.tokenMintA, mintA.tokenProgram)
   const userAtaB = deriveAta(payer, wp.tokenMintB, mintB.tokenProgram)

@@ -1,3 +1,4 @@
+import { assertFeesAsQuoted } from '../../src/lib/nullable'
 import {
   ComputeBudgetProgram,
   PublicKey,
@@ -60,6 +61,9 @@ export interface PrepareLpBody {
   tokenMaxB?: string
   wrapSolLamports?: string
   autoMintSolLamports?: string
+  /** Transfer fees the amounts above were sized with. */
+  quotedFeeBpsA?: number | null
+  quotedFeeBpsB?: number | null
 }
 
 export async function handlePrepareLp(env: WorkerEnv, body: PrepareLpBody) {
@@ -90,6 +94,7 @@ export async function handlePrepareLp(env: WorkerEnv, body: PrepareLpBody) {
   if (!mAccA?.data?.[0] || !mAccB?.data?.[0]) throw new Error('Failed to load mint accounts')
   const mintA = parseMintEdge(mAccA.owner, base64ToBytes(mAccA.data[0]), epochInfo.epoch)
   const mintB = parseMintEdge(mAccB.owner, base64ToBytes(mAccB.data[0]), epochInfo.epoch)
+  if (action === 'open_and_deposit') assertFeesAsQuoted([body.quotedFeeBpsA, body.quotedFeeBpsB], [mintA.transferFeeBps, mintB.transferFeeBps])
 
   const userAtaA = deriveAta(payer, wp.tokenMintA, mintA.tokenProgram)
   const userAtaB = deriveAta(payer, wp.tokenMintB, mintB.tokenProgram)

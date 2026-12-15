@@ -42,3 +42,18 @@ export function byKnownDesc(a: number | null | undefined, b: number | null | und
   if (x === null || y === null) return x === y ? 0 : x === null ? 1 : -1
   return y - x
 }
+
+/**
+ * Right before signing: true when the freshly built trade pays out less than what was on screen, beyond the
+ * slippage already accepted, or when no amount was on screen. The new quote must then be shown first.
+ */
+export const needsNewLook = (shown: number | null | undefined, fresh: number | null | undefined, slippageBps: number): boolean =>
+  shown == null || fresh == null || !Number.isFinite(shown) || !Number.isFinite(fresh) || fresh < shown * (1 - slippageBps / 10_000)
+
+/** Deposit amounts are sized from a transfer fee. Refuses when the chain now charges a different one. */
+export function assertFeesAsQuoted(quoted: Array<number | null | undefined>, live: number[]): void {
+  live.forEach((bps, i) => {
+    if (quoted[i] == null || quoted[i] === bps) return
+    throw new Error(`The token's transfer fee changed from ${feePct(quoted[i]!)} to ${feePct(bps)}, so nothing was built. Amounts update within a minute; check them and try again.`)
+  })
+}
