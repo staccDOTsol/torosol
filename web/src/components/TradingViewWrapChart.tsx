@@ -33,35 +33,59 @@ interface TvBar {
 
 let tvScriptPromise: Promise<void> | null = null
 
-function ensureTradingViewLibraryLoaded(): Promise<void> {
-  if (typeof window === 'undefined') return Promise.resolve()
-  if (window.TradingView?.widget) return Promise.resolve()
-  if (tvScriptPromise) return tvScriptPromise
-  tvScriptPromise = new Promise<void>((resolve, reject) => {
-    const existing = document.querySelector<HTMLScriptElement>(
-      'script[data-tv-cl="1"]',
-    )
-    if (existing) {
-      if (window.TradingView?.widget) {
-        resolve()
-        return
-      }
-      existing.addEventListener('load', () => resolve(), { once: true })
-      existing.addEventListener('error', () => reject(new Error('TradingView script failed')), { once: true })
-      return
-    }
+// Change the cache key with scripts/charting-assets.sha256. Old unversioned 404s
+// were cacheable for seven days, including in returning visitors' browsers.
+const loaderUrl = '/charting_library/charting_library.standalone.js?v=1ec49293e259'
+
+function loadScript(src: string): Promise<void> {
+  return new Promise((resolve, reject) => {
     const script = document.createElement('script')
-    script.src = '/charting_library/charting_library.standalone.js'
+    script.src = src
     script.async = true
     script.dataset.tvCl = '1'
-    script.onload = () => resolve()
-    script.onerror = () => {
-      tvScriptPromise = null
-      reject(new Error('Failed to load TradingView Charting Library'))
+    const finish = () => {
+      clearTimeout(timer)
+      script.onload = script.onerror = null
+      if (typeof window.TradingView?.widget === 'function') {
+        resolve()
+      } else {
+        script.remove()
+        reject(new Error('Chart unavailable'))
+      }
     }
+    const timer = setTimeout(finish, 8000)
+    script.onload = script.onerror = finish
     document.head.appendChild(script)
   })
+}
+
+export function ensureTradingViewLibraryLoaded(): Promise<void> {
+  if (typeof window === 'undefined' || typeof window.TradingView?.widget === 'function') return Promise.resolve()
+  if (tvScriptPromise) return tvScriptPromise
+  // No active load owns a leftover tag. Its load/error event may already have fired.
+  document.querySelector('script[data-tv-cl="1"]')?.remove()
+  tvScriptPromise = loadScript(loaderUrl)
+    .catch(() => loadScript(loaderUrl + '&retry=' + Date.now()))
+    .finally(() => { tvScriptPromise = null })
   return tvScriptPromise
+}
+
+// Script success does not guarantee that the iframe's own chunks finished.
+export function watchChartReady(
+  widget: { onChartReady?: (cb: () => void) => void },
+  report: (ready: boolean) => void,
+  timeoutMs = 8000,
+) {
+  let active = true
+  const timer = setTimeout(() => report(false), timeoutMs)
+  widget.onChartReady?.(() => {
+    clearTimeout(timer)
+    if (active) report(true)
+  })
+  return () => {
+    active = false
+    clearTimeout(timer)
+  }
 }
 
 function resolutionToMs(resolution: string): number {
@@ -88,6 +112,7 @@ export function TradingViewWrapChart({
   const containerId = `tv-wrap-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`
   const hostRef = useRef<HTMLDivElement | null>(null)
   const [ready, setReady] = useState(false)
+  const [retry, setRetry] = useState(0)
   const [err, setErr] = useState<string | null>(null)
 
   const latestBackingRef = useRef<number>(backing)
@@ -95,6 +120,7 @@ export function TradingViewWrapChart({
 
   useEffect(() => {
     let disposed = false
+    let stopWatching: (() => void) | undefined
     let tvWidget: { remove: () => void; onChartReady?: (cb: () => void) => void } | null = null
     const subscribers = new Map<
       string,
@@ -366,8 +392,9 @@ export function TradingViewWrapChart({
                 'mainSeriesProperties.candleStyle.wickDownColor': '#F06292',
               },
         })
-        tvWidget.onChartReady?.(() => {
-          if (!disposed) setReady(true)
+        stopWatching = watchChartReady(tvWidget, (isReady) => {
+          setErr(isReady ? null : 'Chart unavailable')
+          setReady(isReady)
         })
       })
       .catch((e) => {
@@ -376,6 +403,7 @@ export function TradingViewWrapChart({
 
     return () => {
       disposed = true
+      stopWatching?.()
       for (const sub of subscribers.values()) {
         try {
           sub.es?.close()
@@ -388,7 +416,7 @@ export function TradingViewWrapChart({
         } catch {}
       }
     }
-  }, [mint, symbol, rawSymbol, name, theme, defaultInterval])
+  }, [mint, symbol, rawSymbol, name, theme, defaultInterval, retry])
 
   return (
     <div
@@ -397,7 +425,16 @@ export function TradingViewWrapChart({
       data-tv-ready={ready ? '1' : '0'}
     >
       <div id={containerId} ref={hostRef} className="cc-tv-chart-host" />
-      {err && <div className="cc-tv-chart-err">{err}</div>}
+      {err && (
+        <div className="cc-tv-chart-err" role="status">
+          <span>
+            {err}{' '}
+            <button type="button" className="copy-mini" onClick={() => setRetry((n) => n + 1)}>
+              Retry chart
+            </button>
+          </span>
+        </div>
+      )}
     </div>
   )
 }

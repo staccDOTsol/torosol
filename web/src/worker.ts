@@ -2182,7 +2182,11 @@ export default {
     if (pathname.startsWith('/charting_library/')) {
       const tvRes = await env.ASSETS.fetch(request)
       const h = new Headers(tvRes.headers)
-      if (!h.has('Cache-Control')) h.set('Cache-Control', 'public, max-age=604800')
+      if (tvRes.ok) {
+        if (!h.has('Cache-Control')) h.set('Cache-Control', 'public, max-age=604800')
+      } else {
+        h.set('Cache-Control', 'no-store')
+      }
       return new Response(tvRes.body, { status: tvRes.status, headers: h })
     }
 
