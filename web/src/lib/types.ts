@@ -761,6 +761,8 @@ export interface CandlesResponse {
   reason: string | null
   /** ISO time of the newest bucket that contains a trade. */
   lastTradeAt: string | null
+  /** Transactions in this period that could not be read, so their trades may be missing. Null when unknown. */
+  unreadTrades?: number | null
   latestSpotSol: number | null
   latestNavFloorSol: number | null
   candles: CandleBar[]

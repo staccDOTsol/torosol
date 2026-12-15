@@ -20,7 +20,7 @@ export interface CandlesApiResponse {
   /** Time of the newest trade. Independent of `updatedAt`. */
   lastTradeAt: string | null
   lastTradePriceSol: number | null
-  /** Transactions whose log was cut short, so their trades are missing from the bars. */
+  /** Transactions in the returned period that could not be read, so any trades in them are missing from the bars. */
   unreadTrades: number
   /** Candles carry trades only. Live pool spot and stake-pool NAV come from /api/state. */
   latestSpotSol: null
@@ -120,7 +120,7 @@ export async function handleGetCandles(
     updatedAt: book ? new Date(book.readAt).toISOString() : null,
     lastTradeAt: lastTrade ? new Date(lastTrade[0] * 1000).toISOString() : null,
     lastTradePriceSol: lastTrade?.[3] ?? null,
-    unreadTrades: book?.unread.length ?? 0,
+    unreadTrades: rows.length > 0 ? book!.unread.filter((t) => t >= rows[0]!.time && (toSec === null || t <= toSec)).length : 0,
     latestSpotSol: null,
     latestNavFloorSol: null,
     candles: rows.map((c) => ({ ...c, navFloor: null, volUsd: null, burnsCount: null, swapsCount: null })),

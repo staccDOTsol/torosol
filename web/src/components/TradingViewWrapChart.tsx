@@ -47,6 +47,7 @@ export function resolutionToTf(resolution: string): CandleTimeframe {
 export interface ChartFeed {
   status: CandlesResponse['status']
   lastTradeAt: string | null
+  unreadTrades?: number | null
 }
 
 /** One short label for what the bars are. Quiet markets say when they last traded. */
@@ -60,7 +61,9 @@ export function feedLabel(feed: ChartFeed, nowMs: number): { text: string; tone:
     : min < 60 ? `${min}m ago`
     : min < 2880 ? `${Math.floor(min / 60)}h ago`
     : `${Math.floor(min / 1440)}d ago`
-  return feed.status === 'stale' ? { text: `STALE · last trade ${ago}`, tone: 'warn' } : { text: `LAST TRADE ${ago}`, tone: 'ok' }
+  const gap = feed.unreadTrades ? ` · ${feed.unreadTrades} TX UNREAD` : ''
+  if (feed.status === 'stale') return { text: `STALE · last trade ${ago}${gap}`, tone: 'warn' }
+  return { text: `LAST TRADE ${ago}${gap}`, tone: gap ? 'warn' : 'ok' }
 }
 
 export interface ChartSnapshot extends ChartFeed {
@@ -84,7 +87,7 @@ export function nextSnapshot(
   if (res && res.mint === mint && res.tf === tf) {
     const { status, updatedAt } = res
     const hasBars = (status === 'ok' || status === 'stale') && res.candles.length > 0
-    if (hasBars) return { mint, tf, status, updatedAt, lastTradeAt: res.lastTradeAt, candles: res.candles }
+    if (hasBars) return { mint, tf, status, updatedAt, lastTradeAt: res.lastTradeAt, unreadTrades: res.unreadTrades, candles: res.candles }
     return { mint, tf, status: status === 'no_market' ? status : 'unavailable', updatedAt, lastTradeAt: null, candles: [] }
   }
   const age = prev ? nowMs - Date.parse(prev.updatedAt) : NaN

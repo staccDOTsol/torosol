@@ -256,6 +256,7 @@ export async function fetchCandles(
     status: json.status,
     reason: typeof json.reason === 'string' ? json.reason : null,
     lastTradeAt: typeof json.lastTradeAt === 'string' ? json.lastTradeAt : null,
+    unreadTrades: finiteOrNull(json.unreadTrades),
     latestSpotSol: finiteOrNull(json.latestSpotSol),
     latestNavFloorSol: finiteOrNull(json.latestNavFloorSol),
     candles,

@@ -279,6 +279,25 @@ describe('nodes that forget history', () => {
     expect(b.oldestSig).not.toBe(a.oldestSig) // older history grows again
   })
 
+  test('a trade given up on is put back, once and in place, when a node returns it', async () => {
+    const whole = { 'full.test': 1e6 }
+    const lost = [60, 65, 70, 75, 80]
+    nodes(100, whole, { skip: { 'full.test': lost } })
+    let b = (await extendBook(multi, null, 400, NOW))!
+    nodes(100, whole, { noLog: { 'full.test': lost } })
+    for (let i = 1; i <= 80; i++) b = (await extendBook(multi, b, 400, NOW + i))!
+    expect([b.trades.length, b.unread.length, b.lost?.length, b.readAt]).toEqual([95, 5, 5, NOW + 80])
+    resetPoolTradesForTest(b)
+    const gap = await handleGetCandles(multi, { tf: '15m' })
+    expect(gap.unreadTrades).toBe(5)
+
+    nodes(100, whole)
+    for (let i = 81; i <= 83; i++) b = (await extendBook(multi, b, 400, NOW + i))!
+    expect([b.trades.length, b.unread, b.lost]).toEqual([100, [], []])
+    expect(b.trades.map((t) => t[0])).toEqual([...b.trades.map((t) => t[0])].sort((x, y) => x - y))
+    expect(new Set(b.sigs.map(([s]) => s)).size).toBe(100)
+  })
+
   test('a partly recovered gap is stored even when nothing else changed', async () => {
     const whole = { 'full.test': 1e6 }
     nodes(50, whole, { skip: { 'full.test': [20, 21, 22] } })

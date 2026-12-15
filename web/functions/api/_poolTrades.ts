@@ -29,6 +29,8 @@ const VIEW_WAIT_MS = 3_000
 const CRON_BUDGET = 400
 /** Cron runs (an hour) that one transaction may hold up the history before its trades are recorded as unknown. */
 const GIVE_UP_RUNS = 12
+/** Transactions given up on that each cron run asks for again. */
+const RETRIES = 3
 
 /** [unix seconds, SOL traded, SOL per toroSOL before, SOL per toroSOL after] */
 export type PoolTrade = [time: number, sol: number, before: number, after: number]
@@ -41,7 +43,7 @@ export interface TradeBook {
   coveredFrom: number
   /** When the newest end was last confirmed to be complete. */
   readAt: number
-  /** Times of transactions whose log was cut short by the validator, so their trades are unknown. */
+  /** Times of transactions whose trades are unknown: the log was cut short, or no node returned it yet (`lost`). */
   unread: number[]
   /** The keep limit was reached, so no older history is wanted. */
   complete: boolean
@@ -51,6 +53,8 @@ export interface TradeBook {
   sigs: Array<[string, number]>
   /** The transaction the last cron runs stopped at because no node had its log. */
   stuck?: { sig: string; runs: number }
+  /** [signature, time] of transactions given up on. Each is also in `unread` until a node returns its log. */
+  lost?: Array<[string, number]>
 }
 
 interface SigInfo {
@@ -232,6 +236,11 @@ export async function extendBook(env: WorkerEnv, book: TradeBook | null, budget:
     next.sigs.sort((a, b) => a[1] - b[1])
     next.trades.sort((a, b) => a[0] - b[0])
   }
+  const giveUpOn = (r: { sig: SigInfo; trades: PoolTrade[] | null }) => {
+    if (r.trades === null && r.sig.signature === giveUp) next.lost = [...(next.lost ?? []), [r.sig.signature, timeOf(r.sig)]]
+  }
+  run.forEach(giveUpOn)
+  found.forEach(giveUpOn)
   const upToDate = run.length === fresh.length && found.length === skipped.length
   if (upToDate) next.readAt = nowMs
 
@@ -242,6 +251,7 @@ export async function extendBook(env: WorkerEnv, book: TradeBook | null, budget:
       list.every((s) => s.signature !== next.oldestSig && timeOf(s) <= next.coveredFrom)).catch(() => [])
     const back = await readRun(env, pool, older, singles, giveUp)
     stoppedAt = older[back.length]
+    back.forEach(giveUpOn)
     for (const r of back) {
       next.oldestSig = r.sig.signature
       next.sigs.unshift([r.sig.signature, timeOf(r.sig)])
@@ -251,6 +261,22 @@ export async function extendBook(env: WorkerEnv, book: TradeBook | null, budget:
     }
   }
   if (cron) next.stuck = stoppedAt && { sig: stoppedAt.signature, runs: book.stuck?.sig === stoppedAt.signature ? book.stuck.runs + 1 : 1 }
+  // Nodes that refused a transaction for an hour may have it later. Its trades then go back where they belong.
+  if (cron && book.lost?.length) {
+    for (const [signature, time] of book.lost.slice(0, RETRIES)) {
+      const tx = await rpcCall<any>(env, 'getTransaction', [signature, TX_OPTS], hasLog).catch(() => null)
+      next.lost = next.lost!.filter(([s]) => s !== signature)
+      if (!tx) {
+        next.lost.push([signature, time]) // last in line, so one bad transaction cannot block the others
+        break
+      }
+      const trades = parseTrades(tx.meta.logMessages, pool, time)
+      if (trades === null) continue // cut short by the validator: unknown for good
+      const at = next.unread.indexOf(time)
+      if (at >= 0) next.unread.splice(at, 1)
+      next.trades = [...next.trades, ...trades].sort((a, b) => a[0] - b[0])
+    }
+  }
   if (next.sigs.length > PAGE) {
     // Whole seconds only: the order within one second is not certain.
     const cut = next.sigs[next.sigs.length - PAGE]![1]
@@ -262,6 +288,7 @@ export async function extendBook(env: WorkerEnv, book: TradeBook | null, budget:
     const from = Math.max(limit, next.trades.length > MAX_TRADES ? next.trades[next.trades.length - MAX_TRADES]![0] + 1 : 0)
     next.trades = next.trades.filter((t) => t[0] >= from)
     next.unread = next.unread.filter((t) => t >= from)
+    next.lost = next.lost?.filter(([, t]) => t >= from)
     next.coveredFrom = Math.max(next.coveredFrom, from)
   }
   return next

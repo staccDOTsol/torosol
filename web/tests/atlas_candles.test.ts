@@ -113,4 +113,6 @@ test('chart label states what the bars are', () => {
   expect(feedLabel({ status: 'unavailable', lastTradeAt: null }, NOW).text).toBe('PRICE FEED UNAVAILABLE')
   expect(feedLabel({ status: 'no_market', lastTradeAt: null }, NOW).text).toBe('NO MARKET YET')
   expect(feedLabel({ status: 'ok', lastTradeAt: null }, NOW).text).toContain('—')
+  expect(feedLabel({ status: 'ok', lastTradeAt: at, unreadTrades: 2 }, NOW)).toEqual({ text: 'LAST TRADE 13h ago · 2 TX UNREAD', tone: 'warn' })
+  expect(feedLabel({ status: 'ok', lastTradeAt: at, unreadTrades: 0 }, NOW).tone).toBe('ok')
 })
