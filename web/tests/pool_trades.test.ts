@@ -274,9 +274,22 @@ describe('nodes that forget history', () => {
     for (let i = 1; i <= 12; i++) b = (await extendBook(multi, b, 100, NOW + i))!
     expect([b.newestSig, b.readAt, b.unread.length]).toEqual(['s2089', NOW, 0]) // new trades still arrive
     b = (await extendBook(multi, b, 100, NOW + 13))!
-    expect([b.readAt, b.unread.length, b.stuck]).toEqual([NOW + 13, 1, undefined])
+    expect([b.readAt, b.unread.length, b.stuck]).toEqual([NOW + 13, 1, []])
     expect(volume24hSol(b, NOW)).toBeNull()
     expect(b.oldestSig).not.toBe(a.oldestSig) // older history grows again
+  })
+
+  test('a late new trade does not restart the wait for an older missing one', async () => {
+    const whole = { 'full.test': 1e6 }
+    nodes(100, whole, { skip: { 'full.test': [70] } })
+    let b = (await extendBook(multi, null, 400, NOW))!
+    b.stuck = { sig: 's70', runs: 1 } // as the release before stored it
+    for (let i = 1; i <= 13; i++) {
+      const n = 100 + i
+      nodes(n, whole, { noLog: { 'full.test': i % 3 === 0 ? [70, n - 1] : [70] } })
+      b = (await extendBook(multi, b, 400, NOW + i))!
+    }
+    expect([b.readAt, b.unread.length, b.lost?.map(([s]) => s)]).toEqual([NOW + 13, 1, ['s70']])
   })
 
   test('a trade given up on is put back, once and in place, when a node returns it', async () => {

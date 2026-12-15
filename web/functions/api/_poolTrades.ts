@@ -51,8 +51,8 @@ export interface TradeBook {
   trades: PoolTrade[]
   /** [signature, time] of the newest transactions read, oldest first. Shows when a node's list skipped one. */
   sigs: Array<[string, number]>
-  /** The transaction the last cron runs stopped at because no node had its log. */
-  stuck?: { sig: string; runs: number }
+  /** The transactions the last cron runs stopped at because no node had their log. One object before 2026-12-16. */
+  stuck?: Array<{ sig: string; runs: number }> | { sig: string; runs: number }
   /** [signature, time] of transactions given up on. Each is also in `unread` until a node returns its log. */
   lost?: Array<[string, number]>
 }
@@ -116,8 +116,8 @@ async function signatures(env: WorkerEnv, pool: string, opts: object, joins: (li
 /** Some nodes return a recent transaction without its log. That is not an answer. */
 const hasLog = (tx: any): boolean => Array.isArray(tx?.meta?.logMessages)
 
-/** Reads transactions in order and stops at the first one that is not available, unless it is `giveUp`. */
-async function readRun(env: WorkerEnv, pool: string, sigs: SigInfo[], maxSingles: number, giveUp?: string): Promise<Array<{ sig: SigInfo; trades: PoolTrade[] | null }>> {
+/** Reads transactions in order and stops at the first one that is not available, unless it is in `giveUp`. */
+async function readRun(env: WorkerEnv, pool: string, sigs: SigInfo[], maxSingles: number, giveUp?: ReadonlySet<string>): Promise<Array<{ sig: SigInfo; trades: PoolTrade[] | null }>> {
   const done: Array<{ sig: SigInfo; trades: PoolTrade[] | null }> = []
   let singles = maxSingles
   for (let i = 0; i < sigs.length; i += BATCH) {
@@ -135,7 +135,7 @@ async function readRun(env: WorkerEnv, pool: string, sigs: SigInfo[], maxSingles
       if (hasLog(txs[k])) continue
       singles--
       txs[k] = await rpcCall<any>(env, 'getTransaction', [wanted[k]!.signature, TX_OPTS], hasLog).catch(() => null)
-      if (!txs[k] && wanted[k]!.signature !== giveUp) break
+      if (!txs[k] && !giveUp?.has(wanted[k]!.signature)) break
     }
     const bySig = new Map(wanted.map((s, k) => [s.signature, txs[k]]))
     for (const sig of chunk) {
@@ -145,7 +145,7 @@ async function readRun(env: WorkerEnv, pool: string, sigs: SigInfo[], maxSingles
       }
       const tx = bySig.get(sig.signature)
       const time = Number(tx?.blockTime ?? sig.blockTime)
-      if (!hasLog(tx) && sig.signature === giveUp && time > 0) {
+      if (!hasLog(tx) && giveUp?.has(sig.signature) && time > 0) {
         done.push({ sig, trades: null })
         continue
       }
@@ -215,10 +215,11 @@ export async function extendBook(env: WorkerEnv, book: TradeBook | null, budget:
 
   const next: TradeBook = { ...book, trades: [...book.trades], unread: [...book.unread], sigs: [...book.sigs] }
   fresh = fresh.reverse() // oldest first, so the run stays unbroken if it stops early
-  const giveUp = cron && book.stuck && book.stuck.runs >= GIVE_UP_RUNS ? book.stuck.sig : undefined
-  let stoppedAt: SigInfo | undefined
+  const stuck = [book.stuck ?? []].flat()
+  const giveUp = new Set(cron ? stuck.filter((s) => s.runs >= GIVE_UP_RUNS).map((s) => s.sig) : [])
   const run = await readRun(env, pool, fresh.slice(0, budget), singles, giveUp)
-  stoppedAt = fresh[run.length]
+  // New, skipped and older transactions each have their own stop, so a late new one cannot reset the others' count.
+  const stops: Array<SigInfo | undefined> = [fresh[run.length]]
   for (const r of run) {
     next.newestSig = r.sig.signature
     next.sigs.push([r.sig.signature, timeOf(r.sig)])
@@ -226,7 +227,7 @@ export async function extendBook(env: WorkerEnv, book: TradeBook | null, budget:
     else next.trades.push(...r.trades)
   }
   const found = skipped.length > 0 ? await readRun(env, pool, skipped.slice(0, budget), singles, giveUp) : []
-  stoppedAt ??= skipped[found.length]
+  stops.push(skipped[found.length])
   for (const r of found) {
     next.sigs.push([r.sig.signature, timeOf(r.sig)])
     if (r.trades === null) next.unread.push(timeOf(r.sig))
@@ -237,7 +238,7 @@ export async function extendBook(env: WorkerEnv, book: TradeBook | null, budget:
     next.trades.sort((a, b) => a[0] - b[0])
   }
   const giveUpOn = (r: { sig: SigInfo; trades: PoolTrade[] | null }) => {
-    if (r.trades === null && r.sig.signature === giveUp) next.lost = [...(next.lost ?? []), [r.sig.signature, timeOf(r.sig)]]
+    if (r.trades === null && giveUp.has(r.sig.signature)) next.lost = [...(next.lost ?? []), [r.sig.signature, timeOf(r.sig)]]
   }
   run.forEach(giveUpOn)
   found.forEach(giveUpOn)
@@ -250,7 +251,7 @@ export async function extendBook(env: WorkerEnv, book: TradeBook | null, budget:
     const older = await signatures(env, pool, { before: next.oldestSig, limit: Math.min(PAGE, left) }, (list) =>
       list.every((s) => s.signature !== next.oldestSig && timeOf(s) <= next.coveredFrom)).catch(() => [])
     const back = await readRun(env, pool, older, singles, giveUp)
-    stoppedAt = older[back.length]
+    stops.push(older[back.length])
     back.forEach(giveUpOn)
     for (const r of back) {
       next.oldestSig = r.sig.signature
@@ -260,7 +261,9 @@ export async function extendBook(env: WorkerEnv, book: TradeBook | null, budget:
       else next.trades.unshift(...r.trades)
     }
   }
-  if (cron) next.stuck = stoppedAt && { sig: stoppedAt.signature, runs: book.stuck?.sig === stoppedAt.signature ? book.stuck.runs + 1 : 1 }
+  if (cron) {
+    next.stuck = stops.flatMap((s) => (s ? [{ sig: s.signature, runs: (stuck.find((p) => p.sig === s.signature)?.runs ?? 0) + 1 }] : []))
+  }
   // Nodes that refused a transaction for an hour may have it later. Its trades then go back where they belong.
   if (cron && book.lost?.length) {
     for (const [signature, time] of book.lost.slice(0, RETRIES)) {
