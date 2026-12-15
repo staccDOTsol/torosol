@@ -322,6 +322,52 @@ describe('nodes that forget history', () => {
     expect(Number(b.oldestSig.slice(1))).toBeLessThan(300)
   })
 
+  test('a missing older trade is not forgotten when the next list leaves it out or fails', async () => {
+    const whole = { 'full.test': 1e6 }
+    nodes(500, whole, { noLog: { 'full.test': [300] } })
+    const a = (await extendBook(multi, (await extendBook(multi, null, 100, NOW))!, 400, NOW))!
+    expect([a.oldestSig, a.stuck?.sig, a.stuck?.runs]).toEqual(['s301', 's300', 1])
+    nodes(500, whole, { noLog: { 'full.test': [300] }, skip: { 'full.test': [300] } })
+    let b = a
+    for (let i = 1; i <= 11; i++) b = (await extendBook(multi, b, 400, NOW + i))!
+    expect([b.oldestSig, b.stuck?.runs]).toEqual(['s301', 12])
+    b = (await extendBook(multi, b, 400, NOW + 12))!
+    expect([b.lost?.map(([s]) => s), b.unread.length, Number(b.oldestSig.slice(1)) < 300]).toEqual([['s300'], 1, true])
+  })
+
+  test('a missing trade counts as soon as a later one is in the book', () => {
+    const now = NOW / 1000
+    const b = book({ readAt: NOW - 120_000, trades: [[now - 7200, 1, 3.3, 3.32], [now - 30, 1, 3.3, 3.32]], held: [['x', now - 60, 1]] })
+    expect(volume24hSol(b, NOW)).toBeNull()
+    expect(volume24hSol({ ...b, held: [['x', now - 10, 1]] }, NOW)).toBe(2) // newer than everything read
+  })
+
+  test('another isolate with an older copy cannot erase a missing trade from a complete book', async () => {
+    const whole = { 'full.test': 1e6 }
+    nodes(2100, whole)
+    const full = (await extendBook(multi, null, 400, NOW))!
+    const stale = { ...full, complete: true, coveredFrom: full.coveredFrom - 100 }
+    const stored = { ...full, complete: true, trades: full.trades.filter((_, i) => i !== 390), held: [['s2090', full.trades[390]![0], 1]], sigs: full.sigs.filter(([s]) => s !== 's2090') }
+    let row = JSON.stringify(stored)
+    const TORO_DB = { prepare: () => ({ bind: (...v: string[]) => ({ first: async () => ({ value: row }), run: async () => void (row = v[1]!) }) }) }
+    nodes(2100, whole, { noLog: { 'full.test': [2090] }, skip: { 'full.test': [2090] } })
+    resetPoolTradesForTest(stale as TradeBook)
+    await syncPoolTrades({ ...multi, TORO_DB } as any)
+    expect(JSON.parse(row).held.map(([s]: [string]) => s)).toEqual(['s2090'])
+    await getIndexerStore({} as any).setMeta('pool_trades_v1', '') // the in-memory mirror is shared between tests
+  })
+
+  test('the number of unread transactions is for the period asked for, in whole bars', async () => {
+    const h = (n: number) => Math.floor(sec / 3600) * 3600 - n * 3600
+    const b = book({ coveredFrom: h(30), trades: [10, 9, 8].map((n) => [h(n) + 60, 1, 3, 3.1]), unread: [h(20) + 5, h(8) + 1800] })
+    const count = async (q: object) => { resetPoolTradesForTest(b); return (await handleGetCandles(env, { tf: '1h', ...q })).unreadTrades }
+    expect(await count({})).toBe(2)
+    expect(await count({ from: h(12) })).toBe(1)
+    expect(await count({ to: h(8) })).toBe(2) // the last bar is returned whole, so its gap counts
+    expect(await count({ to: h(9) })).toBe(1)
+    expect(await count({ from: h(21), to: h(19) })).toBe(1) // no bars at all
+  })
+
   test('a trade the release before gave up on is recovered, unless another has the same time', async () => {
     const whole = { 'full.test': 1e6 }
     nodes(100, whole)

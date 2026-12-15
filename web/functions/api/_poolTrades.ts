@@ -54,16 +54,18 @@ export interface TradeBook {
   /** [signature, time] of the newest transactions read, oldest first. Shows when a node's list skipped one. */
   sigs: Array<[string, number]>
   /** The transaction that older history stopped at because no node had its log. */
-  stuck?: { sig: string; runs: number }
+  stuck?: { sig: string; runs: number; time?: number }
   /** [signature, time, cron runs waited] of transactions seen in a list but not read yet. */
   held?: Array<[string, number, number]>
   /** [signature, time] of transactions given up on. Each is also in `unread` until a node returns its log. */
   lost?: Array<[string, number]>
 }
 
-/** Times of transactions that are missing from the book as it stood at `readAt`. */
-export const missingTimes = (b: TradeBook): number[] =>
-  [...b.unread, ...(b.held ?? []).map(([, t]) => t).filter((t) => t * 1000 <= b.readAt)]
+/** Times of transactions missing from the book. One newer than both `readAt` and the last trade is only not read yet. */
+export const missingTimes = (b: TradeBook): number[] => {
+  const upTo = Math.max(b.readAt / 1000, b.trades[b.trades.length - 1]?.[0] ?? 0)
+  return [...b.unread, ...(b.held ?? []).map(([, t]) => t).filter((t) => t <= upTo)]
+}
 
 interface SigInfo {
   signature: string
@@ -206,6 +208,11 @@ export async function extendBook(env: WorkerEnv, book: TradeBook | null, budget:
         if (!listed.has(signature) && !read.has(signature)) skipped.push({ signature, blockTime, err: null })
       }
       skipped.sort((a, b) => timeOf(a) - timeOf(b))
+      // Some lists leave out the time. Without one, a transaction could never be given up on.
+      const times = new Map((book.held ?? []).map(([s, t]) => [s, t]))
+      const timed = (s: SigInfo): SigInfo => (timeOf(s) > 0 ? s : { ...s, blockTime: times.get(s.signature) ?? null })
+      fresh = fresh.map(timed)
+      skipped = skipped.map(timed)
     }
   }
 
@@ -213,11 +220,13 @@ export async function extendBook(env: WorkerEnv, book: TradeBook | null, budget:
     const run = await readRun(env, pool, fresh.slice(0, budget), singles) // newest first
     if (run.length === 0) return null
     const oldest = run[run.length - 1]!
+    const coveredFrom = Math.min(...run.map((r) => timeOf(r.sig)).filter((t) => t > 0))
+    if (!Number.isFinite(coveredFrom)) return null
     return {
       pool,
       newestSig: run[0]!.sig.signature,
       oldestSig: oldest.sig.signature,
-      coveredFrom: timeOf(oldest.sig),
+      coveredFrom,
       readAt: nowMs,
       unread: run.filter((r) => r.trades === null).map((r) => timeOf(r.sig)),
       complete: false,
@@ -263,10 +272,14 @@ export async function extendBook(env: WorkerEnv, book: TradeBook | null, budget:
   if (cron && !next.complete && left > 0 && upToDate) {
     // No node going further back must not cost the new trades above.
     const older = await signatures(env, pool, { before: next.oldestSig, limit: Math.min(PAGE, left) }, (list) =>
-      list.every((s) => s.signature !== next.oldestSig && timeOf(s) <= next.coveredFrom)).catch(() => [])
+      list.every((s) => s.signature !== next.oldestSig && timeOf(s) <= next.coveredFrom)).catch((): SigInfo[] => [])
+    // It comes right before the book, so it belongs in the list even when this node leaves it out or has no list.
+    if (book.stuck && !older.some((s) => s.signature === book.stuck!.sig)) {
+      older.unshift({ signature: book.stuck.sig, blockTime: book.stuck.time ?? next.coveredFrom, err: null })
+    }
     const back = await readRun(env, pool, older, singles, giveUp)
     const stop = older[back.length]
-    next.stuck = stop && { sig: stop.signature, runs: (waited.get(stop.signature) ?? 0) + 1 }
+    next.stuck = stop && { sig: stop.signature, runs: (waited.get(stop.signature) ?? 0) + 1, time: timeOf(stop) || next.coveredFrom }
     back.forEach(giveUpOn)
     for (const r of back) {
       next.oldestSig = r.sig.signature
@@ -295,7 +308,7 @@ export async function extendBook(env: WorkerEnv, book: TradeBook | null, budget:
         next.lost.push([signature, time]) // last in line, so one bad transaction cannot block the others
         break
       }
-      const trades = parseTrades(tx.meta.logMessages, pool, time)
+      const trades = parseTrades(tx.meta.logMessages, pool, Number(tx.blockTime) || time)
       if (trades === null) continue // cut short by the validator: unknown for good
       const at = next.unread.indexOf(time)
       if (at >= 0) next.unread.splice(at, 1)
@@ -349,7 +362,8 @@ async function readStored(env: WorkerEnv): Promise<TradeBook | null> {
     const parsed = raw ? JSON.parse(raw) : null
     if (validBook(parsed)) saved = parsed
   } catch {}
-  if (saved && (!memo || saved.coveredFrom <= memo.coveredFrom || memo.readAt < saved.readAt - 3600_000)) memo = saved
+  // A complete book drops old trades, so its later start does not mean it has less.
+  if (saved && (!memo || saved.complete || saved.coveredFrom <= memo.coveredFrom || memo.readAt < saved.readAt - 3600_000)) memo = saved
   return saved
 }
 
