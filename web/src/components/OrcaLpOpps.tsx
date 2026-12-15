@@ -371,7 +371,8 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
         return
       }
       if (!poolsLive) {
-        setBanner({ tone: 'err', text: 'Live pool price unavailable, so no deposit was built. Try again shortly.' })
+        setBanner({ tone: 'err', text: 'Live pool price unavailable, so no deposit was built. Reading it again now.' })
+        void refreshPools()
         return
       }
       if (quote.liquidity <= 0n) {

@@ -75,7 +75,7 @@ describe('trades decoded from Orca logs', () => {
 const NOW = Date.now()
 const sec = Math.floor(NOW / 1000)
 const book = (over: Partial<TradeBook> = {}): TradeBook => ({
-  pool: POOL, newestSig: 'n', oldestSig: 'o', coveredFrom: sec - 2 * 86_400, readAt: NOW, unread: [], complete: false,
+  pool: POOL, newestSig: 'n', oldestSig: 'o', coveredFrom: sec - 2 * 86_400, readAt: NOW, unread: [], complete: false, sigs: [],
   trades: [[sec - 7200, 1, 3.3, 3.32], [sec - 7199, 2, 3.32, 3.29], [sec - 60, 0.5, 3.29, 3.3]], ...over,
 })
 
@@ -151,21 +151,25 @@ describe('the history never hides a gap', () => {
 })
 
 /** One pool as seen by several nodes. Each keeps only its newest `keep` transactions, as real nodes do. */
-function nodes(total: number, keeps: Record<string, number>) {
+function nodes(total: number, keeps: Record<string, number>, odd: { noLog?: Record<string, number[]>; skip?: Record<string, number[]>; behind?: Record<string, number> } = {}) {
   resetRpcCircuitBreakersForTest()
-  const time = (i: number) => sec - (total - i) * 180
+  const time = (i: number) => sec - (2100 - i) * 180
   globalThis.fetch = (async (u: unknown, init?: RequestInit) => {
-    const keep = keeps[new URL(String(u)).host]
+    const host = new URL(String(u)).host
+    const keep = keeps[host]
     if (keep === undefined) throw new Error('down')
     const one = (q: any) => {
       const reply = (result: unknown) => ({ jsonrpc: '2.0', id: q.id, result })
       if (q.method === 'getTransaction') {
         const i = Number(q.params[0].slice(1))
+        if (total - i > keep) return reply(null)
+        if (odd.noLog?.[host]?.includes(i)) return reply({ blockTime: time(i), meta: { logMessages: null } })
         return reply({ blockTime: time(i), meta: { logMessages: inOrca(traded(3, 3.01, 1)) } })
       }
       if (q.method !== 'getSignaturesForAddress') return reply(null)
       const o = q.params[1]
-      const held = Array.from({ length: Math.min(keep, total) }, (_, k) => total - 1 - k)
+      const top = total - (odd.behind?.[host] ?? 0)
+      const held = Array.from({ length: Math.min(keep, top) }, (_, k) => top - 1 - k).filter((i) => !odd.skip?.[host]?.includes(i))
       let list = held
       for (const key of ['until', 'before'] as const) {
         if (!o[key]) continue
@@ -212,6 +216,52 @@ describe('nodes that forget history', () => {
     // The node no longer holds our newest trade, so it cannot prove there is no hole. Nothing changes.
     nodes(900, { 'short.test': 148 })
     await expect(extendBook(multi, b, 400, NOW)).rejects.toThrow()
+  })
+
+  test('a transaction without its log is asked from the next node', async () => {
+    nodes(50, { 'short.test': 1e6, 'full.test': 1e6 }, { noLog: { 'short.test': [10, 30, 49] } })
+    const b = (await extendBook(multi, null, 400, NOW))!
+    expect([b.trades.length, b.oldestSig]).toEqual([50, 's0'])
+    // No node has the log: nothing is skipped, and the read does not count as fresh.
+    nodes(52, { 'full.test': 1e6 }, { noLog: { 'full.test': [50] } })
+    const c = (await extendBook(multi, b, 400, NOW + 1000))!
+    expect([c.newestSig, c.readAt]).toEqual(['s49', NOW])
+  })
+
+  test('a node that is merely behind never resets the history', async () => {
+    nodes(1500, { 'full.test': 1e6 })
+    let b = (await extendBook(multi, null, 400, NOW))!
+    for (let i = 0; i < 4; i++) b = (await extendBook(multi, b, 400, NOW))!
+    expect(b.trades.length).toBe(1500)
+    nodes(1500, { 'short.test': 1e6 }, { behind: { 'short.test': 10 } })
+    await expect(extendBook(multi, b, 400, NOW)).rejects.toThrow()
+    // A real hole of more than a page still starts again.
+    nodes(2600, { 'full.test': 1e6 })
+    expect((await extendBook(multi, b, 400, NOW))!.trades.length).toBe(400)
+  })
+
+  test('"nothing new" from a node that is behind is checked with another', async () => {
+    nodes(50, { 'full.test': 1e6 })
+    const a = (await extendBook(multi, null, 400, NOW))!
+    nodes(60, { 'short.test': 1e6, 'full.test': 1e6 }, { behind: { 'short.test': 10 } })
+    expect((await extendBook(multi, a, 400, NOW))!.newestSig).toBe('s59')
+    nodes(50, { 'full.test': 1e6 })
+    expect((await extendBook(multi, a, 400, NOW + 1000))!.readAt).toBe(NOW + 1000)
+  })
+
+  test('trades a node left out of its list are added later, once, in order', async () => {
+    const whole = { 'full.test': 1e6 }
+    nodes(50, whole, { skip: { 'full.test': [20, 21, 22] } })
+    const a = (await extendBook(multi, null, 400, NOW))!
+    expect(a.trades.length).toBe(47)
+    nodes(50, whole, { noLog: { 'full.test': [21] } })
+    expect((await extendBook(multi, a, 400, NOW + 1000))!.readAt).toBe(NOW)
+    nodes(51, whole)
+    const b = (await extendBook(multi, a, 400, NOW))!
+    const times = b.trades.map((t) => t[0])
+    expect([times.length, new Set(times).size]).toEqual([51, 51])
+    expect(times).toEqual([...times].sort((x, y) => x - y))
+    expect((await extendBook(multi, b, 400, NOW))!.trades.length).toBe(51)
   })
 
   test('a failed read of the stored book never overwrites it', async () => {
@@ -266,7 +316,7 @@ describe('an unread transfer fee is never a usual rate', () => {
   test('changing a creator fee needs a stated fee', async () => {
     await expect(
       handlePrepareCreatorAction(env, { payer: '12Nqk2jyA3XNe3rPxAaLFixytmohnMrBfCsdwrCfWNm2', mint: ADDR.TORO_MINT, action: 'set_fee' } as any),
-    ).rejects.toThrow()
+    ).rejects.toThrow('newFeeBps is required')
   })
 
   test('an LP deposit has no amounts until both fees are read', () => {

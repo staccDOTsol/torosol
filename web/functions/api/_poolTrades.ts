@@ -45,6 +45,8 @@ export interface TradeBook {
   complete: boolean
   /** Oldest first. */
   trades: PoolTrade[]
+  /** [signature, time] of the newest transactions read, oldest first. Shows when a node's list skipped one. */
+  sigs: Array<[string, number]>
 }
 
 interface SigInfo {
@@ -103,6 +105,9 @@ async function signatures(env: WorkerEnv, pool: string, opts: object, joins: (li
     Array.isArray(r) && r.length > 0 && r.every((s) => typeof s?.signature === 'string') && joins(r))
 }
 
+/** Some nodes return a recent transaction without its log. That is not an answer. */
+const hasLog = (tx: any): boolean => Array.isArray(tx?.meta?.logMessages)
+
 /** Reads transactions in order and stops at the first one that is not available. */
 async function readRun(env: WorkerEnv, pool: string, sigs: SigInfo[], maxSingles: number): Promise<Array<{ sig: SigInfo; trades: PoolTrade[] | null }>> {
   const done: Array<{ sig: SigInfo; trades: PoolTrade[] | null }> = []
@@ -116,12 +121,13 @@ async function readRun(env: WorkerEnv, pool: string, sigs: SigInfo[], maxSingles
         method: 'getTransaction',
         params: [s.signature, TX_OPTS],
       })),
+      (rows) => rows.some(hasLog),
     )
     // Public nodes often answer only part of a batch. Ask again one at a time, oldest gap first, until one fails.
     for (let k = 0; k < wanted.length && singles > 0; k++) {
-      if (txs[k]) continue
+      if (hasLog(txs[k])) continue
       singles--
-      txs[k] = await rpcCall<any>(env, 'getTransaction', [wanted[k]!.signature, TX_OPTS], Boolean).catch(() => null)
+      txs[k] = await rpcCall<any>(env, 'getTransaction', [wanted[k]!.signature, TX_OPTS], hasLog).catch(() => null)
       if (!txs[k]) break
     }
     const bySig = new Map(wanted.map((s, k) => [s.signature, txs[k]]))
@@ -132,7 +138,7 @@ async function readRun(env: WorkerEnv, pool: string, sigs: SigInfo[], maxSingles
       }
       const tx = bySig.get(sig.signature)
       const time = Number(tx?.blockTime ?? sig.blockTime)
-      if (!tx || !Array.isArray(tx.meta?.logMessages) || !Number.isFinite(time) || time <= 0) return done
+      if (!hasLog(tx) || !Number.isFinite(time) || time <= 0) return done
       done.push({ sig: { ...sig, blockTime: time }, trades: parseTrades(tx.meta.logMessages, pool, time) })
     }
   }
@@ -150,12 +156,32 @@ export async function extendBook(env: WorkerEnv, book: TradeBook | null, budget:
   // The list has to contain the newest known transaction. Asking for "everything until it" instead would let a
   // node that forgot it fail, or hide a hole.
   const at = (list: SigInfo[]) => list.findIndex((s) => s.signature === book?.newestSig)
-  let fresh = await signatures(env, pool, { limit: cron ? PAGE : 100 }, (list) => !book || at(list) >= 0 || (cron && list.length >= PAGE))
+  const lastTrade = book?.trades[book.trades.length - 1]?.[0] ?? book?.coveredFrom ?? 0
+  // A full page without it is a real hole only when the whole page is newer. Otherwise the node is just behind.
+  const hole = (list: SigInfo[]) => cron && list.length >= PAGE && timeOf(list[list.length - 1]!) > lastTrade
+  let quiet: SigInfo[] | null = null
+  let fresh = await signatures(env, pool, { limit: cron ? PAGE : 100 }, (list) => {
+    if (book && at(list) < 0) return hole(list)
+    // "Nothing new" may come from a node that is behind, so the cron asks one more.
+    if (!cron || !book || at(list) > 0 || quiet) return true
+    quiet = list
+    return false
+  }).catch((e) => {
+    if (quiet) return quiet
+    throw e
+  })
+  let skipped: SigInfo[] = []
   if (book) {
     const known = at(fresh)
     // More than a full page since the last read: the run would have a hole, so start a new one.
     if (known < 0) book = null
-    else fresh = fresh.slice(0, known)
+    else {
+      // Public nodes sometimes leave transactions out of a list. Between two that were read, none may be missing.
+      const read = new Set(book.sigs.map(([s]) => s))
+      const last = fresh.map((s) => read.has(s.signature)).lastIndexOf(true)
+      skipped = fresh.slice(known + 1, Math.max(known + 1, last)).filter((s) => !read.has(s.signature))
+      fresh = fresh.slice(0, known)
+    }
   }
 
   if (!book) {
@@ -172,31 +198,50 @@ export async function extendBook(env: WorkerEnv, book: TradeBook | null, budget:
       complete: false,
       // Newest transaction first, but swaps inside one transaction are already in order.
       trades: run.reverse().flatMap((r) => r.trades ?? []),
+      sigs: run.map((r) => [r.sig.signature, timeOf(r.sig)]),
     }
   }
 
-  const next: TradeBook = { ...book, trades: [...book.trades], unread: [...book.unread] }
+  const next: TradeBook = { ...book, trades: [...book.trades], unread: [...book.unread], sigs: [...book.sigs] }
   fresh = fresh.reverse() // oldest first, so the run stays unbroken if it stops early
   const run = await readRun(env, pool, fresh.slice(0, budget), singles)
   for (const r of run) {
     next.newestSig = r.sig.signature
+    next.sigs.push([r.sig.signature, timeOf(r.sig)])
     if (r.trades === null) next.unread.push(timeOf(r.sig))
     else next.trades.push(...r.trades)
   }
-  if (run.length === fresh.length) next.readAt = nowMs
+  const found = skipped.length > 0 ? await readRun(env, pool, skipped.slice(0, budget), singles) : []
+  for (const r of found) {
+    next.sigs.push([r.sig.signature, timeOf(r.sig)])
+    if (r.trades === null) next.unread.push(timeOf(r.sig))
+    else next.trades.push(...r.trades)
+  }
+  if (found.length > 0) {
+    next.sigs.sort((a, b) => a[1] - b[1])
+    next.trades.sort((a, b) => a[0] - b[0])
+  }
+  const upToDate = run.length === fresh.length && found.length === skipped.length
+  if (upToDate) next.readAt = nowMs
 
-  const left = budget - run.length
-  if (cron && !next.complete && left > 0 && run.length === fresh.length) {
+  const left = budget - run.length - found.length
+  if (cron && !next.complete && left > 0 && upToDate) {
     // No node going further back must not cost the new trades above.
     const older = await signatures(env, pool, { before: next.oldestSig, limit: Math.min(PAGE, left) }, (list) =>
       list.every((s) => s.signature !== next.oldestSig && timeOf(s) <= next.coveredFrom)).catch(() => [])
     const back = await readRun(env, pool, older, singles)
     for (const r of back) {
       next.oldestSig = r.sig.signature
+      next.sigs.unshift([r.sig.signature, timeOf(r.sig)])
       next.coveredFrom = timeOf(r.sig) || next.coveredFrom
       if (r.trades === null) next.unread.unshift(timeOf(r.sig))
       else next.trades.unshift(...r.trades)
     }
+  }
+  if (next.sigs.length > PAGE) {
+    // Whole seconds only: the order within one second is not certain.
+    const cut = next.sigs[next.sigs.length - PAGE]![1]
+    next.sigs = next.sigs.filter((s) => s[1] > cut)
   }
   const limit = nowSec - KEEP_SEC
   if (next.coveredFrom < limit || next.trades.length > MAX_TRADES) {
@@ -218,6 +263,7 @@ const validBook = (b: any): b is TradeBook =>
   Array.isArray(b.unread) &&
   typeof b.complete === 'boolean' &&
   Array.isArray(b.trades) &&
+  Array.isArray(b.sigs) &&
   b.trades.every((t: any) => Array.isArray(t) && t.length === 4 && t.every((n: unknown) => typeof n === 'number' && Number.isFinite(n)))
 
 let memo: TradeBook | null = null
