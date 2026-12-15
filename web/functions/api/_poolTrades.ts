@@ -106,6 +106,8 @@ export function parseTrades(logs: readonly string[], pool: string, time: number)
     const v = new DataView(d.buffer, d.byteOffset, d.byteLength)
     const u128 = (o: number) => v.getBigUint64(o, true) + (v.getBigUint64(o + 8, true) << 64n)
     const solIn = d[40] === 1 // token A is SOL
+    // A swap through an empty range moves the price with nothing traded. It is not a trade, and not an unknown one.
+    if (v.getBigUint64(73, true) === 0n && v.getBigUint64(81, true) === 0n) continue
     const sol = Number(v.getBigUint64(solIn ? 73 : 81, true)) / 1e9
     const before = solPerToro(u128(41))
     const after = solPerToro(u128(57))

@@ -66,6 +66,17 @@ describe('trades decoded from Orca logs', () => {
     expect(parseTrades([`Program ${evil} invoke [1]`, `Program log: Program ${ORCA} invoke [2]`, line, `Program ${evil} success`], POOL, 1)).toEqual([])
   })
 
+  test('a swap of nothing for nothing does not hide the real trade beside it', () => {
+    // 94 of the 95 trades the live chart could not read (8-10 Dec 2026) looked like this.
+    const empty = Buffer.from(traded(3.2, 3.3, 1).slice(14), 'base64')
+    empty.fill(0, 73, 89)
+    const line = `Program data: ${empty.toString('base64')}`
+    const got = parseTrades(inOrca(line, traded(3.3, 3.31, 0.25)), POOL, 7)!
+    expect(got.length).toBe(1)
+    expect(got[0]![1]).toBeCloseTo(0.25, 9)
+    expect(parseTrades(inOrca(line), POOL, 7)).toEqual([])
+  })
+
   test('another pool is ignored; a cut log or an impossible price is unknown', () => {
     expect(parseTrades(inOrca(traded(3.3, 3.31, 1, { pool: ADDR.ORCA_USDC_POOL })), POOL, 1)).toEqual([])
     expect(parseTrades([...inOrca(traded(3.3, 3.31, 1)), 'Log truncated'], POOL, 1)).toBeNull()
