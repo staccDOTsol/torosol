@@ -1,7 +1,6 @@
 // Follow-ups that still failed on the owner's pin 5.
 import { afterEach, expect, test } from 'bun:test'
 import { ADDR } from '../functions/api/_shared'
-import { handleGetCandles, resetCandlesCacheForTest } from '../functions/api/candles'
 import { hydrateFleetOnChain, invalidateFleetCaches, onRequestGet as fleetGet } from '../functions/api/fleet'
 import { resetLiveSpotNavCacheForTest } from '../functions/api/_candlesEngine'
 import { resetAssetsCacheForTest } from '../functions/api/assets'
@@ -79,26 +78,6 @@ test('a live NAV below the last point is appended, not hidden', async () => {
   const base = { updatedAt: new Date().toISOString(), summary: {}, pools: [], navHistory: [{ ts: new Date(Date.now() - 3600_000).toISOString(), navSol: 3.3, tvlSol: 1, fills: 1 }] }
   const out = await hydrateFleetOnChain(env, base, null)
   expect(out.navHistory.map((p: any) => p.navSol)).toEqual([3.3, 3.2])
-})
-
-test('candle times that are future, in milliseconds or fractional are refused', async () => {
-  const t = Math.floor(Date.now() / 900_000) * 900
-  const read = async (time: number) => {
-    resetCandlesCacheForTest()
-    const row = { time, open: 3, high: 3.1, low: 2.9, close: 3.05, volSol: 1 }
-    const ATLAS = {
-      fetch: async () =>
-        Response.json({
-          version: 'atlas.candles.v1', mint: ADDR.TORO_MINT, tf: '15m', status: 'ok', reason: null, source: 'geckoterminal',
-          verification: 'single-source', observedAt: new Date().toISOString(), lastTradeAt: null, omittedBars: 0, candles: [row],
-        }),
-    }
-    const out = await handleGetCandles({ ...env, ATLAS } as any, { mint: ADDR.TORO_MINT, tf: '15m' })
-    resetCandlesCacheForTest()
-    return [out.status, out.reason, out.candles.length]
-  }
-  expect(await read(t)).toEqual(['ok', null, 1])
-  for (const bad of [t + 86400, t * 1000, t + 0.5, 0, -900]) expect(await read(bad)).toEqual(['unavailable', 'atlas_contract', 0])
 })
 
 test('locked positions: unmeasured value is null, a measured zero stays zero', () => {

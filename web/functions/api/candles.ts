@@ -1,10 +1,10 @@
 // GET /api/candles?mint=...&tf=1m|5m|15m|1h|4h|1d&limit=300
-// Reads real trades from Atlas (private service binding). There is no other source and no fallback:
+// Bars are built from the pool's own swaps on Solana (_poolTrades.ts). There is no other source and no fallback:
 // missing data is `unavailable`, data kept past its refresh is `stale`, quiet periods stay empty.
 
-import type { AtlasCandlesPayload } from '../../atlas/candles'
 import { ADDR, jsonResponse, type WorkerEnv } from './_shared'
-import { getIndexerStore, isValidTf, matchEdgeCache, putEdgeCache, type CandleTf } from './_indexerStore'
+import { getIndexerStore, isValidTf, type CandleTf } from './_indexerStore'
+import { barsFromTrades, loadPoolTrades, type TradeBar, type TradeBook } from './_poolTrades'
 import { extractBurnMarkers } from './_candlesEngine'
 
 export type CandlesStatus = 'ok' | 'stale' | 'no_market' | 'unavailable'
@@ -15,14 +15,13 @@ export interface CandlesApiResponse {
   mint: string
   tf: CandleTf
   source: string
-  verification: 'two-source' | 'single-source' | null
-  /** When Atlas last read the upstream. Null when nothing was read. */
+  /** When the newest trades were last read from Solana. Null when nothing was read. */
   updatedAt: string | null
-  /** Start of the newest bucket that contains a trade. Independent of `updatedAt`. */
+  /** Time of the newest trade. Independent of `updatedAt`. */
   lastTradeAt: string | null
   lastTradePriceSol: number | null
-  /** Impossible upstream bars that were left out. */
-  omittedBars: number
+  /** Transactions whose log was cut short, so their trades are missing from the bars. */
+  unreadTrades: number
   /** Candles carry trades only. Live pool spot and stake-pool NAV come from /api/state. */
   latestSpotSol: null
   latestNavFloorSol: null
@@ -43,14 +42,9 @@ export interface CandlesApiResponse {
   burnMarkers: Array<{ time: number; toroBurned: number; navAfter: number | null; sig: string; label: string }>
 }
 
-const FRESH_MS = 15_000
-const KEEP_SEC = 6 * 3600
-const ATLAS_TIMEOUT_MS = 6_000
-const lastGood = new Map<string, AtlasCandlesPayload>()
-
-export function resetCandlesCacheForTest(): void {
-  lastGood.clear()
-}
+const FRESH_MS = 6 * 60_000 // one cron run and a little more
+const KEEP_MS = 6 * 3600_000
+const TF_SEC: Record<CandleTf, number> = { '1m': 60, '5m': 300, '15m': 900, '1h': 3600, '4h': 14_400, '1d': 86_400 }
 
 export function resolveResolutionToTf(rawTf?: string | null, rawRes?: string | null): CandleTf {
   const res = String(rawRes || '').trim().toUpperCase()
@@ -62,42 +56,6 @@ export function resolveResolutionToTf(rawTf?: string | null, rawRes?: string | n
   if (res === '1D' || res === 'D') return '1d'
   const tf = String(rawTf || '15m').trim()
   return isValidTf(tf) ? tf : '15m'
-}
-
-/** Atlas already validates its upstreams. This refuses a broken answer instead of drawing it. */
-function validRows(rows: AtlasCandlesPayload['candles']): boolean {
-  const maxTime = Date.now() / 1000 + 60
-  const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
-  return (
-    rows.length > 0 &&
-    rows.every((c, i) => {
-      if (!Number.isInteger(c?.time) || c.time <= 0 || c.time > maxTime || (i > 0 && c.time <= rows[i - 1]!.time)) return false
-      if (!num(c.open) || !num(c.high) || !num(c.low) || !num(c.close) || !num(c.volSol)) return false
-      const eps = c.high * 1e-9
-      return c.low > 0 && c.volSol >= 0 && c.high + eps >= Math.max(c.open, c.close) && c.low - eps <= Math.min(c.open, c.close)
-    })
-  )
-}
-
-async function readAtlas(env: WorkerEnv, mint: string, tf: CandleTf): Promise<AtlasCandlesPayload | { reason: string }> {
-  if (!env.ATLAS) return { reason: 'atlas_unbound' }
-  try {
-    const r = await env.ATLAS.fetch(`https://atlas.internal/v1/candles?mint=${encodeURIComponent(mint)}&tf=${tf}`, {
-      signal: AbortSignal.timeout(ATLAS_TIMEOUT_MS),
-    })
-    if (!r.ok) return { reason: `atlas_http_${r.status}` }
-    const p = (await r.json()) as AtlasCandlesPayload
-    if (p?.version !== 'atlas.candles.v1' || p.mint !== mint || p.tf !== tf || !Array.isArray(p.candles)) {
-      return { reason: 'atlas_contract' }
-    }
-    if (p.status === 'ok') {
-      const at = Date.parse(p.observedAt ?? '')
-      if (!Number.isFinite(at) || at > Date.now() + 60_000 || !validRows(p.candles)) return { reason: 'atlas_contract' }
-    }
-    return p
-  } catch (e) {
-    return { reason: e instanceof Error && e.name === 'TimeoutError' ? 'atlas_timeout' : 'atlas_unreachable' }
-  }
 }
 
 const optInt = (v: string | number | null | undefined): number | null =>
@@ -120,45 +78,31 @@ export async function handleGetCandles(
   const fromSec = optInt(params.from)
   const toSec = optInt(params.to)
 
-  const now = Date.now()
-  const age = (p: AtlasCandlesPayload) => now - Date.parse(p.observedAt ?? '')
-  const key = `${mint}|${tf}`
-  const edgeUrl = `https://torosol.fun/__internal_cache/atlas_candles_v1/${encodeURIComponent(mint)}/${tf}`
-
-  let kept = lastGood.get(key) ?? null
-  if (!kept || age(kept) >= FRESH_MS) {
-    const edge = await matchEdgeCache<AtlasCandlesPayload>(edgeUrl)
-    if (edge?.status === 'ok' && (!kept || age(edge) < age(kept))) kept = edge
-  }
-  if (kept && !(age(kept) < KEEP_SEC * 1000)) kept = null
-
   let status: CandlesStatus
   let reason: string | null = null
-  let data: AtlasCandlesPayload | null = null
-  if (kept && age(kept) < FRESH_MS) {
-    status = 'ok'
-    data = kept
+  let bars: TradeBar[] = []
+  let book: TradeBook | null = null
+  if (mint !== ADDR.TORO_MINT) {
+    status = 'no_market'
+    reason = 'no_reviewed_market'
   } else {
-    const read = await readAtlas(env, mint, tf)
-    if ('status' in read && read.status === 'ok') {
-      status = 'ok'
-      data = read
-      lastGood.set(key, read)
-      await putEdgeCache(edgeUrl, read, KEEP_SEC, 0)
-    } else if ('status' in read && read.status === 'no_market') {
-      status = 'no_market'
-      reason = read.reason
+    book = await loadPoolTrades(env).catch(() => null)
+    const age = book ? Date.now() - book.readAt : Infinity
+    if (book && age < KEEP_MS) bars = barsFromTrades(book, TF_SEC[tf])
+    if (bars.length === 0) {
+      status = 'unavailable'
+      reason = book ? 'trades_too_old' : 'trades_unread'
+      book = null
     } else {
-      reason = read.reason ?? 'unknown'
-      status = kept ? 'stale' : 'unavailable'
-      data = kept
+      status = age < FRESH_MS ? 'ok' : 'stale'
+      if (status === 'stale') reason = 'trades_not_refreshed'
     }
   }
 
-  const rows = (data?.candles ?? [])
+  const rows = bars
     .filter((c) => (fromSec === null || c.time >= fromSec) && (toSec === null || c.time <= toSec))
     .slice(-limit)
-  const last = data?.candles[data.candles.length - 1]
+  const lastTrade = book?.trades[book.trades.length - 1]
 
   let burnMarkers: CandlesApiResponse['burnMarkers'] = []
   if (rows.length > 0) {
@@ -172,12 +116,11 @@ export async function handleGetCandles(
     reason,
     mint,
     tf,
-    source: data?.source ? `atlas:${data.source}` : 'atlas',
-    verification: data?.verification ?? null,
-    updatedAt: data?.observedAt ?? null,
-    lastTradeAt: data?.lastTradeAt ?? null,
-    lastTradePriceSol: last?.close ?? null,
-    omittedBars: data?.omittedBars ?? 0,
+    source: 'solana:orca',
+    updatedAt: book ? new Date(book.readAt).toISOString() : null,
+    lastTradeAt: lastTrade ? new Date(lastTrade[0] * 1000).toISOString() : null,
+    lastTradePriceSol: lastTrade?.[3] ?? null,
+    unreadTrades: book?.unread.length ?? 0,
     latestSpotSol: null,
     latestNavFloorSol: null,
     candles: rows.map((c) => ({ ...c, navFloor: null, volUsd: null, burnsCount: null, swapsCount: null })),

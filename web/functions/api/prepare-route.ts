@@ -1424,13 +1424,13 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
   // 1. Dynamically discover ALL live `62c8kgj1` LaunchedLsts, WrapVaults, ManagedPairs, and `2JFwRaPC` Whirlpools!
   const [snap, epochInfo, bhRes] = await Promise.all([
     discoverLiveProtocolAndPools(env),
-    rpcCall<{ epoch: number }>(env, 'getEpochInfo', [{ commitment: 'confirmed' }]).catch(() => ({ epoch: 1101 })),
+    rpcCall<{ epoch: number }>(env, 'getEpochInfo', [{ commitment: 'confirmed' }]),
     quoteOnly
       ? Promise.resolve({ value: { blockhash: '11111111111111111111111111111111' } })
       : rpcCall<{ value: { blockhash: string } }>(env, 'getLatestBlockhash', [{ commitment: 'confirmed' }]),
   ])
 
-  const curEpoch = Number(epochInfo?.epoch ?? 1101)
+  const curEpoch = Number(epochInfo.epoch)
   const recentBlockhash = bhRes?.value?.blockhash || '11111111111111111111111111111111'
 
   const rawWraps: RawWrapVaultRecord[] = [...snap.rawWraps]

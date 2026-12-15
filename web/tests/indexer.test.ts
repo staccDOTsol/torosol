@@ -45,7 +45,8 @@ import {
   resetMediaStoreForTest,
 } from '../functions/api/_mediaStore'
 import { injectOgTagsIntoHtml, resolveDynamicOgTags } from '../functions/api/_ogInject'
-import { handleGetCandles, resetCandlesCacheForTest } from '../functions/api/candles'
+import { handleGetCandles } from '../functions/api/candles'
+import { resetPoolTradesForTest } from '../functions/api/_poolTrades'
 import { cleanEventForDisplay, handleGetEvents, resetEventsCacheForTest } from '../functions/api/events'
 import { handleGetAssets, resetAssetsCacheForTest } from '../functions/api/assets'
 import { resetProtocolDiscoveryCacheForTest } from '../functions/api/_protocolDiscovery'
@@ -103,12 +104,15 @@ const VALID_PNG_BYTES = Uint8Array.from([
 beforeEach(() => {
   resetMemoryIndexerStoreForTest()
   resetMediaStoreForTest()
-  resetCandlesCacheForTest()
+  resetPoolTradesForTest()
   resetEventsCacheForTest()
   resetAssetsCacheForTest()
   resetProtocolDiscoveryCacheForTest()
   resetPortfolioCacheForTest()
 })
+
+// Needs live Solana mainnet. CI sets OFFLINE=1 because public RPCs refuse these reads at random.
+const live = process.env.OFFLINE ? test.skip : test
 
 describe('Anchor v2 emit! & truncation-proof self-CPI emit_cpi! decoder', () => {
   test('pins canonical vanity mainnet toro-protocol program ID', () => {
@@ -641,7 +645,7 @@ describe('Hosted Media, Token-2022 Metadata Pipeline & Dynamic OG Security', () 
 })
 
 describe('1x Atomic <= 4,096 B Solana TransactionV1 (0x81) & 51-Rig Tracking', () => {
-  test('builds valid 0x81 TransactionV1 packets <= 4096 B for create & route', async () => {
+  live('builds valid 0x81 TransactionV1 packets <= 4096 B for create & route', async () => {
     const payer = new PublicKey(ADDR.OPERATOR)
     const v1Raw = buildUnsignedV1Transaction({
       feePayer: payer,
@@ -707,19 +711,19 @@ describe('1x Atomic <= 4,096 B Solana TransactionV1 (0x81) & 51-Rig Tracking', (
 })
 
 describe('Live Mainnet toroSOL Backfill & Read APIs (0 NaN, 0 Infinity, 0 KV writes)', () => {
-  test('serves real mainnet events & assets with 0 NaN and 0 KV writes, and no candles without Atlas', async () => {
+  test('serves real mainnet events & assets with 0 NaN and 0 KV writes, and no candles for a coin without a market', async () => {
     const trap = createZeroWriteTrapKv()
     const env: WorkerEnv = {
       TOROSOL_KV: trap.kv,
       RPC_URL: 'https://api.mainnet-beta.solana.com',
     }
     const [candlesRes, eventsRes, assetsRes] = await Promise.all([
-      handleGetCandles(env, { mint: ADDR.TORO_MINT, tf: '15m', limit: 60 }),
+      handleGetCandles(env, { mint: ADDR.USDC_MINT, tf: '15m', limit: 60 }),
       handleGetEvents(env, { mint: ADDR.TORO_MINT, limit: 25 }),
       handleGetAssets(env),
     ])
 
-    expect(candlesRes).toMatchObject({ status: 'unavailable', reason: 'atlas_unbound', candles: [] })
+    expect(candlesRes).toMatchObject({ status: 'no_market', candles: [] })
     expect(assetsRes.totalToroRigs).toBeGreaterThanOrEqual(51)
     expect(assetsRes.assets.some((a) => a.mint === ADDR.TORO_MINT)).toBe(true)
     expect(assetsRes.rigs.some((r) => r.pool === ADDR.ORCA_DROPIN_PIPPIN_POOL)).toBe(true)
@@ -729,7 +733,7 @@ describe('Live Mainnet toroSOL Backfill & Read APIs (0 NaN, 0 Infinity, 0 KV wri
     expect(trap.writes).toBe(0)
   }, 20_000)
 
-  test('serves GET /api/portfolio for live mainnet wallet with 0 NaN and 0 KV writes', async () => {
+  live('serves GET /api/portfolio for live mainnet wallet with 0 NaN and 0 KV writes', async () => {
     const trap = createZeroWriteTrapKv()
     const env: WorkerEnv = {
       TOROSOL_KV: trap.kv,
@@ -818,7 +822,7 @@ describe('Live Mainnet toroSOL Backfill & Read APIs (0 NaN, 0 Infinity, 0 KV wri
     expect(trap.writes).toBe(0)
   }, 15_000)
 
-  test('live mainnet v1 toroWtvp discovery & emit_cpi! decode (0 KV writes)', async () => {
+  live('live mainnet v1 toroWtvp discovery & emit_cpi! decode (0 KV writes)', async () => {
     const trap = createZeroWriteTrapKv()
     const env: WorkerEnv = {
       TOROSOL_KV: trap.kv,

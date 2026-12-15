@@ -9,7 +9,6 @@ import { resetProtocolDiscoveryCacheForTest } from '../functions/api/_protocolDi
 import { resetAssetsCacheForTest } from '../functions/api/assets'
 import { handlePrepareCreate } from '../functions/api/prepare-create'
 import { getIndexerStore, resetMemoryIndexerStoreForTest } from '../functions/api/_indexerStore'
-import { handleGetCandles, resetCandlesCacheForTest } from '../functions/api/candles'
 import { hydrateFleetOnChain } from '../functions/api/fleet'
 import { sanitizeNavHistory } from '../functions/api/fleetAdapter'
 import { YieldStrip } from '../src/components/YieldStrip'
@@ -21,7 +20,6 @@ const dead = { RPC_URL: 'http://127.0.0.1:1' } as any
 const reset = () => {
   globalThis.fetch = realFetch
   resetMemoryIndexerStoreForTest()
-  resetCandlesCacheForTest()
   resetPortfolioCacheForTest()
   resetAssetsCacheForTest()
   resetLiveSpotNavCacheForTest()
@@ -112,28 +110,5 @@ describe('unknown on screen', () => {
 
   test('a token missing from the catalog has no price', () => {
     expect(resolveFallbackTokenOption('So11111111111111111111111111111111111111113', [])).toMatchObject({ usdPrice: null, solPerToken: null })
-  })
-})
-
-describe('candle route input', () => {
-  const row = { time: 1_796_999_400, open: 3, high: 3.1, low: 2.9, close: 3, volSol: 1 }
-  const read = (over: object, candles: unknown[] = [row]) =>
-    handleGetCandles(
-      { ...dead, ATLAS: { fetch: async () => Response.json({
-        version: 'atlas.candles.v1', status: 'ok', reason: null, mint: ADDR.TORO_MINT, tf: '15m', source: 'geckoterminal',
-        verification: 'single-source', observedAt: new Date().toISOString(), lastTradeAt: null, candles, ...over }) } } as any,
-      { tf: '15m' },
-    )
-  test('a broken row is refused, never repaired into a price', async () => {
-    expect((await read({})).status).toBe('ok')
-    for (const bad of [{ ...row, close: null }, { ...row, volSol: undefined }, { ...row, low: 0 }, { ...row, high: 2 }]) {
-      resetCandlesCacheForTest()
-      expect(await read({}, [bad])).toMatchObject({ status: 'unavailable', reason: 'atlas_contract', candles: [] })
-    }
-    resetCandlesCacheForTest()
-    expect((await read({}, [row, row])).status).toBe('unavailable')
-  })
-  test('an observation from the future is not fresh data', async () => {
-    expect((await read({ observedAt: new Date(Date.now() + 3600_000).toISOString() })).status).toBe('unavailable')
   })
 })

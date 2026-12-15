@@ -2,7 +2,7 @@
 // Zero KV writes, zero npm deps, zero custodial keys, strict <= 1,232B wallet-safe txs!
 // Integrates directly with prepare-mint, prepare-route, prepare-crank, prepare-create, assets & ogImage.
 
-import { derive, show } from '../../src/lib/nullable'
+import { derive, show, feePct } from '../../src/lib/nullable'
 import {
   ADDR,
   base64ToBytes,
@@ -1114,14 +1114,14 @@ export async function handleActionsWrapTrade(
   if (request.method === 'GET' || request.method === 'HEAD') {
     let symbol = mint === ADDR.TORO_MINT ? 'toroSOL' : 'xUSDC'
     let floorStr = '—'
-    let burnPctStr = '10%'
+    let burnPctStr = '—'
     try {
       const assetsRes = await handleGetAssets(env)
       const hit = assetsRes?.assets?.find((a) => a.mint === mint && a.playableNow)
       if (hit) {
         symbol = hit.symbol
         floorStr = show(hit.navFloorSol, (n) => `${n.toFixed(4)}x`, 'n/a')
-        burnPctStr = `${(Number(hit.currentFeeBps || 0) / 100).toFixed(Number(hit.currentFeeBps || 0) % 100 ? 1 : 0)}%`
+        burnPctStr = feePct(hit.currentFeeBps)
       }
     } catch {}
 

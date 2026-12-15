@@ -56,7 +56,7 @@ function mapArenaEventToProtocolEvent(ev: ArenaEvent): ProtocolEventItem {
     amountOut: Math.abs(ev.toroDelta || 0),
     toroBurned: kind === 'BURN' ? Math.abs(ev.toroDelta || 0) : 0,
     navAfter: null, // today's NAV is not the NAV after this event
-    feeBps: kind === 'BURN' ? 200 : 30,
+    feeBps: null,
     label: ev.label,
     detail: ev.detail,
     isNew: ev.isNew,
@@ -303,7 +303,7 @@ export function useIndexerLive(args: {
     const liveSpot = firstKnown(state?.pools.solToro.spotSolPerToro || null, apiToro?.spotPriceSol)
     const liveTvlSol = firstKnown(state?.backing.tvlSol, apiToro?.tvlSol)
     const liveVol24h = firstKnown(state?.prices.vol24hUsd, apiToro?.vol24hUsd)
-    const liveT22Bps = state?.backing.transferFeeBps ?? apiToro?.currentFeeBps ?? 200
+    const liveT22Bps = firstKnown(state?.backing.transferFeeBps, apiToro?.currentFeeBps)
     const burntEst = Math.max(totalBurntToroSol, apiToro?.totalToroSolBurned ?? 0)
     const sparkline = (fleet?.navHistory ?? [])
       .slice(-24)

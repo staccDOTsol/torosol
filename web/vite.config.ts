@@ -247,8 +247,23 @@ function torosolLocalApiPlugin(): Plugin {
   }
 }
 
+/** Writes /version.json, so a deploy can be checked against its commit. */
+function versionFile(): Plugin {
+  return {
+    name: 'torosol-version',
+    apply: 'build',
+    generateBundle() {
+      const source = JSON.stringify({
+        release: process.env.VITE_RELEASE || null,
+        commit: process.env.VITE_COMMIT || null,
+      })
+      this.emitFile({ type: 'asset', fileName: 'version.json', source })
+    },
+  }
+}
+
 export default defineConfig({
-  plugins: [react(), torosolLocalApiPlugin()],
+  plugins: [react(), torosolLocalApiPlugin(), versionFile()],
   resolve: {
     alias: {
       buffer: 'buffer/',

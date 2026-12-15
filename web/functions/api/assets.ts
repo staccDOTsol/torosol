@@ -5,13 +5,13 @@
 // - All 51+ live toroSOL Orca Whirlpool rigs (8 core + 43 drop-in/graph bridges) + separate Redeemable Protocol Backing vs Operator Fleet summary
 // 5s Cloudflare caches.default edge cache, ZERO KV writes!
 
+import { fetchPoolVolume24h } from './_poolTrades'
 import { byKnownDesc, derive, finiteOrNull } from '../../src/lib/nullable'
 import {
   ADDR,
   MONOLITH_CAPABILITIES,
   ORCA_POL_MESH_POOLS,
   base64ToBytes,
-  fetchDeterministicVol24h,
   jsonResponse,
   parseMintT22,
   parseStakePool,
@@ -50,14 +50,14 @@ export interface AssetScreenerItem {
   torosolPool: string
   aggroPreset: AggroPresetName
   feeMode: FeeLeverModeName
-  currentFeeBps: number
+  currentFeeBps: number | null
   navFloorSol: number | null
   spotPriceSol: number | null
   premiumBps: number | null
   floorGainPct: number | null
   floorClimbPct: number | null
   tvlSol: number | null
-  vol24hUsd: number
+  vol24hUsd: number | null
   totalBurned: number
   totalToroSolBurned: number
   creator: string
@@ -195,7 +195,7 @@ export async function handleGetAssets(
       // Read live toroSOL first so protocolDiscovery receives the measured SOL/USD price and NAV.
       const [liveSnap, volInfo, burnSummary, liveFleetSnap] = await Promise.all([
         fetchLiveToroSpotAndNav(env),
-        fetchDeterministicVol24h(env),
+        fetchPoolVolume24h(env),
         store.getBurnSummary(ADDR.TORO_MINT),
         loadLiveFleetSnapshot(env).catch(() => null),
       ])
@@ -209,7 +209,7 @@ export async function handleGetAssets(
           ]).catch(() => ({ value: [] })),
           rpcCall<{ epoch: number; slotIndex?: number; slotsInEpoch?: number }>(env, 'getEpochInfo', [
             { commitment: 'confirmed' },
-          ]).catch(() => ({ epoch: 1102, slotIndex: 0, slotsInEpoch: 432_000 })),
+          ]).catch(() => null),
         ]),
         handleGetCandles(env, { mint: ADDR.TORO_MINT, tf: '1h', limit: 24 }).catch(() => null),
         discoverLiveToroProtocolAssets(env, store, liveSnap.solUsd, liveSnap.navSol).catch(() => ({
@@ -224,7 +224,7 @@ export async function handleGetAssets(
       const mintRaw = mintEpochRes[0]?.value?.[0]?.data?.[0]
       const progDataRaw = mintEpochRes[0]?.value?.[1]?.data?.[0]
       const toroSpRaw = mintEpochRes[0]?.value?.[2]?.data?.[0]
-      const curEpoch = Number(mintEpochRes[1]?.epoch ?? 1102)
+      const curEpoch = finiteOrNull(mintEpochRes[1]?.epoch)
       const epochMeta = {
         epoch: curEpoch,
         slotIndex: mintEpochRes[1]?.slotIndex,
@@ -232,7 +232,7 @@ export async function handleGetAssets(
       }
       const parsedMint = mintRaw ? parseMintT22(base64ToBytes(mintRaw), curEpoch, epochMeta) : null
       const parsedToroSp = toroSpRaw ? parseStakePool(base64ToBytes(toroSpRaw)) : null
-      const liveFeeBps = parsedMint?.transferFeeBps ?? INITIAL_TOROSOL_ASSET.currentFeeBps
+      const liveFeeBps = parsedMint?.transferFeeBps ?? null
 
       let liveUpgradeAuth: string | null = null
       let lastDeploySlot = 0
@@ -268,14 +268,13 @@ export async function handleGetAssets(
       const unknownTvl = new Set<string>(toroTvl === null ? [ADDR.TORO_MINT] : [])
 
       // Persist only a complete read. A missing value must never overwrite a measured one.
-      if (toroNav !== null && toroSpot !== null && toroTvl !== null) {
+      if (toroNav !== null && toroSpot !== null && toroTvl !== null && liveFeeBps !== null) {
         await store.upsertAsset({
           ...INITIAL_TOROSOL_ASSET,
           currentFeeBps: liveFeeBps,
           navFloor: toroNav,
           spotPrice: toroSpot,
           tvlSol: toroTvl,
-          vol24hUsd: safeNonNeg(volInfo.vol24hUsd, 0),
           totalBurned: toroBurntTotal,
           totalToroSolBurned: toroBurntTotal,
           updatedAt: new Date(now).toISOString(),
@@ -311,8 +310,8 @@ export async function handleGetAssets(
             nextEpochTransferFeeBps: parsedMint?.nextEpochFeeBps ?? null,
             nextTransferFeeEpoch: parsedMint?.nextFeeEpoch ?? null,
             scheduledFeeEtaHours: parsedMint?.scheduledFeeEtaHours ?? null,
-            solDepositFeeBps: parsedToroSp?.solDepositFeeBps ?? 0,
-            solWithdrawalFeeBps: parsedToroSp?.solWithdrawalFeeBps ?? 0,
+            solDepositFeeBps: parsedToroSp?.solDepositFeeBps ?? null,
+            solWithdrawalFeeBps: parsedToroSp?.solWithdrawalFeeBps ?? null,
             nextSolWithdrawalFeeBps: parsedToroSp?.nextSolWithdrawalFeeBps ?? null,
             wrapFeeBps: 0,
             unwrapFeeBps: 0,
@@ -325,7 +324,6 @@ export async function handleGetAssets(
           navFloor: toroNav ?? prevToro.navFloor,
           spotPrice: toroSpot ?? prevToro.spotPrice,
           tvlSol: toroTvl ?? prevToro.tvlSol,
-          vol24hUsd: Math.max(prevToro.vol24hUsd, safeNonNeg(volInfo.vol24hUsd, 0)),
           totalBurned: Math.max(prevToro.totalBurned, toroBurntTotal),
           totalToroSolBurned: Math.max(prevToro.totalToroSolBurned, toroBurntTotal),
         })
@@ -361,12 +359,12 @@ export async function handleGetAssets(
             torosolPool: live.torosolPool ?? '',
             aggroPreset: live.aggroPreset ?? 'MostAggro',
             feeMode: live.feeMode ?? 'AutoTwap',
-            currentFeeBps: live.currentFeeBps ?? 200,
+            currentFeeBps: live.currentFeeBps ?? null,
             // Unknown values are reported as null below through unknownNav / unknownSpot / unknownTvl.
             navFloor: liveNav ?? 0,
             spotPrice: finiteOrNull(live.spotPrice) ?? 0,
             tvlSol: finiteOrNull(live.tvlSol) ?? 0,
-            vol24hUsd: safeNonNeg(live.vol24hUsd, 0),
+            vol24hUsd: 0, // column default; never shown
             totalBurned: safeNonNeg(live.totalBurned, 0),
             totalToroSolBurned: safeNonNeg(live.totalToroSolBurned, 0),
             creator: live.creator ?? '',
@@ -445,7 +443,7 @@ export async function handleGetAssets(
           const isToroFlagship = a.mint === ADDR.TORO_MINT || a.kind === 'TOROSOL'
           const isPinocchioLive =
             a.authorities?.feeAuthorityOwner === ADDR.WRAP_NAV_PINOCCHIO_PROGRAM ||
-            (a.kind === 'WRAPPED_SPL_T22' && (a.currentFeeBps > 1000 || a.burnShareBps === 10_000))
+            (a.kind === 'WRAPPED_SPL_T22' && ((a.currentFeeBps ?? 0) > 1000 || a.burnShareBps === 10_000))
           const isV2Live =
             !isPinocchioLive &&
             (a.authorities?.feeAuthorityOwner === ADDR.TORO_PROTOCOL_V2_PROGRAM ||
@@ -486,7 +484,7 @@ export async function handleGetAssets(
             floorGainPct,
             floorClimbPct: floorGainPct,
             tvlSol: derive([tvlSol], (t) => roundNum(t, 4)),
-            vol24hUsd: roundNum(a.vol24hUsd, 2),
+            vol24hUsd: a.mint === ADDR.TORO_MINT ? derive([volInfo.vol24hUsd], (v) => roundNum(v, 2)) : null,
             totalBurned: roundNum(a.totalBurned, 6),
             totalToroSolBurned: roundNum(a.totalToroSolBurned, 6),
             creator: a.creator,

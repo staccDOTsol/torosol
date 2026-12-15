@@ -1,4 +1,4 @@
-import { show } from '../lib/nullable'
+import { show, feePct, derive } from '../lib/nullable'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   Activity,
@@ -117,7 +117,6 @@ export function FleetArbTab({
   const [simValues, setSimValues] = useState<Record<string, number>>({
     'orca-fee-rate': 3,
     'orca-proto-rake': 25,
-    't22-transfer-fee': 200,
     'sanctum-nav-burn': 0,
     'muleta-wave-gap': 12,
     'locked-lp-harvest': 100,
@@ -126,13 +125,13 @@ export function FleetArbTab({
   const sum = fleet?.summary
   const liveNavSol = state?.prices.navSol ?? sum?.navSol ?? null
   const liveNavGain = state?.prices.navGainPct ?? sum?.navGainPct ?? null
-  const liveT22Bps = state?.backing.transferFeeBps ?? 500
-  const liveT22PctLabel = `${(liveT22Bps / 100).toFixed(liveT22Bps % 100 === 0 ? 0 : 2)}%`
-  const liveBurnBaitRatio = (liveT22Bps / 12).toFixed(1)
+  const liveT22Bps = state?.backing.transferFeeBps ?? null
+  const liveT22PctLabel = feePct(liveT22Bps)
+  const liveBurnBaitRatio = show(liveT22Bps, (n) => (n / 12).toFixed(1))
   const stateHolosolSol = (state?.stakes ?? [])
     .filter((s) => s.voter === CHAIN.HOLOSOL_VOTE)
     .reduce((acc, s) => acc + s.sol, 0)
-  const liveHolosolSol = stateHolosolSol > 0 ? stateHolosolSol : (sum?.holosolStakedSol ?? 8.4203)
+  const liveHolosolSol = stateHolosolSol > 0 ? stateHolosolSol : (sum?.holosolStakedSol ?? null)
   const liveRigCount = Math.max(
     totalToroRigs,
     fleet?.empireEngines?.keeper.activeToroRigs ?? 51,
@@ -140,7 +139,7 @@ export function FleetArbTab({
   )
   const liveBridgeCount = Math.max(0, liveRigCount - 8)
   const syncHolosolText = (txt: string) =>
-    txt.replace(/6\.4164\s*SOL/gi, `${liveHolosolSol.toFixed(4)} SOL`)
+    txt.replace(/6\.4164\s*SOL/gi, `${show(liveHolosolSol, (n) => n.toFixed(4))} SOL`)
 
   const radarByPool = useMemo(() => {
     const map = new Map<string, RigRadar>()
@@ -189,7 +188,7 @@ export function FleetArbTab({
   const dynamicEdgeFloorBp = cm?.dynamicEdgeFloorBp ?? 12
   const estSelfWaveCostBp = cm?.estSelfWaveCostBp ?? 13.5
   const dnOrganicBreakevenPct = cm?.dnOrganicBreakevenPct ?? 3.7
-  const holosolEstDailyYieldSol = cm?.holosolEstDailyYieldSol ?? (liveHolosolSol * 0.075) / 365
+  const holosolEstDailyYieldSol = cm?.holosolEstDailyYieldSol ?? derive([liveHolosolSol], (n) => (n * 0.075) / 365)
   const sideRigSweptToro = cm?.sideRigSweptToro ?? 0
   const sideRigBurnedToro = cm?.sideRigBurnedToro ?? 0
 
@@ -251,10 +250,10 @@ export function FleetArbTab({
 
   const simFeeBp = simValues['orca-fee-rate'] ?? 3
   const simProtoPct = simValues['orca-proto-rake'] ?? 25
-  const simT22Bp = simValues['t22-transfer-fee'] ?? 200
+  const simT22Bp = simValues['t22-transfer-fee'] ?? liveT22Bps
   const simMuletaEdge = simValues['muleta-wave-gap'] ?? 12
-  const simBreakEvenBp = simT22Bp + simFeeBp + 4.8
-  const simBurnLeverage = simMuletaEdge > 0 ? simT22Bp / simMuletaEdge : 0
+  const simBreakEvenBp = derive([simT22Bp], (t) => t + simFeeBp + 4.8)
+  const simBurnLeverage = derive([simT22Bp], (t) => (simMuletaEdge > 0 ? t / simMuletaEdge : 0))
 
   return (
     <div className="v2-fleet-page">
@@ -293,7 +292,7 @@ export function FleetArbTab({
         >
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
             <Sliders size={15} style={{ color: 'var(--cyan)' }} />
-            Ops Details, Auto-Dials &amp; LP ({sum?.totalConfigs ?? 384} Configs · {sum?.activePools ?? 178}+ Empire Pools)
+            Ops Details, Auto-Dials &amp; LP ({sum?.totalConfigs ?? '—'} Configs · {sum?.activePools ?? '—'} Empire Pools)
           </span>
           <ChevronDown size={15} />
         </button>
@@ -308,7 +307,7 @@ export function FleetArbTab({
             <Activity size={14} /> 24/7 MULTI-AMM ARB-GAP INDUCTION &amp; FEE-LEVER EMPIRE
           </div>
           <div className="tag-row">
-            <span className="micro-tag cyan">12N: {shortAddr(sum?.orcaAuthAddress ?? '12Nqk2jyA3XNe3rPxAaLFixytmohnMrBfCsdwrCfWNm2', 4)} (384 CONFIGS)</span>
+            <span className="micro-tag cyan">12N: {shortAddr(sum?.orcaAuthAddress ?? '12Nqk2jyA3XNe3rPxAaLFixytmohnMrBfCsdwrCfWNm2', 4)}</span>
             <span className="micro-tag gold">331: {shortAddr(sum?.operatorAddress ?? '331nEBz4i3XjyaUHVyHnpw9xBoW7D6P1qMPnUPd76Mth', 4)} (KEEPER + LPs)</span>
             <span className="micro-tag green">EV GUARD: ACTIVE (-87.5% TRAP BLOCKED)</span>
             <button type="button" className="copy-mini" onClick={onRefresh} title="Refresh fleet telemetry">
@@ -320,12 +319,12 @@ export function FleetArbTab({
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', gap: 16, flexWrap: 'wrap' }}>
           <div>
             <h1 style={{ fontFamily: 'var(--font-display)', fontSize: 'clamp(1.45rem, 2.6vw, 2.05rem)', letterSpacing: '0.03em', lineHeight: 1.15 }}>
-              <span className="gold">{sum?.totalConfigs ?? 384} ORCA CONFIGS</span> ·{' '}
+              <span className="gold">{sum?.totalConfigs ?? '—'} ORCA CONFIGS</span> ·{' '}
               <span className="pos">FLOOR {show(liveNavSol, (n) => n.toFixed(4))} SOL ({show(liveNavGain, (n) => `${n >= 0 ? '+' : ''}${n.toFixed(0)}%`)})</span>
             </h1>
             <div className="tag-row" style={{ marginTop: 8 }}>
               <span className="micro-tag green">25% MAX RAKE</span>
-              <span className="micro-tag cyan">{sum?.activePools ?? 130}+ ACTIVE POOLS</span>
+              <span className="micro-tag cyan">{sum?.activePools ?? '—'}+ ACTIVE POOLS</span>
               <span className="micro-tag gold">{liveT22Bps}bp T22 BURN</span>
               <span className="micro-tag green">BLENDER 4/4 + TORO v2 LIVE</span>
             </div>
@@ -346,14 +345,14 @@ export function FleetArbTab({
         <div className="fleet-kpi-grid">
           <div className="fleet-kpi-card accent-cyan">
             <div className="kpi-label"><span>Orca Configs &amp; Active Pools</span><Layers size={13} className="cyan" /></div>
-            <div className="fleet-kpi-big cyan">{sum?.totalConfigs ?? 384} / {sum?.activePools ?? 130}</div>
+            <div className="fleet-kpi-big cyan">{sum?.totalConfigs ?? '—'} / {sum?.activePools ?? '—'}</div>
             <div className="kpi-sub">{(sum?.totalPools ?? 1554).toLocaleString()} scanned · {formatUsd(sum?.totalFleetTvlUsd)} active TVL</div>
           </div>
 
           <div className="fleet-kpi-card accent-emerald">
             <div className="kpi-label"><span>25% Protocol Rake Coverage</span><ShieldCheck size={13} className="pos" /></div>
             <div className="fleet-kpi-big pos">{(sum?.protoRakeCoveragePct ?? 100).toFixed(1)}%</div>
-            <div className="kpi-sub">{sum?.protoRake25Count ?? 130}/{sum?.activePools ?? 130} active pools at max 25% · {sum?.protoUpgradesTotal ?? 86} upgrades</div>
+            <div className="kpi-sub">{sum?.protoRake25Count ?? '—'}/{sum?.activePools ?? '—'} active pools at max 25% · {sum?.protoUpgradesTotal ?? '—'} upgrades</div>
           </div>
 
           <div className="fleet-kpi-card accent-gold">
@@ -389,7 +388,7 @@ export function FleetArbTab({
           <div className="fleet-kpi-card">
             <div className="kpi-label"><span>Kingmaker Constellation</span><Crown size={13} className="gold" /></div>
             <div className="fleet-kpi-big pos">{liveRigCount} RIGS LIVE</div>
-            <div className="kpi-sub">2-600bp · Core 8 + {liveBridgeCount} Drop-In Bridges (SWARMS, ARC, ZEREBRO, MOODENG, cbBTC, JLP, hSOL, bSOL...) · Holosol {liveHolosolSol.toFixed(4)} SOL</div>
+            <div className="kpi-sub">2-600bp · Core 8 + {liveBridgeCount} Drop-In Bridges (SWARMS, ARC, ZEREBRO, MOODENG, cbBTC, JLP, hSOL, bSOL...) · Holosol {show(liveHolosolSol, (n) => n.toFixed(4))} SOL</div>
           </div>
         </div>
       </section>
@@ -405,7 +404,7 @@ export function FleetArbTab({
           <div className="tag-row">
             <span className="micro-tag green">EDGE FLOOR: {dynamicEdgeFloorBp}bp</span>
             <span className="micro-tag gold">WAVE COST: ~{estSelfWaveCostBp.toFixed(1)}bp</span>
-            <span className="micro-tag cyan">HOLOSOL YIELD: +{(holosolEstDailyYieldSol * 1000).toFixed(2)} mSOL/d</span>
+            <span className="micro-tag cyan">HOLOSOL YIELD: {show(holosolEstDailyYieldSol, (n) => `+${(n * 1000).toFixed(2)}`)} mSOL/d</span>
           </div>
         </div>
 
@@ -649,7 +648,7 @@ export function FleetArbTab({
           <div style={{ marginTop: 14 }}>
             <div className="sec-head" style={{ marginBottom: 8 }}>
               <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11, color: 'var(--muted)', fontWeight: 700, letterSpacing: '0.08em' }}>
-                MULTI-CONFIG toroSOL SIDE-POOL RIG LADDER ({liveRigCount} LIVE: 8 CORE + {liveBridgeCount} BRIDGES · 384 12N CONFIGS)
+                MULTI-CONFIG toroSOL SIDE-POOL RIG LADDER ({liveRigCount} LIVE: 8 CORE + {liveBridgeCount} BRIDGES)
               </div>
               <span className="micro-tag crimson" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                 <Crosshair size={11} /> 2M DOUBLE-BURN DETONATOR RADAR (LIVE)
@@ -789,8 +788,8 @@ export function FleetArbTab({
             INTERACTIVE ALL FEE LEVERS MATRIX (12Nqk2jy + 331nEBz4)
           </div>
           <div className="tag-row">
-            <span className="micro-tag gold">SIM BREAK-EVEN: +{simBreakEvenBp.toFixed(1)} bp</span>
-            <span className="micro-tag green">BURN/BAIT RATIO: {simBurnLeverage.toFixed(1)}x</span>
+            <span className="micro-tag gold">SIM BREAK-EVEN: +{show(simBreakEvenBp, (n) => n.toFixed(1))} bp</span>
+            <span className="micro-tag green">BURN/BAIT RATIO: {show(simBurnLeverage, (n) => n.toFixed(1))}x</span>
             <span className="micro-tag cyan">PROTO RAKE: {simProtoPct}%</span>
           </div>
         </div>
@@ -857,7 +856,7 @@ export function FleetArbTab({
         <div className="sec-head">
           <div className="sec-title">
             <Zap size={18} style={{ color: 'var(--emerald)' }} />
-            LIVE POOL-BY-POOL ARB-GAP &amp; CLEARING-FEE TABLE ({filteredPools.length} SHOWN / {sum?.activePools ?? 130} ACTIVE)
+            LIVE POOL-BY-POOL ARB-GAP &amp; CLEARING-FEE TABLE ({filteredPools.length} SHOWN / {sum?.activePools ?? '—'} ACTIVE)
           </div>
           <div className="filter-bar">
             {STATUS_FILTERS.map((st) => (
@@ -1033,7 +1032,7 @@ export function FleetArbTab({
               1. DUAL ON-CHAIN AUTHORITIES (12Nqk2jy + 331nEBz4)
             </text>
             <text x="340" y="53" textAnchor="middle" fill="#e6ecf8" fontFamily="JetBrains Mono, monospace" fontSize="9.8">
-              384 Orca Configs (feeAuth + 25% proto) · Sanctum SP12tWFx · T22 Burn Auth
+              Orca Configs (feeAuth + 25% proto) · Sanctum SP12tWFx · T22 Burn Auth
             </text>
 
             <line x1="340" y1="68" x2="340" y2="96" stroke="#ffb800" strokeWidth="1.8" markerEnd="url(#arrowGold)" />
@@ -1044,7 +1043,7 @@ export function FleetArbTab({
               2. DYNAMIC FEE-LEVER ENGINE f*(Δ_net, f_ext, L_usd)
             </text>
             <text x="340" y="142" textAnchor="middle" fill="#e6ecf8" fontFamily="JetBrains Mono, monospace" fontSize="9.6">
-              ixSetFeeRate (0-600bp) · 25% Proto Rake · {liveT22Bps}bp T22 Tax · EV Guard (-87.5% blocked)
+              ixSetFeeRate (0-600bp) · 25% Proto Rake · {liveT22PctLabel} T22 Tax · EV Guard (-87.5% blocked)
             </text>
 
             {/* 3 Parallel Arrows */}

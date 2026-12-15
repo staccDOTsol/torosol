@@ -31,8 +31,7 @@ import {
   rpcCall,
   writeU32LE,
   writeU64LE,
-  type WorkerEnv,
-} from './_shared'
+  type WorkerEnv, fetchLiveTorosolT22FeeBps } from './_shared'
 import {
   buildUnsignedV1Transaction,
   ComputeBudgetProgram,
@@ -1198,6 +1197,13 @@ async function readMarketPriceSol(mint: string): Promise<number | null> {
   }
 }
 
+/** The live toroSOL transfer fee. Amounts signed by a wallet are never built from an assumed fee. */
+async function requireToroFee(env: WorkerEnv): Promise<number> {
+  const { bps } = await fetchLiveTorosolT22FeeBps(env)
+  if (bps === null) throw new Error('The live toroSOL transfer fee could not be read. Try again in a moment.')
+  return bps
+}
+
 export async function handlePrepareCreate(env: WorkerEnv, body: PrepareCreateRequest) {
   const creatorStr = String(body.creator || body.payer || body.wallet || body.walletAddress || '').trim()
   if (!creatorStr) throw new Error('Missing creator wallet address')
@@ -1281,7 +1287,7 @@ export async function handlePrepareCreate(env: WorkerEnv, body: PrepareCreateReq
     ]
     const [bhRes, epochRes, multiRes, discoveredParent] = await Promise.all([
       rpcCall<{ value: { blockhash: string; lastValidBlockHeight?: number } }>(env, 'getLatestBlockhash', [{ commitment: 'confirmed' }]),
-      rpcCall<{ epoch: number }>(env, 'getEpochInfo', [{ commitment: 'confirmed' }]).catch(() => ({ epoch: 1102 })),
+      rpcCall<{ epoch: number }>(env, 'getEpochInfo', [{ commitment: 'confirmed' }]),
       rpcCall<{ value: Array<{ owner?: string; data?: [string, string] } | null> }>(env, 'getMultipleAccounts', [
         keysToFetch,
         { encoding: 'base64', commitment: 'confirmed' },
@@ -1289,7 +1295,7 @@ export async function handlePrepareCreate(env: WorkerEnv, body: PrepareCreateReq
       mode === 'wrap' ? discoverParentWrapVaultOnChain(env, underlyingMintPk.toBase58()) : Promise.resolve(undefined),
     ])
     parentWrapVault = discoveredParent
-    curEpoch = Number(epochRes?.epoch ?? 1102)
+    curEpoch = Number(epochRes.epoch)
     if (bhRes?.value?.blockhash) {
       recentBlockhash = bhRes.value.blockhash
       if (typeof bhRes.value.lastValidBlockHeight === 'number' && Number.isFinite(bhRes.value.lastValidBlockHeight)) {
@@ -1650,8 +1656,8 @@ export async function handlePrepareCreate(env: WorkerEnv, body: PrepareCreateReq
             programId,
           }),
         )
-        // Account for underlying T22 transfer fee (toroSOL 5%), wrap entry fee, AND outgoing T22 transfer fee into Orca vault
-        const underlyingKeepBps = underlyingMintPk.equals(toroMintPk) ? 9_500n : 10_000n
+        // Account for underlying T22 transfer fee (toroSOL, read live), wrap entry fee, AND outgoing T22 transfer fee into Orca vault
+        const underlyingKeepBps = underlyingMintPk.equals(toroMintPk) ? BigInt(10_000 - (await requireToroFee(env))) : 10_000n
         const wrapKeepBps = BigInt(Math.max(100, 10_000 - Math.round(resolved.unwrapFeeBps || 0)))
         const estCreatorWrappedBal = (wrapAmt * underlyingKeepBps * wrapKeepBps) / 100_000_000n
         starterWrappedNet = (estCreatorWrappedBal * BigInt(Math.max(100, 9_800 - resolved.transferFeeBps))) / 10_000n
@@ -1659,7 +1665,8 @@ export async function handlePrepareCreate(env: WorkerEnv, body: PrepareCreateReq
     }
 
     const willInitPool = bootstrapPoolRequested && !enableTransferHook
-    const toroTransferFeeBps = 500 // toroSOL mainnet T22 transfer fee (5%)
+    // Only a seeded pool moves toroSOL, so only that needs the fee.
+    const toroTransferFeeBps = willInitPool && canSeedWrapMp ? await requireToroFee(env) : 0
     const starterToroNet = (starterToroNeeded * BigInt(Math.max(100, 9_800 - toroTransferFeeBps))) / 10_000n
     const wrapLiqCalc =
       willInitPool && canSeedWrapMp && starterWrappedNet > 0n
@@ -2116,7 +2123,7 @@ export async function handlePrepareCreate(env: WorkerEnv, body: PrepareCreateReq
       ]
       const raw4 = await serializePartiallySignedLegacy(creator, recentBlockhash, tx4Ixs, [vaultAKp, vaultBKp])
 
-      const toroTransferFeeBps = 500
+      const toroTransferFeeBps = await requireToroFee(env)
       const starterLstGross = seedLamports / 4n < 5_000_000n ? seedLamports / 4n : 5_000_000n
       const lstPostDeposit = (starterLstGross * BigInt(Math.max(100, 10_000 - resolved.solDepositFeeBps))) / 10_000n
       const starterLstNet = (lstPostDeposit * BigInt(Math.max(100, 9_800 - transferFeeBps))) / 10_000n

@@ -143,6 +143,9 @@ const MOCK_LIVE_ASSETS: LaunchedAssetItem[] = [
   },
 ]
 
+// Needs live Solana mainnet. CI sets OFFLINE=1 because public RPCs refuse these reads at random.
+const live = process.env.OFFLINE ? test.skip : test
+
 describe('toroWtvp /router 100% Dynamic Discovery, USD-Normalized Quotes & Live Mainnet Execution (#876/#901/#904)', () => {
   test('ZERO static launch, WrapVault, or Whirlpool tables in prepare-route.ts and protocolTx.ts', () => {
     const routerSrc = fs.readFileSync(path.join(import.meta.dir, '../functions/api/prepare-route.ts'), 'utf8')
@@ -335,7 +338,7 @@ describe('toroWtvp /router 100% Dynamic Discovery, USD-Normalized Quotes & Live 
     expect(ixUnwrap.keys.length).toBe(12)
   })
 
-  test(
+  live(
     'live mainnet dynamic handlePrepareRoute builds & simulates <= 1232B v0 txs for stacc, toro2USDC, toroLST, and JitoSOL',
     async () => {
       resetRouterDiscoveryCacheForTest()

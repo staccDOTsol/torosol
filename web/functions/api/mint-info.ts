@@ -4,6 +4,7 @@
 // so pasting ANY Solana mint (pump.fun coin, memecoin, LST, wrapped ZEC, etc.) works instantaneously.
 // ZERO KV writes.
 
+import { finiteOrNull } from '../../src/lib/nullable'
 import {
   ADDR,
   base64ToBytes,
@@ -134,10 +135,10 @@ export async function handleGetMintInfo(env: WorkerEnv, mintRaw: string) {
       'getMultipleAccounts',
       [[canonical, pinocchioBpAddr], { encoding: 'base64', commitment: 'confirmed' }],
     ),
-    rpcCall<{ epoch?: number }>(env, 'getEpochInfo', [{ commitment: 'confirmed' }]).catch(() => ({ epoch: 1113 })),
+    rpcCall<{ epoch?: number }>(env, 'getEpochInfo', [{ commitment: 'confirmed' }]).catch(() => null),
     resolveTokenMetadataBatch(env, [canonical]).catch(() => ({})),
   ])
-  const curEpoch = Number(epochRes?.epoch ?? 1113)
+  const curEpoch = finiteOrNull(epochRes?.epoch)
 
   const acc = multiAccRes?.value?.[0] ?? null
   const bpAcc = multiAccRes?.value?.[1] ?? null
@@ -232,7 +233,7 @@ export async function handleGetMintInfo(env: WorkerEnv, mintRaw: string) {
     }
   }
 
-  let existingT22FeeBps = 0
+  let existingT22FeeBps: number | null = 0
   let existingMaxFeeRaw = '0'
   let safety = {
     hasNonTransferable: false,
@@ -323,7 +324,7 @@ export async function handleGetMintInfo(env: WorkerEnv, mintRaw: string) {
   if (safety.externalTransferHook) unsupportedReasons.push(`External TransferHook ${safety.externalTransferHook.slice(0, 8)}`)
 
   // Self-register any verified live Fwd8W2RJ wrap into D1 launched_assets so it appears in /api/assets immediately
-  if (isWrapVault && wrapEngine === 'wrap_nav_pinocchio' && wrapUnderlyingMint && wrapBacking !== null) {
+  if (isWrapVault && wrapEngine === 'wrap_nav_pinocchio' && wrapUnderlyingMint && wrapBacking !== null && existingT22FeeBps !== null) {
     try {
       const store = getIndexerStore(env)
       await store.upsertAsset({
@@ -335,7 +336,7 @@ export async function handleGetMintInfo(env: WorkerEnv, mintRaw: string) {
         torosolPool: '',
         aggroPreset: 'MostAggro',
         feeMode: 'CreatorSet',
-        currentFeeBps: existingT22FeeBps || 2500,
+        currentFeeBps: existingT22FeeBps,
         navFloor: wrapBacking,
         spotPrice: wrapBacking,
         imageUrl: resolvedMeta?.imageUrl || '',

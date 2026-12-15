@@ -46,8 +46,7 @@ export function resolutionToTf(resolution: string): CandleTimeframe {
 
 export interface ChartFeed {
   status: CandlesResponse['status']
-  lastTradeAt: string | null // opening time of the newest bar, so the trade itself can be up to one bar later
-  tf?: CandleTimeframe
+  lastTradeAt: string | null
 }
 
 /** One short label for what the bars are. Quiet markets say when they last traded. */
@@ -56,15 +55,11 @@ export function feedLabel(feed: ChartFeed, nowMs: number): { text: string; tone:
   if (feed.status === 'unavailable') return { text: 'PRICE FEED UNAVAILABLE', tone: 'off' }
   const at = feed.lastTradeAt ? Date.parse(feed.lastTradeAt) : NaN
   const min = Number.isFinite(at) ? Math.max(0, Math.round((nowMs - at) / 60_000)) : null
-  // Long bars only bound the age: 1h and 4h show the most it can be, 1d shows the (UTC) day.
-  const most = feed.tf === '1h' || feed.tf === '4h'
-  const whole = (n: number) => (most ? `≤${Math.ceil(n)}` : `${Math.floor(n)}`)
   const ago =
     min === null ? '—'
-    : feed.tf === '1d' ? new Date(at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })
-    : min < 60 ? `${whole(min)}m ago`
-    : min < 2880 ? `${whole(min / 60)}h ago`
-    : `${whole(min / 1440)}d ago`
+    : min < 60 ? `${min}m ago`
+    : min < 2880 ? `${Math.floor(min / 60)}h ago`
+    : `${Math.floor(min / 1440)}d ago`
   return feed.status === 'stale' ? { text: `STALE · last trade ${ago}`, tone: 'warn' } : { text: `LAST TRADE ${ago}`, tone: 'ok' }
 }
 

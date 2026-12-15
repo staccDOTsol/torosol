@@ -1,6 +1,14 @@
-import { afterAll, describe, expect, test } from 'bun:test'
+import { afterAll, afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { handlePrepareCreate } from '../functions/api/prepare-create'
+import { serveToroFee } from './_toroFeeRpc'
 import { ADDR, resetRpcCircuitBreakersForTest, type WorkerEnv } from '../functions/api/_shared'
+
+// Offline, only the live toroSOL fee is answered: a launch is never built on an assumed fee.
+let restore = () => {}
+beforeEach(() => {
+  if (!LIVE_RPC) restore = serveToroFee()
+})
+afterEach(() => restore())
 
 afterAll(() => {
   resetRpcCircuitBreakersForTest()

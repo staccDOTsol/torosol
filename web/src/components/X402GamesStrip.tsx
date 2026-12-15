@@ -1,8 +1,9 @@
-import { derive, firstKnown, show } from '../lib/nullable'
+import { derive, firstKnown, show, feePct } from '../lib/nullable'
 import { useEffect, useMemo, useState } from 'react'
 import { Check, Copy, ExternalLink, Flame, Radio, Share2, ShieldCheck, Sparkles, Terminal, Zap } from 'lucide-react'
 import { CHAIN, LINKS, shortAddr, timeAgo } from '../lib/constants'
 import type { ArenaEvent, ArenaState } from '../lib/types'
+import { usePhone } from '../hooks/usePhone'
 import { useAnimatedNumber, usePulseSse } from '../hooks/usePulseSse'
 
 interface GamesScoreboardSummary {
@@ -11,7 +12,7 @@ interface GamesScoreboardSummary {
   navGainSinceGenesisPct: number
   historicalLinearNavAprPct: number
   floorVsSpotSpreadBps: number
-  liveTransferFeeBps: number
+  liveTransferFeeBps: number | null
   sanctumSolDepositFeeBps: number
   sanctumSolWithdrawalFeeBps: number
   tvlSol: number
@@ -42,6 +43,8 @@ export interface ThreeWayReceipt {
 }
 
 interface X402GamesStripProps {
+  /** Phones only: one row with the floor and the mint button, for pages that are about something else. */
+  slim?: boolean
   state: ArenaState | null
   liveSlot?: number
   events?: ArenaEvent[]
@@ -85,13 +88,13 @@ function formatAgoCompact(agoSec?: number | null): string {
   return `${Math.round(agoSec / 3600)}h`
 }
 
-function ctaStageLabel(stage: MintCtaStage, busy: boolean, depositFeeBps: number): string {
+function ctaStageLabel(stage: MintCtaStage, busy: boolean, depositFeeBps: number | null): string {
   if (stage === 'confirmed') return 'CONFIRMED!'
   if (stage === 'signing') return 'SIGNING...'
   if (stage === 'simulating') return 'SIMULATING...'
   if (stage === 'wallet') return 'WALLET...'
   if (busy) return 'SIGNING...'
-  return `MINT toroSOL · ${(depositFeeBps / 100).toFixed(depositFeeBps === 0 ? 0 : 2)}% FEE`
+  return depositFeeBps === null ? 'MINT toroSOL' : `MINT toroSOL · ${feePct(depositFeeBps)} FEE`
 }
 
 export function X402GamesStrip({
@@ -109,7 +112,9 @@ export function X402GamesStrip({
   walletName,
   onOpenWalletModal,
   receipt,
+  slim = false,
 }: X402GamesStripProps) {
+  const phone = usePhone()
   const [summary, setSummary] = useState<GamesScoreboardSummary | null>(null)
   const [epoch, setEpoch] = useState<number | null>(null)
   const [slot, setSlot] = useState<number | null>(null)
@@ -172,17 +177,17 @@ export function X402GamesStrip({
     summary?.navGainSinceGenesisPct ??
     state?.prices.navGainPct ??
     derive([rawNavFloorSol], (n) => (n - 1) * 100)
-  const liveEpoch = epoch ?? state?.epoch.current ?? 1113
+  const liveEpoch = firstKnown(epoch, state?.epoch.current)
   const rawLiveSlot = Math.max(sse.slot, arenaLiveSlot, slot ?? 0, state?.epoch.slot ?? 0)
   const raw402PerHr = sse.live402PerHr ?? games402PerHr ?? 0
-  const syncCount = sse.syncCount || 14
-  const t22FeeBps = summary?.liveTransferFeeBps ?? state?.backing.transferFeeBps ?? 500
-  const depositFeeBps = summary?.sanctumSolDepositFeeBps ?? 0
-  const withdrawFeeBps = summary?.sanctumSolWithdrawalFeeBps ?? 15
-  const playableCount = summary?.playableNowCount ?? 5
-  const totalGames = summary?.totalGames ?? 6
-  const blenderLive = summary?.allFourWave3BlenderLive ?? true
-  const toroV2Live = summary?.toroProtocolV2Live ?? true
+  const syncCount = sse.syncCount
+  const t22FeeBps = firstKnown(summary?.liveTransferFeeBps, state?.backing.transferFeeBps)
+  const depositFeeBps = firstKnown(state?.backing.solDepositFeeBps, summary?.sanctumSolDepositFeeBps)
+  const withdrawFeeBps = firstKnown(state?.backing.solWithdrawalFeeBps, summary?.sanctumSolWithdrawalFeeBps)
+  const playableCount = firstKnown(summary?.playableNowCount)
+  const totalGames = firstKnown(summary?.totalGames)
+  const blenderLive = summary?.allFourWave3BlenderLive ?? false
+  const toroV2Live = summary?.toroProtocolV2Live ?? false
   const settledExt = sse.settledExt
 
   // 60fps requestAnimationFrame odometer interpolation for smooth dopamine digit rolls
@@ -302,40 +307,21 @@ export function X402GamesStrip({
 
   const isConfirmedBurst = mintStage === 'confirmed'
 
-  return (
-    <section
-      className={`x402-hero ${isConfirmedBurst ? 'burst-confirmed' : ''}`}
-      aria-label="Live toroSOL Floor and Instant Mint"
-      data-sse-live={sse.connected ? '1' : '0'}
-      data-sse-ticks={sse.tickSeq}
-      data-sse-plays={sse.playFlashSeq}
-      data-live-slot={rawLiveSlot}
-    >
-      <div className="x402-hero-top">
-        <div className="x402-hero-headline">
-          <div className="x402-floor-row">
-            <span className="x402-floor-k">toroSOL FLOOR</span>
-            <strong className={`x402-floor-giant ${tickPulseOn ? 'tick-shimmer' : ''}`}>
-              {show(animNavSol, (n) => n.toFixed(4))} SOL
-            </strong>
-            <span className="x402-realized-badge">{show(navGainPct, (n) => `${n >= 0 ? '+' : ''}${Math.round(n)}%`)} REALIZED</span>
-            <span className="x402-usd-chip">{show(rawNavFloorUsd, (n) => `$${n.toFixed(2)}`)}</span>
-          </div>
-
-          <div className="x402-status-pills" aria-label="Live mainnet protocol status">
+  const statusPills = (
+<div className="x402-status-pills" aria-label="Live mainnet protocol status">
             <span
               className={`x402-live-pill x402-sse-pill ${sse.connected ? 'emerald' : 'cyan'} ${tickPulseOn ? 'tick-beat' : ''}`}
               title="Sub-second live cross-origin SSE heartbeat from holosol.xyz/pulse/sse"
             >
               <i className="x402-dot" />
-              <span>LIVE SSE · 500ms</span>
+              <span>{sse.connected ? 'LIVE SSE · 500ms' : 'CONNECTING'}</span>
               {displaySlot > 0 && (
                 <strong className="x402-slot-num">#{displaySlot.toLocaleString('en-US')}</strong>
               )}
             </span>
             <span className="x402-live-pill emerald">
               <i className="x402-dot" />
-              SP12tWFx EPOCH {liveEpoch}
+              SP12tWFx EPOCH {show(liveEpoch, String)}
             </span>
             <a href="/blender/" className="x402-live-pill emerald link">
               <i className="x402-dot" />
@@ -369,14 +355,12 @@ export function X402GamesStrip({
               title="Open free holosol.game.v1 live scoreboard JSON"
             >
               <Zap size={11} />
-              {playableCount}/{totalGames} x402 GAMES
+              {playableCount !== null && totalGames !== null ? `${playableCount}/${totalGames} ` : ''}x402 GAMES
             </a>
           </div>
-        </div>
-      </div>
-
-      {/* LIVE OTHER-PLAYERS PLAY TAPE (Real on-chain + sub-50ms SSE fleet plays, zero fake plays) */}
-      <div className="x402-plays-tape" aria-label="Live on-chain and fleet player plays">
+  )
+  const playsTape = (
+<div className="x402-plays-tape" aria-label="Live on-chain and fleet player plays">
         <span className={`x402-plays-tag ${tickPulseOn ? 'tick-beat' : ''}`}>
           <Radio size={11} />
           LIVE PLAYS
@@ -400,10 +384,9 @@ export function X402GamesStrip({
           <span>-&gt; CLAIM</span>
         </a>
       </div>
-
-      <div className="x402-action-bar">
-        <div className="x402-mint-cluster">
-          <div className="x402-chip-group" role="group" aria-label="Quick SOL mint amount">
+  )
+  const amountChips = (
+<div className="x402-chip-group" role="group" aria-label="Quick SOL mint amount">
             {PRESET_SOL_AMOUNTS.map((amt) => {
               const isSelected = normalizedSol === amt
               return (
@@ -418,22 +401,23 @@ export function X402GamesStrip({
               )
             })}
           </div>
-
-          <button
+  )
+  const mintButton = (
+<button
             type="button"
             className={`x402-hero-cta stage-${mintStage}`}
             disabled={mintBusy}
             onClick={onMintNow}
           >
             {isConfirmedBurst ? <Check size={15} /> : <Flame size={15} />}
-            <span>{ctaStageLabel(mintStage, mintBusy, depositFeeBps)}</span>
+            <span>{phone && slim && mintStage === 'idle' && !mintBusy ? 'MINT' : ctaStageLabel(mintStage, mintBusy, depositFeeBps)}</span>
             {estToroOut !== null && estToroOut > 0 && !mintBusy && !isConfirmedBurst && (
               <span className="x402-cta-out">+{estToroOut.toFixed(3)}</span>
             )}
           </button>
-        </div>
-
-        <div className="x402-jump-cluster">
+  )
+  const jumpCluster = (
+<div className="x402-jump-cluster">
           {walletConnected && walletAddress && (
             <button
               type="button"
@@ -461,7 +445,7 @@ export function X402GamesStrip({
           </a>
           <a href="/blender/" className="x402-jump-chip emerald">
             <ShieldCheck size={12} />
-            <span>Blender 4/4</span>
+            <span>{blenderLive ? 'Blender 4/4' : 'Blender'}</span>
           </a>
           <button
             type="button"
@@ -474,10 +458,8 @@ export function X402GamesStrip({
             {!copied && <Copy size={11} />}
           </button>
         </div>
-      </div>
-
-      {/* LIVE 3-WAY RECEIPT PILL ON CTA ACTION */}
-      {(receipt || mintErr) && (
+  )
+  const receiptPill = (receipt || mintErr) && (
         <div className={`x402-receipt-pill flash-in ${mintErr ? 'err' : 'ok'}`} role="status">
           {mintErr ? (
             <span>{mintErr}</span>
@@ -502,10 +484,9 @@ export function X402GamesStrip({
             </>
           ) : null}
         </div>
-      )}
-
-      {/* 1-LINE 3-WAY SYNC BAR: ON-CHAIN · x402 · PULSE */}
-      <div className="x402-sync-bar" aria-label="Three-way live sync bar">
+      )
+  const syncBar = (
+<div className="x402-sync-bar" aria-label="Three-way live sync bar">
         <span className={`x402-sync-chip ${tickPulseOn ? 'tick-beat' : ''}`}>
           <i className="x402-dot" />
           ON-CHAIN{' '}
@@ -539,17 +520,118 @@ export function X402GamesStrip({
         >
           <i className="x402-dot" />
           <span>
-            PULSE {syncCount}/{syncCount}
+            PULSE{syncCount > 0 ? ` ${syncCount}/${syncCount}` : ''}
             {display402PerHr > 0 ? ` · ${display402PerHr.toLocaleString('en-US')} 402/h` : ''}
           </span>
           <ExternalLink size={10} />
         </a>
       </div>
+  )
 
-      <div className="x402-disclosure">
+  if (phone) {
+    const freshness = sse.connected ? 'Live' : rawNavFloorSol === null ? 'Connecting' : 'Reconnecting'
+    return (
+      <section
+        className={`x402-hero x402-phone ${slim ? 'slim' : ''} ${isConfirmedBurst ? 'burst-confirmed' : ''}`}
+        aria-label="Live toroSOL Floor and Instant Mint"
+        data-sse-live={sse.connected ? '1' : '0'}
+        data-live-slot={rawLiveSlot}
+      >
+        <div className="x402-phone-price">
+          <div>
+            <div className="x402-phone-label">
+              toroSOL floor
+              <span className={`x402-phone-fresh ${sse.connected ? 'on' : ''}`}>
+                <i className="x402-dot" aria-hidden="true" />
+                {freshness}
+              </span>
+            </div>
+            <strong className="x402-floor-giant">{show(animNavSol, (n) => n.toFixed(4))} SOL</strong>
+          </div>
+          {slim ? (
+            mintButton
+          ) : (
+            <div className="x402-phone-side">
+              <b>{show(navGainPct, (n) => `${n >= 0 ? '+' : ''}${Math.round(n)}%`)}</b>
+              <span>since launch</span>
+              <span>{show(rawNavFloorUsd, (n) => `$${n.toFixed(2)}`)}</span>
+            </div>
+          )}
+        </div>
+        {!slim && amountChips}
+        {!slim && mintButton}
+        {receiptPill}
+        {!slim && (
+          <>
+            <p className="x402-phone-fees">
+              {feePct(depositFeeBps)} mint · {feePct(withdrawFeeBps)} exit · {feePct(t22FeeBps)} transfer burn
+            </p>
+            <details className="x402-phone-more">
+              <summary>Live details</summary>
+              {statusPills}
+              {playsTape}
+              {jumpCluster}
+              {syncBar}
+              <p className="x402-phone-fees">
+                100% SOL backed, stake pool SP12tWFx. You sign in your own wallet; nothing is held for you.
+              </p>
+            </details>
+          </>
+        )}
+      </section>
+    )
+  }
+
+  return (
+    <section
+      className={`x402-hero ${isConfirmedBurst ? 'burst-confirmed' : ''}`}
+      aria-label="Live toroSOL Floor and Instant Mint"
+      data-sse-live={sse.connected ? '1' : '0'}
+      data-sse-ticks={sse.tickSeq}
+      data-sse-plays={sse.playFlashSeq}
+      data-live-slot={rawLiveSlot}
+    >
+      <div className="x402-hero-top">
+        <div className="x402-hero-headline">
+          <div className="x402-floor-row">
+            <span className="x402-floor-k">toroSOL FLOOR</span>
+            <strong className={`x402-floor-giant ${tickPulseOn ? 'tick-shimmer' : ''}`}>
+              {show(animNavSol, (n) => n.toFixed(4))} SOL
+            </strong>
+            <span className="x402-realized-badge">{show(navGainPct, (n) => `${n >= 0 ? '+' : ''}${Math.round(n)}%`)} REALIZED</span>
+            <span className="x402-usd-chip">{show(rawNavFloorUsd, (n) => `$${n.toFixed(2)}`)}</span>
+          </div>
+
+          {statusPills}
+
+</div>
+      </div>
+
+      {/* LIVE OTHER-PLAYERS PLAY TAPE (Real on-chain + sub-50ms SSE fleet plays, zero fake plays) */}
+      {playsTape}
+
+<div className="x402-action-bar">
+        <div className="x402-mint-cluster">
+          {amountChips}
+
+{mintButton}
+
+</div>
+
+        {jumpCluster}
+
+</div>
+
+      {/* LIVE 3-WAY RECEIPT PILL ON CTA ACTION */}
+      {receiptPill}
+
+{/* 1-LINE 3-WAY SYNC BAR: ON-CHAIN · x402 · PULSE */}
+      {syncBar}
+
+<div className="x402-disclosure">
         <span>
-          <strong>100% SOL backed</strong> (SP12tWFx) · {(depositFeeBps / 100).toFixed(depositFeeBps === 0 ? 0 : 2)}% mint ·{' '}
-          {(withdrawFeeBps / 100).toFixed(2)}% instant floor exit · {(t22FeeBps / 100).toFixed(t22FeeBps % 100 === 0 ? 0 : 2)}% T22 burn ·{' '}
+          <strong>100% SOL backed</strong> (SP12tWFx) · {feePct(depositFeeBps)} mint ·{' '}
+          {feePct(withdrawFeeBps)} instant floor exit · {feePct(t22FeeBps)} T22 burn ·{' '}
           {walletConnected ? '1-tap wallet sign (0 custody)' : 'Multi-wallet connect + sign (0 custody)'}
         </span>
       </div>

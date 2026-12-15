@@ -1,0 +1,318 @@
+// Trades of the toroSOL pool, read from Solana itself.
+//
+// Orca's Whirlpool program logs one `Traded` event per swap with the exact price before and after and the
+// exact amounts. Nothing here comes from a market data provider, so there are no display terms to clear.
+//
+// A "book" is one unbroken run of the pool's history: every transaction between `oldestSig` and `newestSig`
+// was read. A transaction that cannot be read stops the run there and is tried again later, so a gap is never
+// hidden. History grows backwards on every cron run until it covers KEEP_SEC.
+
+import { PublicKey } from '@solana/web3.js'
+import { ADDR, base64ToBytes, fetchSolUsd, rpcBatchCall, rpcCall, type WorkerEnv } from './_shared'
+import { getIndexerStore } from './_indexerStore'
+
+const WHIRLPOOL_PROGRAM = 'whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc'
+/** First 8 bytes of sha256("event:Traded"). */
+const TRADED = [0xe1, 0xca, 0x49, 0xaf, 0x93, 0x2b, 0xa0, 0x96]
+const META_KEY = 'pool_trades_v1'
+const KEEP_SEC = 30 * 86_400
+const MAX_TRADES = 6_000
+const PAGE = 1_000
+const BATCH = 20
+const MAX_SINGLES = 60
+const TX_OPTS = { encoding: 'json', maxSupportedTransactionVersion: 1, commitment: 'confirmed' }
+const MEMO_MS = 15_000
+/** A page view reads at most this many new transactions. */
+const VIEW_BUDGET = 40
+const VIEW_WAIT_MS = 3_000
+/** The five-minute cron reads up to this many. Public nodes answer fewer; the next run carries on. */
+const CRON_BUDGET = 400
+
+/** [unix seconds, SOL traded, SOL per toroSOL before, SOL per toroSOL after] */
+export type PoolTrade = [time: number, sol: number, before: number, after: number]
+
+export interface TradeBook {
+  pool: string
+  newestSig: string
+  oldestSig: string
+  /** Every transaction since this time was read. */
+  coveredFrom: number
+  /** When the newest end was last confirmed to be complete. */
+  readAt: number
+  /** Times of transactions whose log was cut short by the validator, so their trades are unknown. */
+  unread: number[]
+  /** The keep limit was reached, so no older history is wanted. */
+  complete: boolean
+  /** Oldest first. */
+  trades: PoolTrade[]
+}
+
+interface SigInfo {
+  signature: string
+  blockTime?: number | null
+  err: unknown
+}
+
+const solPerToro = (sqrtX64: bigint): number => {
+  const torosPerSol = (Number(sqrtX64) / 2 ** 64) ** 2 // both tokens have 9 decimals
+  return 1 / torosPerSol
+}
+
+/**
+ * Swaps of `pool` in one transaction's log. Only lines printed while the Whirlpool program itself is running
+ * count: any program can print the same bytes. Null when the validator cut the log short.
+ */
+export function parseTrades(logs: readonly string[], pool: string, time: number): PoolTrade[] | null {
+  const stack: string[] = []
+  const out: PoolTrade[] = []
+  for (const line of logs) {
+    if (line === 'Log truncated') return null
+    const call = /^Program (\w+) (invoke \[\d+\]|success|failed)/.exec(line)
+    if (call) {
+      if (call[2]!.startsWith('invoke')) stack.push(call[1]!)
+      else stack.pop()
+      continue
+    }
+    if (!line.startsWith('Program data: ') || stack[stack.length - 1] !== WHIRLPOOL_PROGRAM) continue
+    let d: Uint8Array
+    try {
+      d = base64ToBytes(line.slice(14).trim())
+    } catch {
+      continue
+    }
+    if (d.length < 89 || TRADED.some((b, i) => d[i] !== b)) continue
+    if (new PublicKey(d.subarray(8, 40)).toBase58() !== pool) continue
+    const v = new DataView(d.buffer, d.byteOffset, d.byteLength)
+    const u128 = (o: number) => v.getBigUint64(o, true) + (v.getBigUint64(o + 8, true) << 64n)
+    const solIn = d[40] === 1 // token A is SOL
+    const sol = Number(v.getBigUint64(solIn ? 73 : 81, true)) / 1e9
+    const before = solPerToro(u128(41))
+    const after = solPerToro(u128(57))
+    if (![sol, before, after].every((n) => Number.isFinite(n) && n > 0)) return null
+    out.push([time, sol, before, after])
+  }
+  return out
+}
+
+async function signatures(env: WorkerEnv, pool: string, opts: object): Promise<SigInfo[]> {
+  const r = await rpcCall<SigInfo[]>(env, 'getSignaturesForAddress', [pool, { limit: PAGE, commitment: 'confirmed', ...opts }])
+  if (!Array.isArray(r) || r.some((s) => typeof s?.signature !== 'string')) throw new Error('bad_signatures')
+  return r
+}
+
+/** Reads transactions in order and stops at the first one that is not available. */
+async function readRun(env: WorkerEnv, pool: string, sigs: SigInfo[], maxSingles: number): Promise<Array<{ sig: SigInfo; trades: PoolTrade[] | null }>> {
+  const done: Array<{ sig: SigInfo; trades: PoolTrade[] | null }> = []
+  let singles = maxSingles
+  for (let i = 0; i < sigs.length; i += BATCH) {
+    const chunk = sigs.slice(i, i + BATCH)
+    const wanted = chunk.filter((s) => !s.err)
+    const txs = await rpcBatchCall<any>(
+      env,
+      wanted.map((s) => ({
+        method: 'getTransaction',
+        params: [s.signature, TX_OPTS],
+      })),
+    )
+    // Public nodes often answer only part of a batch. Ask again one at a time, oldest gap first, until one fails.
+    for (let k = 0; k < wanted.length && singles > 0; k++) {
+      if (txs[k]) continue
+      singles--
+      txs[k] = await rpcCall<any>(env, 'getTransaction', [wanted[k]!.signature, TX_OPTS]).catch(() => null)
+      if (!txs[k]) break
+    }
+    const bySig = new Map(wanted.map((s, k) => [s.signature, txs[k]]))
+    for (const sig of chunk) {
+      if (sig.err) {
+        done.push({ sig, trades: [] })
+        continue
+      }
+      const tx = bySig.get(sig.signature)
+      const time = Number(tx?.blockTime ?? sig.blockTime)
+      if (!tx || !Array.isArray(tx.meta?.logMessages) || !Number.isFinite(time) || time <= 0) return done
+      done.push({ sig: { ...sig, blockTime: time }, trades: parseTrades(tx.meta.logMessages, pool, time) })
+    }
+  }
+  return done
+}
+
+/** Adds up to `budget` transactions to the book: new ones first, then (cron only) older history. Null when nothing is known. */
+export async function extendBook(env: WorkerEnv, book: TradeBook | null, budget: number, nowMs: number): Promise<TradeBook | null> {
+  const cron = budget > VIEW_BUDGET
+  const singles = cron ? MAX_SINGLES : 5
+  const pool = ADDR.ORCA_SOL_POOL
+  const nowSec = Math.floor(nowMs / 1000)
+  const timeOf = (s: SigInfo) => Number(s.blockTime ?? 0)
+
+  let fresh = await signatures(env, pool, book ? { until: book.newestSig } : {})
+  // More than a page since the last read: the run would have a hole, so start a new one.
+  if (book && fresh.length >= PAGE) {
+    // Some nodes ignore an `until` signature they do not hold and answer with a full page.
+    const known = fresh.findIndex((s) => s.signature === book!.newestSig)
+    if (known >= 0) fresh = fresh.slice(0, known)
+    else book = null
+  }
+
+  if (!book) {
+    if (fresh.length === 0) return null
+    const run = await readRun(env, pool, fresh.slice(0, budget), singles) // newest first
+    if (run.length === 0) return null
+    const oldest = run[run.length - 1]!
+    return {
+      pool,
+      newestSig: run[0]!.sig.signature,
+      oldestSig: oldest.sig.signature,
+      coveredFrom: timeOf(oldest.sig),
+      readAt: nowMs,
+      unread: run.filter((r) => r.trades === null).map((r) => timeOf(r.sig)),
+      complete: false,
+      // Newest transaction first, but swaps inside one transaction are already in order.
+      trades: run.reverse().flatMap((r) => r.trades ?? []),
+    }
+  }
+
+  const next: TradeBook = { ...book, trades: [...book.trades], unread: [...book.unread] }
+  fresh = fresh.reverse() // oldest first, so the run stays unbroken if it stops early
+  const run = await readRun(env, pool, fresh.slice(0, budget), singles)
+  for (const r of run) {
+    next.newestSig = r.sig.signature
+    if (r.trades === null) next.unread.push(timeOf(r.sig))
+    else next.trades.push(...r.trades)
+  }
+  if (run.length === fresh.length) next.readAt = nowMs
+
+  const left = budget - run.length
+  if (cron && !next.complete && left > 0 && run.length === fresh.length) {
+    const older = await signatures(env, pool, { before: next.oldestSig, limit: Math.min(PAGE, left) })
+    const back = await readRun(env, pool, older, singles)
+    for (const r of back) {
+      next.oldestSig = r.sig.signature
+      next.coveredFrom = timeOf(r.sig) || next.coveredFrom
+      if (r.trades === null) next.unread.unshift(timeOf(r.sig))
+      else next.trades.unshift(...r.trades)
+    }
+  }
+  const limit = nowSec - KEEP_SEC
+  if (next.coveredFrom < limit || next.trades.length > MAX_TRADES) {
+    next.complete = true
+    const from = Math.max(limit, next.trades.length > MAX_TRADES ? next.trades[next.trades.length - MAX_TRADES]![0] + 1 : 0)
+    next.trades = next.trades.filter((t) => t[0] >= from)
+    next.unread = next.unread.filter((t) => t >= from)
+    next.coveredFrom = Math.max(next.coveredFrom, from)
+  }
+  return next
+}
+
+const validBook = (b: any): b is TradeBook =>
+  b?.pool === ADDR.ORCA_SOL_POOL &&
+  typeof b.newestSig === 'string' &&
+  typeof b.oldestSig === 'string' &&
+  Number.isFinite(b.coveredFrom) &&
+  Number.isFinite(b.readAt) &&
+  Array.isArray(b.unread) &&
+  typeof b.complete === 'boolean' &&
+  Array.isArray(b.trades) &&
+  b.trades.every((t: any) => Array.isArray(t) && t.length === 4 && t.every((n: unknown) => typeof n === 'number' && Number.isFinite(n)))
+
+let memo: TradeBook | null = null
+let checkedAt = 0
+
+export function resetPoolTradesForTest(book: TradeBook | null = null): void {
+  memo = book
+  checkedAt = book ? Date.now() : 0
+}
+
+/** The stored book, or this isolate's copy when that reaches further back. */
+async function readStored(env: WorkerEnv): Promise<TradeBook | null> {
+  const raw = await getIndexerStore(env).getMeta(META_KEY).catch(() => null)
+  let saved: TradeBook | null = null
+  try {
+    const parsed = raw ? JSON.parse(raw) : null
+    if (validBook(parsed)) saved = parsed
+  } catch {}
+  if (saved && (!memo || saved.coveredFrom <= memo.coveredFrom || memo.readAt < saved.readAt - 3600_000)) memo = saved
+  return saved
+}
+
+/** Cron: reads new trades, extends the history and stores it. The only writer. */
+export async function syncPoolTrades(env: WorkerEnv): Promise<void> {
+  const saved = await readStored(env)
+  const next = await extendBook(env, memo, CRON_BUDGET, Date.now())
+  if (!next) return
+  memo = next
+  // Also stored when only `readAt` moved, at most once per cron run, so every isolate knows the read is fresh.
+  if (!saved || next.readAt !== saved.readAt || next.oldestSig !== saved.oldestSig || next.newestSig !== saved.newestSig) {
+    await getIndexerStore(env).setMeta(META_KEY, JSON.stringify(next))
+  }
+}
+
+/**
+ * Page views: the stored book plus trades since. Never waits longer than VIEW_WAIT_MS for Solana; a slow or
+ * failed read returns the book it has, with its original `readAt`.
+ */
+export async function loadPoolTrades(env: WorkerEnv): Promise<TradeBook | null> {
+  if (memo && Date.now() - checkedAt < MEMO_MS) return memo
+  // Each request waits only for its own work. A Worker cannot finish a read that a finished request started,
+  // so a promise shared between requests would leave the chart empty for good.
+  const first = Date.now() - checkedAt >= MEMO_MS
+  if (first) checkedAt = Date.now()
+  const work = (async () => {
+    await readStored(env)
+    if (first) memo = (await extendBook(env, memo, VIEW_BUDGET, Date.now())) ?? memo
+  })().catch(() => {})
+  let timer: ReturnType<typeof setTimeout> | undefined
+  await Promise.race([work, new Promise<void>((done) => { timer = setTimeout(done, VIEW_WAIT_MS) })])
+  clearTimeout(timer)
+  return memo
+}
+
+export interface TradeBar {
+  time: number
+  open: number
+  high: number
+  low: number
+  close: number
+  volSol: number
+}
+
+/** Bars hold trades only. A bucket that is only partly covered, and a quiet bucket, get no bar. */
+export function barsFromTrades(book: TradeBook, sec: number): TradeBar[] {
+  const out: TradeBar[] = []
+  for (const [t, sol, before, after] of book.trades) {
+    const time = Math.floor(t / sec) * sec
+    if (time < book.coveredFrom) continue
+    const bar = out[out.length - 1]
+    if (bar?.time === time) {
+      bar.high = Math.max(bar.high, before, after)
+      bar.low = Math.min(bar.low, before, after)
+      bar.close = after
+      bar.volSol += sol
+    } else {
+      out.push({ time, open: before, high: Math.max(before, after), low: Math.min(before, after), close: after, volSol: sol })
+    }
+  }
+  return out
+}
+
+export interface PoolVolume24h {
+  /** SOL / toroSOL pool only. Null unless all 24 hours were read. */
+  vol24hUsd: number | null
+  source: 'onchain' | 'unavailable'
+  updatedAt: string | null
+}
+
+const VOLUME_MAX_AGE_MS = 10 * 60_000
+
+export function volume24hSol(book: TradeBook | null, nowMs: number): number | null {
+  if (!book || nowMs - book.readAt > VOLUME_MAX_AGE_MS) return null
+  const from = Math.floor(nowMs / 1000) - 86_400
+  if (book.coveredFrom > from || book.unread.some((t) => t >= from)) return null
+  return book.trades.reduce((sum, [t, sol]) => (t >= from ? sum + sol : sum), 0)
+}
+
+export async function fetchPoolVolume24h(env: WorkerEnv): Promise<PoolVolume24h> {
+  const [book, solUsd] = await Promise.all([loadPoolTrades(env).catch(() => null), fetchSolUsd(env).catch(() => null)])
+  const sol = volume24hSol(book, Date.now())
+  if (!book || sol === null || solUsd === null) return { vol24hUsd: null, source: 'unavailable', updatedAt: null }
+  return { vol24hUsd: sol * solUsd, source: 'onchain', updatedAt: new Date(book.readAt).toISOString() }
+}

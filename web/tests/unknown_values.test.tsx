@@ -126,7 +126,7 @@ describe('missing and stale inputs', () => {
   })
 
   test('LP fee estimates need a measured volume; zero volume earns zero', () => {
-    const pool = { ...CURATED_ORCA_POOLS.find((p) => p.tier === 'FLAGSHIP_SOL_TORO')!, liquidity: '1000000000' }
+    const pool = { ...CURATED_ORCA_POOLS.find((p) => p.tier === 'FLAGSHIP_SOL_TORO')!, liquidity: '1000000000', t22FeeBpsA: 0, t22FeeBpsB: 500 }
     const q = (vol24hUsd: number | null) =>
       quoteOrcaDeposit({
         pool, tickLower: pool.tickCurrent - 800, tickUpper: pool.tickCurrent + 800, inputAmountA: 1, inputAmountB: 0.3,

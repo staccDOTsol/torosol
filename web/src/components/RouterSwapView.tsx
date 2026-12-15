@@ -1,4 +1,4 @@
-import { derive, show } from '../lib/nullable'
+import { derive, show, feePct } from '../lib/nullable'
 import { useEffect, useMemo, useState } from 'react'
 import {
   ArrowDownUp,
@@ -166,7 +166,7 @@ export function RouterSwapView({
 
   const navSol = state?.prices.navSol ?? null
   const solUsd = state?.prices.solUsd ?? null
-  const t22Bps = state?.backing.transferFeeBps ?? 200
+  const t22Bps = state?.backing.transferFeeBps ?? null
 
   const tokenCatalog: RouterTokenOption[] = useMemo(
     () => buildRouterTokenCatalog({ assets, navSol, solUsd, t22Bps }),
@@ -638,7 +638,7 @@ export function RouterSwapView({
               ? '0% fee'
               : isDirectRedeemToro
                 ? 'Floor exit'
-                : `${(displayT22Bps / 100).toFixed(displayT22Bps % 100 === 0 ? 0 : 1)}% burn fee`}
+                : `${feePct(displayT22Bps)} burn fee`}
           </span>
         </div>
       )}
@@ -707,7 +707,7 @@ export function RouterSwapView({
             <div className="v2-kv-list">
               <div><span>Route</span><strong>{displayRouteLabel}</strong></div>
               <div><span>Pool Fee</span><strong>{(displayRouterFeeBps / 100).toFixed(2)}%</strong></div>
-              <div><span>Transfer Burn Fee</span><strong>{(displayT22Bps / 100).toFixed(2)}%</strong></div>
+              <div><span>Transfer Burn Fee</span><strong>{feePct(displayT22Bps)}</strong></div>
               <div>
                 <span>Unit Price</span>
                 <strong className="gold">

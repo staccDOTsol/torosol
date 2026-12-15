@@ -576,6 +576,12 @@ export async function handlePrepareWrapTrade(env: WorkerEnv, body: PrepareWrapTr
   const amount = Number.isFinite(Number(body.amount)) && Number(body.amount) > 0 ? Number(body.amount) : solInAmount ?? 0.25
   const slippageBps = Math.max(20, Math.min(2000, Math.round(Number(body.slippageBps ?? 150) || 150)))
 
+  // 0.25 is only an example quote. A transaction always uses an amount the caller gave.
+  const given = [body.amount, rawSolIn].filter((v) => v !== undefined && v !== null)
+  if (!quoteOnly && action !== 'crank' && (given.length === 0 || given.some((v) => !(Number(v) > 0 && Number.isFinite(Number(v)))))) {
+    throw new Error('amount must be a positive number')
+  }
+
   if (!mint || mint.length < 32) {
     throw new Error('Missing valid mint pubkey')
   }
@@ -636,22 +642,16 @@ export async function handlePrepareWrapTrade(env: WorkerEnv, body: PrepareWrapTr
     if (action === 'uncook') {
       const redeemed = (await handlePrepareBurn(env, {
         mode: 'redeem',
-        payer: payerStr || ADDR.OPERATOR,
+        payer: payerStr, // no wallet = no waiver: the operator account exits free
         toroAmount: amount,
         quoteOnly,
       })) as Record<string, any>
       const navSol = requireStakePoolNav({ navSol: Number(redeemed.navSol) })
-      const feeBps = Number(redeemed.withdrawalFeeBps ?? redeemed.selectedQuote?.feeBps ?? 15)
-      const grossSol = amount * navSol
-      const rawNet = Number(
-        redeemed.estimatedSolOut ??
-          redeemed.netSolOut ??
-          redeemed.selectedQuote?.netSolOut ??
-          redeemed.routes?.reserve?.netSolOut ??
-          0,
-      )
-      const netOut = rawNet > 0 ? rawNet : Number((grossSol * (1 - feeBps / 10_000)).toFixed(6))
-      const feeAmount = Number(Math.max(0, grossSol - netOut).toFixed(6))
+      // The route's own measured fee and payout; without them there is no quote.
+      const { totalFeeBps: feeBps, totalFeeSol: feeAmount, netSolOut: netOut } = redeemed.feeBreakdown ?? {}
+      if (![feeBps, feeAmount, netOut].every((n) => typeof n === 'number' && Number.isFinite(n))) {
+        throw new Error('The live exit fee could not be read. Try again in a moment.')
+      }
       return {
         ok: true,
         playableNow: true,
@@ -667,7 +667,7 @@ export async function handlePrepareWrapTrade(env: WorkerEnv, body: PrepareWrapTr
           feeAmount,
           netOut: Number(netOut.toFixed(6)),
           backing: Number(navSol.toFixed(6)),
-          rateLabel: `Sanctum SP12tWFx native SOL exit (${feeBps} bps)`,
+          rateLabel: `${redeemed.routeLabel ?? 'SOL exit'} (${feeBps} bps)`,
         },
         raw: redeemed,
       }
@@ -705,7 +705,7 @@ export async function handlePrepareWrapTrade(env: WorkerEnv, body: PrepareWrapTr
         [pinocchioBp.wrappedMint, pinocchioBp.escrow],
         { encoding: 'base64', commitment: 'confirmed' },
       ]),
-      rpcCall<{ epoch: number }>(env, 'getEpochInfo', [{ commitment: 'confirmed' }]).catch(() => ({ epoch: 950 })),
+      rpcCall<{ epoch: number }>(env, 'getEpochInfo', [{ commitment: 'confirmed' }]),
       payerStr.length >= 32
         ? handleWalletBalance(env, payerStr, [pinocchioBp.unwrappedMint, pinocchioBp.wrappedMint]).catch(() => null)
         : Promise.resolve(null),
@@ -718,7 +718,10 @@ export async function handlePrepareWrapTrade(env: WorkerEnv, body: PrepareWrapTr
     const escrowAtoms = escrowBytes && escrowBytes.length >= 72 ? readU64LE(escrowBytes, 64) : 0n
     const supplyAtoms = t22Parsed?.supply ?? 0n
     const backing = supplyAtoms > 0n && escrowAtoms > 0n ? Number(escrowAtoms) / Number(supplyAtoms) : 1.0
-    const transferFeeBps = t22Parsed?.transferFeeBps ?? 2500
+    if (t22Parsed?.transferFeeBps == null) {
+      throw new Error('The live transfer fee of this coin could not be read. Try again in a moment.')
+    }
+    const transferFeeBps = t22Parsed.transferFeeBps
     const heldRawUi = walletBal?.balances?.[pinocchioBp.unwrappedMint]?.ui ?? 0
     const heldSolUi = walletBal?.solBalance ?? 0
     const rawSym =
@@ -1269,7 +1272,7 @@ export async function handlePrepareWrapTrade(env: WorkerEnv, body: PrepareWrapTr
       batchKeys,
       { encoding: 'base64', commitment: 'confirmed' },
     ]),
-    rpcCall<{ epoch: number }>(env, 'getEpochInfo', [{ commitment: 'confirmed' }]).catch(() => ({ epoch: 950 })),
+    rpcCall<{ epoch: number }>(env, 'getEpochInfo', [{ commitment: 'confirmed' }]),
     payerStr.length >= 32
       ? handleWalletBalance(env, payerStr, [vault.unwrappedMint, vault.wrappedMint]).catch(() => null)
       : Promise.resolve(null),
@@ -1292,7 +1295,10 @@ export async function handlePrepareWrapTrade(env: WorkerEnv, body: PrepareWrapTr
   const escrowUi = Number(escrowAtoms) / scale
   const supplyUi = Number(wrappedSupplyAtoms) / scale
   const backing = supplyUi > 0 && escrowUi > 0 ? escrowUi / supplyUi : 1.0
-  const transferFeeBps = t22Parsed?.transferFeeBps ?? 0
+  if (t22Parsed?.transferFeeBps == null) {
+    throw new Error('The live transfer fee of this coin could not be read. Try again in a moment.')
+  }
+  const transferFeeBps = t22Parsed.transferFeeBps
   const heldRawUi = walletBal?.balances?.[vault.unwrappedMint]?.ui ?? 0
   const heldSolUi = walletBal?.solBalance ?? 0
   const rawSym =
@@ -1405,7 +1411,7 @@ export async function handlePrepareWrapTrade(env: WorkerEnv, body: PrepareWrapTr
       const spBuf = spRes?.value?.data?.[0] ? base64ToBytes(spRes.value.data[0]) : null
       toroSpInfo = spBuf && spBuf.length >= 282 ? parseStakePool(spBuf) : null
       const navSol = requireStakePoolNav(toroSpInfo)
-      const wdFeeBps = toroSpInfo?.solWithdrawalFeeBps ?? 15
+      const wdFeeBps = toroSpInfo!.solWithdrawalFeeBps
       estSolOut = netRawOut * navSol * (1 - wdFeeBps / 10_000)
     } else if (outputMode === 'sol' && vault.unwrappedMint !== ADDR.WSOL_MINT && netRawOut > 0) {
       const netRawAtoms = BigInt(Math.max(1, Math.floor(netRawOut * scale)))

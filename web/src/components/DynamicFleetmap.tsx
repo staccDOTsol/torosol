@@ -1,4 +1,4 @@
-import { derive, show } from '../lib/nullable'
+import { derive, feePct, finiteOrNull, show } from '../lib/nullable'
 import { useMemo, useState } from 'react'
 import {
   Check,
@@ -30,7 +30,7 @@ export interface FleetNode {
   pool: string
   pair: string
   group: FleetNodeGroup
-  feeBps: number
+  feeBps: number | null
   protoPct: number
   tvlUsd: number | null
   gapBps: number | null
@@ -67,8 +67,9 @@ export interface DynamicFleetmapProps {
   onRefreshAfterTx?: () => void
 }
 
-function classifyRegime(feeBps: number, group: FleetNodeGroup): FleetNode['regime'] {
+function classifyRegime(feeBps: number | null, group: FleetNodeGroup): FleetNode['regime'] {
   if (group === 'launched') return 'launched'
+  if (feeBps === null) return 'stationary'
   if (feeBps <= 5) return 'detonating'
   if (feeBps >= 60) return 'shock'
   return 'stationary'
@@ -124,7 +125,7 @@ export function DynamicFleetmap({
 
     for (const t of fleet?.kingmaker.sidePoolTiers ?? []) {
       if (!t.poolAddress) continue
-      const feeBps = Number(t.feeBps ?? 30)
+      const feeBps = finiteOrNull(t.feeBps)
       byPool.set(t.poolAddress, {
         id: `core-${t.poolAddress}`,
         pool: t.poolAddress,
@@ -146,7 +147,7 @@ export function DynamicFleetmap({
     ]
     for (const r of combinedBridgeRigs) {
       if (!r.pool || byPool.has(r.pool)) continue
-      const feeBps = Number(r.feeBps ?? 30)
+      const feeBps = finiteOrNull(r.feeBps)
       const grp: FleetNodeGroup = r.kind === 'core' ? 'core' : 'bridge'
       byPool.set(r.pool, {
         id: r.id || `bridge-${r.pool}`,
@@ -182,7 +183,7 @@ export function DynamicFleetmap({
 
     for (const p of (fleet?.pools ?? []).slice(0, 20)) {
       if (!p.pool || byPool.has(p.pool)) continue
-      const feeBps = Number(p.feeBps ?? 30)
+      const feeBps = finiteOrNull(p.feeBps)
       byPool.set(p.pool, {
         id: `emp-${p.pool}`,
         pool: p.pool,
@@ -417,10 +418,7 @@ export function DynamicFleetmap({
                   const isSel = activeNode?.pool === n.pool
                   const col = regimeColor(n.regime)
                   const baseSym = n.pair.replace(/\s*\/\s*toroSOL/i, '').replace(/toroSOL\s*\/\s*/i, '').trim()
-                  const feeStr =
-                    n.feeBps >= 100
-                      ? `${(n.feeBps / 100).toFixed(0)}%`
-                      : `${(n.feeBps / 100).toFixed(n.feeBps % 10 === 0 ? 1 : 2)}%`
+                  const feeStr = feePct(n.feeBps)
                   const shortSym =
                     baseSym.toUpperCase() === 'SOL'
                       ? `SOL ${feeStr}`
@@ -506,7 +504,7 @@ export function DynamicFleetmap({
                 <div className="d4-kpi-pair">
                   <div className="v2-mini-kpi">
                     <span className="v2-mini-lbl">FEE</span>
-                    <strong className="v2-mini-val">{activeNode.feeBps.toFixed(1)} bp</strong>
+                    <strong className="v2-mini-val">{show(activeNode.feeBps, (f) => f.toFixed(1))} bp</strong>
                   </div>
                   <div className="v2-mini-kpi">
                     <span className="v2-mini-lbl">RAKE</span>
@@ -647,7 +645,7 @@ export function DynamicFleetmap({
                   <div className="v2-heat-top">
                     <strong>{n.pair}</strong>
                     <span className="v2-heat-fee" style={{ color: col }}>
-                      {n.feeBps.toFixed(n.feeBps < 10 ? 1 : 0)}bp
+                      {show(n.feeBps, (f) => f.toFixed(f < 10 ? 1 : 0))}bp
                     </span>
                   </div>
                   <div className="v2-heat-meta">

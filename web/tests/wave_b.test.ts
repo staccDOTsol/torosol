@@ -9,7 +9,8 @@ import { PublicKey } from '../functions/api/_sol'
 import { handlePrepareCrank } from '../functions/api/prepare-crank'
 import { handlePrepareCreatorAction } from '../functions/api/prepare-creator-action'
 import { handleGetAssets, resetAssetsCacheForTest } from '../functions/api/assets'
-import { handleGetCandles, resetCandlesCacheForTest } from '../functions/api/candles'
+import { handleGetCandles } from '../functions/api/candles'
+import { resetPoolTradesForTest } from '../functions/api/_poolTrades'
 import { buildArenaState } from '../functions/api/state'
 import { onRequestPost as fleetIngestPost } from '../functions/api/fleet-ingest'
 import { getIndexerStore, resetMemoryIndexerStoreForTest } from '../functions/api/_indexerStore'
@@ -397,7 +398,7 @@ describe('Wave B + #978 Final Spec Lock: Full Live Mainnet Verification', () => 
     async () => {
       if (!LIVE_RPC) return
       resetAssetsCacheForTest()
-      resetCandlesCacheForTest()
+      resetPoolTradesForTest()
       const trap = createZeroWriteTrapKv()
       const env: WorkerEnv = { HELIUS_RPC_URL: LIVE_RPC, TOROSOL_KV: trap.kv }
 
@@ -586,7 +587,7 @@ describe('Wave B + #978 Final Spec Lock: Full Live Mainnet Verification', () => 
     async () => {
       if (!LIVE_RPC) return
       resetMemoryIndexerStoreForTest()
-      resetCandlesCacheForTest()
+      resetPoolTradesForTest()
       resetAssetsCacheForTest()
       resetRouterDiscoveryCacheForTest()
       const trap = createZeroWriteTrapKv()

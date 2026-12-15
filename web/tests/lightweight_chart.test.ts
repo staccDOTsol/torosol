@@ -17,7 +17,7 @@ const bar = (i: number, close = 3.2, step = 900): CandleBar => ({
   time: T0 + i * step, open: 3.2, high: 3.3, low: 3.1, close, navFloor: null, volSol: 0.5, volUsd: null, burnsCount: null, swapsCount: null,
 })
 const res = (over: Partial<CandlesResponse> = {}): CandlesResponse => ({
-  mint: 'A', tf: '15m', source: 'atlas:geckoterminal', updatedAt: new Date(NOW).toISOString(), status: 'ok', reason: null,
+  mint: 'A', tf: '15m', source: 'solana:orca', updatedAt: new Date(NOW).toISOString(), status: 'ok', reason: null,
   lastTradeAt: new Date(bar(1).time * 1000).toISOString(), latestSpotSol: null, latestNavFloorSol: null,
   candles: [bar(0), bar(1)], burnMarkers: [], ...over,
 })

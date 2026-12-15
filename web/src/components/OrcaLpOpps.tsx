@@ -1,4 +1,4 @@
-import { byKnownDesc, show } from '../lib/nullable'
+import { byKnownDesc, derive, show, feePct } from '../lib/nullable'
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { Keypair } from '@solana/web3.js'
 import {
@@ -55,7 +55,7 @@ export interface OrcaLpOppsProps {
   navSol: number
   solUsd: number
   vol24hUsd: number | null
-  toroTransferFeeBps?: number
+  toroTransferFeeBps: number | null
   fleetPools?: FleetPoolRow[]
   onTxConfirmed?: (evt: {
     kind: 'LP_OPEN' | 'LP_COLLECT' | 'LP_CLOSE'
@@ -74,7 +74,7 @@ type TxBannerState = {
 type FleetFilter = 'ALL' | 'LOW_IL' | 'DUAL' | 'SPLASH' | 'CLMM'
 
 function fmtNum(v: number, dp = 4): string {
-  if (!Number.isFinite(v)) return '0'
+  if (!Number.isFinite(v)) return '—'
   if (Math.abs(v) >= 10_000) return v.toLocaleString('en-US', { maximumFractionDigits: 1 })
   if (Math.abs(v) >= 100) return v.toLocaleString('en-US', { maximumFractionDigits: 2 })
   if (Math.abs(v) < 0.0001 && v !== 0) return v.toExponential(2)
@@ -86,7 +86,7 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
   navSol,
   solUsd,
   vol24hUsd,
-  toroTransferFeeBps = 200,
+  toroTransferFeeBps,
   fleetPools,
   onTxConfirmed,
 }) => {
@@ -535,13 +535,13 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
             Deposit directly from Phantom, Solflare, or Backpack into our owned Orca Whirlpools (Token-2022 native,
             dynamic tick arrays, automatic transfer-fee gross-up). Start with{' '}
             <strong>virtually IL-free SOL / toroSOL</strong> - earning <strong>75% of every Muleta arb swap</strong>{' '}
-            while every {(toroTransferFeeBps / 100).toFixed(toroTransferFeeBps % 100 === 0 ? 0 : 2)}% burn permanently lifts the Sanctum SOL floor!
+            while every {feePct(toroTransferFeeBps)} burn permanently lifts the Sanctum SOL floor!
           </p>
           <div className="lp-zero-il-toll">
             <ShieldCheck size={13} style={{ flexShrink: 0, color: 'var(--emerald)' }} />
             <span>
               <strong>EXTERNAL LP ZERO-IL TOLL:</strong> LP earns Orca fees · protocol tolls{' '}
-              <strong>{toroTransferFeeBps}bp T22 + 25% rake</strong> → up-only NAV floor
+              <strong>{feePct(toroTransferFeeBps)} T22 + 25% rake</strong> → up-only NAV floor
             </span>
           </div>
         </div>
@@ -772,7 +772,7 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
             </div>
             <div className="lp-why-tile">
               <strong>MONOTONIC SANCTUM FLOOR</strong>
-              Unmodified SP12tWFx backing + {(toroTransferFeeBps / 100).toFixed(toroTransferFeeBps % 100 === 0 ? 0 : 2)}% T22 burn tax lifts NAV strictly upward (+{((navSol - 1) * 100).toFixed(1)}
+              Unmodified SP12tWFx backing + {feePct(toroTransferFeeBps)} T22 burn tax lifts NAV strictly upward (+{((navSol - 1) * 100).toFixed(1)}
               % since launch).
             </div>
             <div className="lp-why-tile">
@@ -884,7 +884,7 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
                 </div>
                 <div className="lp-input-wrap">
                   <div className="lp-input-head">
-                    <span>toroSOL (INCL. {(toroTransferFeeBps / 100).toFixed(0)}% T22)</span>
+                    <span>toroSOL (INCL. {feePct(toroTransferFeeBps)} T22)</span>
                     <span>{solAnchor === 'B' ? 'ANCHOR' : 'PAIRED'}</span>
                   </div>
                   <input
@@ -907,7 +907,7 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
           <div className="lp-quote-box">
             <div className="lp-quote-row">
               <span className="lp-quote-k">Computed Liquidity Δ (L)</span>
-              <span className="lp-quote-v cyan">{solQuote.liquidity.toLocaleString()}</span>
+              <span className="lp-quote-v cyan">{solQuote.feeKnown ? solQuote.liquidity.toLocaleString() : '—'}</span>
             </div>
             <div className="lp-quote-row">
               <span className="lp-quote-k">Net Vault Deposit (SOL + toroSOL)</span>
@@ -917,7 +917,7 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
             </div>
             <div className="lp-quote-row">
               <span className="lp-quote-k">
-                T22 Transfer-Fee Gross-Up ({(toroTransferFeeBps / 100).toFixed(2)}% · 1.0205x)
+                T22 Transfer-Fee Gross-Up ({feePct(toroTransferFeeBps)})
               </span>
               <span className="lp-quote-v gold">
                 +{fmtNum(solQuote.uiT22FeeB, 5)} toroSOL (burned → lifts floor!)
@@ -934,7 +934,7 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
             <div className="lp-quote-divider" />
             <div className="lp-quote-row">
               <span className="lp-quote-k">Projected Active Pool Share</span>
-              <span className="lp-quote-v emerald">{solQuote.lpSharePct.toFixed(2)}% of active L</span>
+              <span className="lp-quote-v emerald">{show(solQuote.lpSharePct, (n) => n.toFixed(2))}% of active L</span>
             </div>
             <div className="lp-quote-row">
               <span className="lp-quote-k">Est. Daily LP Fees / APR (at {formatUsd(vol24hUsd, 0)}/d)</span>
@@ -1027,7 +1027,7 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
           <button
             type="button"
             className="lp-cta emerald"
-            disabled={solBusy}
+            disabled={solBusy || !solQuote?.feeKnown}
             onClick={() =>
               void executeOpenPosition({
                 pool: solToroPool,
@@ -1179,7 +1179,7 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
               </div>
               <div className="lp-input-wrap">
                 <div className="lp-input-head">
-                  <span>{usdcAutoMint ? 'AUTO-MINT toroSOL' : `toroSOL (INCL. ${(toroTransferFeeBps / 100).toFixed(toroTransferFeeBps % 100 === 0 ? 0 : 2)}% T22)`}</span>
+                  <span>{usdcAutoMint ? 'AUTO-MINT toroSOL' : `toroSOL (INCL. ${feePct(toroTransferFeeBps)} T22)`}</span>
                   <span>{usdcAnchor === 'B' ? 'ANCHOR' : 'PAIRED'}</span>
                 </div>
                 <input
@@ -1200,7 +1200,7 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
           <div className="lp-quote-box">
             <div className="lp-quote-row">
               <span className="lp-quote-k">Computed Liquidity Δ (L)</span>
-              <span className="lp-quote-v cyan">{usdcQuote.liquidity.toLocaleString()}</span>
+              <span className="lp-quote-v cyan">{usdcQuote.feeKnown ? usdcQuote.liquidity.toLocaleString() : '—'}</span>
             </div>
             <div className="lp-quote-row">
               <span className="lp-quote-k">Net Vault Deposit</span>
@@ -1209,7 +1209,7 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
               </span>
             </div>
             <div className="lp-quote-row">
-              <span className="lp-quote-k">T22 Gross-Up ({(toroTransferFeeBps / 100).toFixed(2)}% burn floor lift)</span>
+              <span className="lp-quote-k">T22 Gross-Up ({feePct(toroTransferFeeBps)} burn floor lift)</span>
               <span className="lp-quote-v gold">+{fmtNum(usdcQuote.uiT22FeeB, 5)} toroSOL</span>
             </div>
             {usdcAutoMint && usdcQuote.autoMintSolLamports > 0n && (
@@ -1223,7 +1223,7 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
             <div className="lp-quote-divider" />
             <div className="lp-quote-row">
               <span className="lp-quote-k">Your Pool Share</span>
-              <span className="lp-quote-v gold">{usdcQuote.lpSharePct.toFixed(1)}% OF ALL LP FEES</span>
+              <span className="lp-quote-v gold">{show(usdcQuote.lpSharePct, (n) => n.toFixed(1))}% OF ALL LP FEES</span>
             </div>
             <div className="lp-quote-row">
               <span className="lp-quote-k">
@@ -1249,7 +1249,7 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
           <button
             type="button"
             className="lp-cta gold"
-            disabled={usdcBusy}
+            disabled={usdcBusy || !usdcQuote?.feeKnown}
             onClick={() =>
               void executeOpenPosition({
                 pool: usdcToroPool,
@@ -1405,7 +1405,7 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
             <tbody>
               {filteredFleet.map((p) => {
                 const splash = isSplashPool(p.tickSpacing)
-                const t22Fee = Math.max(p.t22FeeBpsA, p.t22FeeBpsB)
+                const t22Fee = derive([p.t22FeeBpsA, p.t22FeeBpsB], Math.max)
                 return (
                   <tr key={p.address}>
                     <td>
@@ -1418,8 +1418,8 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
                           {p.rigTier === 7 && <span className="lp-badge cyan">TIER 4C LIVE</span>}
                           {p.dualControl && <span className="lp-badge emerald">DUAL-CONTROL</span>}
                           {p.hookBricked && <span className="lp-badge crimson">HOOK BRICKED</span>}
-                          {t22Fee > 0 && (
-                            <span className="lp-badge gold">T22 {(t22Fee / 100).toFixed(1)}%</span>
+                          {t22Fee !== 0 && (
+                            <span className="lp-badge gold">T22 {feePct(t22Fee)}</span>
                           )}
                         </div>
                         <div className="lp-pair-sub">
@@ -1581,7 +1581,7 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
                 <div className="lp-input-head">
                   <span>
                     {modalPool.symbolA}
-                    {modalPool.t22FeeBpsA > 0 ? ` (T22 ${(modalPool.t22FeeBpsA / 100).toFixed(1)}%)` : ''}
+                    {modalPool.t22FeeBpsA !== 0 ? ` (T22 ${feePct(modalPool.t22FeeBpsA)})` : ''}
                   </span>
                   <span>{modalAnchor === 'A' ? 'ANCHOR' : 'PAIRED'}</span>
                 </div>
@@ -1601,7 +1601,7 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
                 <div className="lp-input-head">
                   <span>
                     {modalPool.symbolB}
-                    {modalPool.t22FeeBpsB > 0 ? ` (T22 ${(modalPool.t22FeeBpsB / 100).toFixed(1)}%)` : ''}
+                    {modalPool.t22FeeBpsB !== 0 ? ` (T22 ${feePct(modalPool.t22FeeBpsB)})` : ''}
                   </span>
                   <span>{modalAnchor === 'B' ? 'ANCHOR' : 'PAIRED'}</span>
                 </div>
@@ -1622,7 +1622,7 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
             <div className="lp-quote-box">
               <div className="lp-quote-row">
                 <span className="lp-quote-k">Liquidity Δ (L)</span>
-                <span className="lp-quote-v cyan">{modalQuote.liquidity.toLocaleString()}</span>
+                <span className="lp-quote-v cyan">{modalQuote.feeKnown ? modalQuote.liquidity.toLocaleString() : '—'}</span>
               </div>
               <div className="lp-quote-row">
                 <span className="lp-quote-k">Net Vault Deposit</span>
@@ -1641,7 +1641,7 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
               )}
               <div className="lp-quote-row">
                 <span className="lp-quote-k">Projected Pool Share</span>
-                <span className="lp-quote-v emerald">{modalQuote.lpSharePct.toFixed(2)}%</span>
+                <span className="lp-quote-v emerald">{show(modalQuote.lpSharePct, (n) => n.toFixed(2))}%</span>
               </div>
             </div>
 
@@ -1659,7 +1659,7 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
             <button
               type="button"
               className="lp-cta emerald"
-              disabled={modalBusy}
+              disabled={modalBusy || !modalQuote?.feeKnown}
               onClick={() =>
                 void executeOpenPosition({
                   pool: modalPool,

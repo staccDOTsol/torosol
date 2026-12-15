@@ -10,7 +10,8 @@
 // - NEVER broadcast transactions; return unsigned V0 transactions + simulateTransaction diffs only.
 // - ZERO KV writes, ZERO secrets, ZERO raw server IPv4s.
 
-import { show } from '../../src/lib/nullable'
+import { fetchPoolVolume24h } from './_poolTrades'
+import { show, feePct, derive, finiteOrNull, firstKnown } from '../../src/lib/nullable'
 import {
   ComputeBudgetProgram,
   PublicKey,
@@ -28,7 +29,6 @@ import {
   deriveAta,
   deriveTransientStakeAccount,
   deriveValidatorStakeAccount,
-  fetchDeterministicVol24h,
   fetchSolUsd,
   ixCreateAtaIdempotent,
   ixDepositSol,
@@ -537,9 +537,8 @@ export interface LiveToroGamesContext {
     vaultToro: number
     tvlUsd: number
   }
-  vol24hUsd: number
-  vol24hSolToroUsd: number
-  vol24hUsdcToroUsd: number
+  /** SOL / toroSOL pool, from on-chain swaps. Null when a full day was not read. */
+  vol24hUsd: number | null
   vol24hSource: string
   blender: {
     vaultsProgramLive: boolean
@@ -610,7 +609,7 @@ export async function fetchLiveToroGamesContext(env: WorkerEnv, force = false): 
 
   let epochInfo: { epoch: number; absoluteSlot: number; slotIndex: number; slotsInEpoch: number }
   let solUsd: number
-  let volInfo: Awaited<ReturnType<typeof fetchDeterministicVol24h>>
+  let volInfo: Awaited<ReturnType<typeof fetchPoolVolume24h>>
   let coreMulti: {
     context?: { slot?: number }
     value: Array<{ data?: [string, string]; lamports?: number; owner?: string; executable?: boolean } | null>
@@ -618,21 +617,7 @@ export async function fetchLiveToroGamesContext(env: WorkerEnv, force = false): 
   let t22Accs: Array<{ pubkey: string; account?: { data?: [string, string] } }>
   let recentSigs: Array<{ signature: string; err: unknown }>
 
-  const emptyVol = {
-    vol24hUsd: 0,
-    solToroUsd: 0,
-    usdcToroUsd: 0,
-    tier0Usd: 0,
-    tier2Usd: 0,
-    tier3bUsd: 0,
-    tier4aUsd: 0,
-    tier4bUsd: 0,
-    tier4cUsd: 0,
-    trackedPoolCount: 0,
-    source: 'unavailable' as const,
-    fetchedAtMs: now,
-    updatedAt: new Date(now).toISOString(),
-  }
+  const emptyVol = { vol24hUsd: null, source: 'unavailable' as const, updatedAt: null }
 
   try {
     ;[epochInfo, solUsd, volInfo, coreMulti, t22Accs, recentSigs] = await Promise.all([
@@ -642,7 +627,7 @@ export async function fetchLiveToroGamesContext(env: WorkerEnv, force = false): 
         [{ commitment: 'confirmed' }],
       ),
       raceWithTimeout(fetchSolUsd(env).catch(() => 0), 900, 0),
-      raceWithTimeout(fetchDeterministicVol24h(env), 1_100, emptyVol),
+      raceWithTimeout(fetchPoolVolume24h(env), 1_100, emptyVol),
       rpcCall<{
         context?: { slot?: number }
         value: Array<{ data?: [string, string]; lamports?: number; owner?: string; executable?: boolean } | null>
@@ -781,7 +766,9 @@ export async function fetchLiveToroGamesContext(env: WorkerEnv, force = false): 
   const solWithdrawalFeeBps = spFees ? feeRatioToBps(spFees.solWithdrawalFee) : 15
   const stakeWithdrawalFeeBps = spFees ? feeRatioToBps(spFees.stakeWithdrawalFee) : 15
   const epochFeeBps = spFees ? feeRatioToBps(spFees.epochFee) : 0
-  const transferFeeBps = mint?.transferFeeBps ?? 0
+  // Every game below is priced with these fees. An unread fee is an error, not a usual rate.
+  const transferFeeBps = mint?.transferFeeBps ?? null
+  if (transferFeeBps === null || !spFees) throw new Error('Live toroSOL fees could not be read')
 
   // Exact withheld Token-2022 fee balances across mint + all token accounts
   const withheldInMintAtoms = mint?.withheldInMint ?? 0n
@@ -1007,8 +994,6 @@ export async function fetchLiveToroGamesContext(env: WorkerEnv, force = false): 
       tvlUsd: usdcPoolTvlUsd,
     },
     vol24hUsd: volInfo.vol24hUsd,
-    vol24hSolToroUsd: volInfo.solToroUsd,
-    vol24hUsdcToroUsd: volInfo.usdcToroUsd,
     vol24hSource: volInfo.source,
     blender: {
       vaultsProgramLive: blenderVaultsLive,
@@ -1057,9 +1042,9 @@ export async function fetchLiveToroGamesContext(env: WorkerEnv, force = false): 
 /** Shared live activeGameState summary per #554. */
 function buildSharedActiveGameState(ctx: LiveToroGamesContext) {
   const solToroFeeApr24hPct =
-    ctx.vol24hSolToroUsd > 0 && ctx.solPool.tvlUsd > 1
-      ? rN(((ctx.vol24hSolToroUsd * (ctx.solPool.netLpFeeBps / 10_000) * 365) / ctx.solPool.tvlUsd) * 100, 2)
-      : 0
+    ctx.vol24hUsd !== null && ctx.solPool.tvlUsd > 1
+      ? rN(((ctx.vol24hUsd * (ctx.solPool.netLpFeeBps / 10_000) * 365) / ctx.solPool.tvlUsd) * 100, 2)
+      : null
   return {
     navFloorSol: rN(ctx.navSol, 6),
     orcaSpotSol: rN(ctx.solPool.spotSolPerToro, 6),
@@ -1704,17 +1689,15 @@ export async function runClmmRangeGame(
   const reqToro = Number(req.reqB) / 1e9
   const entryT22FeeBps = reqToro > 0 ? ctx.transferFeeBps : 0
 
-  // Honest 24h observed fee APR across dual pools (0 when live 24h vol is 0!)
+  // Fee APR from the SOL pool's own on-chain volume. Null when the day was not fully read.
+  // The USDC pool's trades are not read, so its volume and APR are unknown.
   const solToroObservedFeeAprPct =
-    ctx.vol24hSolToroUsd > 0 && ctx.solPool.tvlUsd > 1
-      ? ((ctx.vol24hSolToroUsd * (ctx.solPool.netLpFeeBps / 10_000) * 365) / ctx.solPool.tvlUsd) * 100
-      : 0
-  const usdcToroObservedFeeAprPct =
-    ctx.vol24hUsdcToroUsd > 0 && ctx.usdcPool.tvlUsd > 1
-      ? ((ctx.vol24hUsdcToroUsd * (ctx.usdcPool.netLpFeeBps / 10_000) * 365) / ctx.usdcPool.tvlUsd) * 100
-      : 0
-  const selectedObservedFeeAprPct = poolChoice === 'usdc-toro' ? usdcToroObservedFeeAprPct : solToroObservedFeeAprPct
-  const expectedDailyFeeEvBps = (selectedObservedFeeAprPct / 365) * 100
+    ctx.vol24hUsd !== null && ctx.solPool.tvlUsd > 1
+      ? rN(((ctx.vol24hUsd * (ctx.solPool.netLpFeeBps / 10_000) * 365) / ctx.solPool.tvlUsd) * 100, 2)
+      : null
+  const selectedObservedFeeAprPct = poolChoice === 'usdc-toro' ? null : solToroObservedFeeAprPct
+  // Unknown fee income counts as none, so the expected value is never overstated.
+  const expectedDailyFeeEvBps = ((selectedObservedFeeAprPct ?? 0) / 365) * 100
   const netEvBps = expectedDailyFeeEvBps - entryT22FeeBps
   // Downside floor in SOL terms: if filled into toroSOL at >= navSol, instant Sanctum redemption floor caps SOL loss at solWithdrawalFeeBps + entry T22 fee
   const maxLossBps = poolChoice === 'sol-toro' ? ctx.solWithdrawalFeeBps + entryT22FeeBps : 1500
@@ -1763,8 +1746,8 @@ export async function runClmmRangeGame(
         netLpFeeBps: rN(ctx.solPool.netLpFeeBps, 2),
         activeLiquidity: ctx.solPool.liquidity.toString(),
         tvlUsd: rN(ctx.solPool.tvlUsd, 4),
-        vol24hUsd: rN(ctx.vol24hSolToroUsd, 2),
-        observedFeeApr24hPct: rN(solToroObservedFeeAprPct, 2),
+        vol24hUsd: derive([ctx.vol24hUsd], (v) => rN(v, 2)),
+        observedFeeApr24hPct: solToroObservedFeeAprPct,
       },
       usdcToro: {
         address: ADDR.ORCA_USDC_POOL,
@@ -1774,8 +1757,8 @@ export async function runClmmRangeGame(
         netLpFeeBps: rN(ctx.usdcPool.netLpFeeBps, 2),
         activeLiquidity: ctx.usdcPool.liquidity.toString(),
         tvlUsd: rN(ctx.usdcPool.tvlUsd, 4),
-        vol24hUsd: rN(ctx.vol24hUsdcToroUsd, 2),
-        observedFeeApr24hPct: rN(usdcToroObservedFeeAprPct, 2),
+        vol24hUsd: null,
+        observedFeeApr24hPct: null,
       },
     },
     optimalFloorAnchoredRange: {
@@ -1795,14 +1778,14 @@ export async function runClmmRangeGame(
       txBuildHint:
         'Pass payer + fresh Ed25519 positionMint pubkey to receive an unsigned V0 Orca openPositionWithTokenExtensions + increaseLiquidityV2 tx (or call POST /api/prepare-lp).',
     },
-    observedFeeApr24hPct: rN(selectedObservedFeeAprPct, 2),
+    observedFeeApr24hPct: selectedObservedFeeAprPct,
     realizedHistoricalNavAprPct: rN(ctx.historicalLinearNavAprPct, 1),
     expectedValueBps: rN(netEvBps, 2),
     maxLossBps,
     kelly: {
       formula: 'Single-sided WSOL bid [tickCurrent+ts, tick(1/navSol)] pays 0 bps T22 entry fee and caps SOL floor exit loss at solWithdrawalFeeBps',
       inputs: {
-        observedFeeApr24hPct: rN(selectedObservedFeeAprPct, 2),
+        observedFeeApr24hPct: selectedObservedFeeAprPct,
         entryT22FeeBps,
         solWithdrawalFeeBps: ctx.solWithdrawalFeeBps,
         concentrationMult: rN(concentrationMult, 2),
@@ -2260,7 +2243,7 @@ export async function runKellyAllocatorGame(
       reason:
         clmmRange.expectedValueBps > 0
           ? `Live Orca CLMM observed 24h fee APR ${clmmRange.observedFeeApr24hPct}% anchored to rising SOL NAV floor.`
-          : `Orca CLMM pool is live for 0%-T22 single-sided WSOL floor bids, but observed 24h DEX volume is currently $0 so Kelly allocates 0% until fee flow resumes.`,
+          : `Orca CLMM pool is live for 0%-T22 single-sided WSOL floor bids, but its 24h fee income does not cover the entry cost or could not be read, so Kelly allocates 0%.`,
     },
     {
       gameId: 'torosol:blender-carry',
@@ -2431,14 +2414,15 @@ export interface LiveWrapCoinTelemetry {
   underlyingMint: string | null
   floorValue: number
   floorGainPct: number
-  burnTaxBps: number
-  burnTaxPct: number
-  mintFeeBps: number
-  burnFeeBps: number
-  roundTripBps: number
+  /** Null = not read. */
+  burnTaxBps: number | null
+  burnTaxPct: number | null
+  mintFeeBps: number | null
+  burnFeeBps: number | null
+  roundTripBps: number | null
   sampleQuote1Unit: {
     inputUnit: number
-    estimatedOutAtFloor: number
+    estimatedOutAtFloor: number | null
     tradeEndpoint: string
   }
   deepLink: string
@@ -2480,16 +2464,9 @@ export async function fetchLivePlayableWrapCoins(
             : floor > 0
               ? Math.max(0, (floor - 1) * 100)
               : 0
-        const burnTaxBps = Math.max(0, Math.round(Number(a.currentFeeBps ?? 0)))
-        const mintFeeBps = Math.max(
-          0,
-          Math.round(Number(a.feeRails?.wrapFeeBps ?? a.feeRails?.solDepositFeeBps ?? 0)),
-        )
-        const burnFeeBps = Math.max(
-          0,
-          Math.round(Number(a.feeRails?.unwrapFeeBps ?? a.feeRails?.solWithdrawalFeeBps ?? 0)),
-        )
-        const netUnitFactor = Math.max(0, 1 - mintFeeBps / 10_000)
+        const burnTaxBps = finiteOrNull(a.currentFeeBps)
+        const mintFeeBps = firstKnown(a.feeRails?.wrapFeeBps, a.feeRails?.solDepositFeeBps)
+        const burnFeeBps = firstKnown(a.feeRails?.unwrapFeeBps, a.feeRails?.solWithdrawalFeeBps)
         return {
           symbol: a.symbol,
           name: a.name,
@@ -2501,13 +2478,13 @@ export async function fetchLivePlayableWrapCoins(
           floorValue: rN(floor, 6),
           floorGainPct: rN(floorGainPct, 4),
           burnTaxBps,
-          burnTaxPct: rN(burnTaxBps / 100, 2),
+          burnTaxPct: derive([burnTaxBps], (b) => rN(b / 100, 2)),
           mintFeeBps,
           burnFeeBps,
-          roundTripBps: mintFeeBps + burnFeeBps,
+          roundTripBps: derive([mintFeeBps, burnFeeBps], (m, b) => m + b),
           sampleQuote1Unit: {
             inputUnit: 1,
-            estimatedOutAtFloor: floor > 0 ? rN(netUnitFactor / floor, 6) : 0,
+            estimatedOutAtFloor: floor > 0 ? derive([mintFeeBps], (m) => rN(Math.max(0, 1 - m / 10_000) / floor, 6)) : null,
             tradeEndpoint: `${cleanOrigin}/api/x402/wrap/trade`,
           },
           deepLink: `${cleanOrigin}/wrap/coin/${a.mint}`,
@@ -3048,18 +3025,17 @@ export function renderLiveTorosolOgSvg(args: {
   navFloorUsd: number | null
   navGainPct: number | null
   slot: number
-  epoch: number
-  t22FeeBps: number
-  playableCount: number
-  totalGames: number
+  epoch: number | null
+  t22FeeBps: number | null
+  playableCount: number | null
+  totalGames: number | null
   tvlSol: number | null
-  blenderPdas: number
+  blenderPdas: number | null
 }): string {
   const navTxt = show(args.navFloorSol, (n) => n.toFixed(4))
   const usdTxt = show(args.navFloorUsd, (n) => n.toFixed(2))
   const gainTxt = show(args.navGainPct, (n) => `${n >= 0 ? '+' : ''}${n.toFixed(1)}%`)
   const slotTxt = args.slot > 0 ? `#${args.slot.toLocaleString('en-US')}` : 'MAINNET LIVE'
-  const feePct = (args.t22FeeBps / 100).toFixed(args.t22FeeBps % 100 === 0 ? 0 : 1)
   const tvlTxt = show(args.tvlSol, (n) => n.toFixed(2))
   return `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
   <defs>
@@ -3088,13 +3064,13 @@ export function renderLiveTorosolOgSvg(args: {
     <text x="120" y="102" fill="#00ff94" font-size="16" font-weight="700">torosol.fun LIVE</text>
 
     <rect x="330" y="78" width="290" height="36" rx="18" fill="#00d9ff" fill-opacity="0.12" stroke="#00d9ff" stroke-opacity="0.45"/>
-    <text x="350" y="102" fill="#8be9ff" font-size="15" font-weight="700">SLOT ${slotTxt} · EP ${args.epoch}</text>
+    <text x="350" y="102" fill="#8be9ff" font-size="15" font-weight="700">SLOT ${slotTxt} · EP ${args.epoch ?? '—'}</text>
 
     <rect x="636" y="78" width="248" height="36" rx="18" fill="#ffb800" fill-opacity="0.12" stroke="#ffb800" stroke-opacity="0.45"/>
-    <text x="656" y="102" fill="#ffd466" font-size="15" font-weight="700">BLENDER 4/4 · ${args.blenderPdas}/5 PDAs</text>
+    <text x="656" y="102" fill="#ffd466" font-size="15" font-weight="700">BLENDER ${args.blenderPdas ?? '—'}/5 PDAs</text>
 
     <rect x="900" y="78" width="218" height="36" rx="18" fill="#ff1e42" fill-opacity="0.14" stroke="#ff1e42" stroke-opacity="0.5"/>
-    <text x="920" y="102" fill="#ff7b91" font-size="15" font-weight="700">${args.playableCount}/${args.totalGames} x402 GAMES</text>
+    <text x="920" y="102" fill="#ff7b91" font-size="15" font-weight="700">${args.playableCount ?? '—'}/${args.totalGames ?? '—'} x402 GAMES</text>
   </g>
 
   <text x="82" y="176" fill="#8b97b3" font-family="ui-sans-serif, system-ui, sans-serif" font-size="24" font-weight="700" letter-spacing="2">MONOTONIC SOL FLOOR (100% SOL BACKED SP12tWFx)</text>
@@ -3117,7 +3093,7 @@ export function renderLiveTorosolOgSvg(args: {
     <rect x="82" y="508" width="1036" height="54" rx="14" fill="#070a12" stroke="#1e2942"/>
     <text x="106" y="541" fill="#00ff94">0% MINT</text>
     <text x="206" y="541" fill="#475569">·</text>
-    <text x="228" y="541" fill="#ffb800">${feePct}% T22 BURN</text>
+    <text x="228" y="541" fill="#ffb800">${feePct(args.t22FeeBps)} T22 BURN</text>
     <text x="382" y="541" fill="#475569">·</text>
     <text x="404" y="541" fill="#e2e8f0">${tvlTxt} SOL TVL</text>
     <text x="586" y="541" fill="#475569">·</text>

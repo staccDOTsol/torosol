@@ -1,3 +1,4 @@
+import { fetchPoolVolume24h } from './_poolTrades'
 import { derive } from '../../src/lib/nullable'
 import { PublicKey } from './_sol'
 import { loadLiveFleetSnapshot } from './fleet'
@@ -21,7 +22,6 @@ import {
   computeLiquidReserveLamports,
   deriveTransientStakeAccount,
   deriveValidatorStakeAccount,
-  fetchDeterministicVol24h,
   fetchSolUsd,
   getCachedInfPerSol,
   getCachedJitoPerSol,
@@ -201,7 +201,7 @@ export async function buildArenaState(env: WorkerEnv) {
       [{ commitment: 'confirmed' }],
     ),
     fetchSolUsd(env),
-    fetchDeterministicVol24h(env),
+    fetchPoolVolume24h(env),
     loadLiveFleetSnapshot(env).catch(() => null),
     rpcCall<{ value: Array<{ data: [string, string]; lamports: number; owner?: string } | null> }>(
       env,
@@ -816,15 +816,6 @@ export async function buildArenaState(env: WorkerEnv) {
     .filter((e) => ['ORCA_BUY', 'ORCA_SELL', 'MINT_NAV', 'REDEEM_NAV'].includes(e.kind))
     .reduce((s, e) => s + Math.abs(e.toroDelta) * navUsd, 0)
 
-  const cachedAgeSec = Math.max(0, Math.round((Date.now() - volInfo.fetchedAtMs) / 1000))
-  const liveFleetToroRigs = Number(
-    (liveFleetSnap?.doc as any)?.headline?.toroSolActivePoolsCount ??
-      (Array.isArray((liveFleetSnap?.doc as any)?.kingmakerRigs)
-        ? (liveFleetSnap?.doc as any).kingmakerRigs.length
-        : 0),
-  )
-  const trackedPoolCount = Math.max(volInfo.trackedPoolCount, Number.isFinite(liveFleetToroRigs) ? liveFleetToroRigs : 0)
-
   return {
     fetchedAt: new Date().toISOString(),
     protocol: {
@@ -875,37 +866,23 @@ export async function buildArenaState(env: WorkerEnv) {
       navSol,
       navUsd,
       navGainPct,
-      // ROCK-SOLID 24h DEX volume - NEVER falls back to 10-tx recentEvents sum!
+      // SOL / toroSOL pool, summed from its own on-chain swaps. Null until a full day has been read.
       vol24hUsd: volInfo.vol24hUsd,
       vol24hSource: volInfo.source,
       vol24hUpdatedAt: volInfo.updatedAt,
-      vol24hBreakdown: {
-        solToroUsd: volInfo.solToroUsd,
-        usdcToroUsd: volInfo.usdcToroUsd,
-        tier0Usd: volInfo.tier0Usd,
-        tier2Usd: volInfo.tier2Usd,
-        tier3bUsd: volInfo.tier3bUsd ?? 0,
-        tier4aUsd: volInfo.tier4aUsd ?? 0,
-        tier4bUsd: volInfo.tier4bUsd ?? 0,
-        tier4cUsd: volInfo.tier4cUsd ?? 0,
-        trackedPoolCount,
-        source: volInfo.source,
-        cachedAgeSec,
-        updatedAt: volInfo.updatedAt,
-        recentWindowUsd,
-        recentWindowTxs: recentEvents.length,
-      },
     },
     backing: {
       tvlSol,
       tvlUsd: tvlSol * solUsd,
       poolTokenSupply,
+      solDepositFeeBps: sp.solDepositFeeBps,
+      solWithdrawalFeeBps: sp.solWithdrawalFeeBps,
       mintSupply,
       supplyDrift: derive([mintSupply], (m) => m - poolTokenSupply),
       reserveSol: reserveLamports / 1e9,
       liquidReserveSol,
       operatorSol: operatorLamports / 1e9,
-      transferFeeBps: mint?.transferFeeBps ?? 200,
+      transferFeeBps: mint?.transferFeeBps ?? null,
       nextEpochFeeBps: mint?.nextEpochFeeBps ?? null,
       nextFeeEpoch: mint?.nextFeeEpoch ?? null,
       scheduledFeeEtaHours: mint?.scheduledFeeEtaHours ?? null,

@@ -842,8 +842,9 @@ export interface OrcaLpPoolMeta {
   decimalsB: number
   isToken2022A: boolean
   isToken2022B: boolean
-  t22FeeBpsA: number
-  t22FeeBpsB: number
+  /** Null when the live fee has not been read. Nothing is quoted then. */
+  t22FeeBpsA: number | null
+  t22FeeBpsB: number | null
   tickSpacing: number
   feeRate: number // hundredths of a bp (3000 = 30bp = 0.30%)
   protocolFeeRate: number // hundredths of a % (2500 = 25%)
@@ -861,10 +862,10 @@ export interface OrcaLpPoolMeta {
   highlightBadge?: string
 }
 
-export const KNOWN_MINT_SYMBOLS: Record<string, { symbol: string; decimals: number; t22?: boolean; feeBps?: number }> = {
+export const KNOWN_MINT_SYMBOLS: Record<string, { symbol: string; decimals: number; t22?: boolean; feeBps?: number | null }> = {
   [CHAIN.WSOL_MINT]: { symbol: 'SOL', decimals: 9, t22: false, feeBps: 0 },
   [CHAIN.USDC_MINT]: { symbol: 'USDC', decimals: 6, t22: false, feeBps: 0 },
-  [CHAIN.TORO_MINT]: { symbol: 'toroSOL', decimals: 9, t22: true, feeBps: 200 },
+  [CHAIN.TORO_MINT]: { symbol: 'toroSOL', decimals: 9, t22: true, feeBps: null },
   'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB': { symbol: 'USDT', decimals: 6, t22: false, feeBps: 0 },
   'J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn': { symbol: 'JitoSOL', decimals: 9, t22: false, feeBps: 0 },
   'mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So': { symbol: 'mSOL', decimals: 9, t22: false, feeBps: 0 },
@@ -900,7 +901,7 @@ export const CURATED_ORCA_POOLS: OrcaLpPoolMeta[] = [
     isToken2022A: false,
     isToken2022B: true,
     t22FeeBpsA: 0,
-    t22FeeBpsB: 200,
+    t22FeeBpsB: null, // toroSOL: read live
     tickSpacing: 8,
     feeRate: 3000,
     protocolFeeRate: 2500,
@@ -929,7 +930,7 @@ export const CURATED_ORCA_POOLS: OrcaLpPoolMeta[] = [
     isToken2022A: false,
     isToken2022B: true,
     t22FeeBpsA: 0,
-    t22FeeBpsB: 200,
+    t22FeeBpsB: null, // toroSOL: read live
     tickSpacing: 4,
     feeRate: 200,
     protocolFeeRate: 2500,
@@ -958,7 +959,7 @@ export const CURATED_ORCA_POOLS: OrcaLpPoolMeta[] = [
     isToken2022A: false,
     isToken2022B: true,
     t22FeeBpsA: 0,
-    t22FeeBpsB: 200,
+    t22FeeBpsB: null, // toroSOL: read live
     tickSpacing: 64,
     feeRate: 60000,
     protocolFeeRate: 2500,
@@ -987,7 +988,7 @@ export const CURATED_ORCA_POOLS: OrcaLpPoolMeta[] = [
     isToken2022A: false,
     isToken2022B: true,
     t22FeeBpsA: 0,
-    t22FeeBpsB: 200,
+    t22FeeBpsB: null, // toroSOL: read live
     tickSpacing: 64,
     feeRate: 3000,
     protocolFeeRate: 2500,
@@ -1016,7 +1017,7 @@ export const CURATED_ORCA_POOLS: OrcaLpPoolMeta[] = [
     isToken2022A: false,
     isToken2022B: true,
     t22FeeBpsA: 0,
-    t22FeeBpsB: 200,
+    t22FeeBpsB: null, // toroSOL: read live
     tickSpacing: 8,
     feeRate: 400,
     protocolFeeRate: 2500,
@@ -1044,7 +1045,7 @@ export const CURATED_ORCA_POOLS: OrcaLpPoolMeta[] = [
     decimalsB: 9,
     isToken2022A: true,
     isToken2022B: false,
-    t22FeeBpsA: 200,
+    t22FeeBpsA: null, // toroSOL: read live
     t22FeeBpsB: 0,
     tickSpacing: 8,
     feeRate: 1000,
@@ -1074,7 +1075,7 @@ export const CURATED_ORCA_POOLS: OrcaLpPoolMeta[] = [
     isToken2022A: false,
     isToken2022B: true,
     t22FeeBpsA: 0,
-    t22FeeBpsB: 200,
+    t22FeeBpsB: null, // toroSOL: read live
     tickSpacing: 16,
     feeRate: 7500,
     protocolFeeRate: 2500,
@@ -1103,7 +1104,7 @@ export const CURATED_ORCA_POOLS: OrcaLpPoolMeta[] = [
     isToken2022A: false,
     isToken2022B: true,
     t22FeeBpsA: 0,
-    t22FeeBpsB: 200,
+    t22FeeBpsB: null, // toroSOL: read live
     tickSpacing: 8,
     feeRate: 1500,
     protocolFeeRate: 2500,
@@ -1650,6 +1651,8 @@ export function computeIlComparison(args: {
 // ============================================================================
 
 export interface LpQuoteResult {
+  /** False when a transfer fee has not been read: amounts are NaN and no deposit may be built. */
+  feeKnown: boolean
   tickLower: number
   tickUpper: number
   isSplash: boolean
@@ -1709,6 +1712,41 @@ export function quoteOrcaDeposit(args: {
   const isSolToro = pool.mintA === CHAIN.WSOL_MINT && pool.mintB === CHAIN.TORO_MINT
   const isUsdcToro = pool.mintA === CHAIN.USDC_MINT && pool.mintB === CHAIN.TORO_MINT
 
+  // Every amount below depends on the transfer fees. Without both, there is no quote.
+  const feeA = pool.t22FeeBpsA
+  const feeB = pool.t22FeeBpsB
+  if (feeA === null || feeB === null) {
+    return {
+      feeKnown: false,
+      tickLower,
+      tickUpper,
+      isSplash: isSplashPool(pool.tickSpacing),
+      inRange,
+      depositMode,
+      liquidity: 0n,
+      reqNetA: 0n,
+      reqNetB: 0n,
+      grossA: 0n,
+      grossB: 0n,
+      t22FeeA: 0n,
+      t22FeeB: 0n,
+      tokenMaxA: 0n,
+      tokenMaxB: 0n,
+      autoMintSolLamports: 0n,
+      totalSolNeeded: NaN,
+      uiNetA: NaN,
+      uiNetB: NaN,
+      uiGrossA: NaN,
+      uiGrossB: NaN,
+      uiT22FeeA: NaN,
+      uiT22FeeB: NaN,
+      depositUsd: NaN,
+      lpSharePct: NaN,
+      estDailyFeesUsd: null,
+      estAprPct: null,
+    }
+  }
+
   let liquidity = 0n
   let reqNetA = 0n
   let reqNetB = 0n
@@ -1723,7 +1761,7 @@ export function quoteOrcaDeposit(args: {
       reqNetB = res.reqB
     } else if (depositMode === 'SINGLE_B') {
       const grossToroBudget = BigInt(Math.floor((args.inputAmountA / Math.max(0.01, navSol)) * 0.994 * 1e9))
-      const netToroBudget = calcNetFromGross(grossToroBudget, pool.t22FeeBpsB, maxFeeCap)
+      const netToroBudget = calcNetFromGross(grossToroBudget, feeB, maxFeeCap)
       const res = computeLiquidityFromSingleLeg(sqrtP, tickLower, tickUpper, 'B', netToroBudget)
       liquidity = res.liquidity
       reqNetA = res.reqA
@@ -1732,7 +1770,7 @@ export function quoteOrcaDeposit(args: {
       // Test unit liquidity to get exact SOL-cost ratio of leg A vs leg B (including T22 fee gross-up + 0.5% mint cushion)
       const probeL = 1_000_000_000_000n
       const probe = computeAmountsForLiquidity(sqrtP, tickLower, tickUpper, probeL)
-      const probeGrossB = calcGrossFromNet(probe.reqB, pool.t22FeeBpsB, maxFeeCap)
+      const probeGrossB = calcGrossFromNet(probe.reqB, feeB, maxFeeCap)
       const solCostA = Number(probe.reqA)
       const solCostB = Number(probeGrossB) * navSol * 1.005
       const fracA = solCostA / Math.max(1, solCostA + solCostB)
@@ -1744,14 +1782,14 @@ export function quoteOrcaDeposit(args: {
     }
   } else if (args.inputAnchor === 'A') {
     const grossInA = BigInt(Math.max(0, Math.floor(args.inputAmountA * scaleA)))
-    const netInA = calcNetFromGross(grossInA, pool.t22FeeBpsA, maxFeeCap)
+    const netInA = calcNetFromGross(grossInA, feeA, maxFeeCap)
     const res = computeLiquidityFromSingleLeg(sqrtP, tickLower, tickUpper, 'A', netInA)
     liquidity = res.liquidity
     reqNetA = res.reqA
     reqNetB = res.reqB
   } else if (args.inputAnchor === 'B') {
     const grossInB = BigInt(Math.max(0, Math.floor(args.inputAmountB * scaleB)))
-    const netInB = calcNetFromGross(grossInB, pool.t22FeeBpsB, maxFeeCap)
+    const netInB = calcNetFromGross(grossInB, feeB, maxFeeCap)
     const res = computeLiquidityFromSingleLeg(sqrtP, tickLower, tickUpper, 'B', netInB)
     liquidity = res.liquidity
     reqNetA = res.reqA
@@ -1759,16 +1797,16 @@ export function quoteOrcaDeposit(args: {
   } else {
     const grossInA = BigInt(Math.max(0, Math.floor(args.inputAmountA * scaleA)))
     const grossInB = BigInt(Math.max(0, Math.floor(args.inputAmountB * scaleB)))
-    const netInA = calcNetFromGross(grossInA, pool.t22FeeBpsA, maxFeeCap)
-    const netInB = calcNetFromGross(grossInB, pool.t22FeeBpsB, maxFeeCap)
+    const netInA = calcNetFromGross(grossInA, feeA, maxFeeCap)
+    const netInB = calcNetFromGross(grossInB, feeB, maxFeeCap)
     const res = computeLiquidityForAmounts(sqrtP, tickLower, tickUpper, netInA, netInB)
     liquidity = res.liquidity
     reqNetA = res.reqA
     reqNetB = res.reqB
   }
 
-  const grossA = calcGrossFromNet(reqNetA, pool.t22FeeBpsA, maxFeeCap)
-  const grossB = calcGrossFromNet(reqNetB, pool.t22FeeBpsB, maxFeeCap)
+  const grossA = calcGrossFromNet(reqNetA, feeA, maxFeeCap)
+  const grossB = calcGrossFromNet(reqNetB, feeB, maxFeeCap)
   const t22FeeA = grossA > reqNetA ? grossA - reqNetA : 0n
   const t22FeeB = grossB > reqNetB ? grossB - reqNetB : 0n
 
@@ -1832,6 +1870,7 @@ export function quoteOrcaDeposit(args: {
   const estAprPct = derive([estDailyFeesUsd], (f) => (depositUsd > 0 ? Math.min(9999, (f * 365 * 100) / depositUsd) : 0))
 
   return {
+    feeKnown: true,
     tickLower,
     tickUpper,
     isSplash: isSplashPool(pool.tickSpacing),
@@ -2376,8 +2415,8 @@ export function mergeFleetIntoCatalog(
           decimalsB: metaB?.decimals ?? 6,
           isToken2022A: metaA?.t22 ?? false,
           isToken2022B: metaB?.t22 ?? false,
-          t22FeeBpsA: metaA?.feeBps ?? 0,
-          t22FeeBpsB: metaB?.feeBps ?? 0,
+          t22FeeBpsA: metaA?.feeBps ?? null,
+          t22FeeBpsB: metaB?.feeBps ?? null,
           tickSpacing: row.tickSpacing || 128,
           feeRate: row.feeRate || 300,
           protocolFeeRate: row.protoRate || 2500,

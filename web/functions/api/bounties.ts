@@ -58,7 +58,7 @@ export interface SearcherBountyItem {
   oorTicks: number
   dutchAuction: DutchAuctionState | null
   navFloor: number | null
-  currentFeeBps: number
+  currentFeeBps: number | null
   nextEpochFeeBps: number | null
   nextFeeEpoch: number | null
   prepareCrankBody: {

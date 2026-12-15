@@ -264,12 +264,12 @@ export async function handleGetOgSvg(
     navFloorUsd: board?.summary.navFloorUsd ?? null,
     navGainPct: board?.summary.navGainSinceGenesisPct ?? null,
     slot: board?.slot ?? 0,
-    epoch: board?.epoch ?? 1113,
-    t22FeeBps: board?.summary.liveTransferFeeBps ?? 500,
-    playableCount: board?.summary.playableNowCount ?? 5,
-    totalGames: board?.summary.totalGames ?? 6,
+    epoch: board?.epoch ?? null,
+    t22FeeBps: board?.summary.liveTransferFeeBps ?? null,
+    playableCount: board?.summary.playableNowCount ?? null,
+    totalGames: board?.summary.totalGames ?? null,
     tvlSol: board?.summary.tvlSol ?? null,
-    blenderPdas: board?.summary.blenderGenesisPdasLive ?? 5,
+    blenderPdas: board?.summary.blenderGenesisPdasLive ?? null,
   })
   return new Response(request.method === 'HEAD' ? null : svg, {
     status: 200,

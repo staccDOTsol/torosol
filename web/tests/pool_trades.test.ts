@@ -1,0 +1,235 @@
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { PublicKey } from '@solana/web3.js'
+import { ADDR, fetchLiveTorosolT22FeeBps, parseMintT22, resetRpcCircuitBreakersForTest } from '../functions/api/_shared'
+import { barsFromTrades, extendBook, loadPoolTrades, parseTrades, resetPoolTradesForTest, volume24hSol, type TradeBook } from '../functions/api/_poolTrades'
+import { handleGetCandles } from '../functions/api/candles'
+import { handlePrepareCreate } from '../functions/api/prepare-create'
+import { handlePrepareWrapTrade } from '../functions/api/prepare-wrap-trade'
+import { handlePrepareCreatorAction } from '../functions/api/prepare-creator-action'
+import { CURATED_ORCA_POOLS, quoteOrcaDeposit } from '../src/lib/orcaLp'
+import { feePct } from '../src/lib/nullable'
+import { assetToDish, fmtBpsPct } from '../src/components/WrapLaunchpadData'
+import { feeMint, serveToroFee } from './_toroFeeRpc'
+
+const ORCA = 'whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc'
+const POOL = ADDR.ORCA_SOL_POOL
+const env = { RPC_URL: 'http://127.0.0.1:1' } as any
+const realFetch = globalThis.fetch
+const reset = () => {
+  globalThis.fetch = realFetch
+  resetPoolTradesForTest()
+  resetRpcCircuitBreakersForTest()
+}
+beforeEach(reset)
+afterEach(reset)
+
+const sqrt = (solPerToro: number) => BigInt(Math.round(Math.sqrt(1 / solPerToro) * 2 ** 64))
+function traded(before: number, after: number, sol: number, over: { pool?: string; solIn?: boolean } = {}): string {
+  const d = new Uint8Array(121)
+  d.set([0xe1, 0xca, 0x49, 0xaf, 0x93, 0x2b, 0xa0, 0x96])
+  d.set(new PublicKey(over.pool ?? POOL).toBytes(), 8)
+  const solIn = over.solIn ?? true
+  d[40] = solIn ? 1 : 0
+  const v = new DataView(d.buffer)
+  const u128 = (o: number, n: bigint) => { v.setBigUint64(o, n & (2n ** 64n - 1n), true); v.setBigUint64(o + 8, n >> 64n, true) }
+  u128(41, sqrt(before)); u128(57, sqrt(after))
+  v.setBigUint64(solIn ? 73 : 81, BigInt(Math.round(sol * 1e9)), true)
+  v.setBigUint64(solIn ? 81 : 73, 7n, true)
+  return `Program data: ${Buffer.from(d).toString('base64')}`
+}
+const inOrca = (...lines: string[]) => [`Program ${ORCA} invoke [1]`, ...lines, `Program ${ORCA} success`]
+
+describe('trades decoded from Orca logs', () => {
+  test('price before and after, and the SOL side in both directions', () => {
+    for (const solIn of [true, false]) {
+      const [t] = parseTrades(inOrca(traded(3.3, 3.31, 0.25, { solIn })), POOL, 100)!
+      expect(t![0]).toBe(100)
+      expect(t![1]).toBeCloseTo(0.25, 9)
+      expect(t![2]).toBeCloseTo(3.3, 9)
+      expect(t![3]).toBeCloseTo(3.31, 9)
+    }
+  })
+
+  test('the same bytes printed by any other program are ignored', () => {
+    const line = traded(3.3, 99, 1000)
+    const evil = '11111111111111111111111111111112'
+    expect(parseTrades([`Program ${evil} invoke [1]`, line, `Program ${evil} success`], POOL, 1)).toEqual([])
+    // A program calling Orca can print before and after it, but not during it.
+    const around = [`Program ${evil} invoke [1]`, line, `Program ${ORCA} invoke [2]`, `Program ${ORCA} success`, line, `Program ${evil} success`]
+    expect(parseTrades(around, POOL, 1)).toEqual([])
+    // A transfer hook called by Orca is not Orca either, and Orca's own line after it still counts.
+    const hook = [`Program ${ORCA} invoke [1]`, `Program ${evil} invoke [2]`, line, `Program ${evil} success`, traded(3.3, 3.31, 1), `Program ${ORCA} success`]
+    expect(parseTrades(hook, POOL, 1)!.length).toBe(1)
+    // `Program log:` text cannot imitate a call.
+    expect(parseTrades([`Program ${evil} invoke [1]`, `Program log: Program ${ORCA} invoke [2]`, line, `Program ${evil} success`], POOL, 1)).toEqual([])
+  })
+
+  test('another pool is ignored; a cut log or an impossible price is unknown', () => {
+    expect(parseTrades(inOrca(traded(3.3, 3.31, 1, { pool: ADDR.ORCA_USDC_POOL })), POOL, 1)).toEqual([])
+    expect(parseTrades([...inOrca(traded(3.3, 3.31, 1)), 'Log truncated'], POOL, 1)).toBeNull()
+    expect(parseTrades(inOrca(traded(3.3, 3.31, 0)), POOL, 1)).toBeNull()
+  })
+})
+
+const NOW = Date.now()
+const sec = Math.floor(NOW / 1000)
+const book = (over: Partial<TradeBook> = {}): TradeBook => ({
+  pool: POOL, newestSig: 'n', oldestSig: 'o', coveredFrom: sec - 2 * 86_400, readAt: NOW, unread: [], complete: false,
+  trades: [[sec - 7200, 1, 3.3, 3.32], [sec - 7199, 2, 3.32, 3.29], [sec - 60, 0.5, 3.29, 3.3]], ...over,
+})
+
+describe('bars and volume', () => {
+  test('bars hold trades only, and quiet periods get none', () => {
+    const b = book({ trades: [[9000, 1, 3.3, 3.32], [9001, 2, 3.32, 3.29], [99_000, 0.5, 3.29, 3.3]], coveredFrom: 0 })
+    expect(barsFromTrades(b, 900)).toEqual([
+      { time: 9000, open: 3.3, high: 3.32, low: 3.29, close: 3.29, volSol: 3 },
+      { time: 99_000, open: 3.29, high: 3.3, low: 3.29, close: 3.3, volSol: 0.5 },
+    ])
+    // A bucket that was only partly read has no bar.
+    expect(barsFromTrades({ ...b, coveredFrom: 9001 }, 900).map((x) => x.time)).toEqual([99_000])
+  })
+
+  test('24h volume needs all 24 hours; an empty day is a measured zero', () => {
+    expect(volume24hSol(book(), NOW)).toBeCloseTo(3.5)
+    expect(volume24hSol(book({ trades: [] }), NOW)).toBe(0)
+    expect(volume24hSol(null, NOW)).toBeNull()
+    expect(volume24hSol(book({ coveredFrom: sec - 80_000 }), NOW)).toBeNull()
+    expect(volume24hSol(book({ unread: [sec - 100] }), NOW)).toBeNull()
+    expect(volume24hSol(book({ readAt: NOW - 11 * 60_000 }), NOW)).toBeNull()
+  })
+})
+
+/** A chain of transactions, newest last. `missing` ones are not answered. */
+function chain(n: number, missing = new Set<string>()) {
+  const all = Array.from({ length: n }, (_, i) => ({ signature: `s${i}`, blockTime: sec - 3600 + i, err: null }))
+  const get = (sig: string) => {
+    if (missing.has(sig)) return null
+    const i = Number(sig.slice(1))
+    return { blockTime: sec - 3600 + i, meta: { logMessages: inOrca(traded(3 + i / 1000, 3 + (i + 1) / 1000, 1)) } }
+  }
+  globalThis.fetch = (async (_u: unknown, init?: RequestInit) => {
+    const one = (q: any) => {
+      let result: unknown = null
+      if (q.method === 'getTransaction') result = get(q.params[0])
+      if (q.method === 'getSignaturesForAddress') {
+        const o = q.params[1]
+        let list = all
+        if (o.until) list = all.slice(all.findIndex((s) => s.signature === o.until) + 1)
+        if (o.before) list = all.slice(0, all.findIndex((s) => s.signature === o.before))
+        result = [...list].reverse().slice(0, o.limit)
+      }
+      return { jsonrpc: '2.0', id: q.id, result }
+    }
+    const body = JSON.parse(String(init!.body))
+    return Response.json(Array.isArray(body) ? body.map(one) : one(body))
+  }) as unknown as typeof fetch
+  return all
+}
+
+describe('the history never hides a gap', () => {
+  test('a transaction that cannot be read stops the run, and is picked up later', async () => {
+    const missing = new Set(['s20'])
+    chain(30, missing)
+    const a = (await extendBook(env, null, 400, NOW))!
+    expect(a.oldestSig).toBe('s21')
+    expect(a.trades.length).toBe(9)
+    missing.clear()
+    const b = (await extendBook(env, a, 400, NOW))!
+    expect(b.oldestSig).toBe('s0')
+    expect(b.trades.map((t) => t[0])).toEqual([...b.trades.map((t) => t[0])].sort((x, y) => x - y))
+    expect(b.trades.length).toBe(30)
+  })
+
+  test('new trades that cannot be read do not count as a fresh read', async () => {
+    chain(10)
+    const a = (await extendBook(env, null, 400, NOW - 60_000))!
+    chain(12, new Set(['s10']))
+    const b = (await extendBook(env, a, 400, NOW))!
+    expect([b.newestSig, b.readAt]).toEqual(['s9', NOW - 60_000])
+  })
+})
+
+describe('/api/candles', () => {
+  const read = (b: TradeBook | null, mint = ADDR.TORO_MINT) => {
+    resetPoolTradesForTest(b)
+    if (!b) globalThis.fetch = (async () => { throw new Error('down') }) as any
+    return handleGetCandles(env, { mint, tf: '15m' })
+  }
+  test('fresh, stale, too old, unread and unsupported are told apart', async () => {
+    expect(await read(book())).toMatchObject({ status: 'ok', source: 'solana:orca', lastTradePriceSol: 3.3, latestNavFloorSol: null })
+    expect(await read(book({ readAt: NOW - 3600_000 }))).toMatchObject({ status: 'stale', updatedAt: new Date(NOW - 3600_000).toISOString() })
+    expect(await read(book({ readAt: NOW - 7 * 3600_000 }))).toMatchObject({ status: 'unavailable', candles: [], lastTradePriceSol: null })
+    expect(await read(null)).toMatchObject({ status: 'unavailable', reason: 'trades_unread', candles: [] })
+    expect(await read(book(), ADDR.USDC_MINT)).toMatchObject({ status: 'no_market', candles: [] })
+  })
+})
+
+describe('an unread transfer fee is never a usual rate', () => {
+  test('a scheduled change without the epoch is unknown; with it, exact', () => {
+    const m = feeMint(500, 100, 1116)
+    expect(parseMintT22(m, null).transferFeeBps).toBeNull()
+    expect(parseMintT22(m, 1115).transferFeeBps).toBe(500)
+    expect(parseMintT22(m, 1116).transferFeeBps).toBe(100)
+    expect(parseMintT22(feeMint(500), null).transferFeeBps).toBe(500)
+    expect([feePct(null), feePct(0), feePct(500), feePct(15)]).toEqual(['—', '0%', '5%', '0.15%'])
+  })
+
+  test('the launch builder follows the live fee and refuses without one', async () => {
+    const body = { payer: '12Nqk2jyA3XNe3rPxAaLFixytmohnMrBfCsdwrCfWNm2', mode: 'lst', name: 'stacc', symbol: 'stacc', seedSol: 0.1 } as any
+    globalThis.fetch = (async () => { throw new Error('down') }) as any
+    await expect(handlePrepareCreate(env, body)).rejects.toThrow('transfer fee could not be read')
+    for (const bps of [500, 100]) {
+      resetRpcCircuitBreakersForTest()
+      const restore = serveToroFee(feeMint(bps))
+      expect((await fetchLiveTorosolT22FeeBps(env)).bps).toBe(bps)
+      expect((await handlePrepareCreate(env, body)).ok).toBe(true)
+      restore()
+    }
+  })
+
+  test('changing a creator fee needs a stated fee', async () => {
+    await expect(
+      handlePrepareCreatorAction(env, { payer: '12Nqk2jyA3XNe3rPxAaLFixytmohnMrBfCsdwrCfWNm2', mint: ADDR.TORO_MINT, action: 'set_fee' } as any),
+    ).rejects.toThrow()
+  })
+
+  test('an LP deposit has no amounts until both fees are read', () => {
+    const pool = { ...CURATED_ORCA_POOLS.find((p) => p.tier === 'FLAGSHIP_SOL_TORO')!, liquidity: '1000000000' }
+    const q = (t22FeeBpsB: number | null) =>
+      quoteOrcaDeposit({
+        pool: { ...pool, t22FeeBpsA: 0, t22FeeBpsB }, tickLower: pool.tickCurrent - 800, tickUpper: pool.tickCurrent + 800,
+        inputAmountA: 1, inputAmountB: 0.3, inputAnchor: 'A', slippageBps: 100, autoMintToroSol: false, navSol: 3.28, solUsd: 57, vol24hUsd: 1,
+      } as any)
+    expect(q(null)).toMatchObject({ feeKnown: false, liquidity: 0n, tokenMaxA: 0n, estAprPct: null })
+    expect(q(null).uiGrossB).toBeNaN()
+    const [five, one] = [q(500), q(100)]
+    expect(five.feeKnown && one.feeKnown).toBe(true)
+    expect(five.grossB).toBeGreaterThan(one.grossB)
+    expect(five.t22FeeB).toBeGreaterThan(one.t22FeeB)
+  })
+})
+
+test('a launched coin with unread fees shows dashes, not a usual rate', () => {
+  const coin = { mint: 'So11111111111111111111111111111111111111112', kind: 'WRAPPED_SPL_T22', symbol: 'xY', name: 'Y', navFloorSol: 1.2, currentFeeBps: null, feeRails: {} } as any
+  const d = assetToDish(coin, null, new Set())
+  expect([d.transferFeeBps, d.cookFeeBps, d.uncookFeeBps, d.burnShareBps, d.roundTripPct, d.breakEvenPct]).toEqual([null, null, null, null, null, null])
+  expect(fmtBpsPct(d.transferFeeBps)).toBe('—')
+  expect(assetToDish({ ...coin, currentFeeBps: 0 }, null, new Set()).transferFeeBps).toBe(0)
+  expect(assetToDish({ ...coin, mint: ADDR.TORO_MINT, kind: 'TOROSOL' }, null, new Set()).transferFeeBps).toBeNull()
+})
+
+test('a trade is never built for an amount nobody gave', async () => {
+  const payer = '12Nqk2jyA3XNe3rPxAaLFixytmohnMrBfCsdwrCfWNm2'
+  for (const action of ['cook', 'uncook'] as const)
+    for (const over of [{}, { amount: -1 }, { amount: 0 }, { amount: 'abc' }, { amount: Infinity }, { amount: 1, solInAmount: -5 }])
+      await expect(handlePrepareWrapTrade(env, { payer, action, mint: ADDR.TORO_MINT, ...over } as any)).rejects.toThrow('amount must be a positive number')
+})
+
+test('a read that never finishes does not block the next visitor', async () => {
+  const stored = JSON.stringify(book())
+  const withDb = { ...env, TORO_DB: { prepare: () => ({ bind: () => ({ first: async () => ({ value: stored }) }) }) } } as any
+  globalThis.fetch = (() => new Promise(() => {})) as any
+  const [a, b] = await Promise.all([loadPoolTrades(withDb), loadPoolTrades(withDb)])
+  const c = await loadPoolTrades(withDb)
+  for (const r of [a, b, c]) expect(r?.trades.length).toBe(3)
+}, 10_000)

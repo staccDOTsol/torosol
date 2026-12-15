@@ -1,4 +1,5 @@
-import { byKnownDesc, derive, finiteOrNull, show } from './lib/nullable'
+import { syncPoolTrades } from '../functions/api/_poolTrades'
+import { feePct, byKnownDesc, derive, finiteOrNull, show } from './lib/nullable'
 import { blenderStream } from '../functions/api/_blenderStream'
 import { ALLOWED_TORO_FUNNEL_KEYS, getToroFunnelSnapshot } from '../functions/api/_funnel'
 import { ADDR, base64ToBytes, jsonResponse, parseStakePool, rpcCall, type WorkerEnv } from '../functions/api/_shared'
@@ -1427,10 +1428,10 @@ async function handleOgPngRoute(
       gainPct: derive([navSol], (n) => (n - 1) * 100),
       tvlSol: toro?.tvlSol ?? null,
       vol24hUsd: toro?.vol24hUsd ?? null,
-      rigsCount: assetsRes?.totalToroRigs || 51,
-      activePools: assetsRes?.empireSummary.activeProto25Pools || 178,
+      rigsCount: assetsRes?.totalToroRigs || null,
+      activePools: assetsRes?.empireSummary.activeProto25Pools || null,
       burntToroSol: assetsRes?.totalBurntToroSol ?? null,
-      transferFeeBps: toro?.currentFeeBps || 200,
+      transferFeeBps: toro?.currentFeeBps ?? null,
       sparkline: realSparkline(toro?.sparkline),
     })
   } else if (normalized === '/api/og/explore.png') {
@@ -1453,7 +1454,7 @@ async function handleOgPngRoute(
               badgeTone: desc.badgeTone,
               floorText: desc.floorText,
               gainPct: desc.gainPct,
-              feeBps: a.currentFeeBps || 200,
+              feeBps: a.currentFeeBps,
               sparkline: desc.sparkline,
             }
           })
@@ -1464,15 +1465,15 @@ async function handleOgPngRoute(
               badgeTone: 'emerald',
               floorText: `${show(liveNavFallback, (n) => n.toFixed(4), '--')} SOL`,
               gainPct: derive([liveNavFallback], (n) => (n - 1) * 100),
-              feeBps: 200,
+              feeBps: null,
               sparkline: realSparkline(undefined),
             },
           ]
     png = await renderExploreOgPng({
       assets: mapped,
       totalLaunches: Math.max(mapped.length, rawList.length),
-      totalRigs: assetsRes?.totalToroRigs || 51,
-      orcaConfigs: assetsRes?.empireSummary.orcaConfigs || 384,
+      totalRigs: assetsRes?.totalToroRigs || null,
+      orcaConfigs: assetsRes?.empireSummary.orcaConfigs || null,
     })
   } else if (normalized.startsWith('/api/og/token/')) {
     const rawMint = safeDecode(normalized.slice('/api/og/token/'.length, -'.png'.length)).trim()
@@ -1489,7 +1490,7 @@ async function handleOgPngRoute(
         floorText: desc.floorText,
         stackedText: desc.stackedText,
         gainPct: desc.gainPct,
-        feeBps: found.currentFeeBps || 200,
+        feeBps: found.currentFeeBps,
         tvlText: show(found.tvlSol, (n) => `${n.toFixed(2)} SOL`, 'TVL UNAVAILABLE'),
         preset: found.aggroPreset || 'MostAggro',
         sparkline: desc.sparkline,
@@ -1504,7 +1505,7 @@ async function handleOgPngRoute(
         floorText: 'FLOOR UNAVAILABLE',
         stackedText: 'NOT INDEXED',
         gainPct: null,
-        feeBps: 200,
+        feeBps: null,
         tvlText: 'LIVE ON-CHAIN',
         preset: 'MostAggro',
         sparkline: realSparkline(undefined),
@@ -1558,14 +1559,14 @@ async function handleOgPngRoute(
     const toro = assetsRes?.assets.find((a) => a.mint === ADDR.TORO_MINT)
     const navSol = finiteOrNull(sum?.navSol) ?? toro?.navFloorSol ?? null
     png = await renderFleetOgPng({
-      toroRigs: assetsRes?.totalToroRigs || 51,
-      activePools: Number(sum?.activePools) || assetsRes?.empireSummary.activeProto25Pools || 178,
-      orcaConfigs: Number(sum?.totalConfigs) || assetsRes?.empireSummary.orcaConfigs || 384,
-      kbiScore: Number(kbi) || 98.9,
-      protoRakePct: Number(sum?.protoRakeCoveragePct) || 100,
-      totalFills: Number(sum?.totalArbFills) || 7685,
-      detonations: Number(sum?.totalKeeperWaves) || 5486,
-      snipeRatePct: Number(sum?.snipeRatePct) || 99.5,
+      toroRigs: assetsRes?.totalToroRigs || null,
+      activePools: Number(sum?.activePools) || assetsRes?.empireSummary.activeProto25Pools || null,
+      orcaConfigs: Number(sum?.totalConfigs) || assetsRes?.empireSummary.orcaConfigs || null,
+      kbiScore: Number(kbi) || null,
+      protoRakePct: Number(sum?.protoRakeCoveragePct) || null,
+      totalFills: Number(sum?.totalArbFills) || null,
+      detonations: Number(sum?.totalKeeperWaves) || null,
+      snipeRatePct: Number(sum?.snipeRatePct) || null,
       navSol,
       sparkline: realSparkline(navPts),
     })
@@ -1575,10 +1576,10 @@ async function handleOgPngRoute(
     const navSol = toro?.navFloorSol ?? null
     png = await renderLaunchpadOrRouterOgPng({
       mode: normalized === '/api/og/create.png' ? 'create' : 'router',
-      totalLaunches: assetsRes?.assets.length || 4,
+      totalLaunches: assetsRes?.assets.length || null,
       topFloorGainPct: derive([navSol], (n) => (n - 1) * 100),
       topSymbol: 'toroSOL',
-      activePools: assetsRes?.empireSummary.activeProto25Pools || 178,
+      activePools: assetsRes?.empireSummary.activeProto25Pools || null,
       navSol,
     })
   }
@@ -1662,7 +1663,7 @@ async function resolveLiveOgTagsForRoute(
           desc.gainPct === null
             ? `${found.symbol} | Up-Only Terminal on torosol.fun`
             : `${found.symbol} (+${desc.gainPct.toFixed(2)}% Floor, ${desc.floorText}) | torosol.fun`,
-        description: `Live ${found.symbol} (${found.name}) on torosol.fun: ${desc.badge}, ${desc.gainPct === null ? '' : `${desc.floorText} (${desc.stackedText}), `}${found.currentFeeBps}bp live transfer fee, and PDA-owned 60/40 POL.`,
+        description: `Live ${found.symbol} (${found.name}) on torosol.fun: ${desc.badge}, ${desc.gainPct === null ? '' : `${desc.floorText} (${desc.stackedText}), `}${found.currentFeeBps === null ? '' : `${feePct(found.currentFeeBps)} live transfer fee, `}and PDA-owned 60/40 POL.`,
         image: `${origin}/api/og/token/${encodedMint}.png?v=${v}`,
         url: `${origin}/token/${encodedMint}`,
       }
@@ -1712,8 +1713,8 @@ async function resolveLiveOgTagsForRoute(
 
   if (pathname === '/fleet' || pathname === '/crank' || pathname.startsWith('/crank/')) {
     return {
-      title: '69-Rig Kingmaker Fleet & 60/40 Burn Bounties | torosol.fun',
-      description: 'Live 24/7 arb-induction fleet: 69 toroSOL rigs, 195 active proto25 pools across 384 Orca configs, 100% protocol rake, and permissionless 1.5% crank bounties.',
+      title: 'Kingmaker Fleet & 60/40 Burn Bounties | torosol.fun',
+      description: 'Live arb-induction fleet: toroSOL rigs and proto25 pools on Orca, with permissionless 1.5% crank bounties.',
       image: `${origin}/api/og/fleet.png?v=${v}`,
       url: `${origin}${pathname}`,
     }
@@ -1763,7 +1764,7 @@ async function resolveLiveOgTagsForRoute(
   if (pathname === '/mint' || pathname.startsWith('/mint/')) {
     return {
       title: 'Mint toroSOL at 0% Direct NAV | torosol.fun',
-      description: 'Up-only Sanctum StakePool LST, 100% on-chain backed, 0% direct NAV mint, 69 Orca rigs across 195 pools burning fees into NAV.',
+      description: 'Up-only Sanctum StakePool LST, 100% on-chain backed, 0% direct NAV mint, with Orca rigs burning fees into NAV.',
       image: `${origin}/api/og/arena.png?v=${v}`,
       url: `${origin}${pathname}`,
     }
@@ -2245,6 +2246,11 @@ export default {
 
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     // Periodic mainnet sync (every 5m, 0 KV writes - D1/memory/edge-cache only)
+    ctx.waitUntil(
+      syncPoolTrades(env).catch((err) => {
+        console.error(JSON.stringify({ message: 'pool_trades_sync_failed', error: err instanceof Error ? err.message : String(err) }))
+      }),
+    )
     const job = (async () => {
       const store = getIndexerStore(env)
       await Promise.all([

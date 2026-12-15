@@ -1,4 +1,8 @@
 import { describe, expect, it } from 'bun:test'
+
+// Needs live Solana mainnet. CI sets OFFLINE=1 because public RPCs refuse these reads at random.
+const live = process.env.OFFLINE ? it.skip : it
+
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ADDR } from '../functions/api/_shared'
@@ -28,7 +32,7 @@ describe('Wave 4 & 5: TradingView (#1113), Zero-GPA MintAuthority (#1134), Hones
     expect(calcT22OrcaTokenMax(req, 2500)).toBeGreaterThanOrEqual(gross25)
   })
 
-  it('builds bootstrapPool: true launch at 10% spicy transferFeeBps with valid tx1 simulation (#1129)', async () => {
+  live('builds bootstrapPool: true launch at 10% spicy transferFeeBps with valid tx1 simulation (#1129)', async () => {
     const fundedCreator = '9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM'
     const res = await handlePrepareCreate({} as any, {
       creator: fundedCreator,
@@ -48,7 +52,7 @@ describe('Wave 4 & 5: TradingView (#1113), Zero-GPA MintAuthority (#1134), Hones
     expect(res.simulation?.err).toBeNull()
   })
 
-  it('resolves live 62sN5ruW WrapVault directly from mint.mintAuthority with 0 getProgramAccounts calls (#1134)', async () => {
+  live('resolves live 62sN5ruW WrapVault directly from mint.mintAuthority with 0 getProgramAccounts calls (#1134)', async () => {
     // BiFTmLPu is a live 62sN5ruW xSOL mint whose mintAuthority IS its WrapVault PDA
     const vault = await resolveWrapVaultOnChain({} as any, 'BiFTmLPu1jvfv3tJ6QLYBTDCHaDTG42sxZL6FAjgdk7w')
     expect(vault).not.toBeNull()

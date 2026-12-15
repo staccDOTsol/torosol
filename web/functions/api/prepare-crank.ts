@@ -279,7 +279,7 @@ export async function handlePrepareCrank(env: WorkerEnv, body: PrepareCrankReque
 
   const [bhRes, epochRes, baseAccs] = await Promise.all([
     rpcCall<{ value: { blockhash: string } }>(env, 'getLatestBlockhash', [{ commitment: 'confirmed' }]),
-    rpcCall<{ epoch: number }>(env, 'getEpochInfo', [{ commitment: 'confirmed' }]).catch(() => ({ epoch: 1102 })),
+    rpcCall<{ epoch: number }>(env, 'getEpochInfo', [{ commitment: 'confirmed' }]),
     rpcCall<{ value: Array<{ data?: [string, string]; lamports?: number; owner?: string } | null> }>(
       env,
       'getMultipleAccounts',
@@ -297,7 +297,7 @@ export async function handlePrepareCrank(env: WorkerEnv, body: PrepareCrankReque
   ])
 
   const recentBlockhash = bhRes?.value?.blockhash || '11111111111111111111111111111111'
-  const curEpoch = Number(epochRes?.epoch ?? 1102)
+  const curEpoch = Number(epochRes.epoch)
   const cfgBuf = baseAccs?.value?.[0]?.data?.[0] ? base64ToBytes(baseAccs.value[0].data[0]) : null
   const toroSpBuf = baseAccs?.value?.[1]?.data?.[0] ? base64ToBytes(baseAccs.value[1].data[0]) : null
   const toroVlBuf = baseAccs?.value?.[2]?.data?.[0] ? base64ToBytes(baseAccs.value[2].data[0]) : null

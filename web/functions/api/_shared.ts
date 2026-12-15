@@ -28,7 +28,6 @@ export interface WorkerEnv {
   TOROSOL_MEDIA?: R2Bucket
   TORO_INDEXER_DO?: DurableObjectNamespace
   /** Private Atlas candles reader (service binding). Absent means charts are unavailable, never synthesized. */
-  ATLAS?: { fetch(input: string, init?: RequestInit): Promise<Response> }
   PUBLIC_ORIGIN?: string
 }
 
@@ -1922,7 +1921,7 @@ export function sqrtPriceX64ToPrice(sqrtPrice: bigint, decA: number, decB: numbe
 }
 
 export interface EpochProgressMeta {
-  epoch: number
+  epoch: number | null
   slotIndex?: number
   slotsInEpoch?: number
 }
@@ -1940,13 +1939,14 @@ export function computeEpochEtaHours(
   return Math.round(((slotsLeft * 0.4) / 3600) * 10) / 10
 }
 
-export function parseMintT22(d: Uint8Array, curEpoch: number, epochMeta?: EpochProgressMeta) {
+/** `transferFeeBps` is null when a fee change is scheduled and the current epoch is not known. */
+export function parseMintT22(d: Uint8Array, curEpoch: number | null, epochMeta?: EpochProgressMeta) {
   const mintAuthOpt = readU32LE(d, 0)
   const mintAuthority = mintAuthOpt === 1 ? new PublicKey(d.slice(4, 36)).toBase58() : null
   const supply = readU64LE(d, 36)
   const freezeAuthOpt = readU32LE(d, 46)
   const freezeAuthority = freezeAuthOpt === 1 ? new PublicKey(d.slice(50, 82)).toBase58() : null
-  let transferFeeBps = 0
+  let transferFeeBps: number | null = 0
   let nextEpochFeeBps: number | null = null
   let nextFeeEpoch: number | null = null
   let scheduledFeeEtaHours: number | null = null
@@ -1971,6 +1971,10 @@ export function parseMintT22(d: Uint8Array, curEpoch: number, epochMeta?: EpochP
         const olderBps = readU16LE(d, base + 88)
         const newerEpoch = readU64LE(d, base + 90)
         const newerBps = readU16LE(d, base + 106)
+        if (curEpoch === null) {
+          transferFeeBps = newerBps === olderBps ? newerBps : null
+          break
+        }
         transferFeeBps = BigInt(curEpoch) >= newerEpoch ? newerBps : olderBps
         if (newerEpoch > BigInt(curEpoch) && newerBps !== transferFeeBps) {
           nextEpochFeeBps = newerBps
@@ -2015,7 +2019,7 @@ export async function fetchLiveTorosolT22FeeBps(env: WorkerEnv) {
     if (c.length !== 40 || m[45] !== 1 || !(m.length === 82 || (m.length >= 166 && m[165] === 1))) throw new Error('Invalid account')
     const epoch = Number(readU64LE(c, 16))
     const { transferFeeBps: bps } = parseMintT22(m, epoch)
-    if (bps > 10_000) throw new Error('Invalid transfer fee')
+    if (bps === null || bps > 10_000) throw new Error('Invalid transfer fee')
     return { bps, epoch, slot: result.context.slot, source: 'onchain' as const }
   } catch {
     return { bps: null, epoch: null, slot: null, source: 'unavailable' as const }
@@ -2148,383 +2152,6 @@ export function ixUpdateStakePoolBalance(args: {
   })
 }
 
-// ---------------------------------------------------------------------------
-// DETERMINISTIC 24H DEX VOLUME (Fixes the $6k+ <-> $153 flip bug!)
-// ---------------------------------------------------------------------------
-// Root cause (proven across 36 live polls):
-//   1. Unthrottled WS updates + 2s /api/state TTL exhausted GeckoTerminal's 30 req/min shared CF PoP IP limit (429).
-//   2. On 429/error, the old Worker silently fell back to summing only the last 8-10 recentEvents (~2 min window = $85-$250).
-// Fix:
-//   1. Dedicated 90s edge cache (caches.default) + module-level lastGood retention (6h SWR).
-//   2. Single-call GeckoTerminal multi-pool fetch (+ /tokens fallback).
-//   3. NEVER overwrite vol24hUsd with a 10-tx recentEvents sum!
-
-export interface CachedVol24h {
-  vol24hUsd: number
-  solToroUsd: number
-  usdcToroUsd: number
-  tier0Usd: number
-  tier2Usd: number
-  tier3bUsd?: number
-  tier4aUsd?: number
-  tier4bUsd?: number
-  tier4cUsd?: number
-  trackedPoolCount: number
-  source:
-    | 'geckoterminal-multi'
-    | 'geckoterminal-token'
-    | 'geckoterminal-cached'
-    | 'jupiter-pools'
-    | 'jupiter-token'
-    | 'jupiter-cached'
-    | 'stale-retained'
-    | 'unavailable'
-  updatedAt: string
-  fetchedAtMs: number
-}
-
-const VOL_FRESH_MS = 90_000
-const VOL_STALE_MAX_MS = 6 * 60 * 60 * 1000
-const VOL_CACHE_KEY = 'https://torosol.fun/__internal_cache/vol24h_v10_51rig'
-
-let lastGoodVol: CachedVol24h | null = null
-
-function cachedSourceFor(src: CachedVol24h['source']): CachedVol24h['source'] {
-  return src.startsWith('jupiter') ? 'jupiter-cached' : 'geckoterminal-cached'
-}
-
-export async function fetchDeterministicVol24h(env: WorkerEnv): Promise<CachedVol24h> {
-  const now = Date.now()
-
-  // 1. Fresh in-isolate memory hit (90s TTL -> at most 0.67 req/min per isolate)
-  if (lastGoodVol && now - lastGoodVol.fetchedAtMs < VOL_FRESH_MS && lastGoodVol.vol24hUsd > 0) {
-    return {
-      ...lastGoodVol,
-      source: cachedSourceFor(lastGoodVol.source),
-    }
-  }
-
-  // 2. Cloudflare Cache API hit (shared across isolates in the same PoP!)
-  const cfCache = typeof caches !== 'undefined' ? (caches as any).default : null
-  if (cfCache) {
-    try {
-      const hit = await cfCache.match(VOL_CACHE_KEY)
-      if (hit) {
-        const parsed = (await hit.json()) as CachedVol24h
-        if (parsed && parsed.vol24hUsd > 0 && now - parsed.fetchedAtMs < VOL_FRESH_MS) {
-          lastGoodVol = parsed
-          return { ...parsed, source: cachedSourceFor(parsed.source) }
-        }
-      }
-    } catch {
-      // ignore cache API errors in local Node/Vite runtime
-    }
-  }
-
-  // 3. KV warm backup (if configured)
-  if (env.TOROSOL_KV && !lastGoodVol) {
-    try {
-      const kvVal = (await env.TOROSOL_KV.get('vol24h_last_good', 'json')) as CachedVol24h | null
-      if (kvVal && kvVal.vol24hUsd > 0) lastGoodVol = kvVal
-    } catch {}
-  }
-
-  // 4. Primary fetch: GeckoTerminal multi-pool across ALL LIVE toroSOL Kingmaker + Bridge + Drop-In pools
-  // Chunked at <= 30 addresses per call to stay safely within GeckoTerminal's 30-pool multi endpoint cap.
-  const bridgePools = [
-    ADDR.ORCA_BRIDGE_BUCKINGHAM_POOL,
-    ADDR.ORCA_BRIDGE_LIQENG_POOL,
-    ADDR.ORCA_BRIDGE_TOKEN_POOL,
-    ADDR.ORCA_DROPIN_HYPE_POOL,
-    ADDR.ORCA_DROPIN_WETH_POOL,
-    ADDR.ORCA_DROPIN_JUP_POOL,
-    ADDR.ORCA_DROPIN_BONK_POOL,
-    ADDR.ORCA_DROPIN_CARDS_POOL,
-    ADDR.ORCA_DROPIN_WBTC_POOL,
-    ADDR.ORCA_DROPIN_GRIFFAIN_POOL,
-    ADDR.ORCA_DROPIN_PENGU_POOL,
-    ADDR.ORCA_DROPIN_MET_POOL,
-    ADDR.ORCA_DROPIN_RAY_POOL,
-    ADDR.ORCA_DROPIN_TRUMP_POOL,
-    ADDR.ORCA_DROPIN_KMNO_POOL,
-    ADDR.ORCA_DROPIN_ORCA_POOL,
-    ADDR.ORCA_DROPIN_WIF_POOL,
-    ADDR.ORCA_DROPIN_CBBTC_POOL,
-    ADDR.ORCA_DROPIN_JLP_POOL,
-    ADDR.ORCA_DROPIN_JUPSOL_POOL,
-    ADDR.ORCA_DROPIN_FARTCOIN_POOL,
-    ADDR.ORCA_DROPIN_MEW_POOL,
-    ADDR.ORCA_DROPIN_PYTH_POOL,
-    ADDR.ORCA_DROPIN_ACT_POOL,
-    ADDR.ORCA_DROPIN_USELESS_POOL,
-    ADDR.ORCA_DROPIN_HSOL_POOL,
-    ADDR.ORCA_DROPIN_BOME_POOL,
-    ADDR.ORCA_DROPIN_ME_POOL,
-    ADDR.ORCA_DROPIN_CLOUD_POOL,
-    ADDR.ORCA_DROPIN_POPCAT_POOL,
-    ADDR.ORCA_DROPIN_GOAT_POOL,
-    ADDR.ORCA_DROPIN_PNUT_POOL,
-    ADDR.ORCA_DROPIN_SPX_POOL,
-    ADDR.ORCA_DROPIN_HNT_POOL,
-    ADDR.ORCA_DROPIN_BSOL_POOL,
-    ADDR.ORCA_DROPIN_SWARMS_POOL,
-    ADDR.ORCA_DROPIN_ARC_POOL,
-    ADDR.ORCA_DROPIN_ZEREBRO_POOL,
-    ADDR.ORCA_DROPIN_ZBCN_POOL,
-    ADDR.ORCA_DROPIN_MOODENG_POOL,
-    ADDR.ORCA_DROPIN_PIPPIN_POOL,
-    ADDR.ORCA_DROPIN_AVA_POOL,
-    ADDR.ORCA_DROPIN_ORE_POOL,
-  ]
-  const bridgePoolSet = new Set<string>(bridgePools)
-  const allToroPools = [
-    ADDR.ORCA_SOL_POOL,
-    ADDR.ORCA_USDC_POOL,
-    ADDR.ORCA_TIER0_POOL,
-    ADDR.ORCA_TIER2_POOL,
-    ADDR.ORCA_TIER4_POOL,
-    ADDR.ORCA_TIER4B_POOL,
-    ADDR.ORCA_TIER3B_POOL,
-    ADDR.ORCA_TIER4C_POOL,
-    ...bridgePools,
-  ]
-  try {
-    const chunks: string[][] = []
-    for (let i = 0; i < allToroPools.length; i += 30) {
-      chunks.push(allToroPools.slice(i, i + 30))
-    }
-    const chunkResponses = await Promise.all(
-      chunks.map((chunk) =>
-        fetch(`https://api.geckoterminal.com/api/v2/networks/solana/pools/multi/${chunk.join(',')}`, {
-          headers: { Accept: 'application/json;version=20230302' },
-          signal: AbortSignal.timeout(4500),
-        })
-          .then((r) =>
-            r.ok
-              ? (r.json() as Promise<{
-                  data?: Array<{ id?: string; attributes?: { address?: string; volume_usd?: { h24?: string | number } } }>
-                }>)
-              : null,
-          )
-          .catch(() => null),
-      ),
-    )
-    const mergedItems = chunkResponses.flatMap((j) => j?.data ?? [])
-    if (mergedItems.length > 0) {
-      let solToroUsd = 0
-      let usdcToroUsd = 0
-      let tier0Usd = 0
-      let tier2Usd = 0
-      let tier3bUsd = 0
-      let tier4aUsd = 0
-      let tier4bUsd = 0
-      let tier4cUsd = 0
-      let bridgeUsd = 0
-      for (const item of mergedItems) {
-        const addr = item.attributes?.address || (item.id ?? '').replace('solana_', '')
-        const h24 = Number(item.attributes?.volume_usd?.h24 ?? 0)
-        if (!Number.isFinite(h24) || h24 < 0) continue
-        if (addr === ADDR.ORCA_SOL_POOL) solToroUsd = h24
-        else if (addr === ADDR.ORCA_USDC_POOL) usdcToroUsd = h24
-        else if (addr === ADDR.ORCA_TIER0_POOL) tier0Usd = h24
-        else if (addr === ADDR.ORCA_TIER2_POOL) tier2Usd = h24
-        else if (addr === ADDR.ORCA_TIER3B_POOL) tier3bUsd = h24
-        else if (addr === ADDR.ORCA_TIER4_POOL) tier4aUsd = h24
-        else if (addr === ADDR.ORCA_TIER4B_POOL) tier4bUsd = h24
-        else if (addr === ADDR.ORCA_TIER4C_POOL) tier4cUsd = h24
-        else if (bridgePoolSet.has(addr)) bridgeUsd += h24
-      }
-      const total =
-        solToroUsd + usdcToroUsd + tier0Usd + tier2Usd + tier3bUsd + tier4aUsd + tier4bUsd + tier4cUsd + bridgeUsd
-      if (total > 0) {
-        const fresh: CachedVol24h = {
-          vol24hUsd: total,
-          solToroUsd,
-          usdcToroUsd,
-          tier0Usd,
-          tier2Usd,
-          tier3bUsd,
-          tier4aUsd,
-          tier4bUsd,
-          tier4cUsd,
-          trackedPoolCount: allToroPools.length,
-          source: 'geckoterminal-multi',
-          updatedAt: new Date(now).toISOString(),
-          fetchedAtMs: now,
-        }
-        lastGoodVol = fresh
-        await persistVolCache(cfCache, env, fresh)
-        return fresh
-      }
-    }
-  } catch {
-    // fall through to Jupiter Data API
-  }
-
-  // 5. Edge-reliable fallback #1: Jupiter Data API pools (never CF-PoP rate-limited like GeckoTerminal)
-  try {
-    const jupPoolsUrl = `https://datapi.jup.ag/v1/pools?assetIds=${ADDR.TORO_MINT}`
-    const r = await fetch(jupPoolsUrl, {
-      headers: { Accept: 'application/json' },
-      signal: AbortSignal.timeout(4500),
-    })
-    if (r.ok) {
-      const j = (await r.json()) as { pools?: Array<{ id?: string; volume24h?: number }> }
-      let solToroUsd = 0
-      let usdcToroUsd = 0
-      let tier0Usd = 0
-      let tier2Usd = 0
-      let tier3bUsd = 0
-      let tier4aUsd = 0
-      let tier4bUsd = 0
-      let tier4cUsd = 0
-      let otherUsd = 0
-      for (const item of j.pools ?? []) {
-        const addr = item.id ?? ''
-        const h24 = Number(item.volume24h ?? 0)
-        if (!Number.isFinite(h24) || h24 < 0) continue
-        if (addr === ADDR.ORCA_SOL_POOL) solToroUsd += h24
-        else if (addr === ADDR.ORCA_USDC_POOL) usdcToroUsd += h24
-        else if (addr === ADDR.ORCA_TIER0_POOL) tier0Usd += h24
-        else if (addr === ADDR.ORCA_TIER2_POOL) tier2Usd += h24
-        else if (addr === ADDR.ORCA_TIER3B_POOL) tier3bUsd += h24
-        else if (addr === ADDR.ORCA_TIER4_POOL) tier4aUsd += h24
-        else if (addr === ADDR.ORCA_TIER4B_POOL) tier4bUsd += h24
-        else if (addr === ADDR.ORCA_TIER4C_POOL) tier4cUsd += h24
-        else otherUsd += h24
-      }
-      const total =
-        solToroUsd + usdcToroUsd + tier0Usd + tier2Usd + tier3bUsd + tier4aUsd + tier4bUsd + tier4cUsd + otherUsd
-      if (total > 0) {
-        const fresh: CachedVol24h = {
-          vol24hUsd: total,
-          solToroUsd,
-          usdcToroUsd,
-          tier0Usd,
-          tier2Usd,
-          tier3bUsd,
-          tier4aUsd,
-          tier4bUsd,
-          tier4cUsd,
-          trackedPoolCount: Math.max(allToroPools.length, (j.pools ?? []).length),
-          source: 'jupiter-pools',
-          updatedAt: new Date(now).toISOString(),
-          fetchedAtMs: now,
-        }
-        lastGoodVol = fresh
-        await persistVolCache(cfCache, env, fresh)
-        return fresh
-      }
-    }
-  } catch {
-    // fall through to Jupiter Tokens v2
-  }
-
-  // 6. Edge-reliable fallback #2: Jupiter Tokens v2 24h buy+sell aggregate
-  try {
-    const jupTokUrl = `https://lite-api.jup.ag/tokens/v2/search?query=${ADDR.TORO_MINT}`
-    const r = await fetch(jupTokUrl, {
-      headers: { Accept: 'application/json' },
-      signal: AbortSignal.timeout(4500),
-    })
-    if (r.ok) {
-      const arr = (await r.json()) as Array<{
-        id?: string
-        stats24h?: { buyVolume?: number; sellVolume?: number }
-      }>
-      const match = arr.find((t) => t.id === ADDR.TORO_MINT) ?? arr[0]
-      const h24 = Number(match?.stats24h?.buyVolume ?? 0) + Number(match?.stats24h?.sellVolume ?? 0)
-      if (Number.isFinite(h24) && h24 > 0) {
-        const fresh: CachedVol24h = {
-          vol24hUsd: h24,
-          solToroUsd: h24,
-          usdcToroUsd: 0,
-          tier0Usd: 0,
-          tier2Usd: 0,
-          trackedPoolCount: allToroPools.length,
-          source: 'jupiter-token',
-          updatedAt: new Date(now).toISOString(),
-          fetchedAtMs: now,
-        }
-        lastGoodVol = fresh
-        await persistVolCache(cfCache, env, fresh)
-        return fresh
-      }
-    }
-  } catch {
-    // fall through to GeckoTerminal token endpoint
-  }
-
-  // 7. Secondary fetch: GeckoTerminal token endpoint
-  try {
-    const tokUrl = `https://api.geckoterminal.com/api/v2/networks/solana/tokens/${ADDR.TORO_MINT}`
-    const r = await fetch(tokUrl, {
-      headers: { Accept: 'application/json;version=20230302' },
-      signal: AbortSignal.timeout(4500),
-    })
-    if (r.ok) {
-      const j = (await r.json()) as { data?: { attributes?: { volume_usd?: { h24?: string | number } } } }
-      const h24 = Number(j.data?.attributes?.volume_usd?.h24 ?? 0)
-      if (Number.isFinite(h24) && h24 > 0) {
-        const fresh: CachedVol24h = {
-          vol24hUsd: h24,
-          solToroUsd: h24,
-          usdcToroUsd: 0,
-          tier0Usd: 0,
-          tier2Usd: 0,
-          trackedPoolCount: allToroPools.length,
-          source: 'geckoterminal-token',
-          updatedAt: new Date(now).toISOString(),
-          fetchedAtMs: now,
-        }
-        lastGoodVol = fresh
-        await persistVolCache(cfCache, env, fresh)
-        return fresh
-      }
-    }
-  } catch {
-    // fall through to last-good retention
-  }
-
-  // 8. Stale-while-revalidate retention (up to 6h): NEVER fall back to a 10-tx recentEvents sum!
-  if (lastGoodVol && now - lastGoodVol.fetchedAtMs < VOL_STALE_MAX_MS && lastGoodVol.vol24hUsd > 0) {
-    return {
-      ...lastGoodVol,
-      source: 'stale-retained',
-    }
-  }
-
-  return {
-    vol24hUsd: 0,
-    solToroUsd: 0,
-    usdcToroUsd: 0,
-    tier0Usd: 0,
-    tier2Usd: 0,
-    trackedPoolCount: allToroPools.length,
-    source: 'unavailable',
-    updatedAt: new Date(now).toISOString(),
-    fetchedAtMs: now,
-  }
-}
-
-async function persistVolCache(cfCache: any, _env: WorkerEnv, fresh: CachedVol24h) {
-  // Persist ONLY to Cloudflare Edge Cache (0 KV writes). Isolate `lastGoodVol` + `caches.default`
-  // already keep 24h DEX volume sticky without burning TOROSOL_KV's 1,000 writes/day quota.
-  if (cfCache) {
-    try {
-      await cfCache.put(
-        VOL_CACHE_KEY,
-        new Response(JSON.stringify(fresh), {
-          headers: {
-            'Content-Type': 'application/json',
-            'Cache-Control': 'public, max-age=90, stale-while-revalidate=21600',
-          },
-        }),
-      )
-    } catch {}
-  }
-}
-
 let solUsdCache: { price: number; jitoPerSol: number | null; msolPerSol: number | null; infPerSol: number | null; at: number } | null = null
 
 export function getCachedJitoPerSol(): number | null {
@@ -2592,18 +2219,7 @@ export async function fetchSolUsd(env?: WorkerEnv): Promise<number> {
       if (Number.isFinite(p) && p > 1) return setSolCache(p)
     }
   } catch {}
-  try {
-    const r = await fetch(
-      `https://api.geckoterminal.com/api/v2/simple/networks/solana/token_price/${ADDR.WSOL_MINT}`,
-      { signal: AbortSignal.timeout(5000) },
-    )
-    if (r.ok) {
-      const j = (await r.json()) as { data?: { attributes?: { token_prices?: Record<string, string> } } }
-      const p = Number(j.data?.attributes?.token_prices?.[ADDR.WSOL_MINT] ?? 0)
-      if (Number.isFinite(p) && p > 1) return setSolCache(p)
-    }
-  } catch {}
-  // Tier 4: 100% on-chain Orca SOL/USDC 4bp Whirlpool fallback via Solana Mainnet RPC
+  // Last: the on-chain Orca SOL/USDC 4bp Whirlpool fallback via Solana Mainnet RPC
   if (env) {
     try {
       const acc = await rpcCall<{ value: { data: [string, string] } | null }>(env, 'getAccountInfo', [

@@ -44,15 +44,16 @@ export interface LaunchpadDish {
   /** Null = escrow or supply not read. */
   backing: number | null
   boostPct: number | null
-  cookFeeBps: number
-  uncookFeeBps: number
-  transferFeeBps: number
-  burnShareBps: number
-  protocolSinkBps: number
-  crankTipBps: number
+  /** Null = this fee or split was not read. It is never filled with a usual rate. */
+  cookFeeBps: number | null
+  uncookFeeBps: number | null
+  transferFeeBps: number | null
+  burnShareBps: number | null
+  protocolSinkBps: number | null
+  crankTipBps: number | null
   creatorHarvestBps: number
-  roundTripPct: number
-  breakEvenPct: number
+  roundTripPct: number | null
+  breakEvenPct: number | null
   tvlSol: number | null
   totalBurned: number
   totalToroSolBurned: number
@@ -104,7 +105,8 @@ export function paletteForSymbol(sym: string, mint?: string): readonly [string, 
   return FALLBACK_PALETTES[hash % FALLBACK_PALETTES.length]!
 }
 
-export function fmtBpsPct(bps: number): string {
+export function fmtBpsPct(bps: number | null): string {
+  if (bps === null) return '—'
   const pct = bps / 100
   if (Number.isInteger(pct)) return `${pct}%`
   return `${pct.toFixed(pct * 10 === Math.round(pct * 10) ? 1 : 2)}%`
@@ -259,10 +261,18 @@ export function isLivePlayableAsset(a: LaunchedAssetItem, freshMints?: Set<strin
   if (freshMints?.has(a.mint)) return true
   if (progId === '62sN5ruWpmEssLxmfwgvEPpsE9oAcUAhJgtWeDdNahHP') return true
   if (progId === 'Fwd8W2RJ3ptGutucK1aTUYfe8iXj37WtjQBzUx7awF9K') return true
-  const feeBps = Number(a.currentFeeBps ?? a.feeRails?.transferFeeBps ?? 0)
-  if (a.kind === 'WRAPPED_SPL_T22' && feeBps > 1000) return true
+  const feeBps = firstKnown(a.currentFeeBps, a.feeRails?.transferFeeBps)
+  if (a.kind === 'WRAPPED_SPL_T22' && feeBps !== null && feeBps > 1000) return true
   if (a.kind === 'WRAPPED_SPL_T22' && Number(a.createdSlot ?? 0) >= 481_000_000) return true
   return false
+}
+
+function roundTrip(inBps: number | null, outBps: number | null) {
+  const rtFrac = derive([inBps, outBps], (i, o) => 1 - (1 - i / 10_000) * (1 - o / 10_000))
+  return {
+    roundTripPct: derive([rtFrac], (f) => f * 100),
+    breakEvenPct: derive([rtFrac], (f) => (f >= 0.99 ? 9900 : (1 / (1 - f) - 1) * 100)),
+  }
 }
 
 export function assetToDish(
@@ -276,19 +286,17 @@ export function assetToDish(
 
   const cookFeeBps = isToro
     ? 0
-    : Number(a.feeRails?.wrapFeeBps ?? a.feeRails?.solDepositFeeBps ?? 100)
+    : firstKnown(a.feeRails?.wrapFeeBps, a.feeRails?.solDepositFeeBps)
   const uncookFeeBps = isToro
     ? 15
-    : Number(a.feeRails?.unwrapFeeBps ?? a.feeRails?.solWithdrawalFeeBps ?? cookFeeBps)
-  const transferFeeBps = Number(a.currentFeeBps ?? a.feeRails?.transferFeeBps ?? (isToro ? 500 : 250))
-  const burnShareBps = Number(a.burnShareBps ?? (isToro ? 10000 : 8000))
-  const protocolSinkBps = Number(a.protocolSinkBps ?? (isToro ? 0 : 1000))
-  const crankTipBps = Number(a.crankTipBps ?? (isToro ? 0 : 150))
+    : firstKnown(a.feeRails?.unwrapFeeBps, a.feeRails?.solWithdrawalFeeBps)
+  const transferFeeBps = firstKnown(a.currentFeeBps, a.feeRails?.transferFeeBps)
+  const burnShareBps = isToro ? 10_000 : finiteOrNull(a.burnShareBps)
+  const protocolSinkBps = isToro ? 0 : finiteOrNull(a.protocolSinkBps)
+  const crankTipBps = isToro ? 0 : finiteOrNull(a.crankTipBps)
   const creatorHarvestBps = Number(a.creatorHarvestBps ?? 0)
 
-  const rtFrac = 1 - (1 - cookFeeBps / 10_000) * (1 - uncookFeeBps / 10_000)
-  const roundTripPct = rtFrac * 100
-  const breakEvenPct = rtFrac >= 0.99 ? 9900 : (1 / (1 - rtFrac) - 1) * 100
+  const { roundTripPct, breakEvenPct } = roundTrip(cookFeeBps, uncookFeeBps)
 
   const underlyingMint = a.underlyingMint || (isToro ? CHAIN.WSOL_MINT : CHAIN.TORO_MINT)
   const rawMeta = KNOWN_UNDERLYING_SYMBOLS[underlyingMint]
@@ -301,7 +309,7 @@ export function assetToDish(
   const isPinocchio =
     !isDeadProg &&
     (progId === 'Fwd8W2RJ3ptGutucK1aTUYfe8iXj37WtjQBzUx7awF9K' ||
-      (a.kind === 'WRAPPED_SPL_T22' && transferFeeBps > 1000))
+      (a.kind === 'WRAPPED_SPL_T22' && transferFeeBps !== null && transferFeeBps > 1000))
   const isV2 =
     !isDeadProg &&
     !isPinocchio &&
@@ -395,10 +403,10 @@ export function buildDirectCoinDish(
     mintInfo?.wrapEngine === 'toro_protocol_v2'
   const backing = finiteOrNull(tradeQuote?.quote?.backing ?? mintInfo?.backing)
   const boostPct = derive([backing], (b) => (b - 1) * 100)
-  const transferFeeBps = Number(tradeQuote?.quote?.transferFeeBps ?? mintInfo?.existingT22FeeBps ?? 0)
-  const cookFeeBps = isPinocchio ? 0 : Number(tradeQuote?.quote?.feeBps ?? 0)
+  const transferFeeBps = firstKnown(tradeQuote?.quote?.transferFeeBps, mintInfo?.existingT22FeeBps)
+  const cookFeeBps = isPinocchio ? 0 : finiteOrNull(tradeQuote?.quote?.feeBps)
   const uncookFeeBps = isPinocchio ? 0 : cookFeeBps
-  const burnShareBps = Number(tradeQuote?.quote?.burnShareBps ?? (isPinocchio || isToro ? 10_000 : 8000))
+  const burnShareBps = firstKnown(tradeQuote?.quote?.burnShareBps, isPinocchio || isToro ? 10_000 : null)
   const underlyingMint =
     tradeQuote?.unwrappedMint ||
     mintInfo?.underlyingMint ||
@@ -410,9 +418,7 @@ export function buildDirectCoinDish(
     mintInfo?.underlyingSymbol ||
     rawMeta?.sym ||
     (isToro ? 'SOL' : underlyingMint.slice(0, 4).toUpperCase())
-  const rtFrac = 1 - (1 - cookFeeBps / 10_000) * (1 - uncookFeeBps / 10_000)
-  const roundTripPct = rtFrac * 100
-  const breakEvenPct = rtFrac >= 0.99 ? 9900 : (1 / (1 - rtFrac) - 1) * 100
+  const { roundTripPct, breakEvenPct } = roundTrip(cookFeeBps, uncookFeeBps)
   const isLiveExecutable = Boolean(tradeQuote?.playableNow ?? (isToro || isPinocchio || isV2))
 
   return {
@@ -428,8 +434,8 @@ export function buildDirectCoinDish(
     uncookFeeBps,
     transferFeeBps,
     burnShareBps,
-    protocolSinkBps: isPinocchio || isToro ? 0 : 1000,
-    crankTipBps: isPinocchio || isToro ? 0 : 150,
+    protocolSinkBps: isPinocchio || isToro ? 0 : null,
+    crankTipBps: isPinocchio || isToro ? 0 : null,
     creatorHarvestBps: 0,
     roundTripPct,
     breakEvenPct,

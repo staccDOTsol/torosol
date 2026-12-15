@@ -141,7 +141,7 @@ export function usePulseSse(): PulseSseState {
     live402PerHr: null,
     rps: null,
     settledExt: 0,
-    syncCount: 14,
+    syncCount: 0, // unknown until the feed reports it
     tickSeq: 0,
     playFlashSeq: 0,
     lastTickMs: 0,

@@ -1,4 +1,4 @@
-import { byKnownDesc, derive, show } from '../lib/nullable'
+import { byKnownDesc, derive, show, feePct } from '../lib/nullable'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Check, ChevronDown, Search, Shield, Sparkles, X } from 'lucide-react'
@@ -20,13 +20,6 @@ export interface TokenSelectorProps {
   allowCustomMint?: boolean
   otherMint?: string
   testId?: string
-}
-
-function formatFeePct(bps: number): string {
-  const pct = bps / 100
-  if (bps % 100 === 0) return `${pct.toFixed(0)}%`
-  if (bps % 10 === 0) return `${pct.toFixed(1)}%`
-  return `${pct.toFixed(2)}%`
 }
 
 function formatCompactBalance(val: number): string {
@@ -287,9 +280,9 @@ export function TokenSelector({
       >
         <TokenBadgeIcon option={selectedOption} sizeClass={isCompact ? 'ts-av-sm' : 'ts-av-md'} />
         <span className="ts-trigger-sym">{selectedOption.symbol}</span>
-        {!isCompact && selectedOption.t22FeeBps > 0 && (
-          <span className="ts-trigger-fee" title={`Live on-chain T22 fee: ${formatFeePct(selectedOption.t22FeeBps)}`}>
-            {formatFeePct(selectedOption.t22FeeBps)}
+        {!isCompact && selectedOption.t22FeeBps !== 0 && (
+          <span className="ts-trigger-fee" title={`Live on-chain T22 fee: ${feePct(selectedOption.t22FeeBps)}`}>
+            {feePct(selectedOption.t22FeeBps)}
           </span>
         )}
         <ChevronDown size={isCompact ? 13 : 14} className="ts-trigger-caret" />
@@ -463,12 +456,12 @@ export function TokenSelector({
                               {opt.kind === 'WRAPPED' && <Shield size={9} />}
                               {badge.label}
                             </span>
-                            {opt.t22FeeBps > 0 && (
+                            {opt.t22FeeBps !== 0 && (
                               <span
                                 className="ts-fee-pill"
-                                title={`Live active on-chain Token-2022 transfer fee: ${formatFeePct(opt.t22FeeBps)}`}
+                                title={`Live active on-chain Token-2022 transfer fee: ${feePct(opt.t22FeeBps)}`}
                               >
-                                {formatFeePct(opt.t22FeeBps)} FEE
+                                {feePct(opt.t22FeeBps)} FEE
                               </span>
                             )}
                             {isOther && !isSelected && (

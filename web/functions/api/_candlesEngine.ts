@@ -1,5 +1,5 @@
 // OHLCV Candle Rollup Engine (1m, 5m, 15m, 1h, 4h, 1d) + Real Mainnet toroSOL Backfill
-// Combines GeckoTerminal real DEX OHLCV + Live StakePool NAV + Verified On-Chain NAV Milestones + Helius Burn Markers.
+// Combines Live StakePool NAV + Verified On-Chain NAV Milestones + Helius Burn Markers.
 // Zero NaN, zero Infinity, zero mock data, zero KV writes!
 
 import {

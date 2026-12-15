@@ -1,4 +1,4 @@
-import { derive, show } from './lib/nullable'
+import { derive, show, feePct } from './lib/nullable'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
@@ -88,6 +88,18 @@ export function App() {
   const [redeemTx, setRedeemTx] = useState<string | null>(null)
 
   const [showWalletPicker, setShowWalletPicker] = useState(false)
+  const walletDialogRef = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    if (!showWalletPicker) return
+    const opener = document.activeElement as HTMLElement | null
+    const page = document.getElementById('root')
+    walletDialogRef.current?.focus()
+    page?.setAttribute('inert', '') // the chooser is outside #root, so the page behind it cannot take focus
+    return () => {
+      page?.removeAttribute('inert')
+      opener?.focus?.()
+    }
+  }, [showWalletPicker])
   const [pendingWalletAction, setPendingWalletAction] = useState<'mint' | 'redeem' | 'launch' | null>(null)
   const pendingLaunchCbRef = useRef<((w: import('./lib/types').ConnectedWallet) => void) | null>(null)
 
@@ -460,7 +472,7 @@ export function App() {
         torosolPool: CHAIN.ORCA_SOL_POOL,
         aggroPreset: 'MostAggro',
         feeMode: 'AutoTwap',
-        currentFeeBps: state?.backing.transferFeeBps ?? 500,
+        currentFeeBps: state?.backing.transferFeeBps ?? null,
         navFloorSol: state?.prices.navSol ?? null,
         spotPriceSol: state?.pools.solToro.spotSolPerToro || null,
         premiumBps: null,
@@ -781,6 +793,7 @@ export function App() {
               setShowWalletPicker(true)
             }}
             receipt={threeWayReceipt}
+            slim={route.view !== 'terminal' || route.mint !== CHAIN.TORO_MINT}
           />
 
           {live.error && (
@@ -957,10 +970,10 @@ export function App() {
                           onClick={() => void executeBuyMint()}
                         >
                           <Zap size={15} />
-                          {mintBusy ? 'Confirming...' : 'MINT toroSOL · 0% FEE'}
+                          {mintBusy ? 'Confirming...' : `MINT toroSOL · ${feePct(state?.backing.solDepositFeeBps)} FEE`}
                         </button>
                         <div className="d4-micro-note">
-                          SP12tWFx 100% SOL · 0% mint · 0.15% floor exit · non-custodial wallet sign
+                          SP12tWFx 100% SOL · {feePct(state?.backing.solDepositFeeBps)} mint · {feePct(state?.backing.solWithdrawalFeeBps)} floor exit · non-custodial wallet sign
                         </div>
                       </>
                     ) : (
@@ -1277,7 +1290,7 @@ export function App() {
                   navSol={navSol}
                   solUsd={solUsd}
                   vol24hUsd={vol24hUsd}
-                  toroTransferFeeBps={state?.backing.transferFeeBps ?? 200}
+                  toroTransferFeeBps={state?.backing.transferFeeBps ?? null}
                   fleetPools={fleetData.fleet?.pools}
                   onTxConfirmed={(evt) => {
                     live.injectLocalEvent({
@@ -1383,6 +1396,11 @@ export function App() {
               <a href="/api/rpc/health" target="_blank" rel="noopener noreferrer">RPC Health</a>
               <a href="/.well-known/mcp.json" target="_blank" rel="noopener noreferrer">MCP</a>
               <a href={LINKS.GITHUB} target="_blank" rel="noreferrer">GitHub</a>
+              {import.meta.env.VITE_RELEASE && (
+                <a href={`${LINKS.GITHUB}/releases/tag/${import.meta.env.VITE_RELEASE}`} target="_blank" rel="noreferrer">
+                  {import.meta.env.VITE_RELEASE}
+                </a>
+              )}
               <a href={LINKS.STACCGOLDMINE} target="_blank" rel="noreferrer">staccgoldmine.fun</a>
               <a href={LINKS.SOLSCAN_PROTOCOL_V2} target="_blank" rel="noreferrer" title="Wave 4 sBPFv3 toro_protocol live executable on Solana mainnet">
                 {`${CHAIN.TORO_PROTOCOL_V2_PROGRAM.slice(0, 8)}...${CHAIN.TORO_PROTOCOL_V2_PROGRAM.slice(-4)} (v2 live)`}
@@ -1489,7 +1507,12 @@ export function App() {
               setShowWalletPicker(false)
             }}
           >
-            <div className="d4-wallet-modal-card" onClick={(e) => e.stopPropagation()}>
+            <div
+              ref={walletDialogRef}
+              className="d4-wallet-modal-card"
+              tabIndex={-1}
+              onClick={(e) => e.stopPropagation()}
+            >
               <div className="d4-wallet-modal-head">
                 <div className="d4-wallet-modal-title">
                   <Wallet size={16} style={{ color: isCreamForgeRoute ? '#F06292' : 'var(--gold)' }} />

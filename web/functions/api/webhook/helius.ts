@@ -14,7 +14,6 @@ import {
   type StoredCandle,
   type StoredProtocolEvent,
 } from '../_indexerStore'
-import { resetCandlesCacheForTest } from '../candles'
 import { resetEventsCacheForTest } from '../events'
 import { resetAssetsCacheForTest } from '../assets'
 
@@ -199,7 +198,6 @@ export async function handleHeliusWebhook(
 
   // Invalidate short isolate read caches so immediate GETs see fresh webhook data
   if (indexedEvents > 0 || rolledCandles > 0 || updatedAssets > 0) {
-    resetCandlesCacheForTest()
     resetEventsCacheForTest()
     resetAssetsCacheForTest()
   }

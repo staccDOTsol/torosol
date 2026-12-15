@@ -1,4 +1,4 @@
-import { byKnownDesc, derive, finiteOrNull, show } from '../lib/nullable'
+import { byKnownDesc, derive, finiteOrNull, firstKnown, show } from '../lib/nullable'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
@@ -525,10 +525,10 @@ export function ExploreMenuView({
         if (freshDiff !== 0) return freshDiff
         const slotDiff = b.createdSlot - a.createdSlot
         if (slotDiff !== 0) return slotDiff
-        return b.transferFeeBps - a.transferFeeBps || byKnownDesc(a.boostPct, b.boostPct)
+        return byKnownDesc(a.transferFeeBps, b.transferFeeBps) || byKnownDesc(a.boostPct, b.boostPct)
       }
       if (filter === 'burn') {
-        return b.transferFeeBps - a.transferFeeBps || (b.isLiveExecutable ? 1 : 0) - (a.isLiveExecutable ? 1 : 0) || byKnownDesc(a.boostPct, b.boostPct)
+        return byKnownDesc(a.transferFeeBps, b.transferFeeBps) || (b.isLiveExecutable ? 1 : 0) - (a.isLiveExecutable ? 1 : 0) || byKnownDesc(a.boostPct, b.boostPct)
       }
       if (filter === 'trending') {
         return (b.isLiveExecutable ? 1 : 0) - (a.isLiveExecutable ? 1 : 0) || byKnownDesc(a.tvlSol, b.tvlSol) || byKnownDesc(a.boostPct, b.boostPct)
@@ -537,7 +537,7 @@ export function ExploreMenuView({
       const tier = (d: LaunchpadDish) => (d.isFlagship ? 3 : d.isLiveExecutable ? 2 : 1)
       const tierDiff = tier(b) - tier(a)
       if (tierDiff !== 0) return tierDiff
-      return byKnownDesc(a.boostPct, b.boostPct) || b.transferFeeBps - a.transferFeeBps || b.createdSlot - a.createdSlot
+      return byKnownDesc(a.boostPct, b.boostPct) || byKnownDesc(a.transferFeeBps, b.transferFeeBps) || b.createdSlot - a.createdSlot
     })
     return list
   }, [dishes, query, filter])
@@ -798,7 +798,7 @@ export function CoinDetailView({
   const [liveQuote, setLiveQuote] = useState<{
     netOut: number | null
     feeAmount: number | null
-    feeBps: number
+    feeBps: number | null
     backing: number | null
     outSymbol?: string
     playableNow: boolean
@@ -914,11 +914,11 @@ export function CoinDetailView({
   const instantEstimate = useMemo(() => {
     if (side === 'cook') {
       const gross = derive([dish.backing], (b) => amtNum / b)
-      const fee = derive([gross], (g) => (g * dish.cookFeeBps) / 10_000)
+      const fee = derive([gross, dish.cookFeeBps], (g, f) => (g * f) / 10_000)
       return { netOut: derive([gross, fee], (g, f) => Math.max(0, g - f)), feeAmount: fee, feeBps: dish.cookFeeBps }
     }
     const gross = derive([dish.backing], (b) => amtNum * b)
-    const fee = derive([gross], (g) => (g * dish.uncookFeeBps) / 10_000)
+    const fee = derive([gross, dish.uncookFeeBps], (g, f) => (g * f) / 10_000)
     return { netOut: derive([gross, fee], (g, f) => Math.max(0, g - f)), feeAmount: fee, feeBps: dish.uncookFeeBps }
   }, [side, amtNum, dish])
 
@@ -945,9 +945,9 @@ export function CoinDetailView({
         if (ctrl.signal.aborted) return
         if (json?.quote) {
           setLiveQuote({
-            netOut: finiteOrNull(json.quote.netOut ?? instantEstimate.netOut),
-            feeAmount: finiteOrNull(json.quote.feeAmount ?? instantEstimate.feeAmount),
-            feeBps: Number(json.quote.feeBps ?? instantEstimate.feeBps),
+            netOut: amtNum > 0 ? finiteOrNull(json.quote.netOut ?? instantEstimate.netOut) : instantEstimate.netOut,
+            feeAmount: amtNum > 0 ? finiteOrNull(json.quote.feeAmount ?? instantEstimate.feeAmount) : instantEstimate.feeAmount,
+            feeBps: firstKnown(json.quote.feeBps, instantEstimate.feeBps),
             backing: finiteOrNull(json.quote.backing ?? dish.backing),
             outSymbol: typeof json.quote.outSymbol === 'string' ? json.quote.outSymbol : undefined,
             playableNow: Boolean(json.playableNow),
@@ -972,6 +972,10 @@ export function CoinDetailView({
   const isArchivedReadOnly = Boolean(liveQuote?.readOnly) || !dish.isLiveExecutable
 
   const executeTradeWithWallet = async (addr: string, walletOverride?: ConnectedWallet) => {
+    if (side !== 'crank' && !(amtNum > 0)) {
+      setErrMsg('Enter an amount above 0.')
+      return
+    }
     setBusy(true)
     setErrMsg(null)
     setTxSig(null)
@@ -984,8 +988,8 @@ export function CoinDetailView({
           action: side,
           mint: dish.mint,
           payer: addr,
-          amount: amtNum > 0 ? amtNum : 0.25,
-          solInAmount: side === 'cook' && (isUnderlyingSol || payWithSol) ? (amtNum > 0 ? amtNum : 0.25) : undefined,
+          amount: amtNum,
+          solInAmount: side === 'cook' && (isUnderlyingSol || payWithSol) ? amtNum : undefined,
           fundingMode: side === 'cook' ? (isUnderlyingSol || payWithSol ? 'sol' : 'auto') : undefined,
           outputMode: side === 'uncook' ? outputMode : undefined,
           slippageBps: 200,
@@ -1076,10 +1080,10 @@ export function CoinDetailView({
     `${dish.wrappedSymbol} backing is ${show(dish.backing, (n) => n.toFixed(4))} ${dish.rawSymbol} (+${show(dish.boostPct, (n) => n.toFixed(1))}% up-only floor on Solana mainnet)\n\n${shareUrl}`,
   )}`
 
-  const effectiveBurnPerVol =
-    (dish.transferFeeBps / 100) *
-    Math.max(0, 1 - (dish.protocolSinkBps + dish.crankTipBps + dish.creatorHarvestBps) / 10_000) *
-    (dish.burnShareBps / 10_000)
+  const effectiveBurnPerVol = derive(
+    [dish.transferFeeBps, dish.protocolSinkBps, dish.crankTipBps, dish.burnShareBps],
+    (fee, sink, tip, burn) => (fee / 100) * Math.max(0, 1 - (sink + tip + dish.creatorHarvestBps) / 10_000) * (burn / 10_000),
+  )
 
   return (
     <section className="cc-wrap cc-section" data-testid="wrap-coin-view">
@@ -1200,9 +1204,9 @@ export function CoinDetailView({
             <div className="cc-label" style={{ color: 'var(--cc-ink)' }}>
               in and out costs
             </div>
-            <div className="cc-rl-big">{dish.roundTripPct.toFixed(2)}%</div>
+            <div className="cc-rl-big">{show(dish.roundTripPct, (n) => `${n.toFixed(2)}%`)}</div>
             <div style={{ fontSize: 12, marginTop: 4 }}>
-              cook then uncook. backing must rise <b>+{dish.breakEvenPct.toFixed(2)}%</b> to break even.
+              cook then uncook. backing must rise <b>{show(dish.breakEvenPct, (n) => `+${n.toFixed(2)}%`)}</b> to break even.
             </div>
             <div className="cc-rule thin" />
             <div className="cc-rr">
@@ -1225,7 +1229,7 @@ export function CoinDetailView({
             </div>
             <div className="cc-rr in">
               <span>burns, feeds backing</span>
-              <b>{effectiveBurnPerVol.toFixed(2)}% / vol</b>
+              <b>{show(effectiveBurnPerVol, (n) => `${n.toFixed(2)}% / vol`)}</b>
             </div>
             <div className="cc-rr in">
               <span>burn share of tax</span>
@@ -1671,9 +1675,9 @@ export function KitchensView({
           d.isLiveExecutable &&
           (d.wrappedSymbol.toLowerCase() === leftSym.toLowerCase() || d.rawSymbol.toLowerCase() === leftSym.toLowerCase()),
       )
-      const xferBps = matchDish?.transferFeeBps ?? 500
-      const burnShare = matchDish?.burnShareBps ?? 8000
-      const burnedIntoFloorPct = ((xferBps / 100) * (burnShare / 10_000) * 0.885).toFixed(2)
+      const xferBps = matchDish?.transferFeeBps ?? null
+      const burnShare = matchDish?.burnShareBps ?? null
+      const burnedIntoFloorPct = derive([xferBps, burnShare], (x, s) => (x / 100) * (s / 10_000) * 0.885)
       const leftMint =
         leftSym.toLowerCase() === 'sol'
           ? CHAIN.WSOL_MINT
@@ -1716,7 +1720,7 @@ export function KitchensView({
         )
       : fromRigs.slice(0, 12)
     return [...filtered].sort((a, b) => {
-      if (sortBy === 'burnt') return b.xferBps - a.xferBps
+      if (sortBy === 'burnt') return byKnownDesc(a.xferBps, b.xferBps)
       if (sortBy === 'launches') return (b.active ? 1 : 0) - (a.active ? 1 : 0)
       return b.feeBps - a.feeBps
     })
@@ -1870,7 +1874,7 @@ export function KitchensView({
               </div>
               <div className="cc-qrow" style={{ padding: 0 }}>
                 <span>burned into floor</span>
-                <b style={{ color: 'var(--cc-good)' }}>{k.burnedIntoFloorPct}% / vol</b>
+                <b style={{ color: 'var(--cc-good)' }}>{show(k.burnedIntoFloorPct, (n) => `${n.toFixed(2)}% / vol`)}</b>
               </div>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                 <button

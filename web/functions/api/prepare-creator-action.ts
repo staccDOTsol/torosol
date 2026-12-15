@@ -138,7 +138,9 @@ export async function handlePrepareCreatorAction(env: WorkerEnv, body: PrepareCr
   if ((scope === 'lst' || scope === 'auto') && lstCreator && lstCreator !== ZERO_PK_STR && lstCreator === payerStr) {
     chosenScope = 'lst'
     if (action === 'set_fee') {
-      const feeBps = Math.max(0, Math.min(500, Math.round(Number(body.newFeeBps ?? 200))))
+      const requestedBps = Number(body.newFeeBps ?? NaN)
+      if (!Number.isFinite(requestedBps)) throw new Error('newFeeBps is required to set a fee')
+      const feeBps = Math.max(0, Math.min(500, Math.round(requestedBps)))
       disc = 6
       label = `Set LST Transfer Fee -> ${(feeBps / 100).toFixed(2)}% (disc 6)`
       ixs.push(

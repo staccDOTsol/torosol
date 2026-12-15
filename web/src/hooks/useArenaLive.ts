@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { CHAIN } from '../lib/constants'
-import type { ArenaEvent, ArenaEventKind, ArenaState, Vol24hBreakdown } from '../lib/types'
+import type { ArenaEvent, ArenaEventKind, ArenaState } from '../lib/types'
 
 const WS_REFRESH_COOLDOWN_MS = 4_500
 const STATE_MAX_AGE_MS = 15 * 60_000
@@ -23,7 +23,6 @@ export function useArenaLive(args: {
   const comboTimer = useRef<number | null>(null)
   const lastRefreshMs = useRef(0)
   const pendingRefresh = useRef<number | null>(null)
-  const lastGoodVolRef = useRef<{ usd: number; breakdown?: Vol24hBreakdown } | null>(null)
 
   const onDetonateRef = useRef(args.onDetonate)
   const onSlotBeatRef = useRef(args.onSlotBeat)
@@ -51,24 +50,7 @@ export function useArenaLive(args: {
       const res = await fetch('/api/state', { cache: 'no-store' })
       if (!res.ok) throw new Error(`State HTTP ${res.status}`)
       const next = (await res.json()) as ArenaState & { stale?: boolean }
-      if (next.prices.vol24hSource === 'unavailable') next.prices.vol24hUsd = null
-
-      // Client-side retention guard: NEVER let a transient 0 or degraded response wipe a good 24h DEX volume!
-      if (next.prices.vol24hUsd !== null && next.prices.vol24hUsd > 0 && next.prices.vol24hSource !== 'unavailable') {
-        lastGoodVolRef.current = {
-          usd: next.prices.vol24hUsd,
-          breakdown: next.prices.vol24hBreakdown,
-        }
-      } else if (lastGoodVolRef.current && lastGoodVolRef.current.usd > 0) {
-        next.prices.vol24hUsd = lastGoodVolRef.current.usd
-        next.prices.vol24hSource = 'stale-retained'
-        if (lastGoodVolRef.current.breakdown) {
-          next.prices.vol24hBreakdown = {
-            ...lastGoodVolRef.current.breakdown,
-            source: 'stale-retained',
-          }
-        }
-      }
+      if (next.prices.vol24hSource !== 'onchain') next.prices.vol24hUsd = null
 
       setState(next)
       setError(next.stale ? 'showing the last measured values' : null)
@@ -93,7 +75,7 @@ export function useArenaLive(args: {
     }
   }, [])
 
-  // Debounced WS-triggered refresh (fixes the unthrottled WS -> /api/state -> GeckoTerminal 429 storm!)
+  // Debounced WS-triggered refresh (fixes the unthrottled WS -> /api/state storm!)
   const scheduleRefresh = useCallback(() => {
     const elapsed = Date.now() - lastRefreshMs.current
     if (elapsed >= WS_REFRESH_COOLDOWN_MS) {

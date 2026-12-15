@@ -114,6 +114,9 @@ beforeEach(() => {
   resetAssetsCacheForTest()
 })
 
+// Needs live Solana mainnet. CI sets OFFLINE=1 because public RPCs refuse these reads at random.
+const live = process.env.OFFLINE ? test.skip : test
+
 describe('ToroIndexerDO SQLite Durable Media, Metadata & PDA Persistence', () => {
   test('persists uploaded image & metadata across cold isolates via DO SQLite even when D1 hits write cap 7500 (0 KV writes)', async () => {
     const trap = createZeroWriteTrapKv()
@@ -271,7 +274,7 @@ describe('ToroIndexerDO SQLite Durable Media, Metadata & PDA Persistence', () =>
 })
 
 describe('Live Mainnet Dynamic Discovery & Real Avatar Resolution (Zero Static Tables)', () => {
-  test('dynamically discovers stacc on-chain and resolves its real selfie imageUrl (never og-torosol.png)', async () => {
+  live('dynamically discovers stacc on-chain and resolves its real selfie imageUrl (never og-torosol.png)', async () => {
     const trap = createZeroWriteTrapKv()
     const doNs = createRealSqliteToroDoNamespace()
     const env: WorkerEnv = {

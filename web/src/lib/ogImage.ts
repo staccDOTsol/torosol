@@ -970,10 +970,10 @@ export interface ArenaOgData {
   gainPct: number | null
   tvlSol: number | null
   vol24hUsd: number | null
-  rigsCount: number
-  activePools: number
+  rigsCount: number | null
+  activePools: number | null
   burntToroSol: number | null
-  transferFeeBps: number
+  transferFeeBps: number | null
   sparkline: number[]
 }
 
@@ -1010,8 +1010,8 @@ export async function renderArenaOgPng(data: ArenaOgData): Promise<Uint8Array> {
 
   let px = 48
   px += drawPill(s, px, 376, '0% NAV MINT', C_EMERALD, { fontSize: 14, height: 34 }) + 12
-  px += drawPill(s, px, 376, `MOSTAGGRO ${data.transferFeeBps}BP`, C_GOLD, { fontSize: 14, height: 34 }) + 12
-  drawPill(s, px, 376, `${data.rigsCount}+ ORCA RIGS`, C_CYAN, { fontSize: 14, height: 34 })
+  px += drawPill(s, px, 376, `MOSTAGGRO ${num(data.transferFeeBps, String)}BP`, C_GOLD, { fontSize: 14, height: 34 }) + 12
+  drawPill(s, px, 376, `${num(data.rigsCount, String)}+ ORCA RIGS`, C_CYAN, { fontSize: 14, height: 34 })
 
   // Right live floor curve card
   drawFloorChart(s, 646, 114, 510, 340, data.sparkline, C_EMERALD, {
@@ -1023,9 +1023,9 @@ export async function renderArenaOgPng(data: ArenaOgData): Promise<Uint8Array> {
 
   drawKpiRow(s, [
     { label: 'TOTAL VALUE LOCKED', value: `${num(data.tvlSol, (n) => n.toFixed(2))} SOL`, sub: '100% Native Staked' },
-    { label: 'KINGMAKER RIGS', value: `${data.rigsCount}+ RIGS`, sub: `${data.activePools} Active Pools`, accent: C_GOLD },
+    { label: 'KINGMAKER RIGS', value: `${num(data.rigsCount, String)}+ RIGS`, sub: `${num(data.activePools, String)} Active Pools`, accent: C_GOLD },
     { label: 'BURNT toroSOL', value: num(data.burntToroSol, (n) => n.toFixed(2)), sub: 'Permanent Floor Lift', accent: C_CRIMSON },
-    { label: '24H DEX VOLUME', value: fmtCompactUsd(data.vol24hUsd), sub: 'Live Aggregated', accent: C_CYAN },
+    { label: '24H POOL VOLUME', value: fmtCompactUsd(data.vol24hUsd), sub: 'SOL / toroSOL on-chain', accent: C_CYAN },
   ])
 
   return encodePngRgba(s.data)
@@ -1037,15 +1037,15 @@ export interface ExploreOgAsset {
   badgeTone: 'emerald' | 'gold' | 'cyan' | 'crimson'
   floorText: string
   gainPct: number | null
-  feeBps: number
+  feeBps: number | null
   sparkline: number[]
 }
 
 export interface ExploreOgData {
   assets: ExploreOgAsset[]
   totalLaunches: number
-  totalRigs: number
-  orcaConfigs: number
+  totalRigs: number | null
+  orcaConfigs: number | null
 }
 
 function toneToColor(tone: ExploreOgAsset['badgeTone']): RGBA {
@@ -1065,7 +1065,7 @@ export async function renderExploreOgPng(data: ExploreOgData): Promise<Uint8Arra
     s,
     OG_WIDTH - 46,
     102,
-    `${data.totalLaunches} LIVE LAUNCHES  |  ${data.totalRigs}+ RIGS`,
+    `${data.totalLaunches} LIVE LAUNCHES  |  ${num(data.totalRigs, String)}+ RIGS`,
     C_GOLD,
     { fontSize: 14, height: 34, align: 'right', dot: true },
   )
@@ -1089,7 +1089,7 @@ export async function renderExploreOgPng(data: ExploreOgData): Promise<Uint8Arra
     // Symbol + badge
     drawText(s, a.symbol, 122, ry + 20, 26, C_WHITE, { weight: 0.13, letterSpacing: 0.04 })
     drawPill(s, 122, ry + 54, a.badge, accent, { fontSize: 12, height: 24, padX: 10 })
-    drawText(s, `${a.feeBps} BP T22 FEE`, 262, ry + 59, 13, C_MUTED, { weight: 0.10, letterSpacing: 0.06 })
+    drawText(s, `${show(a.feeBps, String, '--')} BP T22 FEE`, 262, ry + 59, 13, C_MUTED, { weight: 0.10, letterSpacing: 0.06 })
 
     // Live floor + gain
     drawText(s, 'LIVE FLOOR', 520, ry + 18, 12, C_MUTED, { weight: 0.11, letterSpacing: 0.10 })
@@ -1110,7 +1110,7 @@ export async function renderExploreOgPng(data: ExploreOgData): Promise<Uint8Arra
   s.fillRoundedRect(44, 574, OG_WIDTH - 88, 36, 10, C_CARD_INNER, C_CARD_INNER, C_BORDER, 1)
   drawText(
     s,
-    `0% WRAP MINT   |   ${data.orcaConfigs} ORCA CONFIGS   |   60/40 AUTO-POL   |   BURNT-toroSOL SINK`,
+    `0% WRAP MINT   |   ${num(data.orcaConfigs, String)} ORCA CONFIGS   |   60/40 AUTO-POL   |   BURNT-toroSOL SINK`,
     OG_WIDTH * 0.5,
     585,
     14,
@@ -1130,7 +1130,7 @@ export interface TokenOgData {
   floorText: string
   stackedText: string
   gainPct: number | null
-  feeBps: number
+  feeBps: number | null
   tvlText: string
   preset: string
   sparkline: number[]
@@ -1159,7 +1159,7 @@ export async function renderTokenOgPng(data: TokenOgData): Promise<Uint8Array> {
 
   let px = 48
   px += drawPill(s, px, 392, data.preset.toUpperCase(), accent, { fontSize: 14, height: 32 }) + 12
-  drawPill(s, px, 392, `${data.feeBps} BP T22 BURN`, C_EMERALD, { fontSize: 14, height: 32 })
+  drawPill(s, px, 392, `${show(data.feeBps, String, '--')} BP T22 BURN`, C_EMERALD, { fontSize: 14, height: 32 })
 
   drawFloorChart(s, 646, 114, 510, 340, data.sparkline, accent, {
     title: `${data.symbol} FLOOR CLIMB`,
@@ -1171,7 +1171,7 @@ export async function renderTokenOgPng(data: TokenOgData): Promise<Uint8Array> {
   drawKpiRow(s, [
     { label: 'LIVE FLOOR', value: data.floorText, sub: 'Deterministic Backing', accent: C_MINT },
     { label: 'COMPOUNDING', value: data.stackedText, sub: 'Up-Only Multiplier', accent },
-    { label: 'TRANSFER FEE', value: `${data.feeBps} BP`, sub: 'Auto Harvest & Burn', accent: C_GOLD },
+    { label: 'TRANSFER FEE', value: `${show(data.feeBps, String, '--')} BP`, sub: 'Auto Harvest & Burn', accent: C_GOLD },
     { label: 'TVL / ENGINE', value: data.tvlText, sub: data.preset, accent: C_CYAN },
   ])
 
@@ -1296,14 +1296,14 @@ export async function renderPortfolioOgPng(data: PortfolioOgData): Promise<Uint8
 }
 
 export interface FleetOgData {
-  toroRigs: number
-  activePools: number
-  orcaConfigs: number
-  kbiScore: number
-  protoRakePct: number
-  totalFills: number
-  detonations: number
-  snipeRatePct: number
+  toroRigs: number | null
+  activePools: number | null
+  orcaConfigs: number | null
+  kbiScore: number | null
+  protoRakePct: number | null
+  totalFills: number | null
+  detonations: number | null
+  snipeRatePct: number | null
   navSol: number | null
   sparkline: number[]
 }
@@ -1314,10 +1314,10 @@ export async function renderFleetOgPng(data: FleetOgData): Promise<Uint8Array> {
   drawTopBar(s, 'KINGMAKER FLEET', C_CRIMSON, 'torosol.fun/fleet')
 
   drawText(s, '24/7 ARB INDUCTION ENGINE', 46, 124, 17, C_GOLD, { weight: 0.115, letterSpacing: 0.12 })
-  drawText(s, `${data.toroRigs}+ RIGS`, 44, 158, 96, C_WHITE, { weight: 0.135, letterSpacing: 0.03, glow: true })
+  drawText(s, `${num(data.toroRigs, String)}+ RIGS`, 44, 158, 96, C_WHITE, { weight: 0.135, letterSpacing: 0.03, glow: true })
   drawText(
     s,
-    `${data.activePools} Pools  |  ${data.orcaConfigs} Configs  |  ${data.protoRakePct}% Proto25`,
+    `${num(data.activePools, String)} Pools  |  ${num(data.orcaConfigs, String)} Configs  |  ${num(data.protoRakePct, String)}% Proto25`,
     48,
     278,
     19,
@@ -1335,22 +1335,22 @@ export async function renderFleetOgPng(data: FleetOgData): Promise<Uint8Array> {
   )
 
   let px = 48
-  px += drawPill(s, px, 372, `KBI ${data.kbiScore.toFixed(1)}`, C_EMERALD, { fontSize: 14, height: 34 }) + 12
-  px += drawPill(s, px, 372, `${data.snipeRatePct.toFixed(1)}% SNIPE RATE`, C_GOLD, { fontSize: 14, height: 34 }) + 12
-  drawPill(s, px, 372, '100% PROTO25', C_CRIMSON, { fontSize: 14, height: 34 })
+  px += drawPill(s, px, 372, `KBI ${num(data.kbiScore, (n) => n.toFixed(1))}`, C_EMERALD, { fontSize: 14, height: 34 }) + 12
+  px += drawPill(s, px, 372, `${num(data.snipeRatePct, (n) => n.toFixed(1))}% SNIPE RATE`, C_GOLD, { fontSize: 14, height: 34 }) + 12
+  drawPill(s, px, 372, `${num(data.protoRakePct, String)}% PROTO25`, C_CRIMSON, { fontSize: 14, height: 34 })
 
   drawFloorChart(s, 646, 114, 510, 340, data.sparkline, C_GOLD, {
     title: 'FLEET NAV VELOCITY',
     rightLabel: `${num(data.navSol, (n) => n.toFixed(4))} SOL`,
     bottomLeft: 'CONTINUOUS ARB CAPTURE',
-    bottomRight: `${data.activePools} LIVE POOLS`,
+    bottomRight: `${num(data.activePools, String)} LIVE POOLS`,
   })
 
   drawKpiRow(s, [
-    { label: 'ARB FILLS', value: data.totalFills.toLocaleString('en-US'), sub: 'Verified Mainnet Swaps', accent: C_MINT },
-    { label: 'DETONATIONS', value: data.detonations.toLocaleString('en-US'), sub: '2bp Flash Windows', accent: C_CRIMSON },
-    { label: 'PROTO25 RAKE', value: `${data.protoRakePct}%`, sub: `${data.orcaConfigs} Controlled Configs`, accent: C_GOLD },
-    { label: 'LIVE FLOOR NAV', value: `${num(data.navSol, (n) => n.toFixed(4))} SOL`, sub: `KBI ${data.kbiScore.toFixed(1)} / 100`, accent: C_CYAN },
+    { label: 'ARB FILLS', value: num(data.totalFills, (n) => n.toLocaleString('en-US')), sub: 'Verified Mainnet Swaps', accent: C_MINT },
+    { label: 'DETONATIONS', value: num(data.detonations, (n) => n.toLocaleString('en-US')), sub: '2bp Flash Windows', accent: C_CRIMSON },
+    { label: 'PROTO25 RAKE', value: `${num(data.protoRakePct, String)}%`, sub: `${num(data.orcaConfigs, String)} Controlled Configs`, accent: C_GOLD },
+    { label: 'LIVE FLOOR NAV', value: `${num(data.navSol, (n) => n.toFixed(4))} SOL`, sub: `KBI ${num(data.kbiScore, (n) => n.toFixed(1))} / 100`, accent: C_CYAN },
   ])
 
   return encodePngRgba(s.data)
@@ -1358,10 +1358,10 @@ export async function renderFleetOgPng(data: FleetOgData): Promise<Uint8Array> {
 
 export interface LaunchpadOgData {
   mode: 'create' | 'router'
-  totalLaunches: number
+  totalLaunches: number | null
   topFloorGainPct: number | null
   topSymbol: string
-  activePools: number
+  activePools: number | null
   navSol: number | null
 }
 
@@ -1406,7 +1406,7 @@ export async function renderLaunchpadOrRouterOgPng(data: LaunchpadOgData): Promi
     s,
     isCreate
       ? '0% Wrap Mint. PDA-Owned 60/40 Auto-POL. Burnt-toroSOL Sink.'
-      : `Exact post-T22-fee quotes across ${Math.max(195, data.activePools)}+ Orca pools in 1x 4KB TxV1.`,
+      : `Exact post-T22-fee quotes across Orca pools in 1x 4KB TxV1.`,
     48,
     300,
     15,
@@ -1459,10 +1459,10 @@ export async function renderLaunchpadOrRouterOgPng(data: LaunchpadOgData): Promi
   }
 
   drawKpiRow(s, [
-    { label: 'LIVE LAUNCHES', value: `${data.totalLaunches} ASSETS`, sub: '100% On-Chain Verified', accent: C_GOLD },
+    { label: 'LIVE LAUNCHES', value: `${num(data.totalLaunches, String)} ASSETS`, sub: '100% On-Chain Verified', accent: C_GOLD },
     { label: 'TOP LIVE FLOOR', value: fmtGain(data.topFloorGainPct), sub: `${data.topSymbol} (${num(data.navSol, (n) => n.toFixed(4))} SOL)`, accent: C_MINT },
     { label: 'WRAP / MINT FEE', value: '0.00%', sub: 'Zero Entry Slippage', accent: C_CYAN },
-    { label: 'ACTIVE POOLS', value: `${data.activePools} POOLS`, sub: 'Permissionless Routing', accent: C_CRIMSON },
+    { label: 'ACTIVE POOLS', value: `${num(data.activePools, String)} POOLS`, sub: 'Permissionless Routing', accent: C_CRIMSON },
   ])
 
   return encodePngRgba(s.data)

@@ -3,6 +3,7 @@
 // directly via read-only RPC (`getProgramAccounts` + batched `getMultipleAccounts`).
 // ZERO KV writes, 15s isolate TTL, bit-exact with `toro-protocol` Rust Pod layouts!
 
+import { finiteOrNull } from '../../src/lib/nullable'
 import {
   ADDR,
   MONOLITH_BOOTSTRAPPED_ASSETS,
@@ -376,7 +377,7 @@ export function backingInSol(
 
 /** The stored row has no way to say "unknown", so a partial read is never written over a measured one. */
 async function persistKnown(store: IndexerStore, patch: Partial<StoredLaunchedAsset> & { mint: string }): Promise<void> {
-  if (patch.navFloor === undefined || patch.spotPrice === undefined || patch.tvlSol === undefined) return
+  if (patch.currentFeeBps == null || patch.navFloor === undefined || patch.spotPrice === undefined || patch.tvlSol === undefined) return
   await store.upsertAsset(patch)
 }
 
@@ -786,7 +787,7 @@ export async function discoverLiveToroProtocolAssets(
       : Promise.resolve({ value: [] }),
     rpcCall<{ epoch: number; slotIndex?: number; slotsInEpoch?: number }>(env, 'getEpochInfo', [
       { commitment: 'confirmed' },
-    ]).catch(() => ({ epoch: 1102, slotIndex: 0, slotsInEpoch: 432_000 })),
+    ]).catch(() => null),
   ])
 
   const getRaw = (k: string): Uint8Array | null => {
@@ -796,7 +797,7 @@ export async function discoverLiveToroProtocolAssets(
     return b64 ? base64ToBytes(b64) : null
   }
 
-  const curEpoch = Number(epochInfo?.epoch ?? 1102)
+  const curEpoch = finiteOrNull(epochInfo?.epoch)
   const epochMeta = {
     epoch: curEpoch,
     slotIndex: epochInfo?.slotIndex,
@@ -853,7 +854,7 @@ export async function discoverLiveToroProtocolAssets(
 
     const navFloor = sp ? roundNum(sp.navSol, 6) : undefined
     const tvlSol = sp ? roundNum(Number(sp.totalLamports) / 1e9, 4) : undefined
-    const feeBps = parsedMint?.transferFeeBps ?? lst.transferFeeBps
+    const feeBps = parsedMint?.transferFeeBps ?? null
     const symbol = t22Meta.symbol || `toroLST-${lst.mint.slice(0, 4)}`
     const name = t22Meta.name || `toroLST (${lst.mint.slice(0, 6)})`
     resolvedSymByMint.set(lst.mint, symbol)
@@ -1038,7 +1039,7 @@ export async function discoverLiveToroProtocolAssets(
       torosolPool: isNonZeroPk(pair?.whirlpool) ? pair!.whirlpool : liveWp || '',
       aggroPreset: aggroU8ToName(wv.aggroPreset),
       feeMode: pair ? feeModeU8ToName(pair.feeMode) : 'AutoTwap',
-      currentFeeBps: parsedMint?.transferFeeBps ?? wv.protocolFeeBps,
+      currentFeeBps: parsedMint?.transferFeeBps ?? null,
       nextEpochFeeBps: parsedMint?.nextEpochFeeBps ?? null,
       nextFeeEpoch: parsedMint?.nextFeeEpoch ?? null,
       scheduledFeeEtaHours: parsedMint?.scheduledFeeEtaHours ?? null,
@@ -1133,7 +1134,7 @@ export async function discoverLiveToroProtocolAssets(
   }
   for (const sa of storedForPinocchio) {
     if (sa.kind !== 'WRAPPED_SPL_T22' || seenUpsertMints.has(sa.mint)) continue
-    if (sa.currentFeeBps <= 1000 && sa.burnShareBps !== 10_000) continue
+    if ((sa.currentFeeBps ?? 0) <= 1000 && sa.burnShareBps !== 10_000) continue
     try {
       const [bpPk] = derivePinocchioBackpointerPda(new PublicKey(sa.mint))
       const bpAddr = bpPk.toBase58()
@@ -1224,7 +1225,7 @@ export async function discoverLiveToroProtocolAssets(
         const wrappedSupply = parsedMint?.supply ?? 0n
         const escrowRead = Boolean(escData && escData.length >= 72)
         const navFloor = wrapNav(escrowRead && parsedMint !== null, escrowBal, wrappedSupply)
-        const feeBps = parsedMint?.transferFeeBps ?? 2500
+        const feeBps = parsedMint?.transferFeeBps ?? null
         const img = await resolveImageUrlFromMetadataUri(env, t22Meta.uri, pl.wrappedMint)
         const dec = bp.decimals ?? 9
         const escrowUi = Number(escrowBal) / 10 ** dec
@@ -1296,7 +1297,7 @@ export async function discoverLiveToroProtocolAssets(
     const poolHasLiq = Boolean(
       poolBytes && poolBytes.length >= 65 && (readU64LE(poolBytes, 49) > 0n || readU64LE(poolBytes, 57) > 0n),
     )
-    const feeBps = parsedMint?.transferFeeBps ?? boot.feeBps
+    const feeBps = parsedMint?.transferFeeBps ?? null
     const pendingWithheld = parsedMint?.withheldInMint ?? 0n
     const bootSupply = parsedMint?.supply ?? 0n
     const pendingLiftPct =

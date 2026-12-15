@@ -1,6 +1,7 @@
 // Zero-KV-Cap Storage Adapter (Cloudflare D1 + SQLite-DO + Isolate Memory Fallback + 5s Edge Cache)
 // Guarantees ZERO KV writes on reads or indexer updates.
 
+import { finiteOrNull } from '../../src/lib/nullable'
 import { ADDR, type WorkerEnv } from './_shared'
 import { CANONICAL_TOROSOL_AVATAR_URL, CANONICAL_TOROSOL_METADATA_URL } from './_mediaStore'
 
@@ -63,12 +64,12 @@ export type FeeLeverModeName = 'CreatorSet' | 'AutoTwap' | 'Hybrid'
 export type AssetKindName = 'TOROSOL' | 'LAUNCHED_LST' | 'WRAPPED_SPL_T22'
 
 export interface AssetFeeRails {
-  transferFeeBps: number
+  transferFeeBps: number | null
   nextEpochTransferFeeBps: number | null
   nextTransferFeeEpoch: number | null
   scheduledFeeEtaHours: number | null
-  solDepositFeeBps: number
-  solWithdrawalFeeBps: number
+  solDepositFeeBps: number | null
+  solWithdrawalFeeBps: number | null
   nextSolWithdrawalFeeBps: number | null
   wrapFeeBps: number
   unwrapFeeBps: number
@@ -88,7 +89,7 @@ export interface StoredLaunchedAsset {
   torosolPool: string
   aggroPreset: AggroPresetName
   feeMode: FeeLeverModeName
-  currentFeeBps: number
+  currentFeeBps: number | null
   navFloor: number
   spotPrice: number
   tvlSol: number
@@ -145,7 +146,7 @@ export const INITIAL_TOROSOL_ASSET: StoredLaunchedAsset = {
   torosolPool: ADDR.ORCA_SOL_POOL,
   aggroPreset: 'MostAggro',
   feeMode: 'AutoTwap',
-  currentFeeBps: 200,
+  currentFeeBps: null,
   // Placeholders for NOT NULL columns. /api/assets shows live reads, or unknown for old rows.
   navFloor: 1,
   spotPrice: 1,
@@ -435,7 +436,7 @@ function createMemoryStore(): IndexerStore {
             : (patch.torosolPool ?? prev?.torosolPool ?? ADDR.ORCA_SOL_POOL),
         aggroPreset: patch.aggroPreset ?? prev?.aggroPreset ?? 'Balanced',
         feeMode: patch.feeMode ?? prev?.feeMode ?? 'AutoTwap',
-        currentFeeBps: safeNonNeg(patch.currentFeeBps ?? prev?.currentFeeBps, 200),
+        currentFeeBps: finiteOrNull(patch.currentFeeBps ?? prev?.currentFeeBps),
         navFloor: nextNav,
         spotPrice: Math.max(nextSpot, nextNav),
         tvlSol: patch.tvlSol !== undefined ? safeNonNeg(patch.tvlSol, 0) : safeNonNeg(prev?.tvlSol, 0),
@@ -745,7 +746,8 @@ function createD1Store(db: D1Database): IndexerStore {
 
     async upsertAsset(patch: Partial<StoredLaunchedAsset> & { mint: string }): Promise<StoredLaunchedAsset> {
       const merged = await memMirror.upsertAsset(patch)
-      if (!isD1StoreUsable()) return merged
+      // The fee column is NOT NULL, so a row with an unread fee stays in memory.
+      if (!isD1StoreUsable() || merged.currentFeeBps === null) return merged
       // Deduplicate identical asset writes within 60s to preserve D1 daily write budget
       const nowMs = Date.now()
       const fp = `${merged.symbol}|${merged.currentFeeBps}|${roundNum(merged.navFloor, 6)}|${roundNum(merged.spotPrice, 6)}|${roundNum(merged.tvlSol, 4)}|${roundNum(merged.totalBurned, 6)}|${roundNum(merged.totalToroSolBurned, 6)}|${merged.imageUrl}|${merged.torosolPool}`
@@ -835,7 +837,7 @@ function createD1Store(db: D1Database): IndexerStore {
           torosolPool: String(r.torosol_pool ?? ADDR.ORCA_SOL_POOL),
           aggroPreset: (String(r.aggro_preset ?? 'Balanced') as AggroPresetName),
           feeMode: (String(r.fee_mode ?? 'AutoTwap') as FeeLeverModeName),
-          currentFeeBps: safeNonNeg(r.current_fee_bps, 200),
+          currentFeeBps: finiteOrNull(r.current_fee_bps),
           navFloor: safePositive(r.nav_floor, 1),
           spotPrice: safePositive(r.spot_price, 1),
           tvlSol: safeNonNeg(r.tvl_sol, 0),
@@ -880,7 +882,7 @@ function createD1Store(db: D1Database): IndexerStore {
             torosolPool: String(r.torosol_pool ?? ADDR.ORCA_SOL_POOL),
             aggroPreset: (String(r.aggro_preset ?? 'Balanced') as AggroPresetName),
             feeMode: (String(r.fee_mode ?? 'AutoTwap') as FeeLeverModeName),
-            currentFeeBps: safeNonNeg(r.current_fee_bps, 200),
+            currentFeeBps: finiteOrNull(r.current_fee_bps),
             navFloor: safePositive(r.nav_floor, 1),
             spotPrice: safePositive(r.spot_price, 1),
             tvlSol: safeNonNeg(r.tvl_sol, 0),

@@ -115,34 +115,6 @@ export interface HolderLeaderboardPayload {
   entries: HolderEntry[]
 }
 
-export interface Vol24hBreakdown {
-  solToroUsd: number
-  usdcToroUsd: number
-  tier0Usd?: number
-  tier2Usd?: number
-  tier3bUsd?: number
-  tier4aUsd?: number
-  tier4bUsd?: number
-  tier4cUsd?: number
-  trackedPoolCount?: number
-  source:
-    | 'geckoterminal-multi'
-    | 'geckoterminal-token'
-    | 'geckoterminal-cached'
-    | 'gecko-cached'
-    | 'jupiter-cached'
-    | 'jupiter-live'
-    | 'cached'
-    | 'live'
-    | 'stale-retained'
-    | 'unavailable'
-    | (string & {})
-  cachedAgeSec: number
-  updatedAt: string
-  recentWindowUsd?: number
-  recentWindowTxs?: number
-}
-
 export interface ArenaState {
   fetchedAt: string
   protocol?: {
@@ -205,20 +177,22 @@ export interface ArenaState {
     navGainPct: number
     /** Null when no volume source answered. */
     vol24hUsd: number | null
-    vol24hSource?: Vol24hBreakdown['source']
-    vol24hUpdatedAt?: string
-    vol24hBreakdown?: Vol24hBreakdown
+    vol24hSource?: 'onchain' | 'unavailable' | (string & {})
+    vol24hUpdatedAt?: string | null
   }
   backing: {
     tvlSol: number
     tvlUsd: number
     poolTokenSupply: number
+    /** Read from the stake pool account. Missing on answers cached by older versions. */
+    solDepositFeeBps?: number | null
+    solWithdrawalFeeBps?: number | null
     mintSupply: number | null
     supplyDrift: number | null
     reserveSol: number
     liquidReserveSol?: number
     operatorSol: number
-    transferFeeBps: number
+    transferFeeBps: number | null
     nextEpochFeeBps?: number | null
     nextFeeEpoch?: number | null
     scheduledFeeEtaHours?: number | null
@@ -820,7 +794,7 @@ export interface ProtocolEventItem {
   amountOut: number
   toroBurned: number
   navAfter: number | null
-  feeBps: number
+  feeBps: number | null
   label: string
   detail: string
   isNew?: boolean
@@ -847,7 +821,7 @@ export interface LaunchedAssetItem {
   torosolPool: string
   aggroPreset: AggroPresetKey
   feeMode: FeeLeverModeKey
-  currentFeeBps: number
+  currentFeeBps: number | null
   navFloorSol: number | null
   spotPriceSol: number | null
   premiumBps: number | null
@@ -897,12 +871,12 @@ export interface LaunchedAssetItem {
     auditStatus: string
   }
   feeRails?: {
-    transferFeeBps: number
+    transferFeeBps: number | null
     nextEpochTransferFeeBps: number | null
     nextTransferFeeEpoch: number | null
     scheduledFeeEtaHours: number | null
-    solDepositFeeBps: number
-    solWithdrawalFeeBps: number
+    solDepositFeeBps: number | null
+    solWithdrawalFeeBps: number | null
     nextSolWithdrawalFeeBps: number | null
     wrapFeeBps: number
     unwrapFeeBps: number

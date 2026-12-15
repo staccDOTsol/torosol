@@ -295,7 +295,7 @@ export interface SimulateDeltaNeutralTorosolInput {
   /** Reserve buffer in bps (default 200 = 2%) */
   reserveBufferBps?: number
   /** Live on-chain toroSOL Token-2022 transfer fee in bps (dynamic per epoch) */
-  torosolT22FeeBps?: number
+  torosolT22FeeBps: number
   /** Annualized toroSOL NAV yield in pct (e.g. 162.76) */
   torosolNavApyPct?: number
   /** Annualized CLMM LP fee APR in pct (e.g. 42) */
@@ -372,7 +372,7 @@ export function simulateDeltaNeutralTorosolLp(
         ? 10_000
         : 5_000
   const reserveBufferBps = Math.max(0, Math.min(5_000, Math.round(input.reserveBufferBps ?? 200)))
-  const t22FeeBps = Math.max(0, Math.min(2_000, Math.round(input.torosolT22FeeBps ?? 500)))
+  const t22FeeBps = Math.max(0, Math.min(2_000, Math.round(input.torosolT22FeeBps)))
   const marginfiBorrowBps =
     mode === 'marginfi_hybrid_gamma'
       ? Math.max(0, Math.min(7_500, Math.round(input.marginfiBorrowBps ?? 4_000)))

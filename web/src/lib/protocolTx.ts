@@ -47,7 +47,7 @@ export interface RouterTokenOption {
   tvlUsd?: number | null
   kind: 'NATIVE' | 'TOROSOL' | 'LST' | 'STABLE' | 'WRAPPED' | 'CUSTOM'
   decimals: number
-  t22FeeBps: number
+  t22FeeBps: number | null
   /** Null = no live price. Quotes that need it return null instead of an amount. */
   usdPrice: number | null
   solPerToken: number | null
@@ -172,7 +172,7 @@ export function buildRouterTokenCatalog(args: {
   assets: LaunchedAssetItem[]
   navSol: number | null
   solUsd: number | null
-  t22Bps: number
+  t22Bps: number | null
 }): RouterTokenOption[] {
   const { assets, navSol, solUsd, t22Bps } = args
   const assetByMint = new Map<string, LaunchedAssetItem>()
@@ -181,7 +181,7 @@ export function buildRouterTokenCatalog(args: {
   const toroAsset = assetByMint.get(CHAIN.TORO_MINT)
   const liveToroNav = firstKnown(toroAsset?.navFloorSol, navSol)
   const liveToroFeeBps =
-    toroAsset && Number.isFinite(toroAsset.currentFeeBps) ? toroAsset.currentFeeBps : t22Bps
+    firstKnown(t22Bps, toroAsset?.currentFeeBps)
 
   const base: RouterTokenOption[] = [
     {
@@ -322,7 +322,7 @@ export interface LocalRouteQuote {
   inUsdValue: number | null
   netReceived: number | null
   netReceivedUsd: number | null
-  effectiveT22Bps: number
+  effectiveT22Bps: number | null
   poolFeeBps: number
   burntToroSink: number | null
   routeKind: string
@@ -343,7 +343,9 @@ export function computeLocalRouteQuote(args: {
   const byMint = new Map(catalog.map((t) => [t.mint, t]))
   const inUsdValue = times(amt, inTok.usdPrice)
   const over = (a: number | null, b: number | null) => derive([a, b], (x, y) => (y > 0 ? x / y : NaN))
-  const afterT22 = (a: number | null, bps: number) => derive([a], (x) => (bps > 0 ? calcT22CeilingFee(x, bps).net : x))
+  const afterT22 = (a: number | null, bps: number | null) =>
+    derive([a, bps], (x, b) => (b > 0 ? calcT22CeilingFee(x, b).net : x))
+  const plus = (a: number | null, b: number | null) => derive([a, b], (x, y) => x + y)
 
   // 1. Direct SOL -> toroSOL or SOL -> LaunchedLst (0% NAV DepositSol)
   if (inTok.mint === CHAIN.WSOL_MINT && (outTok.mint === CHAIN.TORO_MINT || outTok.kind === 'LST')) {
@@ -398,7 +400,7 @@ export function computeLocalRouteQuote(args: {
   }
   if (wrapChain.length > 0 && wrapChain[0]?.underlyingMint === inTok.mint) {
     let curAmt: number | null = amt
-    let totalT22Bps = 0
+    let totalT22Bps: number | null = 0
     const hops: LocalRouteQuote['hops'] = [{ label: inTok.symbol, detail: 'Input' }]
     for (let i = 0; i < wrapChain.length; i++) {
       const layer = wrapChain[i]!
@@ -406,7 +408,7 @@ export function computeLocalRouteQuote(args: {
       // Transferring T22 underlying into WrapVault escrow incurs prevTok's T22 transfer fee (burned into floor!)
       const feeBps = prevTok.t22FeeBps
       const afterFee = afterT22(curAmt, feeBps)
-      totalT22Bps += feeBps
+      totalT22Bps = plus(totalT22Bps, feeBps)
       curAmt = over(afterFee, layer.floorInUnderlying)
       hops.push({
         label: layer.symbol,
@@ -439,7 +441,7 @@ export function computeLocalRouteQuote(args: {
   }
   if (unwrapChain.length > 0 && unwrapChain[unwrapChain.length - 1]?.underlyingMint === outTok.mint) {
     let curAmt: number | null = amt
-    let totalT22Bps = 0
+    let totalT22Bps: number | null = 0
     const hops: LocalRouteQuote['hops'] = [{ label: inTok.symbol, detail: 'Wrapped input' }]
     for (let i = 0; i < unwrapChain.length; i++) {
       const layer = unwrapChain[i]!
@@ -448,7 +450,7 @@ export function computeLocalRouteQuote(args: {
       const grossUnderlying: number | null = times(curAmt, layer.floorInUnderlying)
       const nextFeeBps = nextTok.t22FeeBps
       const netUnderlying = afterT22(grossUnderlying, nextFeeBps)
-      totalT22Bps += nextFeeBps
+      totalT22Bps = plus(totalT22Bps, nextFeeBps)
       curAmt = netUnderlying
       hops.push({
         label: nextTok.symbol,
@@ -483,7 +485,7 @@ export function computeLocalRouteQuote(args: {
       c = c.underlyingMint ? byMint.get(c.underlyingMint) : undefined
     }
     let curAmt = usdcAfterSwap
-    let totalT22Bps = 0
+    let totalT22Bps: number | null = 0
     const hops: LocalRouteQuote['hops'] = [
       { label: 'SOL', detail: 'Native SOL' },
       { label: 'USDC', detail: 'Orca 4bp', accent: 'cyan' },
@@ -492,7 +494,7 @@ export function computeLocalRouteQuote(args: {
       const layer = layers[i]!
       const prevFee = i === 0 ? 0 : layers[i - 1]!.t22FeeBps
       const afterFee = afterT22(curAmt, prevFee)
-      totalT22Bps += prevFee
+      totalT22Bps = plus(totalT22Bps, prevFee)
       curAmt = over(afterFee, layer.floorInUnderlying)
       hops.push({
         label: layer.symbol,
@@ -517,7 +519,7 @@ export function computeLocalRouteQuote(args: {
   if (inTok.isWrap && USD_STABLE_MINTS.has(inTok.rootUnderlyingMint || '') && outTok.mint === CHAIN.WSOL_MINT) {
     const poolFeeBps = 4
     let curAmt: number | null = amt
-    let totalT22Bps = 0
+    let totalT22Bps: number | null = 0
     let c: RouterTokenOption | undefined = inTok
     const seenL = new Set<string>()
     const hops: LocalRouteQuote['hops'] = [{ label: inTok.symbol, detail: 'Wrapped input' }]
@@ -525,9 +527,9 @@ export function computeLocalRouteQuote(args: {
       seenL.add(c.mint)
       const nextTok = byMint.get(c.underlyingMint)
       const gross: number | null = times(curAmt, c.floorInUnderlying)
-      const nextFee = nextTok?.t22FeeBps ?? 0
+      const nextFee: number | null = nextTok ? nextTok.t22FeeBps : 0
       curAmt = afterT22(gross, nextFee)
-      totalT22Bps += nextFee
+      totalT22Bps = plus(totalT22Bps, nextFee)
       hops.push({
         label: nextTok?.symbol ?? 'USDC',
         detail: '62c8kgj1 Unwrap',
@@ -558,7 +560,7 @@ export function computeLocalRouteQuote(args: {
   ) {
     const routerFeeBps = 10
     const effectiveT22Bps = inTok.t22FeeBps
-    const afterIn = effectiveT22Bps > 0 ? calcT22CeilingFee(amt, effectiveT22Bps).net : amt
+    const afterIn = afterT22(amt, effectiveT22Bps)
     const afterInUsd = times(afterIn, inTok.usdPrice)
     const netOut = over(times(afterInUsd, 1 - routerFeeBps / 10_000), outTok.usdPrice)
     const burntToroSink = derive([inUsdValue, args.solUsd, navSol], (v, p, n) => (v * routerFeeBps) / 10_000 / p / n)
@@ -581,7 +583,7 @@ export function computeLocalRouteQuote(args: {
 
   // 7. General USD-normalized multi-hop route via toroSOL / Orca / 62c8kgj1
   const poolFeeBps = inTok.mint === CHAIN.WSOL_MINT && outTok.mint === CHAIN.USDC_MINT ? 4 : 30
-  const effectiveT22Bps = inTok.t22FeeBps + outTok.t22FeeBps
+  const effectiveT22Bps = plus(inTok.t22FeeBps, outTok.t22FeeBps)
   const grossOut = over(times(inUsdValue, 1 - poolFeeBps / 10_000), outTok.usdPrice)
   const netOut = afterT22(grossOut, effectiveT22Bps)
   const burntToroSink =

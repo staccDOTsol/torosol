@@ -87,7 +87,6 @@ export const CHAIN = {
 
 export const LINKS = {
   JUPITER: `https://jup.ag/tokens/${CHAIN.TORO_MINT}`,
-  ORCA_SOL_GECKO: `https://www.geckoterminal.com/solana/pools/${CHAIN.ORCA_SOL_POOL}`,
   ORCA_APP: `https://www.orca.so/?tokenIn=${CHAIN.WSOL_MINT}&tokenOut=${CHAIN.TORO_MINT}`,
   SOLSCAN_MINT: `https://solscan.io/token/${CHAIN.TORO_MINT}`,
   SOLSCAN_PROTOCOL: `https://solscan.io/account/${CHAIN.TORO_PROTOCOL_PROGRAM}`,

@@ -24,6 +24,11 @@ export function show(v: number | null | undefined, fmt: (n: number) => string, m
   return v === null || v === undefined || !Number.isFinite(v) ? missing : fmt(v)
 }
 
+/** A fee in percent without padding zeros, or a dash when it has not been read. */
+export function feePct(bps: number | null | undefined): string {
+  return show(bps, (n) => `${Number((n / 100).toFixed(2))}%`)
+}
+
 /** First known value. Unlike `||`, a real zero wins over later candidates. */
 export function firstKnown(...vals: Array<number | null | undefined>): number | null {
   for (const v of vals) if (v !== null && v !== undefined && Number.isFinite(v)) return v

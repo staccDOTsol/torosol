@@ -1,4 +1,4 @@
-import { derive, firstKnown, show } from '../lib/nullable'
+import { derive, firstKnown, show, feePct } from '../lib/nullable'
 import { useEffect, useMemo, useState } from 'react'
 import {
   ArrowRightLeft,
@@ -19,6 +19,7 @@ import { buildCurrentHowShareUrl } from './HowCursorTour'
 import { TokenAvatar } from './TokenAvatar'
 import { TokenSelector } from './TokenSelector'
 import { TradingViewWrapChart } from './TradingViewWrapChart'
+import { usePhone } from '../hooks/usePhone'
 import type {
   ArenaState,
   CandleBurnMarker,
@@ -118,13 +119,13 @@ export function TerminalChartView({
   const [detailsOpen, setDetailsOpen] = useState(action === 'crank' || action === 'wrap')
   const [cranking, setCranking] = useState(false)
   const [crankMsg, setCrankMsg] = useState<{ ok: boolean; text: string; sig?: string } | null>(null)
-  const [creatorFeeDraft, setCreatorFeeDraft] = useState<number>(asset.currentFeeBps || 200)
+  const [creatorFeeDraft, setCreatorFeeDraft] = useState<number | null>(asset.currentFeeBps)
   const [creatorBusy, setCreatorBusy] = useState(false)
   const [creatorMsg, setCreatorMsg] = useState<{ ok: boolean; text: string; sig?: string } | null>(null)
   const [confirmRenounce, setConfirmRenounce] = useState(false)
 
   useEffect(() => {
-    setCreatorFeeDraft(asset.currentFeeBps || 200)
+    setCreatorFeeDraft(asset.currentFeeBps)
     setConfirmRenounce(false)
     setCreatorMsg(null)
     setCrankMsg(null)
@@ -134,6 +135,7 @@ export function TerminalChartView({
     if (action === 'crank' || action === 'wrap') setDetailsOpen(true)
   }, [action])
 
+  const phone = usePhone()
   const isToroSol = mint === CHAIN.TORO_MINT
   const isWrapAsset = asset.kind === 'WRAPPED_SPL_T22'
   const formatFloorMetric = (v: number | null) => show(v, (n) => (isWrapAsset ? `${n.toFixed(4)}x` : `${n.toFixed(4)} SOL`))
@@ -161,8 +163,8 @@ export function TerminalChartView({
     connectedWallet && asset.onChainCreator && !asset.creatorRenounced && connectedWallet === asset.onChainCreator,
   )
   const liveFeeBps = isToroSol
-    ? (state?.backing.transferFeeBps ?? asset.currentFeeBps ?? 200)
-    : (asset.currentFeeBps ?? 200)
+    ? firstKnown(state?.backing.transferFeeBps, asset.currentFeeBps)
+    : firstKnown(asset.currentFeeBps)
   const nextEpochFeeBps = isToroSol
     ? (state?.backing.nextEpochFeeBps ?? asset.nextEpochFeeBps ?? null)
     : (asset.nextEpochFeeBps ?? null)
@@ -298,15 +300,96 @@ export function TerminalChartView({
         assets,
         navSol: state?.prices.navSol ?? null,
         solUsd: state?.prices.solUsd ?? null,
-        t22Bps: state?.backing.transferFeeBps ?? liveFeeBps,
+        t22Bps: liveFeeBps,
       }),
-    [assets, state?.prices.navSol, state?.prices.solUsd, state?.backing.transferFeeBps, liveFeeBps],
+    [assets, state?.prices.navSol, state?.prices.solUsd, liveFeeBps],
+  )
+
+  const composableDock = (
+      <section className="card x402-composable-card" aria-label="Live Composable toroSOL Protocols">
+        <div className="x402-comp-block">
+          <div className="x402-comp-head">
+            <div className="x402-comp-title">
+              <Shield size={15} style={{ color: 'var(--emerald)' }} />
+              <strong>Wave 3 Blender Suite</strong>
+              <span className="x402-live-pill emerald">
+                <i className="x402-dot" />
+                4/4 sBPFv3 LIVE
+              </span>
+            </div>
+            <a href="/blender/" className="x402-jump-chip emerald">
+              <span>Open /blender/</span>
+              <ExternalLink size={11} />
+            </a>
+          </div>
+          <div className="x402-prog-row">
+            {[
+              ['Vault #1', CHAIN.BLENDER_TOROSOL_VAULT],
+              ['Venue Mkt', CHAIN.BLENDER_TOROSOL_VENUE_MARKET],
+              ['Short 3x', CHAIN.BLENDER_TOROSOL_SHORT_POOL],
+              ['Binary #1', CHAIN.BLENDER_TOROSOL_BINARY_MARKET],
+            ].map(([lbl, addr]) => (
+              <a
+                key={addr}
+                href={`https://solscan.io/account/${addr}`}
+                target="_blank"
+                rel="noreferrer"
+                className="x402-prog-chip"
+              >
+                <span>{lbl}</span>
+                <code>{addr.slice(0, 6)}...</code>
+              </a>
+            ))}
+          </div>
+        </div>
+
+        <div className="x402-comp-divider" aria-hidden="true" />
+
+        <div className="x402-comp-block">
+          <div className="x402-comp-head">
+            <div className="x402-comp-title">
+              <Flame size={15} style={{ color: 'var(--gold)' }} />
+              <strong>Stars War #1123 · toroSOL Pot</strong>
+              <span className="x402-live-pill gold">LIVE ON MAINNET</span>
+            </div>
+            <a
+              href="https://starswar.holosol.xyz"
+              target="_blank"
+              rel="noreferrer"
+              className="x402-jump-chip gold"
+            >
+              <span>Play #1123</span>
+              <ExternalLink size={11} />
+            </a>
+          </div>
+          <div className="x402-prog-row">
+            <a
+              href="https://solscan.io/account/EX9XUyZ7aVTn8j2JY9nFK7pPzxgWroeoZwa6By5rRp45"
+              target="_blank"
+              rel="noreferrer"
+              className="x402-prog-chip gold"
+            >
+              <span>Pot PDA</span>
+              <code>EX9XUy...Rp45</code>
+            </a>
+            <a
+              href={`https://solscan.io/account/${CHAIN.TORO_PROTOCOL_V2_CONFIG}`}
+              target="_blank"
+              rel="noreferrer"
+              className="x402-prog-chip cyan"
+            >
+              <span>toro_protocol v2 Config</span>
+              <code>BGVjJc...VR1g</code>
+            </a>
+          </div>
+        </div>
+      </section>
   )
 
   return (
     <div className="v2-terminal-wrap">
       {/* COMPACT HERO STRIP (<= 76px): Token + Floor + 1 Plain Sentence */}
-      <section className="card d4-hero-strip" aria-label="Token summary">
+      <section className={`card d4-hero-strip ${isToroSol ? 'is-toro' : ''}`} aria-label="Token summary">
         <div className="d4-hero-left">
           <TokenAvatar
             src={asset.imageUrl}
@@ -338,8 +421,8 @@ export function TerminalChartView({
             </div>
             <div className="d4-hero-sub">
               {isWrapAsset
-                ? `100% escrow-backed · ${(liveFeeBps / 100).toFixed(0)}% T22 burn -> floor up-only`
-                : `100% SOL-backed (SP12tWFx) · ${(liveFeeBps / 100).toFixed(0)}% T22 burn -> floor up-only`}
+                ? `100% escrow-backed · ${feePct(liveFeeBps)} T22 burn -> floor up-only`
+                : `100% SOL-backed (SP12tWFx) · ${feePct(liveFeeBps)} T22 burn -> floor up-only`}
             </div>
           </div>
         </div>
@@ -357,7 +440,7 @@ export function TerminalChartView({
       </section>
 
       {/* MAIN 2-COLUMN STAGE: CHART LEFT, BUY/SELL RIGHT (MOBILE: BUY FIRST!) */}
-      <section className="v2-terminal-grid">
+      <section className={`v2-terminal-grid ${isToroSol ? 'is-toro' : ''}`}>
         <div className="card v2-chart-card">
           {/* Clean Chart Toolbar: Hover Prices + 4 Timeframes + Swap/Share */}
           <div className="v2-chart-toolbar">
@@ -502,7 +585,7 @@ export function TerminalChartView({
                 <div className="d4-tiny-meta">
                   <span className="muted">Transfer Fee</span>
                   <strong>
-                    {(liveFeeBps / 100).toFixed(liveFeeBps % 100 === 0 ? 0 : 2)}%
+                    {feePct(liveFeeBps)}
                     {nextEpochFeeBps != null && nextEpochFeeBps !== liveFeeBps && (
                       <small className="gold" style={{ marginLeft: 5 }}>
                         (Next Ep {nextFeeEpoch}
@@ -640,7 +723,7 @@ export function TerminalChartView({
                     <div className="d4-tiny-meta">
                       <span className="muted">Transfer Fee</span>
                       <strong>
-                        {(asset.feeRails.transferFeeBps / 100).toFixed(2)}% ({asset.feeRails.transferFeeBps}bp)
+                        {feePct(asset.feeRails.transferFeeBps)}
                       </strong>
                     </div>
                     <div className="d4-tiny-meta">
@@ -648,7 +731,7 @@ export function TerminalChartView({
                       <strong>
                         {isWrapAsset
                           ? `${(asset.feeRails.wrapFeeBps / 100).toFixed(2)}%`
-                          : `${(asset.feeRails.solDepositFeeBps / 100).toFixed(2)}%`}
+                          : show(asset.feeRails.solDepositFeeBps, (n) => `${(n / 100).toFixed(2)}%`)}
                       </strong>
                     </div>
                     <div className="d4-tiny-meta">
@@ -656,7 +739,7 @@ export function TerminalChartView({
                       <strong>
                         {isWrapAsset
                           ? `${(asset.feeRails.unwrapFeeBps / 100).toFixed(2)}%`
-                          : `${(asset.feeRails.solWithdrawalFeeBps / 100).toFixed(2)}%`}
+                          : show(asset.feeRails.solWithdrawalFeeBps, (n) => `${(n / 100).toFixed(2)}%`)}
                         {asset.feeRails.nextSolWithdrawalFeeBps != null &&
                           asset.feeRails.nextSolWithdrawalFeeBps !== asset.feeRails.solWithdrawalFeeBps && (
                             <small className="gold" style={{ marginLeft: 4 }}>
@@ -702,20 +785,20 @@ export function TerminalChartView({
                   >
                     <div className="d4-details-h">Creator Controls</div>
                     <div className="d4-adv-row">
-                      <span>Transfer Fee: {(creatorFeeDraft / 100).toFixed(2)}%</span>
+                      <span>Transfer Fee: {feePct(creatorFeeDraft)}</span>
                       <input
                         type="range"
                         min={50}
                         max={500}
                         step={25}
-                        value={creatorFeeDraft}
+                        value={creatorFeeDraft ?? 50}
                         onChange={(e) => setCreatorFeeDraft(Number(e.target.value))}
                       />
                     </div>
                     <button
                       type="button"
                       className="cta-sec"
-                      disabled={protocolClosed || creatorBusy}
+                      disabled={protocolClosed || creatorBusy || creatorFeeDraft === null}
                       onClick={() => void handleCreatorAction('set_fee')}
                       style={protocolClosed ? { opacity: 0.55 } : undefined}
                     >
@@ -723,7 +806,7 @@ export function TerminalChartView({
                         ? '62c8kgj1 Closed · Read-Only'
                         : creatorBusy
                           ? 'Signing...'
-                          : `Update Fee -> ${(creatorFeeDraft / 100).toFixed(2)}%`}
+                          : `Update Fee -> ${feePct(creatorFeeDraft)}`}
                     </button>
                     <button
                       type="button"
@@ -796,85 +879,15 @@ export function TerminalChartView({
         )}
       </section>
 
-      {/* WAVE 3 BLENDER 4/4 sBPFv3 LIVE + STARS WAR #1123 COMPOSABLE DOCK */}
-      <section className="card x402-composable-card" aria-label="Live Composable toroSOL Protocols">
-        <div className="x402-comp-block">
-          <div className="x402-comp-head">
-            <div className="x402-comp-title">
-              <Shield size={15} style={{ color: 'var(--emerald)' }} />
-              <strong>Wave 3 Blender Suite</strong>
-              <span className="x402-live-pill emerald">
-                <i className="x402-dot" />
-                4/4 sBPFv3 LIVE
-              </span>
-            </div>
-            <a href="/blender/" className="x402-jump-chip emerald">
-              <span>Open /blender/</span>
-              <ExternalLink size={11} />
-            </a>
-          </div>
-          <div className="x402-prog-row">
-            {[
-              ['Vault #1', CHAIN.BLENDER_TOROSOL_VAULT],
-              ['Venue Mkt', CHAIN.BLENDER_TOROSOL_VENUE_MARKET],
-              ['Short 3x', CHAIN.BLENDER_TOROSOL_SHORT_POOL],
-              ['Binary #1', CHAIN.BLENDER_TOROSOL_BINARY_MARKET],
-            ].map(([lbl, addr]) => (
-              <a
-                key={addr}
-                href={`https://solscan.io/account/${addr}`}
-                target="_blank"
-                rel="noreferrer"
-                className="x402-prog-chip"
-              >
-                <span>{lbl}</span>
-                <code>{addr.slice(0, 6)}...</code>
-              </a>
-            ))}
-          </div>
-        </div>
-
-        <div className="x402-comp-divider" aria-hidden="true" />
-
-        <div className="x402-comp-block">
-          <div className="x402-comp-head">
-            <div className="x402-comp-title">
-              <Flame size={15} style={{ color: 'var(--gold)' }} />
-              <strong>Stars War #1123 · toroSOL Pot</strong>
-              <span className="x402-live-pill gold">LIVE ON MAINNET</span>
-            </div>
-            <a
-              href="https://starswar.holosol.xyz"
-              target="_blank"
-              rel="noreferrer"
-              className="x402-jump-chip gold"
-            >
-              <span>Play #1123</span>
-              <ExternalLink size={11} />
-            </a>
-          </div>
-          <div className="x402-prog-row">
-            <a
-              href="https://solscan.io/account/EX9XUyZ7aVTn8j2JY9nFK7pPzxgWroeoZwa6By5rRp45"
-              target="_blank"
-              rel="noreferrer"
-              className="x402-prog-chip gold"
-            >
-              <span>Pot PDA</span>
-              <code>EX9XUy...Rp45</code>
-            </a>
-            <a
-              href={`https://solscan.io/account/${CHAIN.TORO_PROTOCOL_V2_CONFIG}`}
-              target="_blank"
-              rel="noreferrer"
-              className="x402-prog-chip cyan"
-            >
-              <span>toro_protocol v2 Config</span>
-              <code>BGVjJc...VR1g</code>
-            </a>
-          </div>
-        </div>
-      </section>
+      {/* Other toroSOL apps. On phones they sit behind one row. */}
+      {phone ? (
+        <details className="card x402-phone-more apps">
+          <summary>More toroSOL apps</summary>
+          {composableDock}
+        </details>
+      ) : (
+        composableDock
+      )}
 
       {/* CLEAN RECENT ACTIVITY FEED (NO FILTER TABS, PLAIN LABELS) */}
       <section className="card d4-activity-card">
