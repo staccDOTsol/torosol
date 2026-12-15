@@ -257,10 +257,10 @@ async function resolvePinocchioWrappedMintFromTx(
 
   // 2. Archival fallback (compact-file primary leaves like chi1 may return result:null for getTransaction)
   const archivalUrls = [
-    (env.HELIUS_RPC_URL || '').trim(),
     (env.SOLANA_RPC_URL || '').trim(),
     'https://api.mainnet-beta.solana.com',
     'https://solana-rpc.publicnode.com',
+    (env.HELIUS_RPC_URL || '').trim(), // demoted: archival last resort only (was 429ing)
   ].filter((u) => u.startsWith('https://') && !u.includes('rpc.holosol.xyz'))
 
   for (const url of archivalUrls) {
@@ -436,9 +436,9 @@ export async function discoverLiveToroProtocolAssets(
     // If primary GPA returned empty (e.g., Helius 429 on Plane 2), run one lightweight direct fallback for Fwd8W2RJ (dataSize=136)
     if (pinocchioGpaRaw.length === 0) {
       const gpaFallbackUrls = [
-        (env.HELIUS_RPC_URL || '').trim(),
         'https://api.mainnet-beta.solana.com',
         'https://solana-rpc.publicnode.com',
+        (env.HELIUS_RPC_URL || '').trim(), // demoted: last resort only (was 429ing)
       ].filter((u) => u.startsWith('https://'))
       for (const url of gpaFallbackUrls) {
         const res = await directJsonRpc<Array<{ pubkey: string; account: { data: [string, string] } }>>(

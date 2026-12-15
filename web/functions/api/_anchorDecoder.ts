@@ -1287,7 +1287,22 @@ function extractAccountKeys(tx: any): string[] {
   const loadedR: string[] = Array.isArray(tx?.meta?.loadedAddresses?.readonly)
     ? tx.meta.loadedAddresses.readonly
     : []
-  return [...base, ...loadedW, ...loadedR]
+  // Helius enhanced transactions carry no message.accountKeys: read accountData and instruction program ids instead,
+  // so Orca/aggregator swaps are still recognised as swaps (not plain transfers).
+  const enhanced: string[] = []
+  if (Array.isArray(tx?.accountData)) {
+    for (const a of tx.accountData) if (a?.account) enhanced.push(String(a.account))
+  }
+  const walkIx = (ixs: any) => {
+    if (!Array.isArray(ixs)) return
+    for (const ix of ixs) {
+      if (typeof ix?.programId === 'string') enhanced.push(ix.programId)
+      if (Array.isArray(ix?.accounts)) for (const a of ix.accounts) if (typeof a === 'string') enhanced.push(a)
+      walkIx(ix?.innerInstructions)
+    }
+  }
+  walkIx(tx?.instructions)
+  return [...base, ...loadedW, ...loadedR, ...enhanced]
 }
 
 // ---------------------------------------------------------------------------
@@ -1569,10 +1584,20 @@ function parseLiveToroSolMainnetFact(
     logStr.includes('BurnChecked')
   const hasWithheld =
     logStr.includes('WithdrawWithheld') || logStr.includes('HarvestWithheld')
+  const txSource = String(tx?.source ?? '').toUpperCase()
+  // Enhanced (Helius) transactions carry no logs. Infer a swap from the legs only then, and never for a liquidity
+  // change or a fee collection: those move both legs through the pool too, and would be counted as trade volume.
+  const inferSwap =
+    !logStr &&
+    !/LIQUIDITY|POSITION|FEE|REWARD|STAKE|BURN|MINT/.test(txType) &&
+    (accountKeys.includes(ADDR.ORCA_SOL_POOL) || txSource === 'ORCA' || txSource === 'JUPITER') &&
+    Math.abs(toroDelta) > 0.000001 &&
+    solLeg > 0.0005
   const hasSwap =
     txType === 'SWAP' ||
     logStr.includes('Instruction: Swap') ||
-    logStr.includes('TwoHopSwap')
+    logStr.includes('TwoHopSwap') ||
+    inferSwap
   const hasDepositSol = logStr.includes('Instruction: DepositSol')
   const hasWithdraw =
     logStr.includes('Instruction: WithdrawSol') || logStr.includes('WithdrawStake')
@@ -1686,7 +1711,8 @@ function parseLiveToroSolMainnetFact(
     feeBps = 0
   } else {
     if (absToro < 0.000001) return null
-    kind = 'SWAP'
+    // Plain wallet-to-wallet transfer: not a trade, so it must not count as a swap bar.
+    kind = 'TRANSFER'
     label = 'TOROSOL TRANSFER'
     detail = `${fmtCleanQty(absToro)} toroSOL transfer (T22 burn fee accrued)`
   }

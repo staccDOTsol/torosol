@@ -50,7 +50,7 @@ describe('Hedged Multi-RPC Race + 120s Circuit-Breaker & 62c8kgj1 Migration', ()
     expect(redactRpcUrl(env.HELIUS_RPC_URL)).not.toContain('SUPER_SECRET_123')
 
     expect(PUBLIC_RPC_RACE_POOL as readonly string[]).not.toContain(LAST_RESORT_DEFAULT_RPC)
-    expect(eps[2]).toBe('https://solana.leorpc.com/?api_key=FREE')
+    expect(eps.some((u) => /leorpc|helius/.test(u))).toBe(false)
     expect(eps[eps.length - 1]).toBe(LAST_RESORT_DEFAULT_RPC)
 
     const ws = resolveWsEndpoints(env)

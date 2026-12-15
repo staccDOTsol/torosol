@@ -1750,7 +1750,7 @@ export function quoteOrcaDeposit(args: {
   let reqNetB = 0n
 
   if (autoMintToroSol && isSolToro && args.inputAmountA > 0) {
-    // User enters TOTAL SOL budget -> solve exact split between WSOL leg + Sanctum 0% mint -> toroSOL leg (incl. 2% T22 fee!)
+    // User enters TOTAL SOL budget -> solve exact split between WSOL leg + Sanctum 0% mint -> toroSOL leg (incl. the live mint T22 fee, pool.t22FeeBpsB)
     const totalSolAtoms = BigInt(Math.floor(args.inputAmountA * 1e9))
     if (depositMode === 'SINGLE_A') {
       const res = computeLiquidityFromSingleLeg(sqrtP, tickLower, tickUpper, 'A', totalSolAtoms)
