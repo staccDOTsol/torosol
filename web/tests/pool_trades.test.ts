@@ -129,6 +129,31 @@ function chain(n: number, missing = new Set<string>()) {
 }
 
 describe('the history never hides a gap', () => {
+  test('when the first nodes answer without logs, each trade costs one request, not one per node', async () => {
+    // 15 Dec 2026: three addresses of one provider answered with `logMessages: null`; the public node refuses batches.
+    const all = Array.from({ length: 40 }, (_, i) => ({ signature: `s${i}`, blockTime: sec - 3600 + i, err: null }))
+    const reads: string[] = []
+    globalThis.fetch = (async (u: unknown, init?: RequestInit) => {
+      const host = new URL(String(u)).host
+      const q = JSON.parse(String(init!.body))
+      const noLog = host === 'nolog-a.test' || host === 'nolog-b.test'
+      if (!noLog && host !== 'public.test') throw new Error('down')
+      if (Array.isArray(q) && !noLog) return new Response('batch refused', { status: 400 })
+      const one = (c: any) => {
+        if (c.method === 'getSignaturesForAddress') return { id: c.id, result: [...all].reverse().slice(0, c.params[1].limit) }
+        const i = Number(c.params[0].slice(1))
+        return { id: c.id, result: { blockTime: sec - 3600 + i, meta: { logMessages: noLog ? null : inOrca(traded(3, 3.01, 1)) } } }
+      }
+      if (!Array.isArray(q) && q.method === 'getTransaction') reads.push(host)
+      return Response.json(Array.isArray(q) ? q.map(one) : one(q))
+    }) as unknown as typeof fetch
+    const slow = { RPC_URL: 'http://nolog-a.test', SOLANA_RPC_URL: 'http://nolog-b.test', RPC_ENDPOINT: 'http://public.test' } as any
+    const b = (await extendBook(slow, null, 400, NOW))!
+    expect([b.trades.length, b.unread.length]).toEqual([40, 0])
+    expect(reads.filter((h) => h !== 'public.test').length).toBeLessThanOrEqual(2)
+    expect(reads.filter((h) => h === 'public.test').length).toBe(40)
+  })
+
   test('a transaction that cannot be read stops the run, and is picked up later', async () => {
     const missing = new Set(['s20'])
     chain(30, missing)

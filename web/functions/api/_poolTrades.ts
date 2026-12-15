@@ -8,7 +8,7 @@
 // hidden. History grows backwards on every cron run until it covers KEEP_SEC.
 
 import { PublicKey } from '@solana/web3.js'
-import { ADDR, base64ToBytes, fetchSolUsd, rpcBatchCall, rpcCall, type WorkerEnv } from './_shared'
+import { ADDR, ASK_LAST_MS, base64ToBytes, fetchSolUsd, rpcBatchCall, rpcCall, type WorkerEnv } from './_shared'
 import { getIndexerStore } from './_indexerStore'
 
 const WHIRLPOOL_PROGRAM = 'whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc'
@@ -127,6 +127,13 @@ async function signatures(env: WorkerEnv, pool: string, opts: object, joins: (li
 /** Some nodes return a recent transaction without its log. That is not an answer. */
 const hasLog = (tx: any): boolean => Array.isArray(tx?.meta?.logMessages)
 
+/** Nodes that answered without a log. Asking them first costs a request each for every transaction. */
+const logless = new Map<string, number>()
+/** Public nodes refuse batches, and a batch from a node without logs is no use. Until then, ask one at a time. */
+let noBatchUntil = 0
+const readTx = (env: WorkerEnv, sig: string) =>
+  rpcCall<any>(env, 'getTransaction', [sig, TX_OPTS], hasLog, logless).catch(() => null)
+
 /** Reads transactions in order and stops at the first one that is not available, unless it is in `giveUp`. */
 async function readRun(env: WorkerEnv, pool: string, sigs: SigInfo[], maxSingles: number, giveUp?: ReadonlySet<string>): Promise<Array<{ sig: SigInfo; trades: PoolTrade[] | null }>> {
   const done: Array<{ sig: SigInfo; trades: PoolTrade[] | null }> = []
@@ -134,18 +141,16 @@ async function readRun(env: WorkerEnv, pool: string, sigs: SigInfo[], maxSingles
   for (let i = 0; i < sigs.length; i += BATCH) {
     const chunk = sigs.slice(i, i + BATCH)
     const wanted = chunk.filter((s) => !s.err)
-    const txs = await rpcBatchCall<any>(
-      env,
-      wanted.map((s) => ({
-        method: 'getTransaction',
-        params: [s.signature, TX_OPTS],
-      })),
-    )
+    let txs: any[] = wanted.map(() => null)
+    if (wanted.length > 1 && Date.now() >= noBatchUntil) {
+      txs = await rpcBatchCall<any>(env, wanted.map((s) => ({ method: 'getTransaction', params: [s.signature, TX_OPTS] })))
+      if (!txs.some(hasLog)) noBatchUntil = Date.now() + ASK_LAST_MS
+    }
     // Public nodes often answer only part of a batch. Ask again one at a time, oldest gap first, until one fails.
     for (let k = 0; k < wanted.length && singles > 0; k++) {
       if (hasLog(txs[k])) continue
       singles--
-      txs[k] = await rpcCall<any>(env, 'getTransaction', [wanted[k]!.signature, TX_OPTS], hasLog).catch(() => null)
+      txs[k] = await readTx(env, wanted[k]!.signature)
       if (!txs[k] && !giveUp?.has(wanted[k]!.signature)) break
     }
     const bySig = new Map(wanted.map((s, k) => [s.signature, txs[k]]))
@@ -309,7 +314,7 @@ export async function extendBook(env: WorkerEnv, book: TradeBook | null, budget:
     })
     next.lost = [...retry, ...(next.lost ?? []).filter(([s]) => !retry.some(([r]) => r === s))]
     for (const [signature, time] of retry.slice(0, RETRIES)) {
-      const tx = await rpcCall<any>(env, 'getTransaction', [signature, TX_OPTS], hasLog).catch(() => null)
+      const tx = await readTx(env, signature)
       next.lost = next.lost!.filter(([s]) => s !== signature)
       if (!tx) {
         next.lost.push([signature, time]) // last in line, so one bad transaction cannot block the others
@@ -359,6 +364,8 @@ let checkedAt = 0
 export function resetPoolTradesForTest(book: TradeBook | null = null): void {
   memo = book
   checkedAt = book ? Date.now() : 0
+  logless.clear()
+  noBatchUntil = 0
 }
 
 /** The stored book, or this isolate's copy when that reaches further back. Throws when the store cannot be read. */

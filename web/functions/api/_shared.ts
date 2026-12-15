@@ -1212,11 +1212,16 @@ async function runHedgedPair<T>(
 async function executeAcrossRpcPool<T>(
   env: WorkerEnv,
   attempt: (url: string, signal: AbortSignal) => Promise<T>,
-  opts: { sequentialOnly?: boolean; isGpa?: boolean; history?: boolean } = {},
+  opts: { sequentialOnly?: boolean; isGpa?: boolean; history?: boolean; askLast?: ReadonlyMap<string, number> } = {},
 ): Promise<T> {
   await ensureHolosolInitialized(env)
-  const endpoints = opts.isGpa ? resolveHealthyGpaEndpoints(env) : resolveHealthyRpcEndpoints(env)
+  let endpoints = opts.isGpa ? resolveHealthyGpaEndpoints(env) : resolveHealthyRpcEndpoints(env)
   if (opts.history) endpoints.push(...historyFallbackEndpoints(env).filter((u) => !endpoints.includes(u)))
+  if (opts.askLast?.size) {
+    const now = Date.now()
+    const last = (url: string) => (opts.askLast!.get(url) ?? 0) > now
+    endpoints = [...endpoints.filter((u) => !last(u)), ...endpoints.filter(last)]
+  }
   if (endpoints.length === 0) {
     throw new Error('All getProgramAccounts RPC endpoints in cooldown')
   }
@@ -1267,8 +1272,14 @@ function makeTimedSignal(parent: AbortSignal, timeoutMs: number): { signal: Abor
 
 export const MAX_GMA_CHUNK = 10
 
-/** `accept` rejects an answer from a node that lacks the history asked for; the next node is tried instead. */
-export async function rpcCall<T = any>(env: WorkerEnv, method: string, params: unknown[] = [], accept?: (result: T) => boolean): Promise<T> {
+/** How long a node whose answer was rejected is asked after the others. */
+export const ASK_LAST_MS = 10 * 60_000
+
+/**
+ * `accept` rejects an answer from a node that lacks the history asked for; the next node is tried instead.
+ * `askLast` (node -> until when) remembers those nodes, so the next call asks them after the others. It never drops one.
+ */
+export async function rpcCall<T = any>(env: WorkerEnv, method: string, params: unknown[] = [], accept?: (result: T) => boolean, askLast?: Map<string, number>): Promise<T> {
   // Public mainnet RPCs enforce tight getMultipleAccounts batch caps (publicnode: 10, pocket: 20).
   // Transparently chunk >10 keys in parallel so every endpoint runs over 18ms publicnode with zero 403s!
   if (method === 'getMultipleAccounts' && Array.isArray(params[0]) && params[0].length > MAX_GMA_CHUNK) {
@@ -1332,7 +1343,10 @@ export async function rpcCall<T = any>(env: WorkerEnv, method: string, params: u
           }
           throw new RpcAttemptError(msg, { retriable: Boolean(accept), tripEndpoint: false })
         }
-        if (accept && !accept(j.result as T)) throw new RpcAttemptError(`${method}: node lacks the requested history`, { retriable: true, tripEndpoint: false })
+        if (accept && !accept(j.result as T)) {
+          askLast?.set(url, Date.now() + ASK_LAST_MS)
+          throw new RpcAttemptError(`${method}: node lacks the requested history`, { retriable: true, tripEndpoint: false })
+        }
         return j.result as T
       } catch (e: any) {
         if (e instanceof RpcAttemptError) throw e
@@ -1345,7 +1359,7 @@ export async function rpcCall<T = any>(env: WorkerEnv, method: string, params: u
         cleanup()
       }
     },
-    { sequentialOnly, isGpa, history: Boolean(accept) && (method === 'getTransaction' || method === 'getSignaturesForAddress') },
+    { sequentialOnly, isGpa, history: Boolean(accept) && (method === 'getTransaction' || method === 'getSignaturesForAddress'), askLast },
   )
 }
 
