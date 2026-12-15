@@ -7,10 +7,13 @@ export function useFleetData() {
   const [error, setError] = useState<string | null>(null)
 
   const refresh = useCallback(async () => {
+    setLoading(true)
     try {
-      const r = await fetch('/api/fleet', { cache: 'no-store' })
+      const r = await fetch('/api/fleet', { cache: 'no-store', signal: AbortSignal.timeout(10_000) })
       if (!r.ok) throw new Error(`Fleet HTTP ${r.status}`)
       const data = (await r.json()) as FleetTelemetryPayload
+      // Other views read fleet.summary directly, so an incomplete reply must not replace the last good one.
+      if (!data?.summary || !data.kingmaker) throw new Error('Fleet reply incomplete')
       setFleet(data)
       setError(null)
     } catch (e: any) {
