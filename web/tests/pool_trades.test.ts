@@ -335,6 +335,17 @@ describe('nodes that forget history', () => {
     expect([b.lost?.map(([s]) => s), b.unread.length, Number(b.oldestSig.slice(1)) < 300]).toEqual([['s300'], 1, true])
   })
 
+  test('a new trade the release before stopped at is not filed as old history', async () => {
+    const whole = { 'full.test': 1e6 }
+    nodes(500, whole)
+    const a = (await extendBook(multi, null, 100, NOW))!
+    nodes(501, whole)
+    const { lost: _l, held: _h, ...old } = { ...a, stuck: { sig: 's500', runs: 3 } }
+    const b = (await extendBook(multi, old, 400, NOW + 1))!
+    expect(b.sigs.filter(([s]) => s === 's500').length).toBe(1)
+    expect([b.newestSig, new Set(b.sigs.map(([s]) => s)).size, b.trades.length]).toEqual(['s500', b.sigs.length, b.sigs.length])
+  })
+
   test('a missing trade counts as soon as a later one is in the book', () => {
     const now = NOW / 1000
     const b = book({ readAt: NOW - 120_000, trades: [[now - 7200, 1, 3.3, 3.32], [now - 30, 1, 3.3, 3.32]], held: [['x', now - 60, 1]] })

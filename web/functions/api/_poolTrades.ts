@@ -53,7 +53,8 @@ export interface TradeBook {
   trades: PoolTrade[]
   /** [signature, time] of the newest transactions read, oldest first. Shows when a node's list skipped one. */
   sigs: Array<[string, number]>
-  /** The transaction that older history stopped at because no node had its log. */
+  /** The transaction that older history stopped at because no node had its log. Without `time` the release before
+   * this one wrote it, and it can be a new one. */
   stuck?: { sig: string; runs: number; time?: number }
   /** [signature, time, cron runs waited] of transactions seen in a list but not read yet. */
   held?: Array<[string, number, number]>
@@ -274,9 +275,8 @@ export async function extendBook(env: WorkerEnv, book: TradeBook | null, budget:
     const older = await signatures(env, pool, { before: next.oldestSig, limit: Math.min(PAGE, left) }, (list) =>
       list.every((s) => s.signature !== next.oldestSig && timeOf(s) <= next.coveredFrom)).catch((): SigInfo[] => [])
     // It comes right before the book, so it belongs in the list even when this node leaves it out or has no list.
-    if (book.stuck && !older.some((s) => s.signature === book.stuck!.sig)) {
-      older.unshift({ signature: book.stuck.sig, blockTime: book.stuck.time ?? next.coveredFrom, err: null })
-    }
+    const { sig, time } = book.stuck ?? {}
+    if (sig && time && !older.some((s) => s.signature === sig)) older.unshift({ signature: sig, blockTime: time, err: null })
     const back = await readRun(env, pool, older, singles, giveUp)
     const stop = older[back.length]
     next.stuck = stop && { sig: stop.signature, runs: (waited.get(stop.signature) ?? 0) + 1, time: timeOf(stop) || next.coveredFrom }
