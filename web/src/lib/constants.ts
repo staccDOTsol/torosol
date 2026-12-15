@@ -141,9 +141,9 @@ export function shortAddr(addr: string | null | undefined, n = 4): string {
   return `${addr.slice(0, n)}...${addr.slice(-n)}`
 }
 
-export function timeAgo(unixSec: number | null | undefined): string {
+export function timeAgo(unixSec: number | null | undefined, now = Date.now()): string {
   if (!unixSec) return 'just now'
-  const diff = Math.max(0, Math.floor(Date.now() / 1000) - unixSec)
+  const diff = Math.max(0, Math.floor(now / 1000) - unixSec)
   if (diff < 5) return 'JUST NOW'
   if (diff < 60) return `${diff}s ago`
   if (diff < 3600) return `${Math.floor(diff / 60)}m ago`

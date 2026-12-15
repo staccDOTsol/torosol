@@ -14,7 +14,8 @@ interface FleetArbTabProps {
   state: ArenaState | null
   loading: boolean
   error: string | null
-  clockOffsetMs?: number
+  /** Required, so the page cannot quietly go back to trusting the visitor's clock. */
+  clockOffsetMs: number
   onRefresh: () => void
   lpSection?: ReactNode
   subview?: FleetViewKey
@@ -50,7 +51,7 @@ export function FleetArbTab({
   state,
   loading,
   error,
-  clockOffsetMs = 0,
+  clockOffsetMs,
   onRefresh,
   lpSection,
   subview = 'map',
@@ -240,7 +241,7 @@ export function FleetArbTab({
                           </div>
                           <div className="fill-stream-meta">
                             <AccountLink address={f.pool} />
-                            <span>· {timeAgo(Math.floor(f.at / 1000))}</span>
+                            <span>· {timeAgo(Math.floor(f.at / 1000), at)}</span>
                           </div>
                         </div>
                         <div className="fill-stream-right">

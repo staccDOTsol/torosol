@@ -1,6 +1,6 @@
 import { CHAIN, shortAddr } from './constants'
 import { derive, finiteOrNull } from './nullable'
-import type { ArenaState, LaunchedAssetItem, NavHistoryPoint } from './types'
+import type { ArenaState, FleetTelemetryPayload, LaunchedAssetItem, NavHistoryPoint } from './types'
 
 // /api/fleet blends chain reads with built-in defaults under one payload. Only rows that carry
 // fields added by its chain read are evidence. Headline counts, TVL, gaps, dials and scores can be
@@ -29,6 +29,15 @@ export type FleetFill = {
 export function clockOffset(dateHeader: string | null, now: number): number | null {
   const at = dateHeader ? Date.parse(dateHeader) : NaN
   return Number.isFinite(at) ? at + 2000 - now : null
+}
+
+export async function readFleetReply(r: Response, now: number) {
+  if (!r.ok) throw new Error(`Fleet HTTP ${r.status}`)
+  const offset = clockOffset(r.headers.get('date'), now)
+  const fleet = (await r.json()) as FleetTelemetryPayload
+  // Other views read fleet.summary directly, so an incomplete reply must not replace the last good one.
+  if (!fleet?.summary || !fleet.kingmaker) throw new Error('Fleet reply incomplete')
+  return { fleet, offset }
 }
 
 /** A canonical timestamp that is not in the future. */
@@ -133,7 +142,7 @@ export const fleetAnnouncement = (snapshot: FleetSnapshot | null, loading: boole
 /** The registry knows pool names. Its rates and status can be defaults, so only the name is used. */
 export function withPoolNames(snapshot: FleetSnapshot | null, registry: unknown): FleetSnapshot | null {
   if (!snapshot) return null
-  const names = new Map(rows(registry).flatMap(r => { const pair = text(r.pair); return pair ? [[r.pool, pair] as const] : [] }))
+  const names = new Map(rows(registry).flatMap(r => { const pair = text(r.pair); return pair && pair !== 'toroSOL Rig' ? [[r.pool, pair] as const] : [] }))
   return { ...snapshot, pools: snapshot.pools.map(p => (p.pair === shortAddr(p.pool, 4) ? { ...p, pair: names.get(p.pool) ?? p.pair } : p)) }
 }
 
@@ -213,7 +222,8 @@ export function reportedPoolTvl(value: unknown): Map<string, number> {
 export const assetTvlUsd = (a: LaunchedAssetItem, state: ArenaState | null) =>
   derive([a.tvlSol, state?.prices.solUsd], (tvl, price) => tvl * price)
 
-/** Built-in points and log milestones carry a label. Samples taken by the site do not. */
+/** Built-in points carry a label, as do some log milestones, so labelled points are left out. What remains was
+ * recorded by the site or rebuilt from the keeper's log; the reply does not say which. */
 export function reportedNavHistory(value: unknown, now: number): NavHistoryPoint[] {
   const data = obj(value)
   if (!['do', 'kv', 'github'].includes(String(data.baselineSource))) return []

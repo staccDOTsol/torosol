@@ -88,7 +88,7 @@ function NavCurve({
       return { x, y, idx, pt: p }
     })
 
-    const tickStep = span > 0.24 ? 0.1 : 0.05
+    const tickStep = [0.05, 0.1, 0.25, 0.5, 1, 2.5, 5].find((s) => span / s <= 6) ?? span / 5
     const ticks: Array<{ nav: number; y: number; label: string }> = []
     for (let v = minNav; v <= maxNav + 0.0001; v += tickStep) {
       const y = PAD_T + plotH - ((v - minNav) / span) * plotH
@@ -158,7 +158,7 @@ function NavCurve({
         <div className="tag-row">
           <span className="micro-tag green">{show(liveNavGainPct, (n) => `${n >= 0 ? '+' : ''}${n.toFixed(2)}%`)} FLOOR</span>
           {velocityBpsPerDay !== null && <span className="micro-tag gold">{`${velocityBpsPerDay >= 0 ? '+' : ''}${Math.round(velocityBpsPerDay)}`} bps/day</span>}
-          <span className="micro-tag cyan">{series.length} ON-CHAIN SAMPLES</span>
+          <span className="micro-tag cyan">{series.length} RECORDED SAMPLES</span>
         </div>
       </div>
 
@@ -308,7 +308,7 @@ function NavCurve({
             fontSize="9.5"
             fontWeight="700"
           >
-            LIVE · {formatShortUtc(series[series.length - 1]!.ts)}
+            {liveNavSol === null ? 'LAST' : 'LIVE'} · {formatShortUtc(series[series.length - 1]!.ts)}
           </text>
         </svg>
       </div>

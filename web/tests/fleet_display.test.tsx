@@ -9,7 +9,7 @@ import { FleetArbTab } from '../src/components/FleetArbTab'
 import { normalizeLaunchedAsset } from '../src/lib/api'
 import { CHAIN } from '../src/lib/constants'
 import {
-  bountySplit, clockOffset, fleetAnnouncement, fleetCounts, fleetNav, fleetStatus, listedPositions, readFleetSnapshot, reportedFills,
+  bountySplit, clockOffset, readFleetReply, fleetAnnouncement, fleetCounts, fleetNav, fleetStatus, listedPositions, readFleetSnapshot, reportedFills,
   reportedNavHistory, reportedPoolTvl, signedActions, withPoolNames,
 } from '../src/lib/fleetDisplay'
 
@@ -31,7 +31,7 @@ const payload = (over = {}, at = Date.now()) => ({
 const read = (over = {}, failed = false) => { const now = Date.now(); return readFleetSnapshot(payload(over, now), failed, now) }
 
 const render = (fleet: any, props = {}) => renderToStaticMarkup(
-  <FleetArbTab fleet={fleet} state={null} loading={false} error={null} onRefresh={() => {}} subview="dials" totalToroRigs={51} {...props} />)
+  <FleetArbTab clockOffsetMs={0} fleet={fleet} state={null} loading={false} error={null} onRefresh={() => {}} subview="dials" totalToroRigs={51} {...props} />)
 // Every constant the old shell or the producer could show in place of a reading.
 const invented = /\b(?:384|331 |1,?554|1,?539|1,?530|2,?066|1,?867|2,?484|178\+|130\+?|137\+?|108)\b|\b51\b|3\.2849|228\.5|23\.69|8\.42|98\.8|99%|RIGS LIVE|ENGINES LIVE|4\/4|60% Burn|40% LP|1\.50%|10% Sink|2\.96bp|\$(?:950|140|48|587)\b|NaN|Infinity|undefined/
 
@@ -225,7 +225,7 @@ describe('NAV, history, fills and lists', () => {
     const navHistory = [point(1000, 1.1), point(3000, 1.2), point(2000, NaN), point(-5000, 1.3), { ts: 'x', navSol: 1, fills: 1 },
       { ts: iso(now - 500), navSol: 1.4 }, null]
     expect(reportedNavHistory(payload({ navHistory }), now).map(p => p.navSol)).toEqual([1.2, 1.1])
-    expect(render(payload({ navHistory }))).toContain('ON-CHAIN SAMPLES')
+    expect(render(payload({ navHistory }))).toContain('RECORDED SAMPLES')
     for (const baselineSource of [undefined, 'fallback']) expect(reportedNavHistory(payload({ navHistory, baselineSource }), now)).toEqual([])
   })
   test('fill amounts of zero are unknown, and no fill is synthesized from an action', () => {
@@ -307,6 +307,24 @@ describe('after the independent review', () => {
     expect(render(payload({}, Date.now() + 60_000))).toContain('Pool data unavailable')
     expect(render(payload({}, Date.now() + 60_000), { clockOffsetMs: 62_000 })).toContain('1 of 2 toroSOL pools active')
   })
+  test('a reply sets the clock, and a bad one changes nothing', async () => {
+    const now = at(), date = new Date(now).toUTCString()
+    const reply = (body: unknown, init: ResponseInit = { headers: { date } }) => readFleetReply(Response.json(body, init), now - 300_000)
+    expect(await reply(payload({}, now))).toMatchObject({ offset: 302_000, fleet: { source: 'onchain-live' } })
+    expect((await reply(payload(), {})).offset).toBeNull()
+    for (const bad of [null, {}, { summary: {} }, { kingmaker: {} }]) expect(reply(bad)).rejects.toThrow('incomplete')
+    expect(reply(payload(), { status: 503 })).rejects.toThrow('503')
+    const hook = readFileSync(new URL('../src/hooks/useFleetData.ts', import.meta.url), 'utf8')
+    expect(hook).toContain('setClockOffsetMs(reply.offset)')
+    expect(readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')).toContain('clockOffsetMs={fleetData.clockOffsetMs}')
+  })
+  test('fill ages use the site clock too', () => {
+    const site = Date.now() + 600_000 // the visitor is ten minutes slow
+    const recentFills = [{ ts: iso(site - 120_000), pool: poolA, pair: 'A' }]
+    const html = render(payload({ recentFills }, site - 1000), { clockOffsetMs: 600_000 })
+    expect(html).toContain('2m ago')
+    expect(html).not.toContain('JUST NOW')
+  })
   test('the announced status has no age, so it does not repeat', () => {
     const html = render(payload())
     expect(html.match(/role="status"[^>]*>([^<]*)</)?.[1]).toBe('Pool data is current')
@@ -319,6 +337,7 @@ describe('after the independent review', () => {
     expect(named.pools[0]).toMatchObject({ pair: 'N / toroSOL', feeBps: 12.34, active: true })
     expect(render(payload(), { indexerRigs: [null, { id: 'n', pool: poolB, pair: 'N / toroSOL' }] })).toContain('N / toroSOL')
     expect(withPoolNames(null, [])).toBeNull()
+    expect(withPoolNames(read(), [{ pool: poolB, pair: 'toroSOL Rig' }])!.pools.some(p => p.pair === 'toroSOL Rig')).toBe(false)
   })
   test('labelled history points are dropped and real samples stay', () => {
     const now = Date.now(), p = (age: number, navSol: number, label?: string) => ({ ts: iso(now - age), navSol, fills: 1, label })
@@ -327,7 +346,10 @@ describe('after the independent review', () => {
     const html = render(payload({ navHistory, summary: { navSol: 3.2, navVelocityBpsPerDay: 4579 } }))
     expect(html).not.toContain('bps/day')
     expect(html).toContain('LIVE FLOOR NAV')
-    expect(render(payload({ navHistory, summary: { navSol: 3.2 } }), { error: 'x' })).toContain('LAST SAMPLED NAV')
+    expect(html).toMatch(/>LIVE ·? ?/)
+    const stale = render(payload({ navHistory, summary: { navSol: 3.2 } }), { error: 'x' })
+    expect(stale).toContain('LAST SAMPLED NAV')
+    expect(stale).not.toMatch(/LIVE(?:<!-- -->)? · /)
   })
   test('a whole pool value is not called the value of a position', () => {
     const row = { nftMint: poolA, pool: poolB, pair: 'P', tvlUsd: 22.77, owedUsd: null }

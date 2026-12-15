@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { clockOffset } from '../lib/fleetDisplay'
+import { readFleetReply } from '../lib/fleetDisplay'
 import type { FleetTelemetryPayload } from '../lib/types'
 
 export function useFleetData() {
@@ -12,13 +12,9 @@ export function useFleetData() {
     setLoading(true)
     try {
       const r = await fetch('/api/fleet', { cache: 'no-store', signal: AbortSignal.timeout(20_000) })
-      const offset = clockOffset(r.headers.get('date'), Date.now())
-      if (offset !== null) setClockOffsetMs(offset)
-      if (!r.ok) throw new Error(`Fleet HTTP ${r.status}`)
-      const data = (await r.json()) as FleetTelemetryPayload
-      // Other views read fleet.summary directly, so an incomplete reply must not replace the last good one.
-      if (!data?.summary || !data.kingmaker) throw new Error('Fleet reply incomplete')
-      setFleet(data)
+      const reply = await readFleetReply(r, Date.now())
+      if (reply.offset !== null) setClockOffsetMs(reply.offset)
+      setFleet(reply.fleet)
       setError(null)
     } catch (e: any) {
       setError(e?.message || 'Fleet telemetry unavailable')
