@@ -4,7 +4,7 @@
 
 import { ADDR, jsonResponse, type WorkerEnv } from './_shared'
 import { getIndexerStore, isValidTf, type CandleTf } from './_indexerStore'
-import { barsFromTrades, loadPoolTrades, type TradeBar, type TradeBook } from './_poolTrades'
+import { barsFromTrades, missingTimes, loadPoolTrades, type TradeBar, type TradeBook } from './_poolTrades'
 import { extractBurnMarkers } from './_candlesEngine'
 
 export type CandlesStatus = 'ok' | 'stale' | 'no_market' | 'unavailable'
@@ -103,6 +103,9 @@ export async function handleGetCandles(
     .filter((c) => (fromSec === null || c.time >= fromSec) && (toSec === null || c.time <= toSec))
     .slice(-limit)
   const lastTrade = book?.trades[book.trades.length - 1]
+  // The period the caller asked for, in whole bars. `limit` may start it later.
+  const missingFrom = rows.length === limit ? rows[0]!.time : (fromSec ?? 0)
+  const missingTo = toSec === null ? Infinity : (Math.floor(toSec / TF_SEC[tf]) + 1) * TF_SEC[tf]
 
   let burnMarkers: CandlesApiResponse['burnMarkers'] = []
   if (rows.length > 0) {
@@ -120,7 +123,7 @@ export async function handleGetCandles(
     updatedAt: book ? new Date(book.readAt).toISOString() : null,
     lastTradeAt: lastTrade ? new Date(lastTrade[0] * 1000).toISOString() : null,
     lastTradePriceSol: lastTrade?.[3] ?? null,
-    unreadTrades: rows.length > 0 ? book!.unread.filter((t) => t >= rows[0]!.time && (toSec === null || t <= toSec)).length : 0,
+    unreadTrades: book ? missingTimes(book).filter((t) => t >= missingFrom && t < missingTo).length : 0,
     latestSpotSol: null,
     latestNavFloorSol: null,
     candles: rows.map((c) => ({ ...c, navFloor: null, volUsd: null, burnsCount: null, swapsCount: null })),

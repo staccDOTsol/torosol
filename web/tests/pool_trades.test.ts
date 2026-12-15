@@ -274,9 +274,65 @@ describe('nodes that forget history', () => {
     for (let i = 1; i <= 12; i++) b = (await extendBook(multi, b, 100, NOW + i))!
     expect([b.newestSig, b.readAt, b.unread.length]).toEqual(['s2089', NOW, 0]) // new trades still arrive
     b = (await extendBook(multi, b, 100, NOW + 13))!
-    expect([b.readAt, b.unread.length, b.stuck]).toEqual([NOW + 13, 1, []])
+    expect([b.readAt, b.unread.length, b.stuck]).toEqual([NOW + 13, 1, undefined])
     expect(volume24hSol(b, NOW)).toBeNull()
     expect(b.oldestSig).not.toBe(a.oldestSig) // older history grows again
+  })
+
+  test('a known missing trade keeps the history incomplete, whatever the next list says', async () => {
+    const whole = { 'full.test': 1e6 }
+    for (const [missing, hide] of [[2050, true], [1900, false]] as const) {
+      // 2050 is left out of the next list. 1900 is listed, but a page view only looks at the newest 100.
+      nodes(2100, whole, { skip: { 'full.test': [missing] } })
+      let b = (await extendBook(multi, null, 600, NOW))!
+      nodes(2100, whole, { noLog: { 'full.test': [missing] } })
+      b = (await extendBook(multi, b, 400, NOW + 1))!
+      expect(b.held?.map(([s]) => s)).toEqual([`s${missing}`])
+      nodes(2101, whole, { noLog: { 'full.test': [missing] }, ...(hide ? { skip: { 'full.test': [missing] } } : {}) })
+      for (const budget of [40, 400]) {
+        const n = (await extendBook(multi, b, budget, NOW + 60_000))!
+        expect([n.newestSig, n.readAt, n.held?.map(([s]) => s)]).toEqual(['s2100', NOW, [`s${missing}`]])
+        expect(volume24hSol(n, NOW + 60_000)).toBeNull()
+        resetPoolTradesForTest(n)
+        expect((await handleGetCandles(multi, { tf: '15m' })).unreadTrades).toBe(1)
+      }
+      nodes(2101, whole)
+      const done = (await extendBook(multi, b, 400, NOW + 120_000))!
+      expect([done.trades.length, done.held, done.readAt]).toEqual([done.sigs.length, [], NOW + 120_000])
+      expect(volume24hSol(done, NOW + 120_000)).toBeCloseTo(done.trades.filter((t) => t[0] >= Math.floor((NOW + 120_000) / 1000) - 86_400).reduce((x, t) => x + t[1], 0), 9)
+    }
+  })
+
+  test('several missing trades are given up together, and older history does not wait forever', async () => {
+    const whole = { 'full.test': 1e6 }
+    const gone = [50, 55, 60, 65, 70, 75, 80, 85]
+    nodes(100, whole, { skip: { 'full.test': gone } })
+    let b = (await extendBook(multi, null, 400, NOW))!
+    nodes(100, whole, { noLog: { 'full.test': gone } })
+    for (let i = 1; i <= 14; i++) b = (await extendBook(multi, b, 400, NOW + i))!
+    expect([b.unread.length, b.held, b.readAt]).toEqual([8, [], NOW + 14])
+
+    nodes(500, whole, { noLog: { 'full.test': [300] } })
+    b = (await extendBook(multi, null, 100, NOW))!
+    for (let i = 1; i <= 30; i++) {
+      nodes(500 + i, whole, { noLog: { 'full.test': i % 6 === 0 ? [300, 499 + i] : [300] } })
+      b = (await extendBook(multi, b, 400, NOW + i))!
+    }
+    expect(b.lost?.map(([s]) => s)).toEqual(['s300'])
+    expect(Number(b.oldestSig.slice(1))).toBeLessThan(300)
+  })
+
+  test('a trade the release before gave up on is recovered, unless another has the same time', async () => {
+    const whole = { 'full.test': 1e6 }
+    nodes(100, whole)
+    const full = (await extendBook(multi, null, 400, NOW))!
+    const time = full.sigs.find(([s]) => s === 's50')![1]
+    const { lost: _l, held: _h, ...old } = { ...full, trades: full.trades.filter((t) => t[0] !== time), unread: [time] }
+    const same = full.sigs.filter((s) => s[1] === time).length
+    const b = (await extendBook(multi, old, 400, NOW + 1))!
+    expect([same, b.trades.length, b.unread]).toEqual([1, 100, []])
+    const tied = { ...old, sigs: [...old.sigs, ['other', time] as [string, number]].sort((x, y) => x[1] - y[1]) }
+    expect((await extendBook(multi, tied, 400, NOW + 1))!.unread).toEqual([time])
   })
 
   test('a late new trade does not restart the wait for an older missing one', async () => {

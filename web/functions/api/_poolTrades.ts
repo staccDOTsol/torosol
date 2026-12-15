@@ -29,8 +29,10 @@ const VIEW_WAIT_MS = 3_000
 const CRON_BUDGET = 400
 /** Cron runs (an hour) that one transaction may hold up the history before its trades are recorded as unknown. */
 const GIVE_UP_RUNS = 12
-/** Transactions given up on that each cron run asks for again. */
-const RETRIES = 3
+/** Missing transactions one cron run may give up on. Each costs a request to every node. */
+const GIVE_UPS = 5
+/** Transactions given up on that one cron run asks for again. It stops at the first that still fails. */
+const RETRIES = 20
 
 /** [unix seconds, SOL traded, SOL per toroSOL before, SOL per toroSOL after] */
 export type PoolTrade = [time: number, sol: number, before: number, after: number]
@@ -51,11 +53,17 @@ export interface TradeBook {
   trades: PoolTrade[]
   /** [signature, time] of the newest transactions read, oldest first. Shows when a node's list skipped one. */
   sigs: Array<[string, number]>
-  /** The transactions the last cron runs stopped at because no node had their log. One object before 2026-12-16. */
-  stuck?: Array<{ sig: string; runs: number }> | { sig: string; runs: number }
+  /** The transaction that older history stopped at because no node had its log. */
+  stuck?: { sig: string; runs: number }
+  /** [signature, time, cron runs waited] of transactions seen in a list but not read yet. */
+  held?: Array<[string, number, number]>
   /** [signature, time] of transactions given up on. Each is also in `unread` until a node returns its log. */
   lost?: Array<[string, number]>
 }
+
+/** Times of transactions that are missing from the book as it stood at `readAt`. */
+export const missingTimes = (b: TradeBook): number[] =>
+  [...b.unread, ...(b.held ?? []).map(([, t]) => t).filter((t) => t * 1000 <= b.readAt)]
 
 interface SigInfo {
   signature: string
@@ -192,6 +200,12 @@ export async function extendBook(env: WorkerEnv, book: TradeBook | null, budget:
       const last = fresh.map((s) => read.has(s.signature)).lastIndexOf(true)
       skipped = fresh.slice(known + 1, Math.max(known + 1, last)).filter((s) => !read.has(s.signature)).reverse()
       fresh = fresh.slice(0, known).filter((s) => !read.has(s.signature))
+      // This node's list may leave out a transaction that another one showed. It is still missing.
+      const listed = new Set([...fresh, ...skipped].map((s) => s.signature))
+      for (const [signature, blockTime] of book.held ?? []) {
+        if (!listed.has(signature) && !read.has(signature)) skipped.push({ signature, blockTime, err: null })
+      }
+      skipped.sort((a, b) => timeOf(a) - timeOf(b))
     }
   }
 
@@ -210,16 +224,17 @@ export async function extendBook(env: WorkerEnv, book: TradeBook | null, budget:
       // Newest transaction first, but swaps inside one transaction are already in order.
       trades: run.reverse().flatMap((r) => r.trades ?? []),
       sigs: run.map((r) => [r.sig.signature, timeOf(r.sig)]),
+      held: [],
+      lost: [],
     }
   }
 
   const next: TradeBook = { ...book, trades: [...book.trades], unread: [...book.unread], sigs: [...book.sigs] }
   fresh = fresh.reverse() // oldest first, so the run stays unbroken if it stops early
-  const stuck = [book.stuck ?? []].flat()
-  const giveUp = new Set(cron ? stuck.filter((s) => s.runs >= GIVE_UP_RUNS).map((s) => s.sig) : [])
+  const waited = new Map((book.held ?? []).map(([s, , runs]) => [s, runs]))
+  if (book.stuck) waited.set(book.stuck.sig, Math.max(book.stuck.runs, waited.get(book.stuck.sig) ?? 0))
+  const giveUp = new Set(cron ? [...waited].filter(([, runs]) => runs >= GIVE_UP_RUNS).slice(0, GIVE_UPS).map(([s]) => s) : [])
   const run = await readRun(env, pool, fresh.slice(0, budget), singles, giveUp)
-  // New, skipped and older transactions each have their own stop, so a late new one cannot reset the others' count.
-  const stops: Array<SigInfo | undefined> = [fresh[run.length]]
   for (const r of run) {
     next.newestSig = r.sig.signature
     next.sigs.push([r.sig.signature, timeOf(r.sig)])
@@ -227,7 +242,6 @@ export async function extendBook(env: WorkerEnv, book: TradeBook | null, budget:
     else next.trades.push(...r.trades)
   }
   const found = skipped.length > 0 ? await readRun(env, pool, skipped.slice(0, budget), singles, giveUp) : []
-  stops.push(skipped[found.length])
   for (const r of found) {
     next.sigs.push([r.sig.signature, timeOf(r.sig)])
     if (r.trades === null) next.unread.push(timeOf(r.sig))
@@ -251,7 +265,8 @@ export async function extendBook(env: WorkerEnv, book: TradeBook | null, budget:
     const older = await signatures(env, pool, { before: next.oldestSig, limit: Math.min(PAGE, left) }, (list) =>
       list.every((s) => s.signature !== next.oldestSig && timeOf(s) <= next.coveredFrom)).catch(() => [])
     const back = await readRun(env, pool, older, singles, giveUp)
-    stops.push(older[back.length])
+    const stop = older[back.length]
+    next.stuck = stop && { sig: stop.signature, runs: (waited.get(stop.signature) ?? 0) + 1 }
     back.forEach(giveUpOn)
     for (const r of back) {
       next.oldestSig = r.sig.signature
@@ -261,12 +276,19 @@ export async function extendBook(env: WorkerEnv, book: TradeBook | null, budget:
       else next.trades.unshift(...r.trades)
     }
   }
-  if (cron) {
-    next.stuck = stops.flatMap((s) => (s ? [{ sig: s.signature, runs: (stuck.find((p) => p.sig === s.signature)?.runs ?? 0) + 1 }] : []))
-  }
+  // A failed transaction changed nothing, so it is never missing.
+  next.held = [...fresh.slice(run.length), ...skipped.slice(found.length)]
+    .filter((s) => !s.err)
+    .map((s) => [s.signature, timeOf(s) || nowSec, (waited.get(s.signature) ?? 0) + (cron ? 1 : 0)])
   // Nodes that refused a transaction for an hour may have it later. Its trades then go back where they belong.
-  if (cron && book.lost?.length) {
-    for (const [signature, time] of book.lost.slice(0, RETRIES)) {
+  if (cron) {
+    // The release before this one kept only the time. The signature is certain when nothing else has that time.
+    const retry = book.lost ?? book.unread.flatMap((t) => {
+      const same = book.sigs.filter((s) => s[1] === t)
+      return same.length === 1 ? same : []
+    })
+    next.lost = [...retry, ...(next.lost ?? []).filter(([s]) => !retry.some(([r]) => r === s))]
+    for (const [signature, time] of retry.slice(0, RETRIES)) {
       const tx = await rpcCall<any>(env, 'getTransaction', [signature, TX_OPTS], hasLog).catch(() => null)
       next.lost = next.lost!.filter(([s]) => s !== signature)
       if (!tx) {
@@ -277,8 +299,9 @@ export async function extendBook(env: WorkerEnv, book: TradeBook | null, budget:
       if (trades === null) continue // cut short by the validator: unknown for good
       const at = next.unread.indexOf(time)
       if (at >= 0) next.unread.splice(at, 1)
-      next.trades = [...next.trades, ...trades].sort((a, b) => a[0] - b[0])
+      next.trades.push(...trades)
     }
+    next.trades.sort((a, b) => a[0] - b[0])
   }
   if (next.sigs.length > PAGE) {
     // Whole seconds only: the order within one second is not certain.
@@ -292,6 +315,7 @@ export async function extendBook(env: WorkerEnv, book: TradeBook | null, budget:
     next.trades = next.trades.filter((t) => t[0] >= from)
     next.unread = next.unread.filter((t) => t >= from)
     next.lost = next.lost?.filter(([, t]) => t >= from)
+    next.held = next.held.filter(([, t]) => t >= from)
     next.coveredFrom = Math.max(next.coveredFrom, from)
   }
   return next
@@ -399,7 +423,7 @@ const VOLUME_MAX_AGE_MS = 10 * 60_000
 export function volume24hSol(book: TradeBook | null, nowMs: number): number | null {
   if (!book || nowMs - book.readAt > VOLUME_MAX_AGE_MS) return null
   const from = Math.floor(nowMs / 1000) - 86_400
-  if (book.coveredFrom > from || book.unread.some((t) => t >= from)) return null
+  if (book.coveredFrom > from || missingTimes(book).some((t) => t >= from)) return null
   return book.trades.reduce((sum, [t, sol]) => (t >= from ? sum + sol : sum), 0)
 }
 
