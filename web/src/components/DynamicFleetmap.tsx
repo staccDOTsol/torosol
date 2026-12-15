@@ -1,4 +1,3 @@
-import { derive, feePct, finiteOrNull, show } from '../lib/nullable'
 import { useMemo, useState } from 'react'
 import {
   Check,
@@ -7,17 +6,17 @@ import {
   Grid,
   Link2,
   Network,
+  RefreshCw,
   Radar,
   Search,
   Sparkles,
   Zap,
 } from 'lucide-react'
 import { CHAIN, formatUsd, shortAddr } from '../lib/constants'
-import { calcCrankWaterfall } from '../lib/protocolMath'
+import { assetTvlUsd, bountySplit, isPubkey, type fleetCounts, type FleetNav, type FleetSnapshot } from '../lib/fleetDisplay'
 import { buildAbsoluteShareUrl } from '../lib/router'
 import type {
   ArenaState,
-  FleetTelemetryPayload,
   FleetViewKey,
   LaunchedAssetItem,
 } from '../lib/types'
@@ -30,31 +29,30 @@ export interface FleetNode {
   pool: string
   pair: string
   group: FleetNodeGroup
+  /** null fields were not read on-chain in the current snapshot. */
   feeBps: number | null
-  protoPct: number
+  protoPct: number | null
+  active: boolean | null
+  /** Reported or derived value; null when an input is unknown. */
   tvlUsd: number | null
-  gapBps: number | null
-  active: boolean
-  regime: 'detonating' | 'stationary' | 'shock' | 'launched'
+  regime: 'low' | 'mid' | 'high' | 'unread'
   mint?: string
 }
 
 export interface DynamicFleetmapProps {
-  fleet: FleetTelemetryPayload | null
+  snapshot: FleetSnapshot | null
+  counts: ReturnType<typeof fleetCounts>
+  nav: FleetNav | null
+  poolTvl: Map<string, number>
+  status: string
+  announcement: string
+  loading: boolean
+  onRefresh: () => void
   state: ArenaState | null
   assets: LaunchedAssetItem[]
-  indexerRigs?: Array<{
-    id: string
-    pair: string
-    pool: string
-    feeBps: number
-    kind: string
-    status: string
-    activeOnChain?: boolean
-  }>
+  indexerRigs?: Array<{ id: string; pair: string; pool: string }>
   subview: FleetViewKey
   selectedRigPool: string | null
-  totalToroRigs: number
   onChangeSubview: (v: FleetViewKey) => void
   onSelectRig: (pool: string | null) => void
   onOpenToken: (mint: string, action?: 'trade' | 'mint' | 'wrap' | 'crank') => void
@@ -67,36 +65,30 @@ export interface DynamicFleetmapProps {
   onRefreshAfterTx?: () => void
 }
 
-function classifyRegime(feeBps: number | null, group: FleetNodeGroup): FleetNode['regime'] {
-  if (group === 'launched') return 'launched'
-  if (feeBps === null) return 'stationary'
-  if (feeBps <= 5) return 'detonating'
-  if (feeBps >= 60) return 'shock'
-  return 'stationary'
+function classifyRegime(feeBps: number): FleetNode['regime'] {
+  return feeBps <= 5 ? 'low' : feeBps >= 60 ? 'high' : 'mid'
 }
 
-function regimeColor(regime: FleetNode['regime']): string {
-  if (regime === 'detonating') return '#00ff94'
-  if (regime === 'shock') return '#ff4d6d'
-  if (regime === 'launched') return '#00e5ff'
-  return '#ffb800'
+const regimeColors: Record<FleetNode['regime'], string> = {
+  low: '#00ff94', mid: '#ffb800', high: '#ff4d6d', unread: '#8b93a7',
 }
 
-function regimeLabel(regime: FleetNode['regime']): string {
-  if (regime === 'detonating') return 'FLASH 2BP'
-  if (regime === 'shock') return 'SHOCK'
-  if (regime === 'launched') return 'LAUNCHED'
-  return 'ACTIVE'
-}
+const formatBps = (bps: number | null) => (bps == null ? '—' : `${Number(bps.toFixed(2))} bp`)
 
 export function DynamicFleetmap({
-  fleet,
+  snapshot,
+  counts,
+  nav,
+  poolTvl,
+  status,
+  announcement,
+  loading,
+  onRefresh,
   state,
   assets,
   indexerRigs = [],
   subview,
   selectedRigPool,
-  totalToroRigs,
   onChangeSubview,
   onSelectRig,
   onOpenToken,
@@ -115,96 +107,40 @@ export function DynamicFleetmap({
   const [cranking, setCranking] = useState(false)
   const [crankResult, setCrankResult] = useState<{ ok: boolean; msg: string; sig?: string } | null>(null)
 
-  const navSol = state?.prices.navSol ?? fleet?.summary.navSol ?? null
-  const navGainPct = state?.prices.navGainPct ?? fleet?.summary.navGainPct ?? null
-  const tvlSol = state?.backing.tvlSol ?? null
-  const protocolClosed = state?.protocol?.programClosed ?? true
+  const programClosed = state?.protocol?.programClosed
+  // Unknown status keeps the action disabled without claiming the program is closed.
+  const protocolClosed = programClosed ?? true
 
   const nodes: FleetNode[] = useMemo(() => {
     const byPool = new Map<string, FleetNode>()
-
-    for (const t of fleet?.kingmaker.sidePoolTiers ?? []) {
-      if (!t.poolAddress) continue
-      const feeBps = finiteOrNull(t.feeBps)
-      byPool.set(t.poolAddress, {
-        id: `core-${t.poolAddress}`,
-        pool: t.poolAddress,
-        pair: t.pair,
-        group: 'core',
-        feeBps,
-        protoPct: 25,
-        tvlUsd: t.poolAddress === CHAIN.ORCA_SOL_POOL ? (state?.pools.solToro.tvlUsd ?? null) : null,
-        gapBps: t.radar?.spotVsNavBp ?? null,
-        active: t.status.includes('LIVE'),
-        regime: classifyRegime(feeBps, 'core'),
-        mint: CHAIN.TORO_MINT,
-      })
-    }
-
-    const combinedBridgeRigs = [
-      ...(fleet?.empireEngines?.dropInFactory.rigs ?? []),
-      ...indexerRigs,
-    ]
-    for (const r of combinedBridgeRigs) {
-      if (!r.pool || byPool.has(r.pool)) continue
-      const feeBps = finiteOrNull(r.feeBps)
-      const grp: FleetNodeGroup = r.kind === 'core' ? 'core' : 'bridge'
-      byPool.set(r.pool, {
-        id: r.id || `bridge-${r.pool}`,
-        pool: r.pool,
-        pair: r.pair,
-        group: grp,
-        feeBps,
-        protoPct: 25,
-        tvlUsd: null,
-        gapBps: null,
-        active: Boolean(r.activeOnChain ?? r.status === 'live'),
-        regime: classifyRegime(feeBps, grp),
-        mint: CHAIN.TORO_MINT,
-      })
-    }
-
-    for (const a of assets) {
-      if (a.mint === CHAIN.TORO_MINT || !a.torosolPool || byPool.has(a.torosolPool)) continue
-      byPool.set(a.torosolPool, {
-        id: `launched-${a.mint}`,
-        pool: a.torosolPool,
-        pair: `${a.symbol} / toroSOL`,
-        group: 'launched',
-        feeBps: a.currentFeeBps,
-        protoPct: 25,
-        tvlUsd: derive([a.tvlSol, state?.prices.solUsd], (t, p) => t * p),
-        gapBps: a.premiumBps,
-        active: a.liveOnChain,
-        regime: 'launched',
-        mint: a.mint,
-      })
-    }
-
-    for (const p of (fleet?.pools ?? []).slice(0, 20)) {
-      if (!p.pool || byPool.has(p.pool)) continue
-      const feeBps = finiteOrNull(p.feeBps)
+    const tvlOf = (pool: string) =>
+      (pool === CHAIN.ORCA_SOL_POOL ? state?.pools.solToro.tvlUsd : poolTvl.get(pool)) ?? null
+    for (const p of snapshot?.pools ?? []) {
       byPool.set(p.pool, {
-        id: `emp-${p.pool}`,
-        pool: p.pool,
-        pair: p.pair,
-        group: 'empire',
-        feeBps,
-        protoPct: p.protoPct ?? 25,
-        tvlUsd: p.tvlUsd,
-        gapBps: p.gapBps ?? null,
-        active: Number(p.tvlUsd ?? 0) > 0 || (p.statuses ?? []).includes('LIVE FILLING'),
-        regime: classifyRegime(feeBps, 'empire'),
+        id: p.pool, pool: p.pool, pair: p.pair, group: p.group, feeBps: p.feeBps, protoPct: p.protoPct,
+        active: p.active, tvlUsd: tvlOf(p.pool), regime: classifyRegime(p.feeBps), mint: p.toro ? CHAIN.TORO_MINT : undefined,
       })
     }
-
+    // Registry entries supply identity only. Their rates and live flags can be defaults.
+    const unread = { feeBps: null, protoPct: null, active: null, regime: 'unread' as const }
+    for (const a of assets) {
+      // The normalizer points assets without a pool at the flagship pool.
+      if (a.mint === CHAIN.TORO_MINT || a.torosolPool === CHAIN.ORCA_SOL_POOL || !isPubkey(a.torosolPool)) continue
+      const read = byPool.get(a.torosolPool)
+      byPool.set(a.torosolPool, {
+        ...(read ?? { ...unread, id: `launched-${a.mint}`, pool: a.torosolPool }),
+        pair: `${a.symbol} / toroSOL`, group: 'launched', mint: a.mint, tvlUsd: assetTvlUsd(a, state),
+      })
+    }
+    for (const r of indexerRigs) {
+      if (!isPubkey(r?.pool) || byPool.has(r.pool)) continue
+      byPool.set(r.pool, { ...unread, tvlUsd: tvlOf(r.pool), id: r.id || r.pool, pool: r.pool, pair: r.pair, group: 'bridge', mint: CHAIN.TORO_MINT })
+    }
     return Array.from(byPool.values())
-  }, [fleet, indexerRigs, state?.pools.solToro.tvlUsd, state?.prices.solUsd, assets])
+  }, [snapshot, poolTvl, state, indexerRigs, assets])
 
-  const liveToroCount =
-    totalToroRigs > 0
-      ? totalToroRigs
-      : nodes.filter((n) => n.group === 'core' || n.group === 'bridge' || n.group === 'launched').length
+  const regimeLabel = (n: FleetNode) =>
+    n.active == null ? 'NOT READ' : snapshot?.stale ? 'STALE' : n.active ? 'ACTIVE' : 'NO LIQUIDITY'
 
   const radialLayout = useMemo(() => {
     const cx = 460
@@ -220,7 +156,7 @@ export function DynamicFleetmap({
       if (count === 0) return
       list.forEach((n, idx) => {
         const theta = offset + (idx / count) * Math.PI * 2
-        const r = baseR + Math.min(4, Math.log10(Math.max(10, (n.tvlUsd ?? 0) + 10)))
+        const r = baseR + (n.tvlUsd === null ? 1 : Math.min(4, Math.log10(Math.max(10, n.tvlUsd + 10))))
         placed.push({ ...n, x: cx + Math.cos(theta) * rx, y: cy + Math.sin(theta) * ry, r })
       })
     }
@@ -253,34 +189,24 @@ export function DynamicFleetmap({
       if (heatFilter === 'core' && n.group !== 'core') return false
       if (heatFilter === 'bridge' && n.group !== 'bridge') return false
       if (heatFilter === 'empire' && n.group !== 'empire') return false
-      if (heatFilter === 'detonating' && n.regime !== 'detonating') return false
-      if (heatFilter === 'most-aggro' && n.regime !== 'shock') return false
+      if (heatFilter === 'detonating' && n.regime !== 'low') return false
+      if (heatFilter === 'most-aggro' && n.regime !== 'high') return false
       if (q && !n.pair.toLowerCase().includes(q) && !n.pool.toLowerCase().includes(q)) return false
       return true
     })
   }, [nodes, heatFilter, heatSearch])
 
+  // Transaction target for the claim handler below. Do not use it to describe the selected pool.
   const activeAsset = useMemo(() => {
     const m = activeNode?.mint
     if (m) {
       const hit = assets.find((a) => a.mint === m)
       if (hit) return hit
     }
-    return assets.find((a) => a.hasManagedPair) ?? assets[0] ?? null
+    return null
   }, [activeNode?.mint, assets])
 
-  const waterfall = useMemo(
-    () =>
-      calcCrankWaterfall({
-        protocolSinkBps: activeAsset?.protocolSinkBps ?? 1000,
-        crankTipBps: activeAsset?.crankTipBps ?? 150,
-        creatorHarvestBps: activeAsset?.creatorHarvestBps ?? 0,
-        burnShareBps: activeAsset?.burnShareBps ?? 6000,
-      }),
-    [activeAsset],
-  )
-  const burnPctLabel = Math.round(((activeAsset?.burnShareBps ?? 6000) / 100))
-  const lpPctLabel = Math.max(0, 100 - burnPctLabel)
+  const split = bountySplit(assets.find((a) => a.mint === activeNode?.mint))
 
   const handleClaimBounty = async () => {
     setCrankResult(null)
@@ -294,7 +220,8 @@ export function DynamicFleetmap({
     }
     setCranking(true)
     try {
-      const targetMint = activeAsset?.mint || activeNode?.mint || CHAIN.TORO_MINT
+      const targetMint = activeAsset?.mint
+      if (!targetMint) throw new Error('This pool has no claimable token.')
       const res = await fetch('/api/prepare-crank', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -337,10 +264,20 @@ export function DynamicFleetmap({
         <div className="d4-fleet-head-left">
           <h1 className="d4-title">Network</h1>
           <div className="d4-stat-pills">
-            <span className="d4-stat-chip pos">FLOOR {show(navSol, (n) => n.toFixed(4))} SOL (+{show(navGainPct, (n) => String(Math.round(n)))}%)</span>
-            <span className="d4-stat-chip cyan">{liveToroCount} Active Rigs</span>
-            <span className="d4-stat-chip gold">TVL {show(tvlSol, (n) => n.toFixed(2))} SOL</span>
-            <span className="d4-stat-chip pos">BLENDER 4/4 + TORO v2 LIVE</span>
+            <span className={`d4-stat-chip ${nav && !nav.stale ? 'pos' : ''}`}>
+              {nav ? `${nav.stale ? 'Stale NAV' : 'NAV'} ${nav.navSol.toFixed(4)} SOL (${nav.gainPct >= 0 ? '+' : ''}${nav.gainPct.toFixed(1)}%)` : 'NAV unavailable'}
+            </span>
+            {counts.rigs && (
+              <span className="d4-stat-chip cyan">{`${counts.rigs.active} of ${counts.rigs.read} toroSOL pools active`}</span>
+            )}
+            {nav?.tvlSol != null && <span className="d4-stat-chip gold">{nav.stale ? 'Stale backing' : 'Backing'} {nav.tvlSol.toFixed(2)} SOL</span>}
+            <span className="d4-stat-chip">{status}</span>
+            <span role="status" style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clipPath: 'inset(50%)', whiteSpace: 'nowrap' }}>{announcement}</span>
+            {(!snapshot || snapshot.stale) && (
+              <button type="button" className="copy-mini" onClick={onRefresh} disabled={loading}>
+                <RefreshCw size={11} /> {loading ? 'Checking' : 'Retry'}
+              </button>
+            )}
           </div>
         </div>
 
@@ -373,14 +310,14 @@ export function DynamicFleetmap({
         <section className="v2-map-grid">
           <div className="card v2-constellation-card">
             <div className="v2-map-legend">
-              <span><i style={{ background: '#00ff94' }} /> 2bp Flash</span>
-              <span><i style={{ background: '#ffb800' }} /> Active</span>
-              <span><i style={{ background: '#ff4d6d' }} /> Shock</span>
-              <span><i style={{ background: '#00e5ff' }} /> Launched</span>
+              <span><i style={{ background: '#00ff94' }} /> ≤5 bp</span>
+              <span><i style={{ background: '#ffb800' }} /> 5–60 bp</span>
+              <span><i style={{ background: '#ff4d6d' }} /> ≥60 bp</span>
+              <span><i style={{ background: '#8b93a7' }} /> Not read</span>
             </div>
 
             <div className="v2-svg-stage">
-              <svg viewBox="0 0 920 540" className="v2-constellation-svg" role="img" aria-label="Live toroSOL constellation fleetmap">
+              <svg viewBox="0 0 920 540" className="v2-constellation-svg" role="img" aria-label="toroSOL pool map">
                 <defs>
                   <radialGradient id="toroHubGlow" cx="50%" cy="50%" r="50%">
                     <stop offset="0%" stopColor="rgba(255, 184, 0, 0.44)" />
@@ -397,7 +334,7 @@ export function DynamicFleetmap({
 
                 {radialLayout.placed.map((n) => {
                   const isSel = activeNode?.pool === n.pool
-                  const col = regimeColor(n.regime)
+                  const col = regimeColors[n.regime]
                   return (
                     <line
                       key={`spoke-${n.pool}`}
@@ -408,17 +345,17 @@ export function DynamicFleetmap({
                       stroke={col}
                       strokeOpacity={isSel ? 0.9 : n.group === 'core' ? 0.36 : n.group === 'empire' ? 0.12 : 0.2}
                       strokeWidth={isSel ? 2.2 : n.group === 'core' ? 1.3 : 0.8}
-                      strokeDasharray={n.regime === 'detonating' ? '5 4' : undefined}
-                      className={n.regime === 'detonating' || n.group === 'core' ? 'v2-spoke-flow' : undefined}
+                      strokeDasharray={n.regime === 'low' ? '5 4' : undefined}
+                      className={n.regime === 'low' || n.group === 'core' ? 'v2-spoke-flow' : undefined}
                     />
                   )
                 })}
 
                 {radialLayout.placed.map((n) => {
                   const isSel = activeNode?.pool === n.pool
-                  const col = regimeColor(n.regime)
+                  const col = regimeColors[n.regime]
                   const baseSym = n.pair.replace(/\s*\/\s*toroSOL/i, '').replace(/toroSOL\s*\/\s*/i, '').trim()
-                  const feeStr = feePct(n.feeBps)
+                  const feeStr = n.feeBps == null ? '—' : `${Number((n.feeBps / 100).toFixed(2))}%`
                   const shortSym =
                     baseSym.toUpperCase() === 'SOL'
                       ? `SOL ${feeStr}`
@@ -433,7 +370,7 @@ export function DynamicFleetmap({
                       onClick={() => onSelectRig(n.pool)}
                       style={{ cursor: 'pointer' }}
                     >
-                      {(n.regime === 'detonating' || isSel) && (
+                      {(n.regime === 'low' || isSel) && (
                         <circle
                           r={n.r + 5}
                           fill="none"
@@ -478,10 +415,10 @@ export function DynamicFleetmap({
                     toroSOL
                   </text>
                   <text y="8" textAnchor="middle" fill="#00ff94" fontFamily="JetBrains Mono, monospace" fontSize="10.5" fontWeight="700">
-                    +{show(navGainPct, (n) => n.toFixed(1))}%
+                    {nav ? `${nav.navSol.toFixed(4)} SOL` : '—'}
                   </text>
                   <text y="23" textAnchor="middle" fill="#8b93a7" fontFamily="JetBrains Mono, monospace" fontSize="8.5">
-                    {show(tvlSol, (n) => n.toFixed(1))} SOL · {liveToroCount}P
+                    {nav ? (nav.stale ? 'STALE NAV' : 'NAV') : 'NAV unavailable'}
                   </text>
                 </g>
               </svg>
@@ -496,19 +433,19 @@ export function DynamicFleetmap({
                   <strong className="d4-card-sym">{activeNode.pair}</strong>
                   <span
                     className="micro-tag"
-                    style={{ color: regimeColor(activeNode.regime), borderColor: regimeColor(activeNode.regime) }}
+                    style={{ color: regimeColors[activeNode.regime], borderColor: regimeColors[activeNode.regime] }}
                   >
-                    {regimeLabel(activeNode.regime)}
+                    {regimeLabel(activeNode)}
                   </span>
                 </div>
                 <div className="d4-kpi-pair">
                   <div className="v2-mini-kpi">
                     <span className="v2-mini-lbl">FEE</span>
-                    <strong className="v2-mini-val">{show(activeNode.feeBps, (f) => f.toFixed(1))} bp</strong>
+                    <strong className="v2-mini-val">{formatBps(activeNode.feeBps)}</strong>
                   </div>
                   <div className="v2-mini-kpi">
                     <span className="v2-mini-lbl">RAKE</span>
-                    <strong className="v2-mini-val pos">{activeNode.protoPct}%</strong>
+                    <strong className="v2-mini-val">{activeNode.protoPct == null ? '—' : `${activeNode.protoPct}%`}</strong>
                   </div>
                 </div>
                 <div className="v2-dock-btn-row">
@@ -544,18 +481,25 @@ export function DynamicFleetmap({
                   <Flame size={15} style={{ display: 'inline', verticalAlign: '-2px', color: 'var(--gold)', marginRight: 5 }} />
                   Claim Bounty
                 </strong>
-                <span className="micro-tag green">+{waterfall.crankTipPct.toFixed(2)}% BOUNTY</span>
+                <span className="micro-tag">{split ? `${split.tip.toFixed(2)}% bounty` : 'Bounty —'}</span>
               </div>
-              <div className="d4-split-bar sm">
-                <div className="d4-seg sink" style={{ width: `${waterfall.protocolSinkPct}%` }} />
-                <div className="d4-seg burn" style={{ width: `${waterfall.burnToNavPct}%` }} />
-                <div className="d4-seg lp" style={{ width: `${waterfall.addPolLiqPct}%` }} />
-              </div>
-              <div className="d4-bar-labels">
-                <span>{waterfall.protocolSinkPct.toFixed(0)}% Sink</span>
-                <span className="gold">{burnPctLabel}% Burn</span>
-                <span className="pos">{lpPctLabel}% LP</span>
-              </div>
+              {split ? (
+                <>
+                  <div className="d4-split-bar sm">
+                    <div className="d4-seg sink" style={{ width: `${split.sink}%` }} />
+                    <div className="d4-seg burn" style={{ width: `${split.burn}%` }} />
+                    <div className="d4-seg lp" style={{ width: `${split.lp}%` }} />
+                  </div>
+                  <div className="d4-bar-labels">
+                    <span>{split.sink.toFixed(1)}% Sink</span>
+                    <span className="gold">{split.burn.toFixed(1)}% Burn</span>
+                    <span className="pos">{split.lp.toFixed(1)}% LP</span>
+                    <span>{split.creator.toFixed(1)}% Creator</span>
+                  </div>
+                </>
+              ) : (
+                <div className="d4-bar-labels"><span>Fee split unavailable</span></div>
+              )}
               <button
                 type="button"
                 className="cta-primary d4-cta-glow"
@@ -591,7 +535,7 @@ export function DynamicFleetmap({
                 style={protocolClosed ? { opacity: 0.55 } : undefined}
                 onClick={protocolClosed ? undefined : onOpenCreate}
               >
-                <Sparkles size={13} /> {protocolClosed ? 'Hub Launch Closed (62c8kgj1)' : 'Plug New Token Into Hub'}
+                <Sparkles size={13} /> {programClosed === undefined ? 'Hub launch status unavailable' : programClosed ? 'Hub Launch Closed (62c8kgj1)' : 'Plug New Token Into Hub'}
               </button>
             </div>
           </aside>
@@ -606,8 +550,8 @@ export function DynamicFleetmap({
                   { k: 'all', l: `All (${nodes.length})` },
                   { k: 'core', l: 'Core' },
                   { k: 'bridge', l: 'Bridges' },
-                  { k: 'detonating', l: '2bp Flash' },
-                  { k: 'most-aggro', l: 'Shock' },
+                  { k: 'detonating', l: '≤5 bp' },
+                  { k: 'most-aggro', l: '≥60 bp' },
                   { k: 'empire', l: 'Empire' },
                 ] as const
               ).map((f) => (
@@ -628,30 +572,40 @@ export function DynamicFleetmap({
                 value={heatSearch}
                 onChange={(e) => setHeatSearch(e.target.value)}
                 placeholder="Filter pool..."
+                aria-label="Filter pools"
               />
             </div>
           </div>
 
+          {nodes.length === 0 && <div className="sim-box">{status}</div>}
           <div className="v2-heatmap-grid">
             {filteredHeatmapNodes.map((n) => {
-              const col = regimeColor(n.regime)
+              const col = regimeColors[n.regime]
               return (
                 <div
                   key={n.pool}
                   className={`v2-heat-tile ${selectedRigPool === n.pool ? 'selected' : ''}`}
                   style={{ borderColor: selectedRigPool === n.pool ? col : undefined }}
+                  role="button"
+                  tabIndex={0}
+                  aria-pressed={selectedRigPool === n.pool}
                   onClick={() => onSelectRig(n.pool)}
+                  onKeyDown={(e) => {
+                    if (e.key !== 'Enter' && e.key !== ' ') return
+                    e.preventDefault()
+                    onSelectRig(n.pool)
+                  }}
                 >
                   <div className="v2-heat-top">
                     <strong>{n.pair}</strong>
                     <span className="v2-heat-fee" style={{ color: col }}>
-                      {show(n.feeBps, (f) => f.toFixed(f < 10 ? 1 : 0))}bp
+                      {formatBps(n.feeBps)}
                     </span>
                   </div>
                   <div className="v2-heat-meta">
                     <span>{n.group.toUpperCase()}</span>
                     <span>·</span>
-                    <span>{n.protoPct}% rake</span>
+                    <span>{n.active && !snapshot?.stale && n.protoPct != null ? `${n.protoPct}% protocol` : regimeLabel(n)}</span>
                     {n.tvlUsd !== null && n.tvlUsd > 0 && (
                       <>
                         <span>·</span>

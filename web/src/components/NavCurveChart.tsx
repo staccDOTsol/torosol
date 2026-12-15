@@ -88,7 +88,7 @@ function NavCurve({
       return { x, y, idx, pt: p }
     })
 
-    const tickStep = span > 0.24 ? 0.1 : 0.05
+    const tickStep = [0.05, 0.1, 0.25, 0.5, 1, 2.5, 5].find((s) => span / s <= 6) ?? span / 5
     const ticks: Array<{ nav: number; y: number; label: string }> = []
     for (let v = minNav; v <= maxNav + 0.0001; v += tickStep) {
       const y = PAD_T + plotH - ((v - minNav) / span) * plotH
@@ -157,15 +157,15 @@ function NavCurve({
         </div>
         <div className="tag-row">
           <span className="micro-tag green">{show(liveNavGainPct, (n) => `${n >= 0 ? '+' : ''}${n.toFixed(2)}%`)} FLOOR</span>
-          <span className="micro-tag gold">{show(velocityBpsPerDay, (n) => `${n >= 0 ? '+' : ''}${Math.round(n)}`)} bps/day</span>
-          <span className="micro-tag cyan">{series.length} ON-CHAIN SAMPLES</span>
+          {velocityBpsPerDay !== null && <span className="micro-tag gold">{`${velocityBpsPerDay >= 0 ? '+' : ''}${Math.round(velocityBpsPerDay)}`} bps/day</span>}
+          <span className="micro-tag cyan">{series.length} RECORDED SAMPLES</span>
         </div>
       </div>
 
       {/* Interactive Crosshair Readout Bar (Zero Clipping on Desktop & 390px Mobile) */}
       <div className="nav-curve-readout">
         <div className="nav-readout-item">
-          <span className="nav-readout-lbl">{hoverIdx !== null ? 'INSPECTED NAV' : 'LIVE FLOOR NAV'}</span>
+          <span className="nav-readout-lbl">{hoverIdx !== null ? 'INSPECTED NAV' : liveNavSol === null ? 'LAST SAMPLED NAV' : 'LIVE FLOOR NAV'}</span>
           <strong className="pos">{activePt.navSol.toFixed(6)} SOL</strong>
         </div>
         <div className="nav-readout-item">
@@ -192,7 +192,7 @@ function NavCurve({
           viewBox={`0 0 ${W} ${H}`}
           className="nav-curve-svg"
           role="img"
-          aria-label="Monotonic Up-Only toroSOL NAV Floor Curve"
+          aria-label="toroSOL NAV history"
           onMouseMove={(e) => updatePointer(e.clientX)}
           onMouseLeave={() => setHoverIdx(null)}
           onClick={(e) => updatePointer(e.clientX)}
@@ -308,7 +308,7 @@ function NavCurve({
             fontSize="9.5"
             fontWeight="700"
           >
-            LIVE · {formatShortUtc(series[series.length - 1]!.ts)}
+            {liveNavSol === null ? 'LAST' : 'LIVE'} · {formatShortUtc(series[series.length - 1]!.ts)}
           </text>
         </svg>
       </div>

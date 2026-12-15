@@ -1264,6 +1264,7 @@ export function App() {
               state={state}
               loading={fleetData.loading}
               error={fleetData.error}
+              clockOffsetMs={fleetData.clockOffsetMs}
               onRefresh={() => void fleetData.refresh()}
               subview={route.subview}
               selectedRigPool={route.rig}
