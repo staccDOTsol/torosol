@@ -154,10 +154,9 @@ describe('Wave B + #978 Final Spec Lock: Full Live Mainnet Verification', () => 
     expect(rentExemptLamports(346)).toBe(BigInt(128 + 346) * 5_080n + 10_000n)
   })
 
-  test(
+  test.skipIf(!LIVE_RPC)(
     'Phase 2 Burn (disc 4 & disc 3) + Mint (epoch auto-sync) simulate ok: true on live mainnet',
     async () => {
-      if (!LIVE_RPC) return
       const env: WorkerEnv = { HELIUS_RPC_URL: LIVE_RPC }
 
       const burn4 = await handlePrepareBurn(env, { payer: OPERATOR, toroAmount: 0.001, includeCrank: false })
@@ -172,10 +171,9 @@ describe('Wave B + #978 Final Spec Lock: Full Live Mainnet Verification', () => 
     30_000,
   )
 
-  test(
+  test.skipIf(!LIVE_RPC)(
     'Phase 2 Router (disc 9, 27, 34, 35+SinkTail, 36+SinkTail) all compile v0 <= 1,232 B & simulate ok: true',
     async () => {
-      if (!LIVE_RPC) return
       resetRouterDiscoveryCacheForTest()
       const env: WorkerEnv = { HELIUS_RPC_URL: LIVE_RPC }
 
@@ -242,10 +240,9 @@ describe('Wave B + #978 Final Spec Lock: Full Live Mainnet Verification', () => 
     45_000,
   )
 
-  test(
+  test.skipIf(!LIVE_RPC)(
     'Phase 3 /create (S8 3 Fee Regimes, mandatory toroSOL Whirlpool + ManagedPair, dynamic P0-5 parentWrapVault)',
     async () => {
-      if (!LIVE_RPC) return
       const env: WorkerEnv = { HELIUS_RPC_URL: LIVE_RPC }
 
       // Composable 10-50bp LST 6-step launch with mandatory toroSOL pool
@@ -324,10 +321,9 @@ describe('Wave B + #978 Final Spec Lock: Full Live Mainnet Verification', () => 
     30_000,
   )
 
-  test(
+  test.skipIf(!LIVE_RPC)(
     'Phase 4 Cranks (disc 2 stacc + disc 21 toroUSDC) & Creator Controls (set_fee/renounce + renounced guard)',
     async () => {
-      if (!LIVE_RPC) return
       const env: WorkerEnv = { HELIUS_RPC_URL: LIVE_RPC }
 
       const crankStacc = await handlePrepareCrank(env, { payer: OPERATOR, mint: STACC_MINT, action: 'auto' })
@@ -393,10 +389,9 @@ describe('Wave B + #978 Final Spec Lock: Full Live Mainnet Verification', () => 
     30_000,
   )
 
-  test(
+  test.skipIf(!LIVE_RPC)(
     '#978 S4/S5/S6/S7 Live /api/assets & /api/candles (authorities, ProgramData, dynamic fees, stacc bars, 0 KV writes)',
     async () => {
-      if (!LIVE_RPC) return
       resetAssetsCacheForTest()
       resetPoolTradesForTest()
       const trap = createZeroWriteTrapKv()
@@ -404,7 +399,10 @@ describe('Wave B + #978 Final Spec Lock: Full Live Mainnet Verification', () => 
 
       const assetsRes = await handleGetAssets(env)
       expect(assetsRes.assets.length).toBeGreaterThanOrEqual(4)
-      expect(assetsRes.empireSummary.redeemableProtocolBackingSol).toBeGreaterThan(0)
+      // The total is known only when every part is.
+      const backing = assetsRes.empireSummary.redeemableProtocolBackingSol
+      if (assetsRes.assets.some((a) => a.tvlSol === null)) expect(backing).toBeNull()
+      else expect(backing).toBeGreaterThan(0)
       expect(assetsRes.empireSummary.operatorFleetPoolCount).toBeGreaterThanOrEqual(51)
       expect((assetsRes.empireSummary as any).estimatedEmpireLiquidityUsd).toBeUndefined()
 
@@ -582,10 +580,9 @@ describe('Wave B + #978 Final Spec Lock: Full Live Mainnet Verification', () => 
     30_000,
   )
 
-  test(
+  test.skipIf(!LIVE_RPC)(
     'Bug #3 + #1052 live mainnet checks: stacc candles clean (no ~2.22 spike) & stacc -> USDC respects solWithdrawalFeeBps',
     async () => {
-      if (!LIVE_RPC) return
       resetMemoryIndexerStoreForTest()
       resetPoolTradesForTest()
       resetAssetsCacheForTest()

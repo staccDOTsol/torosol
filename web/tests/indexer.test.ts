@@ -742,7 +742,7 @@ describe('Live Mainnet toroSOL Backfill & Read APIs (0 NaN, 0 Infinity, 0 KV wri
     const trap = createZeroWriteTrapKv()
     const env: WorkerEnv = {
       TOROSOL_KV: trap.kv,
-      RPC_URL: 'https://api.mainnet-beta.solana.com',
+      RPC_URL: process.env.HELIUS_RPC_URL || process.env.RPC_URL || 'https://api.mainnet-beta.solana.com',
     }
 
     // Reject missing or invalid wallet cleanly with 400
@@ -836,7 +836,7 @@ describe('Live Mainnet toroSOL Backfill & Read APIs (0 NaN, 0 Infinity, 0 KV wri
     }
     // 62c8kgj1 is closed and its history holds swaps only, so real events come from 62sN5ruW.
     const program = ADDR.TORO_PROTOCOL_V2_PROGRAM
-    const sigs = await rpcCall<Array<{ signature: string; err: unknown }>>(env, 'getSignaturesForAddress', [program, { limit: 20 }])
+    const sigs = await rpcCall<Array<{ signature: string; err: unknown }>>(env, 'getSignaturesForAddress', [program, { limit: 20 }], (l) => l.length > 0)
     const decoded = []
     for (const { signature } of sigs.filter((s) => !s.err).slice(0, 3)) {
       const tx = await rpcCall(env, 'getTransaction', [signature, { encoding: 'jsonParsed', maxSupportedTransactionVersion: 1 }])

@@ -113,8 +113,7 @@ describe('[mcp-blinks-polish] MCP burn tools, ProtocolConfig offsets, GET /mcp 4
     expect(JSON.stringify(quoteExit.inputSchema)).toContain('toroAmount')
   })
 
-  test('1b. Live MCP tools/call quote_exit + prepare_burn_or_redeem no longer fail with "toroAmount must be a positive number" (0 KV writes)', async () => {
-    if (!PAID_RPC) return
+  test.skipIf(!PAID_RPC)('1b. Live MCP tools/call quote_exit + prepare_burn_or_redeem no longer fail with "toroAmount must be a positive number" (0 KV writes)', async () => {
     const env = makeZeroKvEnv()
     const quote = await mcpCall(env, 'quote_exit', { amount: 0.01 })
     const quoteText = JSON.stringify(quote)
