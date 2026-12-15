@@ -1671,9 +1671,13 @@ export function KitchensView({
           d.isLiveExecutable &&
           (d.wrappedSymbol.toLowerCase() === leftSym.toLowerCase() || d.rawSymbol.toLowerCase() === leftSym.toLowerCase()),
       )
-      const xferBps = matchDish?.transferFeeBps ?? 500
-      const burnShare = matchDish?.burnShareBps ?? 8000
-      const burnedIntoFloorPct = ((xferBps / 100) * (burnShare / 10_000) * 0.885).toFixed(2)
+      // Live dish data only: no assumed 5% tax or 80% burn share when the rig has no matching dish.
+      const xferBps = matchDish?.transferFeeBps
+      const burnShare = matchDish?.burnShareBps
+      const burnedIntoFloorPct =
+        typeof xferBps === 'number' && typeof burnShare === 'number'
+          ? ((xferBps / 100) * (burnShare / 10_000) * 0.885).toFixed(2)
+          : 'n/a'
       const leftMint =
         leftSym.toLowerCase() === 'sol'
           ? CHAIN.WSOL_MINT
@@ -1870,7 +1874,7 @@ export function KitchensView({
               </div>
               <div className="cc-qrow" style={{ padding: 0 }}>
                 <span>burned into floor</span>
-                <b style={{ color: 'var(--cc-good)' }}>{k.burnedIntoFloorPct}% / vol</b>
+                <b style={{ color: 'var(--cc-good)' }}>{k.burnedIntoFloorPct === 'n/a' ? 'n/a' : `${k.burnedIntoFloorPct}% / vol`}</b>
               </div>
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                 <button

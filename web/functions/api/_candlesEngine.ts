@@ -476,8 +476,8 @@ export function buildCandlesFromRealNavHistory(
         low: pt.nav,
         close: pt.nav,
         navFloor: pt.nav,
-        volSol: roundNum(fillsDelta * 0.04, 6),
-        volUsd: roundNum(fillsDelta * 0.04 * liveSnap.solUsd, 4),
+        volSol: 0, // fill counts carry no size; no assumed SOL per fill
+        volUsd: 0,
         burnsCount: burnsByBucket.get(bts) ?? 0,
         swapsCount: Math.max(swapsByBucket.get(bts) ?? 0, fillsDelta),
       })
@@ -487,8 +487,6 @@ export function buildCandlesFromRealNavHistory(
       existing.low = roundNum(Math.min(existing.low, pt.nav), 8)
       existing.close = pt.nav
       existing.navFloor = roundNum(Math.max(existing.navFloor, pt.nav), 8)
-      existing.volSol = roundNum(existing.volSol + fillsDelta * 0.04, 6)
-      existing.volUsd = roundNum(existing.volUsd + fillsDelta * 0.04 * liveSnap.solUsd, 4)
       existing.swapsCount += fillsDelta
     }
   }

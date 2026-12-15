@@ -1838,9 +1838,9 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
   const solUsdcPool = findBestPool(ADDR.WSOL_MINT, ADDR.USDC_MINT)?.info
   const solUsd = solUsdcPool
     ? sqrtPriceX64ToPrice(solUsdcPool.pool.sqrtPrice, solUsdcPool.decimalsA, solUsdcPool.decimalsB)
-    : 73.3
+    : Number.NaN // no fixed fallback: USD estimates serialize as null when the SOL/USDC pool is missing
   const toroSp = stakePoolByMint.get(ADDR.TORO_MINT)
-  const navSol = toroSp?.navSol ?? 2.17
+  const navSol = toroSp?.navSol ?? Number.NaN
 
   const inMeta = getMintMeta(inMintStr)
   const outMeta = getMintMeta(outMintStr)

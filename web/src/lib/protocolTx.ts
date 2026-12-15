@@ -82,8 +82,9 @@ export function resolveAssetValuation(
   wrapDepth: number
   stackedMultiplier: number
 } {
-  const safeSolUsd = Number.isFinite(solUsd) && solUsd > 0 ? solUsd : 73.0
-  const safeToroNav = Number.isFinite(toroNavSol) && toroNavSol > 0 ? toroNavSol : 2.17
+  // No fixed fallback: an unknown price stays NaN and renders as unknown.
+  const safeSolUsd = Number.isFinite(solUsd) && solUsd > 0 ? solUsd : Number.NaN
+  const safeToroNav = Number.isFinite(toroNavSol) && toroNavSol > 0 ? toroNavSol : Number.NaN
 
   if (asset.mint === CHAIN.TORO_MINT) {
     const nav = asset.navFloorSol > 0 ? asset.navFloorSol : safeToroNav
@@ -175,8 +176,9 @@ export function buildRouterTokenCatalog(args: {
   t22Bps: number
 }): RouterTokenOption[] {
   const { assets, navSol, solUsd, t22Bps } = args
-  const safeSolUsd = Number.isFinite(solUsd) && solUsd > 0 ? solUsd : 73.0
-  const safeNav = Number.isFinite(navSol) && navSol > 0 ? navSol : 2.17
+  // No fixed fallback: an unknown price stays NaN and renders as unknown.
+  const safeSolUsd = Number.isFinite(solUsd) && solUsd > 0 ? solUsd : Number.NaN
+  const safeNav = Number.isFinite(navSol) && navSol > 0 ? navSol : Number.NaN
   const assetByMint = new Map<string, LaunchedAssetItem>()
   for (const a of assets) assetByMint.set(a.mint, a)
 
@@ -881,8 +883,9 @@ export function resolveFallbackTokenOption(mint: string, catalog: RouterTokenOpt
     kind: 'CUSTOM',
     decimals: 9,
     t22FeeBps: 0,
-    usdPrice: 1,
-    solPerToken: 1 / 73,
+    // Unknown mint: no invented price.
+    usdPrice: Number.NaN,
+    solPerToken: Number.NaN,
     floorInUnderlying: 1,
     stackedFloorMultiplier: 1,
     wrapDepth: 0,

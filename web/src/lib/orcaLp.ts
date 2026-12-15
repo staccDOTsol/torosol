@@ -1712,7 +1712,7 @@ export function quoteOrcaDeposit(args: {
   let reqNetB = 0n
 
   if (autoMintToroSol && isSolToro && args.inputAmountA > 0) {
-    // User enters TOTAL SOL budget -> solve exact split between WSOL leg + Sanctum 0% mint -> toroSOL leg (incl. 2% T22 fee!)
+    // User enters TOTAL SOL budget -> solve exact split between WSOL leg + Sanctum 0% mint -> toroSOL leg (incl. the live mint T22 fee, pool.t22FeeBpsB)
     const totalSolAtoms = BigInt(Math.floor(args.inputAmountA * 1e9))
     if (depositMode === 'SINGLE_A') {
       const res = computeLiquidityFromSingleLeg(sqrtP, tickLower, tickUpper, 'A', totalSolAtoms)
@@ -1824,12 +1824,8 @@ export function quoteOrcaDeposit(args: {
 
   // Fee APR calculation: (1 - protocolRake) * swapFee * dailyVolume * lpShare
   const lpFeeFraction = (pool.feeRate / 1_000_000) * (1 - pool.protocolFeeRate / 10_000)
-  const effectiveDailyVol =
-    pool.tier === 'FLAGSHIP_SOL_TORO'
-      ? Math.max(vol24hUsd, 5500)
-      : pool.tier === 'FLAGSHIP_USDC_TORO'
-        ? Math.max(vol24hUsd * 0.25, 850) // projected triangular volume once reactivated
-        : Math.max(pool.tvlUsd * 0.85, 50)
+  // Observed 24h volume only. No assumed floors or TVL-based projections.
+  const effectiveDailyVol = Number.isFinite(vol24hUsd) && vol24hUsd > 0 ? vol24hUsd : 0
   const estDailyFeesUsd = effectiveDailyVol * lpFeeFraction * (lpSharePct / 100)
   const estAprPct = depositUsd > 0 ? Math.min(9999, (estDailyFeesUsd * 365 * 100) / depositUsd) : 0
 

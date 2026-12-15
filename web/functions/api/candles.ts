@@ -259,11 +259,15 @@ export function buildHonestPostGenesisCandles(args: {
         low = Math.min(open, 1.0)
         extraSwaps = Math.max(1, sigTxCount - (startBucket < effectiveLiftBucket ? 1 : 0))
       } else if (t > effectiveLiftBucket) {
-        // Forward-fill verified on-chain floor flat across quiet minutes
+        // Quiet minute: hold the floor but emit no bar unless real activity lands here
         runningFloor = liveFloor
         close = liveFloor
         high = liveFloor
         low = liveFloor
+        if (!existing && !evInfo && !isCurrent) {
+          runningClose = close
+          continue
+        }
       }
     } else if (existing) {
       runningFloor = Math.min(liveFloor, Math.max(runningFloor, existing.navFloor))
@@ -306,6 +310,39 @@ export function buildHonestPostGenesisCandles(args: {
     })
   }
 
+  return out
+}
+
+type GapCandle = {
+  time: number
+  open: number
+  high: number
+  low: number
+  close: number
+  navFloor: number
+  volSol: number
+  volUsd: number
+  burnsCount: number
+  swapsCount: number
+}
+
+/**
+ * Removes forward-filled bars: flat OHLC, no volume, no swaps, no burns and no floor step.
+ * The current bucket is always kept so the live price shows. Gaps stay gaps.
+ */
+export function dropQuietFillBars<T extends GapCandle>(candles: T[], nowSec: number, tfSec: number): T[] {
+  const curBucket = Math.floor(nowSec / tfSec) * tfSec
+  const out: T[] = []
+  let prevFloor: number | null = null
+  for (const c of candles) {
+    const flat = c.open === c.high && c.high === c.low && c.low === c.close
+    const active =
+      (c.volSol || 0) > 0 || (c.volUsd || 0) > 0 || (c.swapsCount || 0) > 0 || (c.burnsCount || 0) > 0
+    const floorStep = prevFloor !== null && Math.abs((c.navFloor || 0) - prevFloor) > 1e-9
+    const keep = !flat || active || floorStep || out.length === 0 || c.time >= curBucket
+    if (keep) out.push(c)
+    prevFloor = c.navFloor || 0
+  }
   return out
 }
 
@@ -431,6 +468,9 @@ export async function handleGetCandles(
         })
       }
 
+      // Show gaps honestly: drop flat bars with no recorded trade, burn or price move.
+      candles = dropQuietFillBars(candles, Math.floor(now / 1000), tfSec)
+
       const minTs = candles.length > 0 ? candles[0]!.time : 0
       const maxTs = candles.length > 0 ? candles[candles.length - 1]!.time : 0
       const burnMarkers = extractBurnMarkers(events, tf, minTs, maxTs, result.candles)
@@ -463,7 +503,7 @@ export async function handleGetCandles(
     high: c.high,
     low: c.low,
     close: c.close,
-    volume: Number((c.volSol || c.swapsCount + c.burnsCount || 0).toFixed(6)),
+    volume: Number((c.volSol || 0).toFixed(6)),
   }))
 
   return {

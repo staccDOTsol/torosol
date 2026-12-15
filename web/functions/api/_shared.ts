@@ -33,8 +33,18 @@ export interface WorkerEnv {
 export const PUBLIC_RPC_RACE_POOL = [
   'https://solana-rpc.publicnode.com',
   'https://solana.api.pocket.network',
-  'https://solana.leorpc.com/?api_key=FREE',
 ] as const
+
+// Helius and leorpc were both answering 429. holosol replaces Helius, so neither is in the JSON-RPC or WS pools.
+// HELIUS_RPC_URL is still used for DAS token metadata only (_tokenMeta.ts).
+const EXCLUDED_RPC_HOSTS = /(^|\.)(helius-rpc\.com|leorpc\.com)$/i
+export function isExcludedRpcUrl(u: string): boolean {
+  try {
+    return EXCLUDED_RPC_HOSTS.test(new URL(u).hostname)
+  } catch {
+    return false
+  }
+}
 
 export const LAST_RESORT_DEFAULT_RPC = 'https://api.mainnet-beta.solana.com'
 
@@ -735,17 +745,13 @@ export function resolvePrimaryRpcEndpoints(env: WorkerEnv, now = Date.now()): st
   ]
     .map((u) => (typeof u === 'string' ? u.trim() : ''))
     .filter(Boolean)
+    .filter((u) => !isExcludedRpcUrl(u))
   return Array.from(new Set(raw))
 }
 
 export function resolveRpcEndpoints(env: WorkerEnv): string[] {
-  const heliusFromKey = env.HELIUS_API_KEY
-    ? `https://mainnet.helius-rpc.com/?api-key=${env.HELIUS_API_KEY}`
-    : undefined
   const raw = [
     ...resolvePrimaryRpcEndpoints(env),
-    env.HELIUS_RPC_URL,
-    heliusFromKey,
     LAST_RESORT_DEFAULT_RPC,
   ]
     .map((u) => (typeof u === 'string' ? u.trim() : ''))
@@ -766,10 +772,7 @@ function httpToWsUrl(url: string): string {
 export function resolveWsEndpoints(env: WorkerEnv, now = Date.now()): string[] {
   const holosol = resolveHolosolCandidateUrls(env)
   const holosolPromoted = Boolean(holosolCache?.status.autoPromoted) && !holosol.hasAuth && !isWsTripped(holosol.wsUrl, now)
-  const heliusFromKey = env.HELIUS_API_KEY
-    ? `wss://mainnet.helius-rpc.com/?api-key=${env.HELIUS_API_KEY}`
-    : undefined
-  const customHttpCandidates = [env.RPC_URL, env.SOLANA_RPC_URL, env.RPC_ENDPOINT, env.HELIUS_RPC_URL]
+  const customHttpCandidates = [env.RPC_URL, env.SOLANA_RPC_URL, env.RPC_ENDPOINT]
     .map((u) => (typeof u === 'string' ? u.trim() : ''))
     .filter(Boolean)
     .map(httpToWsUrl)
@@ -779,12 +782,11 @@ export function resolveWsEndpoints(env: WorkerEnv, now = Date.now()): string[] {
     env.WS_RPC_URL,
     env.SOLANA_WS_URL,
     ...customHttpCandidates,
-    env.HELIUS_WS_URL,
-    heliusFromKey,
     LAST_RESORT_DEFAULT_WS,
   ]
     .map((u) => (typeof u === 'string' ? u.trim() : ''))
     .filter(Boolean)
+    .filter((u) => !isExcludedRpcUrl(u))
   const unique = Array.from(new Set(raw))
   const healthy = unique.filter((u) => !isWsTripped(u, now))
   const tripped = unique.filter((u) => isWsTripped(u, now))
