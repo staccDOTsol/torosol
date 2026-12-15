@@ -9,8 +9,8 @@ import { FleetArbTab } from '../src/components/FleetArbTab'
 import { normalizeLaunchedAsset } from '../src/lib/api'
 import { CHAIN } from '../src/lib/constants'
 import {
-  bountySplit, fleetCounts, fleetNav, fleetStatus, listedPositions, readFleetSnapshot, reportedFills,
-  reportedNavHistory, reportedPoolTvl, signedActions,
+  bountySplit, clockOffset, fleetAnnouncement, fleetCounts, fleetNav, fleetStatus, listedPositions, readFleetSnapshot, reportedFills,
+  reportedNavHistory, reportedPoolTvl, signedActions, withPoolNames,
 } from '../src/lib/fleetDisplay'
 
 // Synthetic values only. Network access is replaced, never used.
@@ -92,7 +92,7 @@ describe('the real producer, offline', () => {
     expect(doc.kingmaker.sidePoolTiers.filter((t: any) => t.status === 'LIVE FILLING').length).toBeGreaterThan(2)
     expect(fleetCounts(snapshot)).toEqual({ rigs: { active: 1, read: 2 }, rake: { max: 1, read: 2 } })
     const html = render(doc)
-    expect(html).toContain('1 of 2 read pools active')
+    expect(html).toContain('1 of 2 toroSOL pools active')
     expect(html).toContain('7.77 bp')
     expect(html).toContain('>0 bp<')
     expect(html).not.toMatch(invented)
@@ -108,7 +108,7 @@ describe('the real producer, offline', () => {
       expect(reportedNavHistory(doc, Date.now())).toEqual([])
       const html = render(doc)
       expect(html).toContain('Pool data unavailable')
-      expect(html).not.toContain('read pools active')
+      expect(html).not.toContain('pools active')
       expect(html).not.toMatch(invented)
     }
   })
@@ -149,7 +149,7 @@ describe('snapshot boundary', () => {
 
   test('true zero active pools is shown as zero', () => {
     const doc = payload({ kingmakerRigs: [rig(poolB, { liquidity: '0', active: false })] })
-    expect(render(doc)).toContain('0 of 1 read pools active')
+    expect(render(doc)).toContain('0 of 1 toroSOL pools active')
   })
 
   test('expired or failed refreshes are labelled stale and keep their original time', () => {
@@ -280,7 +280,7 @@ describe('first render', () => {
         expect(html).toContain(s)
       }
       expect(html).not.toMatch(invented)
-      expect(html).not.toMatch(/read pools active|Backing|>30 bp<|>25%<|>ACTIVE</)
+      expect(html).not.toMatch(/pools active|Backing|>30 bp<|>25%<|>ACTIVE</)
     }
   })
   test('fleet sources hold no numeric fallback for a missing reading', () => {
@@ -288,5 +288,71 @@ describe('first render', () => {
       const source = readFileSync(new URL('../src/' + file, import.meta.url), 'utf8')
       expect(source).not.toMatch(/\?\?\s*-?\d|\|\|\s*\d/)
     }
+  })
+})
+
+describe('after the independent review', () => {
+  const at = () => Math.floor(Date.now() / 1000) * 1000
+  test('a visitor clock that is minutes off neither blanks nor ages the page', () => {
+    for (const skew of [-600_000, -25_000, 0, 120_000]) {
+      const site = at(), visitor = site + skew
+      const offset = clockOffset(new Date(site).toUTCString(), visitor)!
+      const snapshot = readFleetSnapshot(payload({}, site), false, visitor + offset)
+      expect(snapshot?.stale).toBe(false)
+      // Expiry still works on the site's clock.
+      expect(readFleetSnapshot(payload({}, site - 90_000), false, visitor + offset)?.stale).toBe(true)
+    }
+    expect(clockOffset(null, 1)).toBeNull()
+    expect(clockOffset('x', 1)).toBeNull()
+    expect(render(payload({}, Date.now() + 60_000))).toContain('Pool data unavailable')
+    expect(render(payload({}, Date.now() + 60_000), { clockOffsetMs: 62_000 })).toContain('1 of 2 toroSOL pools active')
+  })
+  test('the announced status has no age, so it does not repeat', () => {
+    const html = render(payload())
+    expect(html.match(/role="status"[^>]*>([^<]*)</)?.[1]).toBe('Pool data is current')
+    expect(fleetAnnouncement(read({}, true), false)).toBe('Pool data is stale')
+    expect(fleetAnnouncement(null, true)).toBe('Checking pools')
+    expect(fleetAnnouncement(null, false)).toBe('Pool data unavailable')
+  })
+  test('the registry names a pool but never rates it', () => {
+    const named = withPoolNames(read({ kingmakerRigs: [rig(poolB)] }), [null, { pool: poolB, pair: 'N / toroSOL', feeBps: 99, active: false }])!
+    expect(named.pools[0]).toMatchObject({ pair: 'N / toroSOL', feeBps: 12.34, active: true })
+    expect(render(payload(), { indexerRigs: [null, { id: 'n', pool: poolB, pair: 'N / toroSOL' }] })).toContain('N / toroSOL')
+    expect(withPoolNames(null, [])).toBeNull()
+  })
+  test('labelled history points are dropped and real samples stay', () => {
+    const now = Date.now(), p = (age: number, navSol: number, label?: string) => ({ ts: iso(now - age), navSol, fills: 1, label })
+    const navHistory = [p(9000, 1, 'Launch 1.00'), p(8000, 1.32, '8/8 KBI 98.8'), p(2000, 3.1), p(1000, 3.2)]
+    expect(reportedNavHistory(payload({ navHistory }), now).map(x => x.navSol)).toEqual([3.1, 3.2])
+    const html = render(payload({ navHistory, summary: { navSol: 3.2, navVelocityBpsPerDay: 4579 } }))
+    expect(html).not.toContain('bps/day')
+    expect(html).toContain('LIVE FLOOR NAV')
+    expect(render(payload({ navHistory, summary: { navSol: 3.2 } }), { error: 'x' })).toContain('LAST SAMPLED NAV')
+  })
+  test('a whole pool value is not called the value of a position', () => {
+    const row = { nftMint: poolA, pool: poolB, pair: 'P', tvlUsd: 22.77, owedUsd: null }
+    expect(render(payload({ lockedLps: [{ ...row, venue: 'ORCA_CUSTOM_LOCK' }] }))).toContain('Pool TVL $22.77')
+    expect(render(payload({ lockedLps: [{ ...row, venue: 'RAYDIUM_CLMM' }] }))).toContain('Value $22.77')
+  })
+  test('a tile shows the protocol rate only for a pool that is active now', () => {
+    const tile = (doc: any, props = {}) => render(doc, { subview: 'heatmap', ...props })
+    expect(tile(payload({ kingmakerRigs: [rig(poolA)] }))).toContain('25% protocol')
+    expect(tile(payload({ kingmakerRigs: [rig(poolA, { liquidity: '0', active: false })] }))).toContain('NO LIQUIDITY')
+    const failed = tile(payload({ kingmakerRigs: [rig(poolA)] }), { error: 'x' })
+    expect(failed).toContain('STALE')
+    expect(failed).not.toContain('25% protocol')
+  })
+  test('the LP section shows once on each route that offers it', () => {
+    const lpSection = <p>LP FLOW</p>
+    for (const subview of ['dials', 'pol']) expect(render(payload(), { subview, lpSection }).split('LP FLOW')).toHaveLength(2)
+  })
+  test('claiming stays off while the program is closed or unknown, and never borrows a token', () => {
+    for (const programClosed of [true, null]) {
+      const html = render(payload(), { state: { prices: {}, backing: {}, pools: { solToro: {} }, protocol: { programClosed } } })
+      expect(html).toMatch(/<button[^>]*disabled=""[^>]*>(?:(?!<\/button>).)*(?:CLOSED|UNAVAILABLE)/is)
+    }
+    const source = readFileSync(new URL('../src/components/DynamicFleetmap.tsx', import.meta.url), 'utf8')
+    expect(source).toContain('const targetMint = activeAsset?.mint\n')
+    expect(source).not.toMatch(/assets\[0\]|hasManagedPair/)
   })
 })

@@ -45,6 +45,7 @@ export interface DynamicFleetmapProps {
   nav: FleetNav | null
   poolTvl: Map<string, number>
   status: string
+  announcement: string
   loading: boolean
   onRefresh: () => void
   state: ArenaState | null
@@ -80,6 +81,7 @@ export function DynamicFleetmap({
   nav,
   poolTvl,
   status,
+  announcement,
   loading,
   onRefresh,
   state,
@@ -131,7 +133,7 @@ export function DynamicFleetmap({
       })
     }
     for (const r of indexerRigs) {
-      if (!isPubkey(r.pool) || byPool.has(r.pool)) continue
+      if (!isPubkey(r?.pool) || byPool.has(r.pool)) continue
       byPool.set(r.pool, { ...unread, tvlUsd: tvlOf(r.pool), id: r.id || r.pool, pool: r.pool, pair: r.pair, group: 'bridge', mint: CHAIN.TORO_MINT })
     }
     return Array.from(byPool.values())
@@ -201,7 +203,7 @@ export function DynamicFleetmap({
       const hit = assets.find((a) => a.mint === m)
       if (hit) return hit
     }
-    return assets.find((a) => a.hasManagedPair) ?? assets[0] ?? null
+    return null
   }, [activeNode?.mint, assets])
 
   const split = bountySplit(assets.find((a) => a.mint === activeNode?.mint))
@@ -218,7 +220,8 @@ export function DynamicFleetmap({
     }
     setCranking(true)
     try {
-      const targetMint = activeAsset?.mint || activeNode?.mint || CHAIN.TORO_MINT
+      const targetMint = activeAsset?.mint
+      if (!targetMint) throw new Error('This pool has no claimable token.')
       const res = await fetch('/api/prepare-crank', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -265,10 +268,11 @@ export function DynamicFleetmap({
               {nav ? `${nav.stale ? 'Stale NAV' : 'NAV'} ${nav.navSol.toFixed(4)} SOL (${nav.gainPct >= 0 ? '+' : ''}${nav.gainPct.toFixed(1)}%)` : 'NAV unavailable'}
             </span>
             {counts.rigs && (
-              <span className="d4-stat-chip cyan">{`${counts.rigs.active} of ${counts.rigs.read} read pools active`}</span>
+              <span className="d4-stat-chip cyan">{`${counts.rigs.active} of ${counts.rigs.read} toroSOL pools active`}</span>
             )}
             {nav?.tvlSol != null && <span className="d4-stat-chip gold">{nav.stale ? 'Stale backing' : 'Backing'} {nav.tvlSol.toFixed(2)} SOL</span>}
-            <span className="d4-stat-chip" role="status">{status}</span>
+            <span className="d4-stat-chip">{status}</span>
+            <span role="status" style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clipPath: 'inset(50%)', whiteSpace: 'nowrap' }}>{announcement}</span>
             {(!snapshot || snapshot.stale) && (
               <button type="button" className="copy-mini" onClick={onRefresh} disabled={loading}>
                 <RefreshCw size={11} /> {loading ? 'Checking' : 'Retry'}
@@ -568,6 +572,7 @@ export function DynamicFleetmap({
                 value={heatSearch}
                 onChange={(e) => setHeatSearch(e.target.value)}
                 placeholder="Filter pool..."
+                aria-label="Filter pools"
               />
             </div>
           </div>
@@ -581,7 +586,15 @@ export function DynamicFleetmap({
                   key={n.pool}
                   className={`v2-heat-tile ${selectedRigPool === n.pool ? 'selected' : ''}`}
                   style={{ borderColor: selectedRigPool === n.pool ? col : undefined }}
+                  role="button"
+                  tabIndex={0}
+                  aria-pressed={selectedRigPool === n.pool}
                   onClick={() => onSelectRig(n.pool)}
+                  onKeyDown={(e) => {
+                    if (e.key !== 'Enter' && e.key !== ' ') return
+                    e.preventDefault()
+                    onSelectRig(n.pool)
+                  }}
                 >
                   <div className="v2-heat-top">
                     <strong>{n.pair}</strong>
@@ -592,7 +605,7 @@ export function DynamicFleetmap({
                   <div className="v2-heat-meta">
                     <span>{n.group.toUpperCase()}</span>
                     <span>·</span>
-                    <span>{n.protoPct == null ? regimeLabel(n) : `${n.protoPct}% protocol`}</span>
+                    <span>{n.active && !snapshot?.stale && n.protoPct != null ? `${n.protoPct}% protocol` : regimeLabel(n)}</span>
                     {n.tvlUsd !== null && n.tvlUsd > 0 && (
                       <>
                         <span>·</span>

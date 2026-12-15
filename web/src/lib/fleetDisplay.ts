@@ -24,6 +24,13 @@ export type FleetFill = {
   feeBps: number | null; volUsd: number | null; owedUsd: number | null
 }
 
+/** How far the site's clock is ahead of this one. Ages are measured on the site's clock, because a visitor's can be
+ * minutes off. The header has whole seconds and arrives late, so this leans 2 s ahead: nothing read looks like the future. */
+export function clockOffset(dateHeader: string | null, now: number): number | null {
+  const at = dateHeader ? Date.parse(dateHeader) : NaN
+  return Number.isFinite(at) ? at + 2000 - now : null
+}
+
 /** A canonical timestamp that is not in the future. */
 export function observedAt(value: unknown, now: number): number | null {
   if (typeof value !== 'string') return null
@@ -119,6 +126,17 @@ export function fleetStatus(snapshot: FleetSnapshot | null, loading: boolean, no
   return `${snapshot.stale ? 'Stale · last read' : 'Read'} ${age} ago`
 }
 
+/** Announced by screen readers, so it has no age: it changes only when the state does. */
+export const fleetAnnouncement = (snapshot: FleetSnapshot | null, loading: boolean) =>
+  !snapshot ? (loading ? 'Checking pools' : 'Pool data unavailable') : snapshot.stale ? 'Pool data is stale' : 'Pool data is current'
+
+/** The registry knows pool names. Its rates and status can be defaults, so only the name is used. */
+export function withPoolNames(snapshot: FleetSnapshot | null, registry: unknown): FleetSnapshot | null {
+  if (!snapshot) return null
+  const names = new Map(rows(registry).flatMap(r => { const pair = text(r.pair); return pair ? [[r.pool, pair] as const] : [] }))
+  return { ...snapshot, pools: snapshot.pools.map(p => (p.pair === shortAddr(p.pool, 4) ? { ...p, pair: names.get(p.pool) ?? p.pair } : p)) }
+}
+
 export type FleetNav = { navSol: number; gainPct: number; tvlSol: number | null; stale: boolean }
 
 /**
@@ -181,7 +199,8 @@ export function listedPositions(value: unknown) {
   return rows(obj(value).lockedLps).flatMap(r =>
     isPubkey(r.nftMint) && isPubkey(r.pool)
       ? [{ mint: r.nftMint, pool: r.pool, pair: text(r.pair) ?? shortAddr(r.pool, 4),
-          tvlUsd: finiteOrNull(r.tvlUsd), owedUsd: finiteOrNull(r.owedUsd) }] : [])
+          // For these locks the producer reports the whole pool's value, not the position's.
+          wholePool: r.venue === 'ORCA_CUSTOM_LOCK', tvlUsd: finiteOrNull(r.tvlUsd), owedUsd: finiteOrNull(r.owedUsd) }] : [])
 }
 
 /** Pool values in the fleet document. They are reported, not part of this chain read. */
@@ -194,15 +213,12 @@ export function reportedPoolTvl(value: unknown): Map<string, number> {
 export const assetTvlUsd = (a: LaunchedAssetItem, state: ArenaState | null) =>
   derive([a.tvlSol, state?.prices.solUsd], (tvl, price) => tvl * price)
 
-/** Older builds stored a built-in history that always ends in this label. */
-const SEEDED_HISTORY = '8/8 KBI 98.8'
-
+/** Built-in points and log milestones carry a label. Samples taken by the site do not. */
 export function reportedNavHistory(value: unknown, now: number): NavHistoryPoint[] {
   const data = obj(value)
   if (!['do', 'kv', 'github'].includes(String(data.baselineSource))) return []
   const all = rows(data.navHistory)
-  if (all.some(p => p.label === SEEDED_HISTORY)) return []
   // The chart formats `fills` directly, so a sample without it would break the page.
-  const points = all.filter(p => observedAt(p.ts, now) != null && num(p.navSol, 1e6) && p.navSol > 0 && num(p.fills, 1e12)) as unknown as NavHistoryPoint[]
+  const points = all.filter(p => p.label == null && observedAt(p.ts, now) != null && num(p.navSol, 1e6) && p.navSol > 0 && num(p.fills, 1e12)) as unknown as NavHistoryPoint[]
   return points.sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts))
 }

@@ -2,8 +2,8 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { ChevronDown, ExternalLink, Layers, Lock, Radio, RefreshCw, Sliders, Zap } from 'lucide-react'
 import { formatUsd, shortAddr, timeAgo } from '../lib/constants'
 import {
-  fleetCounts, fleetNav, fleetStatus, listedPositions, readFleetSnapshot, reportedFills, reportedNavHistory,
-  reportedPoolTvl, signedActions,
+  fleetAnnouncement, fleetCounts, fleetNav, fleetStatus, listedPositions, readFleetSnapshot, reportedFills, reportedNavHistory,
+  reportedPoolTvl, signedActions, withPoolNames,
 } from '../lib/fleetDisplay'
 import type { ArenaState, FleetTelemetryPayload, FleetViewKey, LaunchedAssetItem, TokenActionKey } from '../lib/types'
 import { DynamicFleetmap } from './DynamicFleetmap'
@@ -14,6 +14,7 @@ interface FleetArbTabProps {
   state: ArenaState | null
   loading: boolean
   error: string | null
+  clockOffsetMs?: number
   onRefresh: () => void
   lpSection?: ReactNode
   subview?: FleetViewKey
@@ -49,6 +50,7 @@ export function FleetArbTab({
   state,
   loading,
   error,
+  clockOffsetMs = 0,
   onRefresh,
   lpSection,
   subview = 'map',
@@ -77,9 +79,9 @@ export function FleetArbTab({
     return () => window.clearInterval(timer)
   }, [])
   // A reply can arrive between ticks and must not look like it came from the future.
-  const at = Math.max(now, Date.now())
+  const at = Math.max(now, Date.now()) + clockOffsetMs
 
-  const snapshot = readFleetSnapshot(fleet, !!error, at)
+  const snapshot = withPoolNames(readFleetSnapshot(fleet, !!error, at), indexerRigs)
   const counts = fleetCounts(snapshot)
   const nav = fleetNav(state, fleet, snapshot, at)
   const status = fleetStatus(snapshot, loading, at)
@@ -87,7 +89,7 @@ export function FleetArbTab({
   const actions = signedActions(fleet).slice(0, 6)
   const positions = listedPositions(fleet)
   const poolTvl = useMemo(() => reportedPoolTvl(fleet), [fleet])
-  const navPoints = useMemo(() => reportedNavHistory(fleet, Date.now()), [fleet])
+  const navPoints = useMemo(() => reportedNavHistory(fleet, Date.now() + clockOffsetMs), [fleet, clockOffsetMs])
 
   const q = search.trim().toLowerCase()
   const pools = (snapshot?.pools ?? []).filter((p) => !q || p.pair.toLowerCase().includes(q) || p.pool.toLowerCase().includes(q))
@@ -100,6 +102,7 @@ export function FleetArbTab({
         nav={nav}
         poolTvl={poolTvl}
         status={status}
+        announcement={fleetAnnouncement(snapshot, loading)}
         loading={loading}
         onRefresh={onRefresh}
         state={state}
@@ -212,11 +215,11 @@ export function FleetArbTab({
               {/* Same live inputs as the release line. Only the samples are filtered here. */}
               <NavCurveChart
                 points={navPoints}
-                liveNavSol={state?.prices.navSol ?? fleet?.summary.navSol ?? null}
-                liveNavGainPct={state?.prices.navGainPct ?? fleet?.summary.navGainPct ?? null}
-                liveTvlSol={state?.backing.tvlSol ?? null}
+                liveNavSol={nav && !nav.stale ? nav.navSol : null}
+                liveNavGainPct={nav?.gainPct ?? null}
+                liveTvlSol={nav?.tvlSol ?? null}
                 liveFills={Number(fleet?.summary.totalArbFills)}
-                velocityBpsPerDay={fleet?.summary.navVelocityBpsPerDay ?? null}
+                velocityBpsPerDay={null /* The producer divides the whole gain by a fixed 5 days. */}
               />
               <div className="card fill-stream-card">
                 <div className="sec-head" style={{ marginBottom: 10 }}>
@@ -278,10 +281,10 @@ export function FleetArbTab({
                 </div>
                 <div className="locked-list">
                   {positions.map((p, i) => (
-                    <div key={`${p.mint}-${i}`} className="data-row">
+                    <div key={`${p.mint}-${i}`} className="data-row" style={{ flexWrap: 'wrap' }}>
                       <strong style={{ color: '#fff' }}>{p.pair}</strong>
                       <span>NFT/Mint <AccountLink address={p.mint} /></span>
-                      <span>Value {formatUsd(p.tvlUsd)} · Owed {formatUsd(p.owedUsd, 3)}</span>
+                      <span>{p.wholePool ? 'Pool TVL' : 'Value'} {formatUsd(p.tvlUsd)} · Owed {formatUsd(p.owedUsd, 3)}</span>
                     </div>
                   ))}
                 </div>

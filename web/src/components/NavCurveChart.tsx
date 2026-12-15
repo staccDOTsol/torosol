@@ -157,7 +157,7 @@ function NavCurve({
         </div>
         <div className="tag-row">
           <span className="micro-tag green">{show(liveNavGainPct, (n) => `${n >= 0 ? '+' : ''}${n.toFixed(2)}%`)} FLOOR</span>
-          <span className="micro-tag gold">{show(velocityBpsPerDay, (n) => `${n >= 0 ? '+' : ''}${Math.round(n)}`)} bps/day</span>
+          {velocityBpsPerDay !== null && <span className="micro-tag gold">{`${velocityBpsPerDay >= 0 ? '+' : ''}${Math.round(velocityBpsPerDay)}`} bps/day</span>}
           <span className="micro-tag cyan">{series.length} ON-CHAIN SAMPLES</span>
         </div>
       </div>
@@ -165,7 +165,7 @@ function NavCurve({
       {/* Interactive Crosshair Readout Bar (Zero Clipping on Desktop & 390px Mobile) */}
       <div className="nav-curve-readout">
         <div className="nav-readout-item">
-          <span className="nav-readout-lbl">{hoverIdx !== null ? 'INSPECTED NAV' : 'LIVE FLOOR NAV'}</span>
+          <span className="nav-readout-lbl">{hoverIdx !== null ? 'INSPECTED NAV' : liveNavSol === null ? 'LAST SAMPLED NAV' : 'LIVE FLOOR NAV'}</span>
           <strong className="pos">{activePt.navSol.toFixed(6)} SOL</strong>
         </div>
         <div className="nav-readout-item">
@@ -192,7 +192,7 @@ function NavCurve({
           viewBox={`0 0 ${W} ${H}`}
           className="nav-curve-svg"
           role="img"
-          aria-label="Monotonic Up-Only toroSOL NAV Floor Curve"
+          aria-label="toroSOL NAV history"
           onMouseMove={(e) => updatePointer(e.clientX)}
           onMouseLeave={() => setHoverIdx(null)}
           onClick={(e) => updatePointer(e.clientX)}
