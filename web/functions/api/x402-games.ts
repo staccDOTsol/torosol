@@ -77,9 +77,19 @@ function gameJson(
 const GAMES_EDGE_CACHE_KEY = 'https://torosol.fun/__internal_cache/x402_games_v2'
 const GAMES_EDGE_FRESH_MS = 120_000
 const GAMES_EDGE_STALE_MS = 30 * 60 * 1_000
+/**
+ * The free catalog is the same for every caller: no request header changes the body and it carries no token,
+ * so it is publicly cacheable and needs no Vary. `?fresh=1` and errors stay no-store. Paid POST routes do not use it.
+ */
+const CATALOG_CACHE_CONTROL = 'public, max-age=60, stale-while-revalidate=300'
 const BG_GAMES_REFRESH_LOCK_MS = 30_000
 let bgGamesRefreshStartedAtMs = 0
 let isolateGamesCache: { board: Awaited<ReturnType<typeof buildHolosolGameV1Scoreboard>>; at: number } | null = null
+
+export function resetGamesCatalogCacheForTest(): void {
+  isolateGamesCache = null
+  bgGamesRefreshStartedAtMs = 0
+}
 
 function isCatalogProbeOrInternal(request: Request): boolean {
   if (request.headers.get('X-Holosol-Probe') === '1' || request.headers.get('X-Holosol-No-Fanout') === '1') {
@@ -157,7 +167,7 @@ export async function handleGetX402Games(
         const wares = resolveWares()
         const headers = {
           ...buildWaresHeaders(wares, origin),
-          'Cache-Control': 'public, max-age=60, stale-while-revalidate=300',
+          'Cache-Control': CATALOG_CACHE_CONTROL,
           'X-Catalog-Cache': ageMs < GAMES_EDGE_FRESH_MS ? 'HIT' : 'STALE',
           'X-Catalog-Age-Sec': String(Math.max(0, Math.round(ageMs / 1000))),
         }
@@ -182,7 +192,7 @@ export async function handleGetX402Games(
     const { board, wares } = await refreshAndCache()
     const headers = {
       ...buildWaresHeaders(wares, origin),
-      'Cache-Control': 'public, max-age=60, stale-while-revalidate=300',
+      'Cache-Control': forceFresh ? 'no-store' : CATALOG_CACHE_CONTROL,
       'X-Catalog-Cache': 'MISS',
     }
     const enriched = {

@@ -1,3 +1,4 @@
+import { resetGamesCatalogCacheForTest } from '../functions/api/x402-games'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -541,6 +542,41 @@ describe('torosol.fun holosol.game.v1 Verifiable x402 Games, Parlay Wares & Disc
       expect(digest).toBe(entry.sha256)
     }
   })
+
+  test('2b. the cacheable catalog is identical for every caller; fresh reads never are, also when upstream is down', async () => {
+    resetGamesCatalogCacheForTest()
+    const restore = installDeterministicMainnetMock()
+    try {
+      const env = makeZeroKvEnv()
+      const get = (headers: Record<string, string> = {}, query = '', e = env) =>
+        worker.fetch(new Request(`https://torosol.fun/api/x402/games${query}`, { headers }), e, makeCtx())
+      await (await get()).text() // fill the cache
+      const plain = await get()
+      const body = await plain.text()
+      expect(body).not.toMatch(/rebuildToken|session_token/i)
+      expect(plain.headers.get('Set-Cookie')).toBeNull()
+      for (const h of [
+        { Accept: 'text/markdown' }, { Origin: 'https://example.com' }, { Cookie: 'a=b' }, { Authorization: 'Bearer x' },
+        { 'X-Holosol-Session': 'x' }, { 'X-Holosol-Probe': '1' }, { 'X-Holosol-Caller': 'stacc-fleet' }, { 'PAYMENT-SIGNATURE': 'x' },
+      ] as Array<Record<string, string>>) {
+        const r = await get(h)
+        expect(r.headers.get('Cache-Control')).toBe('public, max-age=60, stale-while-revalidate=300')
+        expect(await r.text()).toBe(body)
+      }
+      const fresh = await get({}, '?fresh=1')
+      expect(fresh.status).toBe(200)
+      expect(fresh.headers.get('Cache-Control')).toBe('no-store')
+      // With a fleet token set, a caller without it gets the ordinary cached catalog.
+      const guarded = await get({}, '?fresh=1', { ...env, HOLOSOL_FLEET_TOKEN: 'test-token' } as any)
+      expect(guarded.headers.get('X-Catalog-Cache')).toBe('HIT')
+      globalThis.fetch = (async () => { throw new Error('down') }) as any
+      const failed = await get({}, '?fresh=1')
+      expect(failed.headers.get('Cache-Control')).toBe('no-store')
+    } finally {
+      restore()
+      resetGamesCatalogCacheForTest()
+    }
+  }, 30_000)
 
   test('2. GET /api/x402/games returns FREE 200 holosol.game.v1 with all 7 games, honest math, activeGameState, equilibrium, verifyCurl & 0 KV writes', async () => {
     const restore = installDeterministicMainnetMock()
