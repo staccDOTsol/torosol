@@ -324,6 +324,9 @@ function parseRawWrapVault(pubkeyStr: string, d: Uint8Array): RawWrapVaultRecord
   }
 }
 
+const ROUTE_UNREAD = 'Route accounts could not be read on-chain. Try again shortly.'
+
+/** Null means the account does not exist. A failed read throws, so it can't pass for a missing account or a 0% fee. */
 async function getMultipleAccountsChunked(
   env: WorkerEnv,
   keys: string[],
@@ -339,12 +342,15 @@ async function getMultipleAccountsChunked(
         env,
         'getMultipleAccounts',
         [chunk, { encoding: 'base64', commitment: 'confirmed' }],
-      ).catch(() => ({ value: chunk.map(() => null) })),
+      ).catch(() => {
+        throw new Error(ROUTE_UNREAD)
+      }),
     ),
   )
   const flat: Array<{ data?: [string, string]; owner?: string; lamports?: number } | null> = []
   for (let c = 0; c < chunks.length; c++) {
-    const vals = results[c]?.value ?? []
+    const vals = results[c]?.value
+    if (vals?.length !== chunks[c]!.length) throw new Error(ROUTE_UNREAD)
     for (let i = 0; i < chunks[c]!.length; i++) {
       flat.push(vals[i] ?? null)
     }
@@ -468,7 +474,7 @@ async function discoverLiveProtocolAndPools(
 async function discoverExternalStakePoolForMint(
   env: WorkerEnv,
   mintStr: string,
-): Promise<{ stakePoolStr: string; ownerProgramStr: string; bytes: Uint8Array } | null> {
+): Promise<{ stakePoolStr: string; ownerProgramStr: string; bytes: Uint8Array } | null | 'unread'> {
   const queries = await Promise.all(
     STAKE_POOL_PROGRAMS.map((prog) =>
       rpcCall<Array<{ pubkey: string; account: { data?: [string, string]; owner?: string } }>>(
@@ -483,8 +489,8 @@ async function discoverExternalStakePoolForMint(
           },
         ],
       )
-        .then((arr) => ({ prog, arr: arr ?? [] }))
-        .catch(() => ({ prog, arr: [] })),
+        .then((arr) => ({ prog, arr: arr ?? [], failed: false }))
+        .catch(() => ({ prog, arr: [], failed: true })),
     ),
   )
   for (const q of queries) {
@@ -501,7 +507,7 @@ async function discoverExternalStakePoolForMint(
       }
     }
   }
-  return null
+  return queries.some((q) => q.failed) ? 'unread' : null
 }
 
 function writeU128LE(v: bigint): Uint8Array {
@@ -1547,6 +1553,7 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
     string,
     { stakePoolStr: string; ownerProgramStr: string; bytes: Uint8Array }
   >()
+  let lookupFailed = false
   if (stillUnresolvedMints.length > 0) {
     const wrapQueue = [...stillUnresolvedMints]
     const checkedMints = new Set<string>()
@@ -1574,7 +1581,7 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
             commitment: 'confirmed',
             filters: [{ memcmp: { offset: 72, bytes: targetMint } }],
           },
-        ]).catch(() => []),
+        ]).catch(() => null),
         discoverExternalStakePoolForMint(env, targetMint),
       ])
 
@@ -1593,7 +1600,8 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
           wrapQueue.push(uwStr)
         }
       }
-      if (!matchedWrap && extSp) {
+      if (!matchedWrap && (extSp === 'unread' || (!extSp && !foundWraps))) lookupFailed = true
+      else if (!matchedWrap && extSp && extSp !== 'unread') {
         discoveredExternalStakePools.set(targetMint, extSp)
         stakePoolTargetByMint.set(targetMint, extSp.stakePoolStr)
       }
@@ -3270,6 +3278,8 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
   }
 
   if (candidates.length === 0) {
+    // "Closed" is only an answer when every lookup for this coin worked.
+    if (lookupFailed) throw new Error(ROUTE_UNREAD)
     if (!protocol62c8Live) {
       return {
         ok: true,
