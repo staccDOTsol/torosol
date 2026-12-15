@@ -132,7 +132,9 @@ const logless = new Map<string, number>()
 /** Public nodes refuse batches, and a batch from a node without logs is no use. Until then, ask one at a time. */
 let noBatchUntil = 0
 const readTx = (env: WorkerEnv, sig: string) =>
-  rpcCall<any>(env, 'getTransaction', [sig, TX_OPTS], hasLog, logless).catch(() => null)
+  rpcCall<any>(env, 'getTransaction', [sig, TX_OPTS], hasLog, logless, tally).catch(() => null)
+/** What each node answered during one cron run, for its log line. */
+const tally = new Map<string, number>()
 
 /** Reads transactions in order and stops at the first one that is not available, unless it is in `giveUp`. */
 async function readRun(env: WorkerEnv, pool: string, sigs: SigInfo[], maxSingles: number, giveUp?: ReadonlySet<string>): Promise<Array<{ sig: SigInfo; trades: PoolTrade[] | null }>> {
@@ -384,7 +386,10 @@ async function readStored(env: WorkerEnv): Promise<TradeBook | null> {
 /** Cron: reads new trades, extends the history and stores it. The only writer. */
 export async function syncPoolTrades(env: WorkerEnv): Promise<void> {
   const saved = await readStored(env)
+  tally.clear()
   const next = await extendBook(env, memo, CRON_BUDGET, Date.now())
+  const nodes = [...tally].map(([k, n]) => `${k} x${n}`).join(', ') || 'no single reads'
+  console.log(`pool trades: unread ${next?.unread.length ?? '?'}, lost ${next?.lost?.length ?? 0}, from ${next?.coveredFrom ?? '?'}; ${nodes}`)
   if (!next) return
   memo = next
   const text = JSON.stringify(next)

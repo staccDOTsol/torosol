@@ -1279,7 +1279,7 @@ export const ASK_LAST_MS = 10 * 60_000
  * `accept` rejects an answer from a node that lacks the history asked for; the next node is tried instead.
  * `askLast` (node -> until when) remembers those nodes, so the next call asks them after the others. It never drops one.
  */
-export async function rpcCall<T = any>(env: WorkerEnv, method: string, params: unknown[] = [], accept?: (result: T) => boolean, askLast?: Map<string, number>): Promise<T> {
+export async function rpcCall<T = any>(env: WorkerEnv, method: string, params: unknown[] = [], accept?: (result: T) => boolean, askLast?: Map<string, number>, tally?: Map<string, number>): Promise<T> {
   // Public mainnet RPCs enforce tight getMultipleAccounts batch caps (publicnode: 10, pocket: 20).
   // Transparently chunk >10 keys in parallel so every endpoint runs over 18ms publicnode with zero 403s!
   if (method === 'getMultipleAccounts' && Array.isArray(params[0]) && params[0].length > MAX_GMA_CHUNK) {
@@ -1317,9 +1317,16 @@ export async function rpcCall<T = any>(env: WorkerEnv, method: string, params: u
     env,
     async (url, parentSignal) => {
       const { signal, cleanup } = makeTimedSignal(parentSignal, timeoutMs)
+      // Host and outcome only. Node URLs and error texts can carry a key.
+      const count = (outcome: string) => {
+        if (!tally) return
+        const key = `${new URL(url).hostname} ${outcome}`
+        tally.set(key, (tally.get(key) ?? 0) + 1)
+      }
       try {
         const r = await fetchRpcWithHolosolReplicaRetry(env, url, body, signal)
         if (!r.ok) {
+          count(`HTTP ${r.status}`)
           const trip = isTripWorthyHttpStatus(r.status)
           if (trip) tripFn(url, `HTTP ${r.status}`, r.status)
           throw new RpcAttemptError(`RPC HTTP ${r.status}`, {
@@ -1330,6 +1337,7 @@ export async function rpcCall<T = any>(env: WorkerEnv, method: string, params: u
         }
         const j = (await r.json()) as { result?: T; error?: { message?: string; code?: number } }
         if (j.error) {
+          count(`error ${Number(j.error.code) || 'unknown'}`)
           const msg = j.error.message || `RPC error ${j.error.code}`
           if (isTripWorthyJsonRpcError(j.error)) {
             tripFn(url, msg, Number(j.error.code) || undefined)
@@ -1343,13 +1351,16 @@ export async function rpcCall<T = any>(env: WorkerEnv, method: string, params: u
           }
           throw new RpcAttemptError(msg, { retriable: Boolean(accept), tripEndpoint: false })
         }
-        if (accept && !accept(j.result as T)) {
+        const accepted = !accept || accept(j.result as T)
+        count(accepted ? 'ok' : j.result ? 'no log' : 'null')
+        if (!accepted) {
           askLast?.set(url, Date.now() + ASK_LAST_MS)
           throw new RpcAttemptError(`${method}: node lacks the requested history`, { retriable: true, tripEndpoint: false })
         }
         return j.result as T
       } catch (e: any) {
         if (e instanceof RpcAttemptError) throw e
+        count(parentSignal.aborted ? 'cancelled' : signal.aborted ? 'timeout' : 'failed')
         const msg = e?.message || 'RPC fetch failed'
         if (!parentSignal.aborted) {
           tripFn(url, msg)
