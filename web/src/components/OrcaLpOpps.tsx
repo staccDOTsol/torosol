@@ -291,7 +291,9 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
   // ============================================================================
   const [fleetFilter, setFleetFilter] = useState<FleetFilter>('ALL')
   const [fleetSearch, setFleetSearch] = useState<string>('')
-  const [modalPool, setModalPool] = useState<OrcaLpPoolMeta | null>(null)
+  // Follows the live list, so an open window sees a new price or fee.
+  const [modalAddr, setModalAddr] = useState<string | null>(null)
+  const modalPool = useMemo(() => allPools.find((p) => p.address === modalAddr) ?? null, [allPools, modalAddr])
   const [modalPresetId, setModalPresetId] = useState<string>('mid-25')
   const [modalAutoMint, setModalAutoMint] = useState<boolean>(false)
   const [modalInputA, setModalInputA] = useState<string>('0.2')
@@ -441,6 +443,7 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
         void refreshPools()
       } catch (err: any) {
         setBanner({ tone: 'err', text: err?.message || 'LP transaction cancelled or failed' })
+        void refreshPools() // the price or fee may have moved; the next try uses the new one
       } finally {
         setBusy(false)
       }
@@ -510,7 +513,7 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
   )
 
   const openFleetModal = (pool: OrcaLpPoolMeta) => {
-    setModalPool(pool)
+    setModalAddr(pool.address)
     const isTightKingmaker = pool.rigTier === 4 || pool.rigTier === 5 || pool.rigTier === 6 || pool.rigTier === 7
     const isStableA = pool.symbolA === 'USDC' || pool.symbolA === 'USDT'
     setModalPresetId(isSplashPool(pool.tickSpacing) ? 'full-range' : isTightKingmaker ? 'tight-10' : 'mid-25')
@@ -909,7 +912,7 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
           <div className="lp-quote-box">
             <div className="lp-quote-row">
               <span className="lp-quote-k">Computed Liquidity Δ (L)</span>
-              <span className="lp-quote-v cyan">{solQuote.feeKnown ? solQuote.liquidity.toLocaleString() : '—'}</span>
+              <span className="lp-quote-v cyan">{solQuote.quotable ? solQuote.liquidity.toLocaleString() : '—'}</span>
             </div>
             <div className="lp-quote-row">
               <span className="lp-quote-k">Net Vault Deposit (SOL + toroSOL)</span>
@@ -1029,7 +1032,7 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
           <button
             type="button"
             className="lp-cta emerald"
-            disabled={solBusy || !solQuote?.feeKnown}
+            disabled={solBusy || !solQuote?.quotable}
             onClick={() =>
               void executeOpenPosition({
                 pool: solToroPool,
@@ -1202,7 +1205,7 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
           <div className="lp-quote-box">
             <div className="lp-quote-row">
               <span className="lp-quote-k">Computed Liquidity Δ (L)</span>
-              <span className="lp-quote-v cyan">{usdcQuote.feeKnown ? usdcQuote.liquidity.toLocaleString() : '—'}</span>
+              <span className="lp-quote-v cyan">{usdcQuote.quotable ? usdcQuote.liquidity.toLocaleString() : '—'}</span>
             </div>
             <div className="lp-quote-row">
               <span className="lp-quote-k">Net Vault Deposit</span>
@@ -1251,7 +1254,7 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
           <button
             type="button"
             className="lp-cta gold"
-            disabled={usdcBusy || !usdcQuote?.feeKnown}
+            disabled={usdcBusy || !usdcQuote?.quotable}
             onClick={() =>
               void executeOpenPosition({
                 pool: usdcToroPool,
@@ -1511,7 +1514,7 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
           UNIVERSAL OUR-CONFIG ORCA FLEET DEPOSIT MODAL
          ===================================================================== */}
       {modalPool && modalQuote && (
-        <div className="lp-modal-backdrop" onClick={() => !modalBusy && setModalPool(null)}>
+        <div className="lp-modal-backdrop" onClick={() => !modalBusy && setModalAddr(null)}>
           <div className="lp-modal" onClick={(e) => e.stopPropagation()}>
             <div className="lp-modal-head">
               <div>
@@ -1533,7 +1536,7 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
               <button
                 type="button"
                 className="lp-icon-btn"
-                onClick={() => !modalBusy && setModalPool(null)}
+                onClick={() => !modalBusy && setModalAddr(null)}
                 aria-label="Close deposit modal"
               >
                 <X size={16} />
@@ -1624,7 +1627,7 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
             <div className="lp-quote-box">
               <div className="lp-quote-row">
                 <span className="lp-quote-k">Liquidity Δ (L)</span>
-                <span className="lp-quote-v cyan">{modalQuote.feeKnown ? modalQuote.liquidity.toLocaleString() : '—'}</span>
+                <span className="lp-quote-v cyan">{modalQuote.quotable ? modalQuote.liquidity.toLocaleString() : '—'}</span>
               </div>
               <div className="lp-quote-row">
                 <span className="lp-quote-k">Net Vault Deposit</span>
@@ -1661,7 +1664,7 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
             <button
               type="button"
               className="lp-cta emerald"
-              disabled={modalBusy || !modalQuote?.feeKnown}
+              disabled={modalBusy || !modalQuote?.quotable}
               onClick={() =>
                 void executeOpenPosition({
                   pool: modalPool,

@@ -54,6 +54,6 @@ export const needsNewLook = (shown: number | null | undefined, fresh: number | n
 export function assertFeesAsQuoted(quoted: Array<number | null | undefined>, live: number[]): void {
   live.forEach((bps, i) => {
     if (quoted[i] == null || quoted[i] === bps) return
-    throw new Error(`The token's transfer fee changed from ${feePct(quoted[i]!)} to ${feePct(bps)}, so nothing was built. Amounts update within a minute; check them and try again.`)
+    throw new Error(`The token's transfer fee changed from ${feePct(quoted[i]!)} to ${feePct(bps)}, so nothing was built. Check the updated amounts and try again.`)
   })
 }

@@ -322,11 +322,7 @@ export async function buildArenaState(env: WorkerEnv) {
 
   const sp = spBytes ? parseStakePool(spBytes) : null
   const mint = mintBytes
-    ? parseMintT22(mintBytes, epochInfo.epoch, {
-        epoch: epochInfo.epoch,
-        slotIndex: epochInfo.slotIndex,
-        slotsInEpoch: epochInfo.slotsInEpoch,
-      })
+    ? parseMintT22(mintBytes, epochInfo.epoch)
     : null
   const validators = vlBytes ? parseValidatorList(vlBytes) : []
   const solWp = solPoolBytes ? parseWhirlpoolBasic(solPoolBytes) : null

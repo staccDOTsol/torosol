@@ -1,3 +1,4 @@
+import { STATE_MAX_AGE_MS } from './useArenaLive'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   fetchAssets,
@@ -132,6 +133,11 @@ export function useIndexerLive(args: {
     } catch {
       // fall back to live on-chain toroSOL asset
     } finally {
+      // Same limit as the main state: an old fee becomes unknown instead of staying on screen.
+      setAssetsRes((prev) =>
+        prev && Date.now() - Date.parse(prev.updatedAt) > STATE_MAX_AGE_MS && prev.assets.some((a) => a.currentFeeBps !== null)
+          ? { ...prev, assets: prev.assets.map((a) => ({ ...a, currentFeeBps: null, feeRails: undefined })) }
+          : prev)
       if (!signal?.aborted) setAssetsLoading(false)
     }
   }, [])

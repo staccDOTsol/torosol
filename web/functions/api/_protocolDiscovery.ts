@@ -798,11 +798,6 @@ export async function discoverLiveToroProtocolAssets(
   }
 
   const curEpoch = finiteOrNull(epochInfo?.epoch)
-  const epochMeta = {
-    epoch: curEpoch,
-    slotIndex: epochInfo?.slotIndex,
-    slotsInEpoch: epochInfo?.slotsInEpoch,
-  }
   const classifyFeeAuth = (
     authAddr: string | null,
     knownPdaSet: Set<string>,
@@ -847,7 +842,7 @@ export async function discoverLiveToroProtocolAssets(
     const spBytes = getRaw(lst.stakePool)
     const mintBytes = getRaw(lst.mint)
     const sp = spBytes && spBytes.length >= 282 ? parseStakePool(spBytes) : null
-    const parsedMint = mintBytes ? parseMintT22(mintBytes, curEpoch, epochMeta) : null
+    const parsedMint = mintBytes ? parseMintT22(mintBytes, curEpoch) : null
     const t22Meta = mintBytes ? parseT22TokenMetadata(mintBytes) : {}
     const pair = managedPairByMint.get(lst.mint)
     const feeAuthClass = classifyFeeAuth(parsedMint?.transferFeeConfigAuthority || null, knownToroPdas)
@@ -954,7 +949,7 @@ export async function discoverLiveToroProtocolAssets(
   for (const wv of sortedWraps) {
     const mintBytes = getRaw(wv.wrappedMint)
     const escrowBytes = getRaw(wv.escrow)
-    const parsedMint = mintBytes ? parseMintT22(mintBytes, curEpoch, epochMeta) : null
+    const parsedMint = mintBytes ? parseMintT22(mintBytes, curEpoch) : null
     const t22Meta = mintBytes ? parseT22TokenMetadata(mintBytes) : {}
     const pair = managedPairByMint.get(wv.wrappedMint)
     const doLaunch = doLaunchByMint.get(wv.wrappedMint)
@@ -1218,7 +1213,7 @@ export async function discoverLiveToroProtocolAssets(
         const { pl, bp, mintBytes } = verifiedPin[i]!
         if (seenUpsertMints.has(pl.wrappedMint)) continue
         seenUpsertMints.add(pl.wrappedMint)
-        const parsedMint = mintBytes ? parseMintT22(mintBytes, curEpoch, epochMeta) : null
+        const parsedMint = mintBytes ? parseMintT22(mintBytes, curEpoch) : null
         const t22Meta = mintBytes ? parseT22TokenMetadata(mintBytes) : {}
         const escData = escRes?.value?.[i]?.data?.[0] ? base64ToBytes(escRes.value[i]!.data![0]) : null
         const escrowBal = escData && escData.length >= 72 ? readU64LE(escData, 64) : 0n
@@ -1291,7 +1286,7 @@ export async function discoverLiveToroProtocolAssets(
   for (const boot of MONOLITH_BOOTSTRAPPED_ASSETS) {
     if (seenUpsertMints.has(boot.mint)) continue
     const mintBytes = getRaw(boot.mint)
-    const parsedMint = mintBytes ? parseMintT22(mintBytes, curEpoch, epochMeta) : null
+    const parsedMint = mintBytes ? parseMintT22(mintBytes, curEpoch) : null
     const t22Meta = mintBytes ? parseT22TokenMetadata(mintBytes) : {}
     const poolBytes = getRaw(boot.pool)
     const poolHasLiq = Boolean(

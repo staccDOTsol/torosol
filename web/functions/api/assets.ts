@@ -225,12 +225,7 @@ export async function handleGetAssets(
       const progDataRaw = mintEpochRes[0]?.value?.[1]?.data?.[0]
       const toroSpRaw = mintEpochRes[0]?.value?.[2]?.data?.[0]
       const curEpoch = finiteOrNull(mintEpochRes[1]?.epoch)
-      const epochMeta = {
-        epoch: curEpoch,
-        slotIndex: mintEpochRes[1]?.slotIndex,
-        slotsInEpoch: mintEpochRes[1]?.slotsInEpoch,
-      }
-      const parsedMint = mintRaw ? parseMintT22(base64ToBytes(mintRaw), curEpoch, epochMeta) : null
+      const parsedMint = mintRaw ? parseMintT22(base64ToBytes(mintRaw), curEpoch) : null
       const parsedToroSp = toroSpRaw ? parseStakePool(base64ToBytes(toroSpRaw)) : null
       const liveFeeBps = parsedMint?.transferFeeBps ?? null
 

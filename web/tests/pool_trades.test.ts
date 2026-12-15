@@ -276,10 +276,10 @@ describe('an unread transfer fee is never a usual rate', () => {
         pool: { ...pool, t22FeeBpsA: 0, t22FeeBpsB }, tickLower: pool.tickCurrent - 800, tickUpper: pool.tickCurrent + 800,
         inputAmountA: 1, inputAmountB: 0.3, inputAnchor: 'A', slippageBps: 100, autoMintToroSol: false, navSol: 3.28, solUsd: 57, vol24hUsd: 1,
       } as any)
-    expect(q(null)).toMatchObject({ feeKnown: false, liquidity: 0n, tokenMaxA: 0n, estAprPct: null })
+    expect(q(null)).toMatchObject({ quotable: false, liquidity: 0n, tokenMaxA: 0n, estAprPct: null })
     expect(q(null).uiGrossB).toBeNaN()
     const [five, one] = [q(500), q(100)]
-    expect(five.feeKnown && one.feeKnown).toBe(true)
+    expect(five.quotable && one.quotable).toBe(true)
     expect(five.grossB).toBeGreaterThan(one.grossB)
     expect(five.t22FeeB).toBeGreaterThan(one.t22FeeB)
   })

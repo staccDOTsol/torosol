@@ -1922,27 +1922,8 @@ export function sqrtPriceX64ToPrice(sqrtPrice: bigint, decA: number, decB: numbe
   return ratio * ratio * 10 ** (decA - decB)
 }
 
-export interface EpochProgressMeta {
-  epoch: number | null
-  slotIndex?: number
-  slotsInEpoch?: number
-}
-
-export function computeEpochEtaHours(
-  targetEpoch: number,
-  curEpoch: number,
-  slotIndex?: number,
-  slotsInEpoch?: number,
-): number | null {
-  if (!Number.isFinite(targetEpoch) || !Number.isFinite(curEpoch) || targetEpoch <= curEpoch) return null
-  const perEpoch = slotsInEpoch && slotsInEpoch > 0 ? slotsInEpoch : 432_000
-  const idx = slotIndex !== undefined && slotIndex >= 0 ? Math.min(slotIndex, perEpoch) : 0
-  const slotsLeft = (targetEpoch - curEpoch - 1) * perEpoch + Math.max(0, perEpoch - idx)
-  return Math.round(((slotsLeft * 0.4) / 3600) * 10) / 10
-}
-
 /** `transferFeeBps` is null when a fee change is scheduled and the current epoch is not known. */
-export function parseMintT22(d: Uint8Array, curEpoch: number | null, epochMeta?: EpochProgressMeta) {
+export function parseMintT22(d: Uint8Array, curEpoch: number | null) {
   const mintAuthOpt = readU32LE(d, 0)
   const mintAuthority = mintAuthOpt === 1 ? new PublicKey(d.slice(4, 36)).toBase58() : null
   const supply = readU64LE(d, 36)
@@ -1951,7 +1932,8 @@ export function parseMintT22(d: Uint8Array, curEpoch: number | null, epochMeta?:
   let transferFeeBps: number | null = 0
   let nextEpochFeeBps: number | null = null
   let nextFeeEpoch: number | null = null
-  let scheduledFeeEtaHours: number | null = null
+  // Not estimated: slot times vary, and an assumed one was off by 15 hours. The epoch itself is exact.
+  const scheduledFeeEtaHours: number | null = null
   let withheldInMint = 0n
   let transferFeeConfigAuthority: string | null = null
   let withdrawWithheldAuthority: string | null = null
@@ -1981,12 +1963,6 @@ export function parseMintT22(d: Uint8Array, curEpoch: number | null, epochMeta?:
         if (newerEpoch > BigInt(curEpoch) && newerBps !== transferFeeBps) {
           nextEpochFeeBps = newerBps
           nextFeeEpoch = Number(newerEpoch)
-          scheduledFeeEtaHours = computeEpochEtaHours(
-            nextFeeEpoch,
-            curEpoch,
-            epochMeta?.slotIndex,
-            epochMeta?.slotsInEpoch,
-          )
         }
         break
       }

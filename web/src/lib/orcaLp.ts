@@ -1651,8 +1651,8 @@ export function computeIlComparison(args: {
 // ============================================================================
 
 export interface LpQuoteResult {
-  /** False when a transfer fee has not been read: amounts are NaN and no deposit may be built. */
-  feeKnown: boolean
+  /** False when the pool price or a transfer fee has not been read: amounts are NaN and no deposit may be built. */
+  quotable: boolean
   tickLower: number
   tickUpper: number
   isSplash: boolean
@@ -1696,9 +1696,7 @@ export function quoteOrcaDeposit(args: {
   vol24hUsd: number | null
 }): LpQuoteResult {
   const { pool, tickLower, tickUpper, slippageBps, autoMintToroSol, navSol, solUsd, vol24hUsd } = args
-  const sqrtP = BigInt(pool.sqrtPrice || '0') > 0n
-    ? BigInt(pool.sqrtPrice)
-    : tickIndexToSqrtPriceX64(pool.tickCurrent)
+  const sqrtP = BigInt(pool.sqrtPrice || '0')
   const sqrtA = tickIndexToSqrtPriceX64(tickLower)
   const sqrtB = tickIndexToSqrtPriceX64(tickUpper)
   const inRange = sqrtP > sqrtA && sqrtP < sqrtB
@@ -1712,12 +1710,12 @@ export function quoteOrcaDeposit(args: {
   const isSolToro = pool.mintA === CHAIN.WSOL_MINT && pool.mintB === CHAIN.TORO_MINT
   const isUsdcToro = pool.mintA === CHAIN.USDC_MINT && pool.mintB === CHAIN.TORO_MINT
 
-  // Every amount below depends on the transfer fees. Without both, there is no quote.
+  // Every amount below depends on the pool price and both transfer fees. Without them, there is no quote.
   const feeA = pool.t22FeeBpsA
   const feeB = pool.t22FeeBpsB
-  if (feeA === null || feeB === null) {
+  if (BigInt(pool.sqrtPrice || '0') <= 0n || feeA === null || feeB === null) {
     return {
-      feeKnown: false,
+      quotable: false,
       tickLower,
       tickUpper,
       isSplash: isSplashPool(pool.tickSpacing),
@@ -1870,7 +1868,7 @@ export function quoteOrcaDeposit(args: {
   const estAprPct = derive([estDailyFeesUsd], (f) => (depositUsd > 0 ? Math.min(9999, (f * 365 * 100) / depositUsd) : 0))
 
   return {
-    feeKnown: true,
+    quotable: true,
     tickLower,
     tickUpper,
     isSplash: isSplashPool(pool.tickSpacing),

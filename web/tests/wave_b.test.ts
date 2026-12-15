@@ -629,7 +629,6 @@ describe('Wave B + #978 Final Spec Lock: Full Live Mainnet Verification', () => 
       if (stateRes.epoch.nextFeeEpoch !== null) {
         expect(stateRes.epoch.nextFeeEpoch).toBeGreaterThan(stateRes.epoch.current)
         expect(stateRes.epoch.nextEpochFeeBps).toBeGreaterThanOrEqual(0)
-        expect(stateRes.epoch.scheduledFeeEtaHours).toBeGreaterThan(0)
       } else {
         expect(stateRes.epoch.nextEpochFeeBps).toBeNull()
         expect(stateRes.epoch.scheduledFeeEtaHours).toBeNull()

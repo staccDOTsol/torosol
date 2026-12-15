@@ -3,6 +3,7 @@ import { PublicKey } from '@solana/web3.js'
 import { ADDR, resetRpcCircuitBreakersForTest } from '../functions/api/_shared'
 import { handlePrepareLp } from '../functions/api/prepare-lp'
 import { assertFeesAsQuoted, needsNewLook } from '../src/lib/nullable'
+import { mergeFleetIntoCatalog, quoteOrcaDeposit } from '../src/lib/orcaLp'
 import { feeMint } from './_toroFeeRpc'
 
 // Synthetic rates on purpose: nothing may depend on today's fee.
@@ -84,4 +85,16 @@ test('a worse trade than the one on screen is shown again before signing', () =>
     expect(needsNewLook(unread, 100, 150)).toBe(true)
     expect(needsNewLook(100, unread, 150)).toBe(true)
   }
+})
+
+test('a listed pool without a live price has no quote, even when both fees are known', () => {
+  const row = { pool: 'fleetOnly', config: 'c', pair: 'NGU/USDC', mintA: '8wZuSE7bRc43QLR1eWEtK7HtqYjTEUxwMmqqNoZciyrB', mintB: ADDR.USDC_MINT, tvlUsd: 29, tickSpacing: 64, feeRate: 300, protoRate: 2500 }
+  const pool = mergeFleetIntoCatalog([], [row as any])[0]!
+  expect([pool.t22FeeBpsA === null, pool.t22FeeBpsB === null]).toEqual([false, false])
+  const quote = (sqrtPrice: string) => quoteOrcaDeposit({
+    pool: { ...pool, sqrtPrice }, tickLower: -640, tickUpper: 640, inputAmountA: 1, inputAmountB: 1, inputAnchor: 'A',
+    slippageBps: 150, autoMintToroSol: false, navSol: 3, solUsd: 50, vol24hUsd: null,
+  })
+  expect(quote(pool.sqrtPrice)).toMatchObject({ quotable: false, liquidity: 0n, tokenMaxA: 0n, tokenMaxB: 0n })
+  expect(quote((2n ** 64n).toString()).liquidity > 0n).toBe(true)
 })

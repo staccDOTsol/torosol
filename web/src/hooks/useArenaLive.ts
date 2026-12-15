@@ -3,7 +3,7 @@ import { CHAIN } from '../lib/constants'
 import type { ArenaEvent, ArenaEventKind, ArenaState } from '../lib/types'
 
 const WS_REFRESH_COOLDOWN_MS = 4_500
-const STATE_MAX_AGE_MS = 15 * 60_000
+export const STATE_MAX_AGE_MS = 15 * 60_000
 
 export function useArenaLive(args: {
   onDetonate: (ev: ArenaEvent, combo: number) => void

@@ -702,11 +702,7 @@ export async function fetchLiveToroGamesContext(env: WorkerEnv, force = false): 
   const sp = spBytes ? parseStakePool(spBytes) : null
   const spFees = spBytes ? parseStakePoolFees(spBytes) : null
   const mint = mintBytes
-    ? parseMintT22(mintBytes, epochInfo.epoch, {
-        epoch: epochInfo.epoch,
-        slotIndex: epochInfo.slotIndex,
-        slotsInEpoch: epochInfo.slotsInEpoch,
-      })
+    ? parseMintT22(mintBytes, epochInfo.epoch)
     : null
 
   const solWp = solPoolBytes ? parseWhirlpoolEdge(solPoolBytes) : null
