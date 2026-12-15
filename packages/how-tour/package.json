@@ -1,0 +1,20 @@
+{
+  "name": "@staccdotsol/how-tour",
+  "version": "0.1.0-rc.1",
+  "description": "An accessible, context-aware cursor walkthrough for React and plain DOM pages.",
+  "type": "module",
+  "private": true,
+  "license": "UNLICENSED",
+  "publishConfig": {"registry": "https://npm.pkg.github.com"},
+  "main": "./core.js",
+  "types": "./core.d.ts",
+  "exports": {
+    ".": {"types": "./core.d.ts", "import": "./core.js", "default": "./core.js"},
+    "./react": {"types": "./react.d.ts", "import": "./react.js", "default": "./react.js"},
+    "./style.css": "./style.css"
+  },
+  "files": ["core.js","react.js","style.css","core.d.ts","react.d.ts","NOTICE.md"],
+  "sideEffects": ["./style.css"],
+  "peerDependencies": {"react": ">=18 <20"},
+  "peerDependenciesMeta": {"react":{"optional":true}}
+}

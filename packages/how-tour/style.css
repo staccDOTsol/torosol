@@ -1,0 +1,93 @@
+/* Theme tokens inherit from the document. No font or network dependencies. */
+.how-trigger {
+  display:inline-flex;align-items:center;justify-content:center;gap:7px;
+  padding:8px 15px;min-height:44px;cursor:pointer;
+  border:1px solid #a49aa2;background:#fffdf8;color:#302438;
+  border-radius:24px;font:650 15px/1.2 system-ui,sans-serif;
+}
+.how-trigger:focus-visible { outline:3px solid #215ace;outline-offset:3px }
+dialog.how-layer[open] {
+  --how-paper:var(--tour-paper,#fffdf8);--how-ink:var(--tour-ink,#231e30);
+  --how-pink:var(--tour-accent,#ff84ad);--how-go:var(--tour-finish,#75e8c1);
+  --how-color:var(--how-pink);
+  display:block;position:fixed;inset:0;box-sizing:border-box;
+  width:100vw;height:100vh;height:100dvh;max-width:none;max-height:none;
+  min-width:0;min-height:0;padding:0;margin:0;border:0;border-radius:0;
+  overflow:hidden;background:transparent;color:var(--how-ink);box-shadow:none;
+  font:500 15px/1.4 system-ui,sans-serif;letter-spacing:normal;text-align:left;
+  opacity:1;transform:none;z-index:2147483647;
+}
+dialog.how-layer::backdrop { background:transparent }
+dialog.how-layer.how-final { --how-color:var(--how-go) }
+.how-layer * { box-sizing:border-box }
+.how-layer [hidden]{display:none!important}
+.how-layer .how-halo,.how-layer .how-pointer,.how-layer .how-bubble {
+  position:absolute;left:0;top:0;pointer-events:none
+}
+.how-layer .how-halo {
+  border-radius:16px;background:transparent;border:3px solid var(--how-color);
+  box-shadow:0 0 0 2px #251931,0 0 0 200vmax #130e2175;
+  transition:left .52s cubic-bezier(.22,1,.36,1),top .52s cubic-bezier(.22,1,.36,1),width .52s,height .52s;
+}
+.how-layer .how-halo::after{
+  content:"";position:absolute;inset:-4px;border:3px solid var(--how-color);border-radius:inherit;
+  animation:how-beacon 1.5s ease-out infinite
+}
+@keyframes how-beacon { from{transform:scale(1);opacity:.75} to{transform:scale(1.06);opacity:0} }
+.how-layer .how-pointer {
+  height:32px;width:32px;color:var(--how-color);
+  transition:transform .65s cubic-bezier(.22,1,.36,1);filter:drop-shadow(0 3px 3px #21152f42)
+}
+.how-layer .how-pointer svg{display:block;width:32px;height:32px;stroke:#22182e;stroke-width:1.9;fill:currentColor;stroke-linejoin:round}
+.how-layer .how-bubble {
+  display:grid;gap:4px;border:2px solid var(--how-ink);border-radius:17px;
+  padding:12px 16px;box-shadow:0 5px 0 var(--how-ink),0 9px 20px #27183626;
+  color:var(--how-ink);background:var(--how-paper);width:max-content;
+  max-width:min(302px,100vw - 20px);overflow-wrap:anywhere;transition:transform .42s cubic-bezier(.22,1,.36,1);
+}
+.how-layer .how-count {font:750 11px/1.35 ui-monospace,monospace;text-transform:uppercase;letter-spacing:.075em}
+.how-layer .how-count::before {content:"";display:inline-block;background:var(--how-color);border:1px solid currentColor;width:8px;height:8px;border-radius:100%;margin-right:7px}
+.how-layer .how-message {font:650 16px/1.35 system-ui,sans-serif;letter-spacing:-.015em}
+.how-layer .how-bar {
+  position:absolute;bottom:max(14px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);
+  display:flex;gap:4px;align-items:center;justify-content:center;padding:6px;
+  border:1px solid #ffffff33;background:#211d30;border-radius:35px;
+  box-shadow:0 6px 22px #17132744;
+}
+.how-layer .how-button{
+  display:inline-flex;align-items:center;justify-content:center;cursor:pointer;
+  padding:0;margin:0;border:0;box-shadow:none;width:44px;min-width:44px;
+  height:44px;min-height:44px;background:#383347;color:#fff;
+  font:600 14px/1 system-ui,sans-serif;border-radius:50%;touch-action:manipulation;
+}
+.how-layer .how-button svg {display:block;width:20px;height:20px;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;fill:none}
+.how-layer .how-button[aria-disabled=true] {color:#aaa8b5;background:transparent;cursor:default}
+.how-layer .how-button[data-how-action=next]:not([aria-disabled=true]),
+.how-layer.how-final .how-button[data-how-action=close] { color:#211d30;background:var(--how-color) }
+.how-layer .how-button:not([aria-disabled=true]):hover{filter:brightness(1.18)}
+.how-layer .how-button:focus-visible {outline:3px solid #fff;outline-offset:1px;box-shadow:0 0 0 5px #282138}
+.how-layer .how-notice:not(:empty) {
+  position:absolute;top:10px;left:50%;transform:translateX(-50%);
+  border-radius:24px;color:white;background:#211d30;padding:10px 15px;z-index:3;
+  white-space:nowrap;font-size:14px;font-weight:650
+}
+@media(max-width:345px){.how-layer .how-bar{gap:2px;padding:5px}}
+@media(max-width:299px){.how-layer .how-bar{display:grid;grid-template-columns:repeat(3,44px);border-radius:16px}}
+@media(prefers-reduced-motion:reduce){
+  .how-layer .how-halo,.how-layer .how-pointer,.how-layer .how-bubble {transition:none}
+  .how-layer .how-halo::after {animation:none}
+}
+@media(forced-colors:active){.how-layer .how-button,.how-layer .how-halo,.how-layer .how-bubble{border:2px solid CanvasText}}
+
+.how-layer .how-bar.how-high {bottom:auto;top:max(12px,env(safe-area-inset-top))}
+.how-unavailable {
+  position:fixed;left:50%;bottom:20px;transform:translateX(-50%);border-radius:14px;
+  background:#231e30;color:#fff;font:600 15px/1.4 system-ui,sans-serif;
+  width:max-content;max-width:90vw;padding:10px 16px;z-index:2147483646
+}
+@media(max-height:370px){
+  .how-layer .how-bar{bottom:max(4px,env(safe-area-inset-bottom));padding:3px}
+  .how-layer .how-bar.how-high{top:max(4px,env(safe-area-inset-top))}
+  .how-layer .how-bubble{max-width:min(380px,100vw - 20px);gap:1px;padding:6px 11px}
+  .how-layer .how-message{font-size:14px;line-height:1.25}
+}
