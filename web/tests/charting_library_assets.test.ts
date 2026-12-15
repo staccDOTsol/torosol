@@ -60,16 +60,21 @@ describe('TradingView Charting Library asset routing and fail-closed deploy pref
         '#!/bin/sh\n[ "$*" = "ls-files --full-name -z -- :/" ] || exit 42\n' + command + '\n',
         { mode: 0o755 },
       )
-      const run = () => spawnSync('node', [script, tmp], {
-        encoding: 'utf8', env: { ...process.env, PATH: tmp + ':' + process.env.PATH },
+      const run = (extra: Record<string, string> = {}) => spawnSync('node', [script, tmp], {
+        encoding: 'utf8', env: { ...process.env, PATH: tmp + ':' + process.env.PATH, ...extra },
       })
-      const reject = (reason: string) => {
-        const result = run()
+      const reject = (reason: string, extra: Record<string, string> = {}) => {
+        const result = run(extra)
         expect(result.status).toBe(1)
         expect(result.stderr).toContain(reason)
         expect(result.stdout).not.toContain('OK:')
       }
-      reject('Missing directory')
+      // A missing licensed copy is fatal only when required; otherwise the open-source fallback ships.
+      reject('Missing directory', { TOROSOL_REQUIRE_TV: '1' })
+      gitStub("printf 'web/package.json\\000'")
+      const fallback = run()
+      expect(fallback.status).toBe(0)
+      expect(fallback.stderr).toContain('open-source lightweight-charts fallback')
       const clDir = join(tmp, 'charting_library')
       mkdirSync(join(clDir, 'bundles'), { recursive: true })
       const files = new Map([

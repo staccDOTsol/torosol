@@ -32,8 +32,16 @@ function fail(msg) {
   process.exit(1)
 }
 
+// No licensed copy at all: ship anyway. The app falls back to the open-source
+// lightweight-charts candle view on the same /api/candles data, so charts never go blank.
+// A partial or altered copy still fails below. Set TOROSOL_REQUIRE_TV=1 to require it.
 if (!fs.existsSync(clDir) || !fs.lstatSync(clDir).isDirectory()) {
-  fail(`Missing directory: ${clDir}`)
+  if (process.env.TOROSOL_REQUIRE_TV === '1') fail(`Missing directory: ${clDir}`)
+  assertNoTrackedChartingLibrary()
+  console.warn(
+    `[verify-charting-assets] WARN: no licensed charting_library in ${distDir}; charts will use the open-source lightweight-charts fallback`,
+  )
+  process.exit(0)
 }
 
 let standaloneStat
@@ -70,6 +78,9 @@ if (!libraryCore) {
   fail(`Missing core library.<hash>.js bundle in ${bundlesDir}`)
 }
 
+assertNoTrackedChartingLibrary()
+
+function assertNoTrackedChartingLibrary() {
 // Require a real repo-wide index scan, including staged files and unusual filenames.
 let indexed
 try {
@@ -84,6 +95,7 @@ try {
 if (!indexed.includes('web/package.json')) fail('Unexpected or empty Git index')
 if (indexed.some((p) => /(^|\/)charting_library(\/|$)|charting_library\.(standalone|esm|cjs)\./i.test(p))) {
   fail('Proprietary charting_library files are tracked in git')
+}
 }
 
 // Pin the reviewed local set without storing its contents. One upstream CSS chunk is

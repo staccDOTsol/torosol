@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { CHAIN } from '../lib/constants'
+import { LightweightCandleChart } from './LightweightCandleChart'
 
 declare global {
   interface Window {
@@ -424,15 +425,13 @@ export function TradingViewWrapChart({
       data-testid="tv-wrap-chart"
       data-tv-ready={ready ? '1' : '0'}
     >
-      <div id={containerId} ref={hostRef} className="cc-tv-chart-host" />
+      <div id={containerId} ref={hostRef} className="cc-tv-chart-host" style={err ? { display: 'none' } : undefined} />
+      {err && <LightweightCandleChart mint={mint} resolution={defaultInterval} theme={theme} />}
       {err && (
-        <div className="cc-tv-chart-err" role="status">
-          <span>
-            {err}{' '}
-            <button type="button" className="copy-mini" onClick={() => setRetry((n) => n + 1)}>
-              Retry chart
-            </button>
-          </span>
+        <div style={{ position: 'absolute', top: 6, right: 6, zIndex: 2 }}>
+          <button type="button" className="copy-mini" onClick={() => setRetry((n) => n + 1)}>
+            Retry full chart
+          </button>
         </div>
       )}
     </div>
