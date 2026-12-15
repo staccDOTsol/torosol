@@ -32,6 +32,7 @@ import {
   computeWrapRebuildFingerprint,
   consumeWrapRebuildToken,
   extractWrapRebuildToken,
+  getCachedHolosolWaresSync,
   getHolosolWares,
   hasLocalActiveGames,
   isEmptyJsonPayload,
@@ -74,9 +75,33 @@ function gameJson(
 }
 
 const GAMES_EDGE_CACHE_KEY = 'https://torosol.fun/__internal_cache/x402_games_v2'
-const GAMES_EDGE_FRESH_MS = 15_000
-const GAMES_EDGE_STALE_MS = 10 * 60 * 1_000
-let bgGamesRefreshInFlight: Promise<void> | null = null
+const GAMES_EDGE_FRESH_MS = 120_000
+const GAMES_EDGE_STALE_MS = 30 * 60 * 1_000
+const BG_GAMES_REFRESH_LOCK_MS = 30_000
+let bgGamesRefreshStartedAtMs = 0
+let isolateGamesCache: { board: Awaited<ReturnType<typeof buildHolosolGameV1Scoreboard>>; at: number } | null = null
+
+function isCatalogProbeOrInternal(request: Request): boolean {
+  if (request.headers.get('X-Holosol-Probe') === '1' || request.headers.get('X-Holosol-No-Fanout') === '1') {
+    return true
+  }
+  const caller = (request.headers.get('X-Holosol-Caller') || '').toLowerCase()
+  if (caller.includes('stacc-fleet')) return true
+  const ua = (request.headers.get('User-Agent') || '').toLowerCase()
+  return /holosol-arena|holosol-pulse|holosol-combos|stacc-fleet/.test(ua)
+}
+
+export async function warmX402GamesCache(env: WorkerEnv): Promise<void> {
+  const board = await buildHolosolGameV1Scoreboard(env)
+  const at = Date.now()
+  isolateGamesCache = { board, at }
+  await putEdgeCache(
+    GAMES_EDGE_CACHE_KEY,
+    { board, at },
+    Math.floor(GAMES_EDGE_FRESH_MS / 1000),
+    Math.floor(GAMES_EDGE_STALE_MS / 1000),
+  ).catch(() => {})
+}
 
 export async function handleGetX402Games(
   request: Request,
@@ -86,28 +111,24 @@ export async function handleGetX402Games(
   if (request.method === 'OPTIONS') return gameJson({}, 204)
   const origin = (env.PUBLIC_ORIGIN || 'https://torosol.fun').replace(/\/$/, '')
   const reqUrl = new URL(request.url)
-  const forceFresh = reqUrl.searchParams.get('fresh') === '1'
+  const isProbe = isCatalogProbeOrInternal(request)
+  const fleetTok = (env.HOLOSOL_FLEET_TOKEN || '').trim()
+  const reqFleetTok = (request.headers.get('X-Holosol-Fleet-Token') || '').trim()
+  const allowFresh = !isProbe && (!fleetTok || reqFleetTok === fleetTok)
+  const forceFresh = allowFresh && reqUrl.searchParams.get('fresh') === '1'
   const now = Date.now()
 
-  const getWaresBounded = async (capMs: number) => {
-    const p = getHolosolWares(ctx)
-    if (ctx?.waitUntil) ctx.waitUntil(p.then(() => {}).catch(() => {}))
-    const hit = await Promise.race([
-      p,
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), capMs)),
-    ])
-    return hit ?? buildFallbackWares()
-  }
+  // Loop breaker: never fetch holosol.xyz/api/x402/wares.json when probed by sibling/arena workers!
+  const resolveWares = () => (isProbe ? getCachedHolosolWaresSync() : getCachedHolosolWaresSync())
 
   const refreshAndCache = async () => {
-    const [board, rawWares] = await Promise.all([
-      buildHolosolGameV1Scoreboard(env),
-      getWaresBounded(400),
-    ])
-    const wares = rawWares.source === 'torosol-fallback' ? buildFallbackWares() : rawWares
+    const board = await buildHolosolGameV1Scoreboard(env)
+    const at = Date.now()
+    isolateGamesCache = { board, at }
+    const wares = resolveWares()
     await putEdgeCache(
       GAMES_EDGE_CACHE_KEY,
-      { board, at: Date.now() },
+      { board, at },
       Math.floor(GAMES_EDGE_FRESH_MS / 1000),
       Math.floor(GAMES_EDGE_STALE_MS / 1000),
     ).catch(() => {})
@@ -115,23 +136,31 @@ export async function handleGetX402Games(
   }
 
   if (!forceFresh) {
-    const cached = await matchEdgeCache<{ board: Awaited<ReturnType<typeof buildHolosolGameV1Scoreboard>>; at: number }>(
-      GAMES_EDGE_CACHE_KEY,
-    ).catch(() => null)
+    const cached =
+      isolateGamesCache && now - isolateGamesCache.at < GAMES_EDGE_STALE_MS
+        ? isolateGamesCache
+        : await matchEdgeCache<{ board: Awaited<ReturnType<typeof buildHolosolGameV1Scoreboard>>; at: number }>(
+            GAMES_EDGE_CACHE_KEY,
+          ).catch(() => null)
     if (cached && cached.board && typeof cached.at === 'number') {
+      isolateGamesCache = cached
       const ageMs = now - cached.at
       if (ageMs >= 0 && ageMs < GAMES_EDGE_STALE_MS) {
-        if (ageMs >= GAMES_EDGE_FRESH_MS && ctx?.waitUntil && !bgGamesRefreshInFlight) {
-          bgGamesRefreshInFlight = refreshAndCache()
-            .then(() => {})
-            .catch(() => {})
-            .finally(() => {
-              bgGamesRefreshInFlight = null
-            })
-          ctx.waitUntil(bgGamesRefreshInFlight)
+        if (
+          ageMs >= GAMES_EDGE_FRESH_MS &&
+          ctx?.waitUntil &&
+          now - bgGamesRefreshStartedAtMs >= BG_GAMES_REFRESH_LOCK_MS
+        ) {
+          bgGamesRefreshStartedAtMs = now
+          ctx.waitUntil(refreshAndCache().then(() => {}).catch(() => {}))
         }
-        const wares = await getWaresBounded(250)
-        const headers = buildWaresHeaders(wares, origin)
+        const wares = resolveWares()
+        const headers = {
+          ...buildWaresHeaders(wares, origin),
+          'Cache-Control': 'public, max-age=60, stale-while-revalidate=300',
+          'X-Catalog-Cache': ageMs < GAMES_EDGE_FRESH_MS ? 'HIT' : 'STALE',
+          'X-Catalog-Age-Sec': String(Math.max(0, Math.round(ageMs / 1000))),
+        }
         const enriched = {
           ...cached.board,
           feedbackLoop: buildFeedbackLoop({
@@ -151,7 +180,11 @@ export async function handleGetX402Games(
 
   try {
     const { board, wares } = await refreshAndCache()
-    const headers = buildWaresHeaders(wares, origin)
+    const headers = {
+      ...buildWaresHeaders(wares, origin),
+      'Cache-Control': 'public, max-age=60, stale-while-revalidate=300',
+      'X-Catalog-Cache': 'MISS',
+    }
     const enriched = {
       ...board,
       feedbackLoop: buildFeedbackLoop({
@@ -169,7 +202,7 @@ export async function handleGetX402Games(
     }
     return res
   } catch (err: unknown) {
-    const wares = await getHolosolWares(ctx)
+    const wares = resolveWares()
     return gameJson(
       {
         schema: 'holosol.game.v1',

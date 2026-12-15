@@ -93,6 +93,7 @@ import {
   handlePostX402Game,
   handlePostX402WrapLaunch,
   handlePostX402WrapTrade,
+  warmX402GamesCache,
   type ToroGameSlug,
 } from '../functions/api/x402-games'
 import { applyWaresHeadersToResponse, buildWaresHeaders, getHolosolWares } from '../functions/api/_x402'
@@ -2256,7 +2257,7 @@ export default {
   },
 
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    // Periodic mainnet sync (0 KV writes - D1/memory only)
+    // Periodic mainnet sync (every 5m, 0 KV writes - D1/memory/edge-cache only)
     const job = (async () => {
       const store = getIndexerStore(env)
       await Promise.all([
@@ -2264,6 +2265,7 @@ export default {
         candles.handleGetCandles(env, { tf: '1m', limit: 60 }),
         candles.handleGetCandles(env, { tf: '15m', limit: 120 }),
         assets.handleGetAssets(env),
+        warmX402GamesCache(env).catch(() => {}),
       ])
     })().catch((err) => {
       console.error(

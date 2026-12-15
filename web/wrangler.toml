@@ -75,7 +75,7 @@ name = "TORO_INDEXER_DO"
 class_name = "ToroIndexerDO"
 
 [triggers]
-crons = ["*/1 * * * *"]
+crons = ["*/5 * * * *"]
 
 # Live Cloudflare Worker secrets (preserved via keep_bindings = ["secret_text"]):
 # HELIUS_RPC_URL        = "https://mainnet.helius-rpc.com/?api-key=..."
