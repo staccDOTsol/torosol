@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { PublicKey } from '@solana/web3.js'
 import { ADDR, fetchLiveTorosolT22FeeBps, parseMintT22, resetRpcCircuitBreakersForTest } from '../functions/api/_shared'
-import { barsFromTrades, extendBook, loadPoolTrades, parseTrades, resetPoolTradesForTest, volume24hSol, type TradeBook } from '../functions/api/_poolTrades'
+import { barsFromTrades, extendBook, loadPoolTrades, parseTrades, resetPoolTradesForTest, syncPoolTrades, volume24hSol, type TradeBook } from '../functions/api/_poolTrades'
 import { handleGetCandles } from '../functions/api/candles'
 import { handlePrepareCreate } from '../functions/api/prepare-create'
 import { handlePrepareWrapTrade } from '../functions/api/prepare-wrap-trade'
 import { handlePrepareCreatorAction } from '../functions/api/prepare-creator-action'
 import { CURATED_ORCA_POOLS, quoteOrcaDeposit } from '../src/lib/orcaLp'
+import { normalizeLaunchedAsset } from '../src/lib/api'
 import { feePct } from '../src/lib/nullable'
 import { assetToDish, fmtBpsPct } from '../src/components/WrapLaunchpadData'
 import { feeMint, serveToroFee } from './_toroFeeRpc'
@@ -149,6 +150,80 @@ describe('the history never hides a gap', () => {
   })
 })
 
+/** One pool as seen by several nodes. Each keeps only its newest `keep` transactions, as real nodes do. */
+function nodes(total: number, keeps: Record<string, number>) {
+  resetRpcCircuitBreakersForTest()
+  const time = (i: number) => sec - (total - i) * 180
+  globalThis.fetch = (async (u: unknown, init?: RequestInit) => {
+    const keep = keeps[new URL(String(u)).host]
+    if (keep === undefined) throw new Error('down')
+    const one = (q: any) => {
+      const reply = (result: unknown) => ({ jsonrpc: '2.0', id: q.id, result })
+      if (q.method === 'getTransaction') {
+        const i = Number(q.params[0].slice(1))
+        return reply({ blockTime: time(i), meta: { logMessages: inOrca(traded(3, 3.01, 1)) } })
+      }
+      if (q.method !== 'getSignaturesForAddress') return reply(null)
+      const o = q.params[1]
+      const held = Array.from({ length: Math.min(keep, total) }, (_, k) => total - 1 - k)
+      let list = held
+      for (const key of ['until', 'before'] as const) {
+        if (!o[key]) continue
+        const at = held.indexOf(Number(o[key].slice(1)))
+        if (at < 0) return { jsonrpc: '2.0', id: q.id, error: { code: -32020, message: `Transaction ${o[key]} not found` } }
+        list = key === 'until' ? held.slice(0, at) : held.slice(at + 1)
+      }
+      return reply(list.slice(0, o.limit).map((i) => ({ signature: `s${i}`, blockTime: time(i), err: null })))
+    }
+    const body = JSON.parse(String(init!.body))
+    return Response.json(Array.isArray(body) ? body.map(one) : one(body))
+  }) as unknown as typeof fetch
+}
+const multi = { RPC_URL: 'https://empty.test', SOLANA_RPC_URL: 'https://short.test', RPC_ENDPOINT: 'https://full.test' } as any
+
+describe('nodes that forget history', () => {
+  test('an empty list is not an answer; the next node is asked', async () => {
+    nodes(50, { 'empty.test': 0, 'full.test': 1e6 })
+    expect((await extendBook(multi, null, 400, NOW))!.trades.length).toBe(50)
+    nodes(50, { 'empty.test': 0 })
+    await expect(extendBook(multi, null, 400, NOW)).rejects.toThrow()
+  })
+
+  test('the book keeps growing without a gap for 72 hours behind two short nodes', async () => {
+    let b: TradeBook | null = null
+    let failed = 0
+    for (let total = 600; total < 600 + 1440; total += 2) {
+      nodes(total, { 'empty.test': 0, 'short.test': 148, 'full.test': 1e6 })
+      const next: TradeBook | null = await extendBook(multi, b, 400, NOW).catch(() => (failed++, b))
+      b = next
+    }
+    expect(failed).toBe(0)
+    expect(b!.newestSig).toBe('s2037')
+    expect(b!.oldestSig).toBe('s0')
+    expect(b!.trades.length).toBe(2038)
+  })
+
+  test('only short nodes left: new trades are kept, and old ones are never dropped', async () => {
+    nodes(600, { 'full.test': 1e6 })
+    const a = (await extendBook(multi, null, 300, NOW))!
+    nodes(602, { 'short.test': 148 })
+    const b = (await extendBook(multi, a, 400, NOW))!
+    expect([b.newestSig, b.oldestSig, b.trades.length]).toEqual(['s601', a.oldestSig, a.trades.length + 2])
+    // The node no longer holds our newest trade, so it cannot prove there is no hole. Nothing changes.
+    nodes(900, { 'short.test': 148 })
+    await expect(extendBook(multi, b, 400, NOW)).rejects.toThrow()
+  })
+
+  test('a failed read of the stored book never overwrites it', async () => {
+    let writes = 0
+    const TORO_DB = { prepare: (q: string) => ({ bind: () => ({
+      first: async () => { throw new Error('D1 down') }, run: async () => { if (q.includes('indexer_meta')) writes++ }, all: async () => ({ results: [] }) }) }) }
+    nodes(50, { 'full.test': 1e6 })
+    await expect(syncPoolTrades({ ...multi, TORO_DB } as any)).rejects.toThrow('could not be read')
+    expect(writes).toBe(0)
+  })
+})
+
 describe('/api/candles', () => {
   const read = (b: TradeBook | null, mint = ADDR.TORO_MINT) => {
     resetPoolTradesForTest(b)
@@ -159,6 +234,7 @@ describe('/api/candles', () => {
     expect(await read(book())).toMatchObject({ status: 'ok', source: 'solana:orca', lastTradePriceSol: 3.3, latestNavFloorSol: null })
     expect(await read(book({ readAt: NOW - 3600_000 }))).toMatchObject({ status: 'stale', updatedAt: new Date(NOW - 3600_000).toISOString() })
     expect(await read(book({ readAt: NOW - 7 * 3600_000 }))).toMatchObject({ status: 'unavailable', candles: [], lastTradePriceSol: null })
+    expect(await read(book({ coveredFrom: sec - 5 }))).toMatchObject({ status: 'unavailable', reason: 'history_too_short' })
     expect(await read(null)).toMatchObject({ status: 'unavailable', reason: 'trades_unread', candles: [] })
     expect(await read(book(), ADDR.USDC_MINT)).toMatchObject({ status: 'no_market', candles: [] })
   })
@@ -177,12 +253,12 @@ describe('an unread transfer fee is never a usual rate', () => {
   test('the launch builder follows the live fee and refuses without one', async () => {
     const body = { payer: '12Nqk2jyA3XNe3rPxAaLFixytmohnMrBfCsdwrCfWNm2', mode: 'lst', name: 'stacc', symbol: 'stacc', seedSol: 0.1 } as any
     globalThis.fetch = (async () => { throw new Error('down') }) as any
-    await expect(handlePrepareCreate(env, body)).rejects.toThrow('transfer fee could not be read')
+    await expect(handlePrepareCreate(env, body)).rejects.toThrow('could not be read')
     for (const bps of [500, 100]) {
       resetRpcCircuitBreakersForTest()
       const restore = serveToroFee(feeMint(bps))
       expect((await fetchLiveTorosolT22FeeBps(env)).bps).toBe(bps)
-      expect((await handlePrepareCreate(env, body)).ok).toBe(true)
+      expect((await handlePrepareCreate(env, body, true)).ok).toBe(true)
       restore()
     }
   })
@@ -207,6 +283,16 @@ describe('an unread transfer fee is never a usual rate', () => {
     expect(five.grossB).toBeGreaterThan(one.grossB)
     expect(five.t22FeeB).toBeGreaterThan(one.t22FeeB)
   })
+})
+
+test('the client keeps an unread fee unknown and a real zero as zero', () => {
+  const read = (over: object) => normalizeLaunchedAsset({ mint: ADDR.TORO_MINT, symbol: 'toroSOL', ...over } as any)!
+  for (const missing of [{}, { currentFeeBps: null, feeRails: { transferFeeBps: null } }]) {
+    expect(read(missing).currentFeeBps).toBeNull()
+    expect(read({ feeRails: {}, ...missing }).feeRails!.transferFeeBps).toBeNull()
+  }
+  expect([read({ currentFeeBps: 0 }).currentFeeBps, read({ feeRails: { transferFeeBps: 0 } }).feeRails!.transferFeeBps]).toEqual([0, 0])
+  expect(read({ currentFeeBps: 100 }).currentFeeBps).toBe(100)
 })
 
 test('a launched coin with unread fees shows dashes, not a usual rate', () => {

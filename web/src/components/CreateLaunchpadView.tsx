@@ -1215,8 +1215,8 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
         if (!res.ok || !json.ok || !json.walletTransactions?.length) {
           throw new Error(json.error || 'Could not build launch transaction')
         }
-        if (json.simulation && !json.simulation.ok) {
-          throw new Error(`Pre-flight check failed: ${JSON.stringify(json.simulation.err ?? 'insufficient SOL (~0.04 SOL needed)')}`)
+        if (!json.simulation?.ok) {
+          throw new Error(`Pre-flight check failed: ${JSON.stringify(json.simulation?.err ?? 'insufficient SOL (~0.04 SOL needed)')}`)
         }
 
         emitForgePulse({

@@ -95,7 +95,7 @@ describe('Wave 3: Wide Fees (0..99%), SOL IN/OUT Top-Up, GIF Metadata Upload, & 
       symbol: 'xUSDC10',
       name: 'Spicy USDC',
       transferFeeBps: 1000,
-    })
+    }, true)
     expect(wrap10.programId).toBe(ADDR.TORO_PROTOCOL_V2_PROGRAM)
     expect(wrap10.settings.transferFeeBps).toBe(1000)
 
@@ -106,7 +106,7 @@ describe('Wave 3: Wide Fees (0..99%), SOL IN/OUT Top-Up, GIF Metadata Upload, & 
       symbol: 'xUSDC50',
       name: 'Nuclear USDC',
       transferFeeBps: 5000,
-    })
+    }, true)
     expect(wrap50.programId).toBe(ADDR.WRAP_NAV_PINOCCHIO_PROGRAM)
     expect(wrap50.txCount).toBe(1)
     expect(wrap50.txBytes).toBeLessThanOrEqual(1232)
@@ -122,7 +122,7 @@ describe('Wave 3: Wide Fees (0..99%), SOL IN/OUT Top-Up, GIF Metadata Upload, & 
       solWithdrawalFeeBps: 2500,
       transferFeeBps: 2500,
       seedSol: 0.05,
-    })
+    }, true)
     expect(lst25.programId).toBe(ADDR.STAKE_POOL_PROGRAM)
     expect(lst25.txCount).toBe(2)
     expect(lst25.settings.solDepositFeeBps).toBe(2500)

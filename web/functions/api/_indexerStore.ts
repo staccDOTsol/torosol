@@ -909,12 +909,13 @@ function createD1Store(db: D1Database): IndexerStore {
       if (isD1StoreUsable()) {
       try {
         const r = await db.prepare('SELECT value FROM indexer_meta WHERE key = ?1').bind(key).first<{ value?: string }>()
-        if (r && typeof r.value === 'string') return r.value
+        return r && typeof r.value === 'string' ? r.value : await memMirror.getMeta(key)
       } catch (err) {
         recordD1StoreError(err)
       }
       }
-      return memMirror.getMeta(key)
+      // "Not stored" and "could not look" must differ, or a caller would overwrite what it failed to read.
+      throw new Error(`Stored ${key} could not be read`)
     },
 
     async setMeta(key: string, value: string): Promise<void> {

@@ -1595,7 +1595,7 @@ function parseLiveToroSolMainnetFact(
   let amountIn = solLeg
   let amountOut = absToro
   let toroBurned = 0
-  let feeBps = 200
+  let feeBps = 0 // none recorded
 
   if (hasDirectBurn && hasWithheld) {
     kind = 'CRANK_60_40'

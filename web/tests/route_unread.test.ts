@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test'
-import { ADDR } from '../functions/api/_shared'
+import { ADDR, resetRpcCircuitBreakersForTest } from '../functions/api/_shared'
 import { handlePrepareRoute, resetRouterDiscoveryCacheForTest } from '../functions/api/prepare-route'
 import { clock, feeMint } from './_toroFeeRpc'
 
@@ -10,6 +10,7 @@ const COIN = '8DBGSYB2GZBHcWVnpUdMqyGhMxRbpo7nMFsaUPt7eLFq'
 /** Serves toroSOL and its stake pool. Every other account is absent. `fail` lists methods the RPC refuses. */
 function serve(fail: string[]) {
   resetRouterDiscoveryCacheForTest()
+  resetRpcCircuitBreakersForTest()
   const pool = new Uint8Array(700), view = new DataView(pool.buffer)
   view.setBigUint64(258, 5_000_000_000n, true)
   view.setBigUint64(266, 4_000_000_000n, true)

@@ -878,8 +878,8 @@ export interface LaunchedAssetItem {
     solDepositFeeBps: number | null
     solWithdrawalFeeBps: number | null
     nextSolWithdrawalFeeBps: number | null
-    wrapFeeBps: number
-    unwrapFeeBps: number
+    wrapFeeBps: number | null
+    unwrapFeeBps: number | null
     slotRefEnabled: boolean
     slotRefFloorBps: number
     slotRefCapBps: number

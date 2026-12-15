@@ -36,7 +36,7 @@ describe('Launch Pad /api/prepare-create (New LST + Shield Wrap for ANY wallet)'
           symbol: 'stacc',
           metadataUrl: 'https://torosol.fun/api/meta/05cc85f130.json',
           seedSol: 0.1,
-        })
+        }, true)
         expect(res.ok).toBe(true)
         expect(res.programId).toBe(ADDR.TORO_PROTOCOL_V2_PROGRAM)
         expect(res.walletTransactions.length).toBeGreaterThanOrEqual(3)
@@ -64,7 +64,7 @@ describe('Launch Pad /api/prepare-create (New LST + Shield Wrap for ANY wallet)'
         aggroPreset: 'ponzi-max',
         feeMode: 'Hybrid',
         slotRefEnabled: true,
-      })
+      }, true)
       expect(wrap1.ok).toBe(true)
       expect(wrap1.programId).toBe(ADDR.TORO_PROTOCOL_V2_PROGRAM)
       expect(wrap1.settings.mintBurnFeeBps).toBe(500)
@@ -85,7 +85,7 @@ describe('Launch Pad /api/prepare-create (New LST + Shield Wrap for ANY wallet)'
         transferFeeBps: 420,
         burnShareBps: 8500,
         creatorHarvestBps: 500,
-      })
+      }, true)
       expect(wrapCustom.ok).toBe(true)
       expect(wrapCustom.settings.mintBurnFeeBps).toBe(333)
       expect(wrapCustom.settings.transferFeeBps).toBe(420)
@@ -102,7 +102,7 @@ describe('Launch Pad /api/prepare-create (New LST + Shield Wrap for ANY wallet)'
         underlyingMint: 'FYyD1er1MQAquZBfncbVbUcoQyrcucyMLrpMTQnUwwG4',
         aggroPreset: 'most-aggro',
         feeMode: 'Hybrid',
-      })
+      }, true)
       expect(wrap2.ok).toBe(true)
       expect(wrap2.walletTransactions.length).toBeGreaterThanOrEqual(1)
       expect(wrap2.walletTransactions.length).toBeLessThanOrEqual(4)

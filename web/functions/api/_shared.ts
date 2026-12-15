@@ -1255,7 +1255,8 @@ function makeTimedSignal(parent: AbortSignal, timeoutMs: number): { signal: Abor
 
 export const MAX_GMA_CHUNK = 10
 
-export async function rpcCall<T = any>(env: WorkerEnv, method: string, params: unknown[] = []): Promise<T> {
+/** `accept` rejects an answer from a node that lacks the history asked for; the next node is tried instead. */
+export async function rpcCall<T = any>(env: WorkerEnv, method: string, params: unknown[] = [], accept?: (result: T) => boolean): Promise<T> {
   // Public mainnet RPCs enforce tight getMultipleAccounts batch caps (publicnode: 10, pocket: 20).
   // Transparently chunk >10 keys in parallel so every endpoint runs over 18ms publicnode with zero 403s!
   if (method === 'getMultipleAccounts' && Array.isArray(params[0]) && params[0].length > MAX_GMA_CHUNK) {
@@ -1317,8 +1318,9 @@ export async function rpcCall<T = any>(env: WorkerEnv, method: string, params: u
             else if (shouldTrip) tripRpcEndpoint(url, msg, Number(j.error.code) || undefined)
             throw new RpcAttemptError(msg, { retriable: true, tripEndpoint: shouldTrip })
           }
-          throw new RpcAttemptError(msg, { retriable: false, tripEndpoint: false })
+          throw new RpcAttemptError(msg, { retriable: Boolean(accept), tripEndpoint: false })
         }
+        if (accept && !accept(j.result as T)) throw new RpcAttemptError(`${method}: node lacks the requested history`, { retriable: true, tripEndpoint: false })
         return j.result as T
       } catch (e: any) {
         if (e instanceof RpcAttemptError) throw e

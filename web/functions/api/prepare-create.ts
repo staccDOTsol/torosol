@@ -1204,7 +1204,8 @@ async function requireToroFee(env: WorkerEnv): Promise<number> {
   return bps
 }
 
-export async function handlePrepareCreate(env: WorkerEnv, body: PrepareCreateRequest) {
+/** `dryBuild` is for tests only: it builds with fixed defaults and a blockhash that can never land. */
+export async function handlePrepareCreate(env: WorkerEnv, body: PrepareCreateRequest, dryBuild = false) {
   const creatorStr = String(body.creator || body.payer || body.wallet || body.walletAddress || '').trim()
   if (!creatorStr) throw new Error('Missing creator wallet address')
   const creator = new PublicKey(creatorStr)
@@ -1363,6 +1364,7 @@ export async function handlePrepareCreate(env: WorkerEnv, body: PrepareCreateReq
 
   // The defaults above only serve offline dry builds, whose blockhash can never land. With a live blockhash,
   // fees, deposits and pool prices need the measured NAV.
+  if (!rpcAvailable && !dryBuild) throw new Error('Solana could not be read, so no launch was built. Try again shortly.')
   if (rpcAvailable && !toroStakePoolRead) throw new Error('toroSOL NAV could not be read. Try again shortly.')
   const toroSolNavSol = Number(toroTotalLamports) / Math.max(1, Number(toroPoolSupply))
 

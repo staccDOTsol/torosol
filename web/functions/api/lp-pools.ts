@@ -311,11 +311,14 @@ export async function handleLpPools(env: WorkerEnv) {
     }
   })
 
+  // A missing mint would otherwise be listed with a 0% transfer fee.
+  if (mintArr.some((m) => !mintMap.has(m))) throw new Error('LP pool tokens could not be read. Try again shortly.')
+
   const pools = parsedPools.map(({ spec, wp }, i) => {
     const mA = wp.tokenMintA.toBase58()
     const mB = wp.tokenMintB.toBase58()
-    const infoA = mintMap.get(mA) ?? { decimals: 9, isToken2022: false, transferFeeBps: 0 }
-    const infoB = mintMap.get(mB) ?? { decimals: 9, isToken2022: false, transferFeeBps: 0 }
+    const infoA = mintMap.get(mA)!
+    const infoB = mintMap.get(mB)!
     const symA = KNOWN_MINTS_EDGE[mA] ?? mA.slice(0, 6)
     const symB = KNOWN_MINTS_EDGE[mB] ?? mB.slice(0, 6)
 

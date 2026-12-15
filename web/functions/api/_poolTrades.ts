@@ -94,10 +94,13 @@ export function parseTrades(logs: readonly string[], pool: string, time: number)
   return out
 }
 
-async function signatures(env: WorkerEnv, pool: string, opts: object): Promise<SigInfo[]> {
-  const r = await rpcCall<SigInfo[]>(env, 'getSignaturesForAddress', [pool, { limit: PAGE, commitment: 'confirmed', ...opts }])
-  if (!Array.isArray(r) || r.some((s) => typeof s?.signature !== 'string')) throw new Error('bad_signatures')
-  return r
+/**
+ * Nodes keep hours, days or all of the history, and a short one answers with an empty or cut list and no error.
+ * `joins` must prove that a list connects to what is already known; otherwise the next node is asked.
+ */
+async function signatures(env: WorkerEnv, pool: string, opts: object, joins: (list: SigInfo[]) => boolean): Promise<SigInfo[]> {
+  return rpcCall<SigInfo[]>(env, 'getSignaturesForAddress', [pool, { limit: PAGE, commitment: 'confirmed', ...opts }], (r) =>
+    Array.isArray(r) && r.length > 0 && r.every((s) => typeof s?.signature === 'string') && joins(r))
 }
 
 /** Reads transactions in order and stops at the first one that is not available. */
@@ -118,7 +121,7 @@ async function readRun(env: WorkerEnv, pool: string, sigs: SigInfo[], maxSingles
     for (let k = 0; k < wanted.length && singles > 0; k++) {
       if (txs[k]) continue
       singles--
-      txs[k] = await rpcCall<any>(env, 'getTransaction', [wanted[k]!.signature, TX_OPTS]).catch(() => null)
+      txs[k] = await rpcCall<any>(env, 'getTransaction', [wanted[k]!.signature, TX_OPTS], Boolean).catch(() => null)
       if (!txs[k]) break
     }
     const bySig = new Map(wanted.map((s, k) => [s.signature, txs[k]]))
@@ -144,17 +147,18 @@ export async function extendBook(env: WorkerEnv, book: TradeBook | null, budget:
   const nowSec = Math.floor(nowMs / 1000)
   const timeOf = (s: SigInfo) => Number(s.blockTime ?? 0)
 
-  let fresh = await signatures(env, pool, book ? { until: book.newestSig } : {})
-  // More than a page since the last read: the run would have a hole, so start a new one.
-  if (book && fresh.length >= PAGE) {
-    // Some nodes ignore an `until` signature they do not hold and answer with a full page.
-    const known = fresh.findIndex((s) => s.signature === book!.newestSig)
-    if (known >= 0) fresh = fresh.slice(0, known)
-    else book = null
+  // The list has to contain the newest known transaction. Asking for "everything until it" instead would let a
+  // node that forgot it fail, or hide a hole.
+  const at = (list: SigInfo[]) => list.findIndex((s) => s.signature === book?.newestSig)
+  let fresh = await signatures(env, pool, { limit: cron ? PAGE : 100 }, (list) => !book || at(list) >= 0 || (cron && list.length >= PAGE))
+  if (book) {
+    const known = at(fresh)
+    // More than a full page since the last read: the run would have a hole, so start a new one.
+    if (known < 0) book = null
+    else fresh = fresh.slice(0, known)
   }
 
   if (!book) {
-    if (fresh.length === 0) return null
     const run = await readRun(env, pool, fresh.slice(0, budget), singles) // newest first
     if (run.length === 0) return null
     const oldest = run[run.length - 1]!
@@ -183,7 +187,9 @@ export async function extendBook(env: WorkerEnv, book: TradeBook | null, budget:
 
   const left = budget - run.length
   if (cron && !next.complete && left > 0 && run.length === fresh.length) {
-    const older = await signatures(env, pool, { before: next.oldestSig, limit: Math.min(PAGE, left) })
+    // No node going further back must not cost the new trades above.
+    const older = await signatures(env, pool, { before: next.oldestSig, limit: Math.min(PAGE, left) }, (list) =>
+      list.every((s) => s.signature !== next.oldestSig && timeOf(s) <= next.coveredFrom)).catch(() => [])
     const back = await readRun(env, pool, older, singles)
     for (const r of back) {
       next.oldestSig = r.sig.signature
@@ -222,9 +228,9 @@ export function resetPoolTradesForTest(book: TradeBook | null = null): void {
   checkedAt = book ? Date.now() : 0
 }
 
-/** The stored book, or this isolate's copy when that reaches further back. */
+/** The stored book, or this isolate's copy when that reaches further back. Throws when the store cannot be read. */
 async function readStored(env: WorkerEnv): Promise<TradeBook | null> {
-  const raw = await getIndexerStore(env).getMeta(META_KEY).catch(() => null)
+  const raw = await getIndexerStore(env).getMeta(META_KEY)
   let saved: TradeBook | null = null
   try {
     const parsed = raw ? JSON.parse(raw) : null
@@ -257,7 +263,7 @@ export async function loadPoolTrades(env: WorkerEnv): Promise<TradeBook | null> 
   const first = Date.now() - checkedAt >= MEMO_MS
   if (first) checkedAt = Date.now()
   const work = (async () => {
-    await readStored(env)
+    await readStored(env).catch(() => null)
     if (first) memo = (await extendBook(env, memo, VIEW_BUDGET, Date.now())) ?? memo
   })().catch(() => {})
   let timer: ReturnType<typeof setTimeout> | undefined

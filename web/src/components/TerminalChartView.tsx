@@ -730,7 +730,7 @@ export function TerminalChartView({
                       <span className="muted">{isWrapAsset ? 'Wrap Fee' : 'Mint Fee'}</span>
                       <strong>
                         {isWrapAsset
-                          ? `${(asset.feeRails.wrapFeeBps / 100).toFixed(2)}%`
+                          ? show(asset.feeRails.wrapFeeBps, (n) => `${(n / 100).toFixed(2)}%`)
                           : show(asset.feeRails.solDepositFeeBps, (n) => `${(n / 100).toFixed(2)}%`)}
                       </strong>
                     </div>
@@ -738,7 +738,7 @@ export function TerminalChartView({
                       <span className="muted">{isWrapAsset ? 'Unwrap Fee' : 'Redeem Fee'}</span>
                       <strong>
                         {isWrapAsset
-                          ? `${(asset.feeRails.unwrapFeeBps / 100).toFixed(2)}%`
+                          ? show(asset.feeRails.unwrapFeeBps, (n) => `${(n / 100).toFixed(2)}%`)
                           : show(asset.feeRails.solWithdrawalFeeBps, (n) => `${(n / 100).toFixed(2)}%`)}
                         {asset.feeRails.nextSolWithdrawalFeeBps != null &&
                           asset.feeRails.nextSolWithdrawalFeeBps !== asset.feeRails.solWithdrawalFeeBps && (

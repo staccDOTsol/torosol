@@ -91,7 +91,7 @@ export async function handleGetCandles(
     if (book && age < KEEP_MS) bars = barsFromTrades(book, TF_SEC[tf])
     if (bars.length === 0) {
       status = 'unavailable'
-      reason = book ? 'trades_too_old' : 'trades_unread'
+      reason = !book ? 'trades_unread' : age < KEEP_MS ? 'history_too_short' : 'trades_too_old'
       book = null
     } else {
       status = age < FRESH_MS ? 'ok' : 'stale'
