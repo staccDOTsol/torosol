@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, test } from 'bun:test'
 import zlib from 'zlib'
 import {
   OG_HEIGHT,
@@ -16,6 +16,10 @@ import { resetLiveSpotNavCacheForTest } from '../functions/api/_candlesEngine'
 import { resetMemoryIndexerStoreForTest } from '../functions/api/_indexerStore'
 import { resetStateCacheForTest } from '../functions/api/state'
 import { ADDR } from '../functions/api/_shared'
+import { noNetwork } from './_network'
+
+let restoreFetch = () => {}
+afterEach(() => { restoreFetch(); restoreFetch = () => {} })
 
 const PNG_MAGIC = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10])
 
@@ -271,6 +275,7 @@ describe('Worker Dynamic OG Routes & HTML Meta Injection', () => {
   const env = makeMockWorkerEnv(SAMPLE_HTML)
 
   test('injects live route-specific og:image & Twitter meta tags across all 7 routes including /', async () => {
+    restoreFetch = noNetwork()
     const routes: Array<{ path: string; expectedImagePrefix: string }> = [
       { path: '/', expectedImagePrefix: 'https://torosol.fun/api/og/arena.png?v=' },
       { path: '/explore', expectedImagePrefix: 'https://torosol.fun/api/og/explore.png?v=' },
@@ -313,6 +318,7 @@ describe('Worker Dynamic OG Routes & HTML Meta Injection', () => {
   })
 
   test('serves live image/png on /api/og/*.png and dynamic /og-torosol.png fallback', async () => {
+    restoreFetch = noNetwork()
     const imgPaths = [
       '/og-torosol.png',
       '/api/og/arena.png',

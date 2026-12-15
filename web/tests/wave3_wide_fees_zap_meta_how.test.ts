@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test'
+import { afterEach, describe, expect, it } from 'bun:test'
 import { ADDR } from '../functions/api/_shared'
 import { computeBalanceAwareFundingPlan } from '../functions/api/prepare-wrap-trade'
 import { handlePrepareCreate } from '../functions/api/prepare-create'
@@ -8,6 +8,10 @@ import { join } from 'node:path'
 import { buildDirectCoinDish, parseWrapSubRoute, serializeWrapSubRoute } from '../src/components/WrapLaunchpadData'
 import { buildHowStepsForView } from '../src/components/HowCursorTour'
 import workerDefault from '../src/worker'
+import { noNetwork } from './_network'
+
+let restoreFetch = () => {}
+afterEach(() => { restoreFetch(); restoreFetch = () => {} })
 
 // Minimal valid 2-frame animated GIF89a (42 bytes)
 const TINY_ANIM_GIF = Uint8Array.from([
@@ -81,6 +85,7 @@ describe('Wave 3: Wide Fees (0..99%), SOL IN/OUT Top-Up, GIF Metadata Upload, & 
   })
 
   it('auto-routes wrap >10%..99% to Fwd8W2RJ, <=10% to 62sN5ruW, and LST 0..95% to SP12tWFx (#1065)', async () => {
+    restoreFetch = noNetwork()
     const offlineEnv: any = { RPC_URL: 'http://127.0.0.1:1' }
 
     const wrap10 = await handlePrepareCreate(offlineEnv, {

@@ -339,150 +339,62 @@ describe('toroWtvp /router 100% Dynamic Discovery, USD-Normalized Quotes & Live 
   })
 
   live(
-    'live mainnet dynamic handlePrepareRoute builds & simulates <= 1232B v0 txs for stacc, toro2USDC, toroLST, and JitoSOL',
+    'live mainnet: builds v0 routes <= 1232B through open programs and no transaction through the closed one',
     async () => {
       resetRouterDiscoveryCacheForTest()
       const rpcUrl = process.env.HELIUS_RPC_URL || process.env.RPC_URL || 'https://api.mainnet-beta.solana.com'
       const env = { HELIUS_RPC_URL: rpcUrl, SOLANA_RPC_URL: rpcUrl } as any
+      // A public RPC may refuse a read. The builder says so, and only that answer is worth another try.
+      const prepare = async (inMint: string, outMint: string, amount: number, payer: string = CHAIN.ORCA_AUTH_WALLET): Promise<any> => {
+        for (let tries = 1; ; tries++) {
+          try {
+            return await handlePrepareRoute(env, { payer, inMint, outMint, amount })
+          } catch (e) {
+            if (tries === 5 || !String(e).includes('could not be read on-chain')) throw e
+            await Bun.sleep(5_000)
+          }
+        }
+      }
 
-      // 1. Live net-new LaunchedLst: 0.05 SOL -> stacc (8DBGSYB2...) for 331n & 12N & fresh 0-ATA wallet!
-      const rStacc331: any = await handlePrepareRoute(env, {
-        payer: CHAIN.OPERATOR,
-        inMint: CHAIN.WSOL_MINT,
-        outMint: STACC_LST_MINT,
-        amount: 0.05,
-      })
-      expect(rStacc331.ok).toBe(true)
-      expect(rStacc331.txVersion).toBe('v0')
-      expect(rStacc331.txBytes).toBeLessThanOrEqual(1232)
-      expect(rStacc331.quote.inSymbol).toBe('SOL')
-      expect(rStacc331.quote.outSymbol).toBe('stacc')
-      expect(rStacc331.quote.netOutPostT22).toBeGreaterThan(0.035)
-      expect(rStacc331.quote.netOutPostT22).toBeLessThan(0.055)
-      expect(rStacc331.simulation?.ok).toBe(true)
+      // SP12 stake pools and Orca are open. Both wallets hold SOL, so these also pass simulation.
+      for (const payer of [CHAIN.OPERATOR, CHAIN.ORCA_AUTH_WALLET]) {
+        const r = await prepare(CHAIN.WSOL_MINT, STACC_LST_MINT, 0.02, payer)
+        expect(r.txVersion).toBe('v0')
+        expect(r.txBytes).toBeLessThanOrEqual(1232)
+        expect(r.quote.inSymbol).toBe('SOL')
+        expect(r.quote.outSymbol).toBe('stacc')
+        expect(r.quote.netOutPostT22).toBeGreaterThan(0.01)
+        expect(r.quote.netOutPostT22).toBeLessThan(0.02)
+        expect(r.simulation.err).toBeNull()
+      }
+      const jito = await prepare(CHAIN.WSOL_MINT, CHAIN.JITOSOL_MINT, 0.05)
+      expect(jito.txVersion).toBe('v0')
+      expect(jito.txBytes).toBeLessThanOrEqual(1232)
+      expect(jito.quote.outSymbol).toBe('JitoSOL')
+      expect(jito.simulation.err).toBeNull()
 
-      const rStacc12n: any = await handlePrepareRoute(env, {
-        payer: CHAIN.ORCA_AUTH_WALLET,
-        inMint: CHAIN.WSOL_MINT,
-        outMint: STACC_LST_MINT,
-        amount: 0.05,
-      })
-      expect(rStacc12n.txVersion).toBe('v0')
-      expect(rStacc12n.txBytes).toBeLessThanOrEqual(1232)
-      expect(rStacc12n.quote.outSymbol).toBe('stacc')
-      expect(rStacc12n.simulation?.ok).toBe(true)
+      // No test wallet holds stacc, so this route is built but must not claim a passing simulation.
+      const unfunded = await prepare(STACC_LST_MINT, CHAIN.TORO_MINT, 0.002, Keypair.generate().publicKey.toBase58())
+      expect(unfunded.txVersion).toBe('v0')
+      expect(unfunded.quote.outSymbol).toBe('toroSOL')
+      expect(unfunded.quote.netOutPostT22).toBeGreaterThan(0.0005)
+      expect(unfunded.simulation.ok).toBe(false)
 
-      // 2. Live net-new LaunchedLst swap: 0.002 stacc -> toroSOL (disc 36 + auto disc 33) for 331n!
-      const rStaccToToro: any = await handlePrepareRoute(env, {
-        payer: CHAIN.OPERATOR,
-        inMint: STACC_LST_MINT,
-        outMint: CHAIN.TORO_MINT,
-        amount: 0.002,
-      })
-      expect(rStaccToToro.ok).toBe(true)
-      expect(rStaccToToro.txVersion).toBe('v0')
-      expect(rStaccToToro.txBytes).toBeLessThanOrEqual(1232)
-      expect(rStaccToToro.quote.inSymbol).toBe('stacc')
-      expect(rStaccToToro.quote.outSymbol).toBe('toroSOL')
-      expect(rStaccToToro.quote.netOutPostT22).toBeGreaterThan(0.0005)
-      expect(rStaccToToro.simulation?.ok).toBe(true)
-
-      // 3. Live net-new LaunchedLst redeem: 0.002 stacc -> SOL (disc 35) for 331n!
-      const rStaccToSol: any = await handlePrepareRoute(env, {
-        payer: CHAIN.OPERATOR,
-        inMint: STACC_LST_MINT,
-        outMint: CHAIN.WSOL_MINT,
-        amount: 0.002,
-      })
-      expect(rStaccToSol.ok).toBe(true)
-      expect(rStaccToSol.txVersion).toBe('v0')
-      expect(rStaccToSol.txBytes).toBeLessThanOrEqual(1232)
-      expect(rStaccToSol.quote.inSymbol).toBe('stacc')
-      expect(rStaccToSol.quote.outSymbol).toBe('SOL')
-      expect(rStaccToSol.quote.netOutPostT22).toBeGreaterThan(0.0018)
-      expect(rStaccToSol.simulation?.ok).toBe(true)
-
-      // 3b. Live net-new LaunchedLst -> USDC (disc 35 + Orca 4bp) for 331n!
-      const rStaccToUsdc: any = await handlePrepareRoute(env, {
-        payer: CHAIN.OPERATOR,
-        inMint: STACC_LST_MINT,
-        outMint: CHAIN.USDC_MINT,
-        amount: 0.002,
-      })
-      expect(rStaccToUsdc.ok).toBe(true)
-      expect(rStaccToUsdc.txVersion).toBe('v0')
-      expect(rStaccToUsdc.txBytes).toBeLessThanOrEqual(1232)
-      expect(rStaccToUsdc.quote.inSymbol).toBe('stacc')
-      expect(rStaccToUsdc.quote.outSymbol).toBe('USDC')
-      expect(rStaccToUsdc.simulation?.ok).toBe(true)
-
-      // 4. Live dynamic recursive WrapVault: 0.1 SOL -> toro2USDC for 331n, 12N, and 0-ATA fresh wallet!
-      const r331: any = await handlePrepareRoute(env, {
-        payer: CHAIN.OPERATOR,
-        inMint: CHAIN.WSOL_MINT,
-        outMint: TORO_2USDC_MINT,
-        amount: 0.1,
-      })
-      expect(r331.ok).toBe(true)
-      expect(r331.txVersion).toBe('v0')
-      expect(r331.txBytes).toBeLessThanOrEqual(1232)
-      expect(r331.quote.outSymbol).toBe('toro2USDC')
-      expect(r331.quote.netOutPostT22).toBeGreaterThan(5.0)
-      expect(r331.quote.netOutPostT22).toBeLessThan(8.5)
-      expect(r331.quote.netOutUsd).toBeGreaterThan(6.0)
-      expect(r331.quote.routeProgram).toBe(CHAIN.TORO_PROTOCOL_PROGRAM)
-      expect(r331.simulation?.ok).toBe(true)
-      const vtx331 = VersionedTransaction.deserialize(Buffer.from(r331.unsignedTxBase64, 'base64'))
-      expect(vtx331.message.compiledInstructions.length).toBeGreaterThanOrEqual(5)
-
-      const r12n: any = await handlePrepareRoute(env, {
-        payer: CHAIN.ORCA_AUTH_WALLET,
-        inMint: CHAIN.WSOL_MINT,
-        outMint: TORO_2USDC_MINT,
-        amount: 0.1,
-      })
-      expect(r12n.txVersion).toBe('v0')
-      expect(r12n.txBytes).toBeLessThanOrEqual(1232)
-      expect(r12n.simulation?.ok).toBe(true)
-
-      const fresh = Keypair.generate().publicKey.toBase58()
-      const rFresh: any = await handlePrepareRoute(env, {
-        payer: fresh,
-        inMint: CHAIN.WSOL_MINT,
-        outMint: TORO_2USDC_MINT,
-        amount: 0.1,
-      })
-      expect(rFresh.txVersion).toBe('v0')
-      expect(rFresh.txBytes).toBeLessThanOrEqual(1232)
-      const vtxFresh = VersionedTransaction.deserialize(Buffer.from(rFresh.unsignedTxBase64, 'base64'))
-      expect(vtxFresh.message.staticAccountKeys[0]!.toBase58()).toBe(fresh)
-
-      // 5. Live dynamic LaunchedLst toroLST-ARpP: 0.1 SOL -> toroLST-ARpP
-      const rLst: any = await handlePrepareRoute(env, {
-        payer: CHAIN.OPERATOR,
-        inMint: CHAIN.WSOL_MINT,
-        outMint: TORO_LST_MINT,
-        amount: 0.1,
-      })
-      expect(rLst.txVersion).toBe('v0')
-      expect(rLst.txBytes).toBeLessThanOrEqual(1232)
-      expect(rLst.quote.outSymbol).toBe('toroLST-ARpP')
-      expect(rLst.simulation?.ok).toBe(true)
-      expect(rLst.quote.netOutPostT22).toBeGreaterThan(0.08)
-      expect(rLst.quote.netOutPostT22).toBeLessThan(0.11)
-
-      // 6. Live dynamic external SPL StakePool (ZERO static table!): 0.05 SOL -> JitoSOL
-      const rJito: any = await handlePrepareRoute(env, {
-        payer: CHAIN.OPERATOR,
-        inMint: CHAIN.WSOL_MINT,
-        outMint: CHAIN.JITOSOL_MINT,
-        amount: 0.05,
-      })
-      expect(rJito.txVersion).toBe('v0')
-      expect(rJito.txBytes).toBeLessThanOrEqual(1232)
-      expect(rJito.quote.outSymbol).toBe('JitoSOL')
-      expect(rJito.simulation?.ok).toBe(true)
+      // These need 62c8kgj1, which is closed on mainnet. Nothing signable may come back.
+      for (const [inMint, outMint] of [
+        [STACC_LST_MINT, CHAIN.WSOL_MINT],
+        [STACC_LST_MINT, CHAIN.USDC_MINT],
+        [CHAIN.WSOL_MINT, TORO_2USDC_MINT],
+        [CHAIN.WSOL_MINT, TORO_LST_MINT],
+      ]) {
+        // Public nodes often refuse the pool lookup. route_unread.test.ts covers both answers offline.
+        const r: any = await handlePrepareRoute(env, { payer: CHAIN.ORCA_AUTH_WALLET, inMint: inMint!, outMint: outMint!, amount: 0.002 })
+          .catch((e) => { expect(String(e)).toContain('could not be read on-chain'); return null })
+        if (!r) continue
+        expect(r).toMatchObject({ readOnly: true, programClosed: true, quote: null })
+        for (const tx of ['unsignedTxBase64', 'txBase64', 'unsignedTxV0Base64', 'unsignedTxV1Base64']) expect(r[tx]).toBeUndefined()
+      }
     },
-    30_000,
+    110_000,
   )
 })

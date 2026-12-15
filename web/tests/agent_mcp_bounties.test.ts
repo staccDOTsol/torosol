@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, test } from 'bun:test'
 import { ADDR, fetchLiveTorosolT22FeeBps } from '../functions/api/_shared'
 import { PublicKey } from '../functions/api/_sol'
 import {
@@ -12,6 +12,10 @@ import { cleanEventForDisplay } from '../functions/api/events'
 import { MCP_PROTOCOL_VERSION, MCP_TOOLS } from '../functions/api/mcp'
 import { BLENDER_MAINNET_ACCOUNTS } from '../src/lib/blenderInteropMath'
 import worker, { type Env } from '../src/worker'
+import { serveToroFee } from './_toroFeeRpc'
+
+let restoreFetch = () => {}
+afterEach(() => { restoreFetch(); restoreFetch = () => {} })
 
 const PAID_RPC = process.env.HELIUS_RPC_URL || process.env.RPC_URL || ''
 
@@ -143,6 +147,8 @@ describe('Remote Stateless MCP, AI-Agent Discovery & Live Searcher Bounties (0 K
   }, 20_000)
 
   test('2. POST /mcp Streamable HTTP JSON-RPC 2.0 handles initialize, tools/list, resources, prompts & OPTIONS CORS', async () => {
+    // Separate live reads of the fee can disagree when one is rate limited, so all of them get the same answer.
+    restoreFetch = serveToroFee()
     const opt = await worker.fetch(new Request('https://torosol.fun/mcp', { method: 'OPTIONS' }), env, makeCtx())
     expect(opt.status).toBe(204)
     expect(opt.headers.get('Access-Control-Allow-Headers')).toContain('Mcp-Protocol-Version')

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, test } from 'bun:test'
 import { Database } from 'bun:sqlite'
-import { ADDR, bytesToBase64, type WorkerEnv } from '../functions/api/_shared'
+import { ADDR, bytesToBase64, rpcCall, type WorkerEnv } from '../functions/api/_shared'
 import {
   CANONICAL_TOROSOL_AVATAR_URL,
   resetMediaStoreForTest,
@@ -274,31 +274,24 @@ describe('ToroIndexerDO SQLite Durable Media, Metadata & PDA Persistence', () =>
 })
 
 describe('Live Mainnet Dynamic Discovery & Real Avatar Resolution (Zero Static Tables)', () => {
-  live('dynamically discovers stacc on-chain and resolves its real selfie imageUrl (never og-torosol.png)', async () => {
+  live('reads the stacc selfie from its mint on-chain, and no listed asset falls back to og-torosol.png', async () => {
     const trap = createZeroWriteTrapKv()
-    const doNs = createRealSqliteToroDoNamespace()
     const env: WorkerEnv = {
       PUBLIC_ORIGIN: 'https://torosol.fun',
       TOROSOL_KV: trap.kv,
-      TORO_INDEXER_DO: doNs,
+      TORO_INDEXER_DO: createRealSqliteToroDoNamespace(),
       RPC_URL: process.env.HELIUS_RPC_URL || process.env.RPC_URL || 'https://api.mainnet-beta.solana.com',
     }
 
-    const assetsRes = await handleGetAssets(env)
-    const toro = assetsRes.assets.find((a) => a.mint === ADDR.TORO_MINT)
-    const stacc = assetsRes.assets.find((a) => a.mint === STACC_MINT)
+    // No live program account names stacc any more, so start from its mint instead of program discovery.
+    const { value } = await rpcCall(env, 'getAccountInfo', [STACC_MINT, { encoding: 'jsonParsed' }])
+    const meta = value.data.parsed.info.extensions.find((e: any) => e.extension === 'tokenMetadata').state
+    expect(meta.symbol).toBe('stacc')
+    expect(await resolveImageUrlFromMetadataUri(env, meta.uri, STACC_MINT)).toBe(STACC_SELFIE_IMG)
 
-    expect(toro).toBeDefined()
-    expect(toro!.imageUrl).toBe(CANONICAL_TOROSOL_AVATAR_URL)
-
-    expect(stacc).toBeDefined()
-    expect(stacc!.symbol).toBe('stacc')
-    expect(stacc!.imageUrl).toBe(STACC_SELFIE_IMG)
-
-    // NO asset anywhere in /api/assets may fall back to wide og-torosol.png!
-    for (const a of assetsRes.assets) {
-      expect(a.imageUrl).not.toContain('og-torosol.png')
-    }
+    const { assets } = await handleGetAssets(env)
+    expect(assets.find((a) => a.mint === ADDR.TORO_MINT)!.imageUrl).toBe(CANONICAL_TOROSOL_AVATAR_URL)
+    for (const a of assets) expect(a.imageUrl).not.toContain('og-torosol.png')
     expect(trap.writes).toBe(0)
-  }, 25_000)
+  }, 40_000)
 })

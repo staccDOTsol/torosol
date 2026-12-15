@@ -1,8 +1,9 @@
-import { beforeEach, describe, expect, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import {
   ADDR,
   bytesToBase64,
   concatBytes,
+  rpcCall,
   writeU64LE,
   type WorkerEnv,
 } from '../functions/api/_shared'
@@ -47,6 +48,7 @@ import {
 import { injectOgTagsIntoHtml, resolveDynamicOgTags } from '../functions/api/_ogInject'
 import { handleGetCandles } from '../functions/api/candles'
 import { resetPoolTradesForTest } from '../functions/api/_poolTrades'
+import { noNetwork } from './_network'
 import { cleanEventForDisplay, handleGetEvents, resetEventsCacheForTest } from '../functions/api/events'
 import { handleGetAssets, resetAssetsCacheForTest } from '../functions/api/assets'
 import { resetProtocolDiscoveryCacheForTest } from '../functions/api/_protocolDiscovery'
@@ -110,6 +112,9 @@ beforeEach(() => {
   resetProtocolDiscoveryCacheForTest()
   resetPortfolioCacheForTest()
 })
+
+let restoreFetch = () => {}
+afterEach(() => { restoreFetch(); restoreFetch = () => {} })
 
 // Needs live Solana mainnet. CI sets OFFLINE=1 because public RPCs refuse these reads at random.
 const live = process.env.OFFLINE ? test.skip : test
@@ -767,6 +772,7 @@ describe('Live Mainnet toroSOL Backfill & Read APIs (0 NaN, 0 Infinity, 0 KV wri
   }, 20_000)
 
   test('/api/assets computes recursive wrapDepth', async () => {
+    restoreFetch = noNetwork()
     // 2. Recursive PR #694 Shield Stacking wrapDepth & stackedFloorMultiplier on /api/assets
     const trap = createZeroWriteTrapKv()
     const env: WorkerEnv = { TOROSOL_KV: trap.kv, RPC_URL: 'http://127.0.0.1:1' }
@@ -822,31 +828,33 @@ describe('Live Mainnet toroSOL Backfill & Read APIs (0 NaN, 0 Infinity, 0 KV wri
     expect(trap.writes).toBe(0)
   }, 15_000)
 
-  live('live mainnet v1 toroWtvp discovery & emit_cpi! decode (0 KV writes)', async () => {
+  live('live mainnet: decodes self-CPI events of the open wrap program and discovers its wraps (0 KV writes)', async () => {
     const trap = createZeroWriteTrapKv()
     const env: WorkerEnv = {
       TOROSOL_KV: trap.kv,
       RPC_URL: process.env.HELIUS_RPC_URL || process.env.RPC_URL || 'https://api.mainnet-beta.solana.com',
     }
-    const [eventsRes, assetsRes] = await Promise.all([
-      handleGetEvents(env, { limit: 60 }),
-      handleGetAssets(env),
-    ])
+    // 62c8kgj1 is closed and its history holds swaps only, so real events come from 62sN5ruW.
+    const program = ADDR.TORO_PROTOCOL_V2_PROGRAM
+    const sigs = await rpcCall<Array<{ signature: string; err: unknown }>>(env, 'getSignaturesForAddress', [program, { limit: 20 }])
+    const decoded = []
+    for (const { signature } of sigs.filter((s) => !s.err).slice(0, 3)) {
+      const tx = await rpcCall(env, 'getTransaction', [signature, { encoding: 'jsonParsed', maxSupportedTransactionVersion: 1 }])
+      decoded.push(...decodeSelfCpiEventsFromTx(tx, program))
+    }
+    expect(decoded.length).toBeGreaterThan(0)
+    for (const e of decoded) {
+      expect(e.decodeSource).toBe('emit_cpi')
+      expect(e.eventName).toMatch(/^[A-Z][A-Za-z]+$/)
+    }
 
-    // Must decode real mainnet toroWtvp emit_cpi! events from native 0x81 v1 txs!
-    const emitCpiEvents = eventsRes.events.filter((e) => e.decodeSource === 'emit_cpi')
-    expect(emitCpiEvents.length).toBeGreaterThan(0)
-
-    // Must live-discover toroSOL + real mainnet launched LST + toroUSDC (depth 1) + toro2USDC (depth 2)!
-    expect(assetsRes.assets.length).toBeGreaterThanOrEqual(4)
-    expect(assetsRes.assets.some((a) => a.mint === ADDR.TORO_MINT)).toBe(true)
-    expect(assetsRes.assets.some((a) => a.kind === 'LAUNCHED_LST')).toBe(true)
-    const wraps = assetsRes.assets.filter((a) => a.kind === 'WRAPPED_SPL_T22')
+    const { assets } = await handleGetAssets(env)
+    expect(assets.some((a) => a.mint === ADDR.TORO_MINT)).toBe(true)
+    const wraps = assets.filter((a) => a.kind === 'WRAPPED_SPL_T22')
     expect(wraps.length).toBeGreaterThanOrEqual(2)
-    expect(wraps.some((w) => w.wrapDepth === 1)).toBe(true)
-    expect(wraps.some((w) => w.wrapDepth >= 2 && w.stackedFloorMultiplier > w.navFloorSol)).toBe(true)
+    for (const w of wraps) expect(w.wrapDepth).toBeGreaterThanOrEqual(1)
     expect(trap.writes).toBe(0)
-  }, 25_000)
+  }, 40_000)
 
   test('Bug #3 regression: non-toroSOL FeeLeverCranked never leaks toroSOL navAfter or poisons candles', async () => {
     const STACC_MINT = '8DBGSYB2GZBHcWVnpUdMqyGhMxRbpo7nMFsaUPt7eLFq'
