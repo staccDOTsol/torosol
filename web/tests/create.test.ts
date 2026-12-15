@@ -113,10 +113,9 @@ describe('Launch Pad /api/prepare-create (New LST + Shield Wrap for ANY wallet)'
     20_000,
   )
 
-  test(
+  test.skipIf(!LIVE_RPC)(
     'live mainnet RPC simulation PASSES end-to-end for BOTH New LST (stacc) AND Shield Wrap',
     async () => {
-    if (!LIVE_RPC) return
     const env: WorkerEnv = { HELIUS_RPC_URL: LIVE_RPC }
 
     // 1. Stacc's exact failing New LST launch (`stacc` / `stacc` / `0.1 SOL`) simulates ALL 3 steps end-to-end!

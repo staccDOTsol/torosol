@@ -312,8 +312,7 @@ describe('Remote Stateless MCP, AI-Agent Discovery & Live Searcher Bounties (0 K
     expect(promptJson.result.messages[0].content.text).toContain('2 SOL')
   }, 20_000)
 
-  test('3. Live Mainnet GET /api/bounties & MCP tools/call (list_bounties + quote_route) return real on-chain data (0 KV writes)', async () => {
-    if (!PAID_RPC) return
+  test.skipIf(!PAID_RPC)('3. Live Mainnet GET /api/bounties & MCP tools/call (list_bounties + quote_route) return real on-chain data (0 KV writes)', async () => {
     resetBountiesCacheForTest()
 
     const bounties = await handleGetBounties(env)
@@ -321,8 +320,10 @@ describe('Remote Stateless MCP, AI-Agent Discovery & Live Searcher Bounties (0 K
     expect(bounties.prepareCrankEndpoint).toBe('/api/prepare-crank')
     expect(bounties.bounties.length).toBeGreaterThanOrEqual(4)
     expect(bounties.routerFeeVault.address.length).toBeGreaterThanOrEqual(32)
+    // An unknown NAV is allowed, but not for toroSOL itself.
+    expect(bounties.bounties.find((b) => b.mint === ADDR.TORO_MINT)?.navFloor).toBeGreaterThan(0.5)
     for (const b of bounties.bounties) {
-      expect(b.navFloor).toBeGreaterThan(0.5)
+      if (b.navFloor !== null) expect(b.navFloor).toBeGreaterThan(0.5)
       expect(b.prepareCrankBody.mint).toBe(b.mint)
       expect(typeof b.recommendedAction).toBe('string')
     }

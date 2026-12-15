@@ -132,8 +132,7 @@ describe('Solana Actions v2.2 & Dialect Blinks Compliance (0 KV writes, 0 em das
     expect(errJson.error).toBeUndefined()
   })
 
-  test('4. prepare-create deterministic nonceHex keeps identical pubkeys across chained LST steps + 1-tx Wrap', async () => {
-    if (!PAID_RPC) return
+  test.skipIf(!PAID_RPC)('4. prepare-create deterministic nonceHex keeps identical pubkeys across chained LST steps + 1-tx Wrap', async () => {
     const nonce = 'a1b2c3d4e5'
     const c1 = await handlePrepareCreate(env, {
       creator: TEST_WALLET,
@@ -186,8 +185,7 @@ describe('Solana Actions v2.2 & Dialect Blinks Compliance (0 KV writes, 0 em das
     expect(lstJson.links?.next?.href).toContain(`/api/actions/launch/next?mode=lst&step=2&nonce=${nonce}`)
   }, 25_000)
 
-  test('5. Live Mainnet POST /api/actions/mint & /swap build real <= 1232B wallet-safe txs', async () => {
-    if (!PAID_RPC) return
+  test.skipIf(!PAID_RPC)('5. Live Mainnet POST /api/actions/mint & /swap build real <= 1232B wallet-safe txs', async () => {
     const mintRes = await handleActionsMint(
       new Request('https://torosol.fun/api/actions/mint?mint=torosol&amount=0.1', {
         method: 'POST',
