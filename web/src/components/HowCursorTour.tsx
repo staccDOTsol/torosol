@@ -24,7 +24,7 @@ export function buildHowStepsForView(view: HowTourView, coinSym?: string): HowTo
     return [
       { anchor: 'launch-coin', bubble: 'pick or paste any Solana coin' },
       { anchor: 'launch-media', bubble: 'drop a pic or animated gif' },
-      { anchor: 'launch-presets', bubble: 'dial 0.5% chill to 90% burn' },
+      { anchor: 'launch-presets', bubble: 'dial your burn, chill to wild' },
       { anchor: 'launch-identity', bubble: 'name ticker, bio, or max seed' },
       { anchor: 'launch-cta', bubble: 'your turn ->', isCta: true },
     ]
@@ -51,8 +51,8 @@ export function buildHowStepsForView(view: HowTourView, coinSym?: string): HowTo
     ]
   }
   return [
-    { anchor: 'term-floor', bubble: 'live 3.285+ SOL monotonic floor' },
-    { anchor: 'term-trade', bubble: '0% direct SOL mint or instant exit' },
+    { anchor: 'term-floor', bubble: 'gold line is the live floor' },
+    { anchor: 'term-trade', bubble: 'trade here, check fees first' },
     { anchor: 'term-cta', bubble: 'your turn ->', isCta: true },
   ]
 }

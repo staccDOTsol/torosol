@@ -189,6 +189,8 @@ describe('Wave 3: Wide Fees (0..99%), SOL IN/OUT Top-Up, GIF Metadata Upload, & 
     // Context-aware LMGTFY cursor steps exist for all 6 views
     for (const v of ['discover', 'launch', 'coin', 'kitchens', 'plate', 'terminal'] as const) {
       const steps = buildHowStepsForView(v, 'xTORO')
+      // Fees and floors move on chain, so the walkthrough never states a number for them.
+      for (const st of steps) expect(st.bubble).not.toMatch(/\d\s*%|\d\.\d|\bbps?\b/i)
       expect(steps.length).toBeGreaterThanOrEqual(2)
       expect(steps[steps.length - 1]!.isCta).toBe(true)
     }
