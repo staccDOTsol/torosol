@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { decodeSolanaTransaction } from '../functions/api/_anchorDecoder'
-import { ADDR, resolveRpcEndpoints, resolveWsEndpoints } from '../functions/api/_shared'
+import { ADDR, resetRpcCircuitBreakersForTest, resolveRpcEndpoints, resolveWsEndpoints, rpcCall } from '../functions/api/_shared'
 
 const ME = '331nEBz4i3XjyaUHVyHnpw9xBoW7D6P1qMPnUPd76Mth'
 const POOL = 'PoolAuthority1111111111111111111111111111111'
@@ -42,4 +42,31 @@ test('Helius and leorpc are in neither the RPC nor the WebSocket list', () => {
   const all = [...resolveRpcEndpoints(env), ...resolveWsEndpoints(env)]
   expect(all.length).toBeGreaterThan(1)
   expect(all.filter((u) => /helius|leorpc/.test(u))).toEqual([])
+})
+
+test('Helius is asked last, and only for old transactions the public nodes dropped', async () => {
+  const real = globalThis.fetch
+  const asked: string[] = []
+  globalThis.fetch = (async (input: unknown, init?: { body?: unknown }) => {
+    const url = String((input as { url?: string })?.url ?? input)
+    if (!String(init?.body ?? '').includes('"method"')) return new Response('{}', { status: 404 })
+    asked.push(new URL(url).hostname)
+    if (url.includes('mainnet-beta')) return new Response('', { status: 403 })
+    return Response.json({ jsonrpc: '2.0', id: 1, result: url.includes('helius') ? { slot: 7 } : null })
+  }) as typeof fetch
+  try {
+    const env = { HELIUS_RPC_URL: 'https://mainnet.helius-rpc.com/?api-key=k' } as never
+    resetRpcCircuitBreakersForTest()
+    expect(await rpcCall<{ slot: number }>(env, 'getTransaction', ['sig'], (t) => t !== null)).toEqual({ slot: 7 })
+    expect(asked[0]).not.toContain('helius')
+    asked.length = 0
+    resetRpcCircuitBreakersForTest()
+    await rpcCall(env, 'getSlot')
+    await rpcCall(env, 'getTransaction', ['sig'])
+    expect(asked.length).toBeGreaterThan(0)
+    expect(asked.some((h) => h.includes('helius'))).toBe(false)
+  } finally {
+    globalThis.fetch = real
+    resetRpcCircuitBreakersForTest()
+  }
 })

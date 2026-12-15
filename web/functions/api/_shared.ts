@@ -37,7 +37,7 @@ export const PUBLIC_RPC_RACE_POOL = [
 ] as const
 
 // Helius and leorpc were both answering 429. holosol replaces Helius, so neither is in the JSON-RPC or WS pools.
-// HELIUS_RPC_URL is still used for DAS token metadata only (_tokenMeta.ts).
+// HELIUS_RPC_URL is still used for token metadata (_tokenMeta.ts) and, last, for old transactions (below).
 const EXCLUDED_RPC_HOSTS = /(^|\.)(helius-rpc\.com|leorpc\.com)$/i
 export function isExcludedRpcUrl(u: string): boolean {
   try {
@@ -770,6 +770,15 @@ export function resolvePrimaryRpcEndpoints(env: WorkerEnv, now = Date.now()): st
   return Array.from(new Set(raw))
 }
 
+/**
+ * Public nodes drop transactions after about a day, and api.mainnet-beta refuses Workers with 403. So Helius is still
+ * asked for old transactions, last and for history only. Without it, older trades are lost from the chart.
+ */
+export function historyFallbackEndpoints(env: WorkerEnv): string[] {
+  const url = (env.HELIUS_RPC_URL || '').trim()
+  return url.startsWith('https://') ? [url] : []
+}
+
 export function resolveRpcEndpoints(env: WorkerEnv): string[] {
   const raw = [
     ...resolvePrimaryRpcEndpoints(env),
@@ -1203,10 +1212,11 @@ async function runHedgedPair<T>(
 async function executeAcrossRpcPool<T>(
   env: WorkerEnv,
   attempt: (url: string, signal: AbortSignal) => Promise<T>,
-  opts: { sequentialOnly?: boolean; isGpa?: boolean } = {},
+  opts: { sequentialOnly?: boolean; isGpa?: boolean; history?: boolean } = {},
 ): Promise<T> {
   await ensureHolosolInitialized(env)
   const endpoints = opts.isGpa ? resolveHealthyGpaEndpoints(env) : resolveHealthyRpcEndpoints(env)
+  if (opts.history) endpoints.push(...historyFallbackEndpoints(env).filter((u) => !endpoints.includes(u)))
   if (endpoints.length === 0) {
     throw new Error('All getProgramAccounts RPC endpoints in cooldown')
   }
@@ -1335,7 +1345,7 @@ export async function rpcCall<T = any>(env: WorkerEnv, method: string, params: u
         cleanup()
       }
     },
-    { sequentialOnly, isGpa },
+    { sequentialOnly, isGpa, history: Boolean(accept) && (method === 'getTransaction' || method === 'getSignaturesForAddress') },
   )
 }
 
