@@ -380,7 +380,9 @@ describe('toroWtvp /router 100% Dynamic Discovery, USD-Normalized Quotes & Live 
       expect(unfunded.quote.netOutPostT22).toBeGreaterThan(0.0005)
       expect(unfunded.simulation.ok).toBe(false)
 
-      // These need 62c8kgj1, which is closed on mainnet. Nothing signable may come back.
+      // 62c8kgj1 is closed on mainnet. These pairs use an open program instead, or return nothing signable.
+      const closed = Buffer.from(new PublicKey('62c8kgj1MYxCsXqVkxBuTcdKZaBu5rwvkrH1uRpLAiHm').toBytes())
+      let answered = 0
       for (const [inMint, outMint] of [
         [STACC_LST_MINT, CHAIN.WSOL_MINT],
         [STACC_LST_MINT, CHAIN.USDC_MINT],
@@ -391,9 +393,13 @@ describe('toroWtvp /router 100% Dynamic Discovery, USD-Normalized Quotes & Live 
         const r: any = await handlePrepareRoute(env, { payer: CHAIN.ORCA_AUTH_WALLET, inMint: inMint!, outMint: outMint!, amount: 0.002 })
           .catch((e) => { expect(String(e)).toContain('could not be read on-chain'); return null })
         if (!r) continue
-        expect(r).toMatchObject({ readOnly: true, programClosed: true, quote: null })
-        for (const tx of ['unsignedTxBase64', 'txBase64', 'unsignedTxV0Base64', 'unsignedTxV1Base64']) expect(r[tx]).toBeUndefined()
+        answered++
+        for (const key of ['unsignedTxBase64', 'txBase64', 'unsignedTxV0Base64', 'unsignedTxV1Base64']) {
+          if (r.programClosed) expect([r.readOnly, r.quote, r[key]]).toEqual([true, null, undefined])
+          else if (r[key]) expect(Buffer.from(r[key], 'base64').includes(closed)).toBe(false)
+        }
       }
+      expect(answered).toBeGreaterThan(0) // all four refused would prove nothing
     },
     110_000,
   )
