@@ -79,7 +79,10 @@ export async function handlePrepareCreatorAction(env: WorkerEnv, body: PrepareCr
   if (action !== 'set_fee' && action !== 'renounce') {
     throw new Error('action must be "set_fee" or "renounce"')
   }
-  if (action === 'set_fee' && !Number.isFinite(Number(body.newFeeBps ?? NaN))) throw new Error('newFeeBps is required to set a fee')
+  const fees = [body.newFeeBps, body.newUnwrapFeeBps, body.newReferralBps, body.newCreatorHarvestBps, body.newBurnBps, body.newCrankTipBps]
+  // Null would be rounded to a 0% fee below. Left-out fees stay as they are.
+  if (action === 'set_fee' && (fees.some((f) => f !== undefined && !Number.isFinite(f)) || (fees.every((f) => f === undefined) && !body.zeroCreatorHarvest)))
+    throw new Error('newFeeBps is required to set a fee')
 
   const creatorPk = new PublicKey(payerStr)
   const mintPk = new PublicKey(mintStr)
@@ -140,6 +143,7 @@ export async function handlePrepareCreatorAction(env: WorkerEnv, body: PrepareCr
     chosenScope = 'lst'
     if (action === 'set_fee') {
       const requestedBps = Number(body.newFeeBps ?? NaN)
+      if (!Number.isFinite(requestedBps)) throw new Error('newFeeBps is required to set a fee')
       const feeBps = Math.max(0, Math.min(500, Math.round(requestedBps)))
       disc = 6
       label = `Set LST Transfer Fee -> ${(feeBps / 100).toFixed(2)}% (disc 6)`

@@ -1337,11 +1337,9 @@ export async function rpcCall<T = any>(env: WorkerEnv, method: string, params: u
   )
 }
 
-/** `accept` works as in `rpcCall`. When no node is accepted, every row is null. */
 export async function rpcBatchCall<T = any>(
   env: WorkerEnv,
   calls: Array<{ method: string; params: unknown[] }>,
-  accept?: (rows: Array<T | null>) => boolean,
 ): Promise<Array<T | null>> {
   if (calls.length === 0) return []
   const payload = calls.map((c, idx) => ({
@@ -1388,9 +1386,7 @@ export async function rpcBatchCall<T = any>(
             byId.set(item.id, item.error ? null : (item.result ?? null))
           }
         }
-        const rows = calls.map((_, idx) => byId.get(idx + 1) ?? null)
-        if (accept && !accept(rows)) throw new RpcAttemptError('Batch: node lacks the requested history', { retriable: true, tripEndpoint: false })
-        return rows
+        return calls.map((_, idx) => byId.get(idx + 1) ?? null)
       } catch (e: any) {
         if (e instanceof RpcAttemptError) throw e
         const msg = e?.message || 'Batch RPC fetch failed'

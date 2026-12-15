@@ -27,6 +27,8 @@ const VIEW_BUDGET = 40
 const VIEW_WAIT_MS = 3_000
 /** The five-minute cron reads up to this many. Public nodes answer fewer; the next run carries on. */
 const CRON_BUDGET = 400
+/** Cron runs (an hour) that one transaction may hold up the history before its trades are recorded as unknown. */
+const GIVE_UP_RUNS = 12
 
 /** [unix seconds, SOL traded, SOL per toroSOL before, SOL per toroSOL after] */
 export type PoolTrade = [time: number, sol: number, before: number, after: number]
@@ -47,6 +49,8 @@ export interface TradeBook {
   trades: PoolTrade[]
   /** [signature, time] of the newest transactions read, oldest first. Shows when a node's list skipped one. */
   sigs: Array<[string, number]>
+  /** The transaction the last cron runs stopped at because no node had its log. */
+  stuck?: { sig: string; runs: number }
 }
 
 interface SigInfo {
@@ -108,8 +112,8 @@ async function signatures(env: WorkerEnv, pool: string, opts: object, joins: (li
 /** Some nodes return a recent transaction without its log. That is not an answer. */
 const hasLog = (tx: any): boolean => Array.isArray(tx?.meta?.logMessages)
 
-/** Reads transactions in order and stops at the first one that is not available. */
-async function readRun(env: WorkerEnv, pool: string, sigs: SigInfo[], maxSingles: number): Promise<Array<{ sig: SigInfo; trades: PoolTrade[] | null }>> {
+/** Reads transactions in order and stops at the first one that is not available, unless it is `giveUp`. */
+async function readRun(env: WorkerEnv, pool: string, sigs: SigInfo[], maxSingles: number, giveUp?: string): Promise<Array<{ sig: SigInfo; trades: PoolTrade[] | null }>> {
   const done: Array<{ sig: SigInfo; trades: PoolTrade[] | null }> = []
   let singles = maxSingles
   for (let i = 0; i < sigs.length; i += BATCH) {
@@ -121,14 +125,13 @@ async function readRun(env: WorkerEnv, pool: string, sigs: SigInfo[], maxSingles
         method: 'getTransaction',
         params: [s.signature, TX_OPTS],
       })),
-      (rows) => rows.some(hasLog),
     )
     // Public nodes often answer only part of a batch. Ask again one at a time, oldest gap first, until one fails.
     for (let k = 0; k < wanted.length && singles > 0; k++) {
       if (hasLog(txs[k])) continue
       singles--
       txs[k] = await rpcCall<any>(env, 'getTransaction', [wanted[k]!.signature, TX_OPTS], hasLog).catch(() => null)
-      if (!txs[k]) break
+      if (!txs[k] && wanted[k]!.signature !== giveUp) break
     }
     const bySig = new Map(wanted.map((s, k) => [s.signature, txs[k]]))
     for (const sig of chunk) {
@@ -138,6 +141,10 @@ async function readRun(env: WorkerEnv, pool: string, sigs: SigInfo[], maxSingles
       }
       const tx = bySig.get(sig.signature)
       const time = Number(tx?.blockTime ?? sig.blockTime)
+      if (!hasLog(tx) && sig.signature === giveUp && time > 0) {
+        done.push({ sig, trades: null })
+        continue
+      }
       if (!hasLog(tx) || !Number.isFinite(time) || time <= 0) return done
       done.push({ sig: { ...sig, blockTime: time }, trades: parseTrades(tx.meta.logMessages, pool, time) })
     }
@@ -179,8 +186,8 @@ export async function extendBook(env: WorkerEnv, book: TradeBook | null, budget:
       // Public nodes sometimes leave transactions out of a list. Between two that were read, none may be missing.
       const read = new Set(book.sigs.map(([s]) => s))
       const last = fresh.map((s) => read.has(s.signature)).lastIndexOf(true)
-      skipped = fresh.slice(known + 1, Math.max(known + 1, last)).filter((s) => !read.has(s.signature))
-      fresh = fresh.slice(0, known)
+      skipped = fresh.slice(known + 1, Math.max(known + 1, last)).filter((s) => !read.has(s.signature)).reverse()
+      fresh = fresh.slice(0, known).filter((s) => !read.has(s.signature))
     }
   }
 
@@ -204,14 +211,18 @@ export async function extendBook(env: WorkerEnv, book: TradeBook | null, budget:
 
   const next: TradeBook = { ...book, trades: [...book.trades], unread: [...book.unread], sigs: [...book.sigs] }
   fresh = fresh.reverse() // oldest first, so the run stays unbroken if it stops early
-  const run = await readRun(env, pool, fresh.slice(0, budget), singles)
+  const giveUp = cron && book.stuck && book.stuck.runs >= GIVE_UP_RUNS ? book.stuck.sig : undefined
+  let stoppedAt: SigInfo | undefined
+  const run = await readRun(env, pool, fresh.slice(0, budget), singles, giveUp)
+  stoppedAt = fresh[run.length]
   for (const r of run) {
     next.newestSig = r.sig.signature
     next.sigs.push([r.sig.signature, timeOf(r.sig)])
     if (r.trades === null) next.unread.push(timeOf(r.sig))
     else next.trades.push(...r.trades)
   }
-  const found = skipped.length > 0 ? await readRun(env, pool, skipped.slice(0, budget), singles) : []
+  const found = skipped.length > 0 ? await readRun(env, pool, skipped.slice(0, budget), singles, giveUp) : []
+  stoppedAt ??= skipped[found.length]
   for (const r of found) {
     next.sigs.push([r.sig.signature, timeOf(r.sig)])
     if (r.trades === null) next.unread.push(timeOf(r.sig))
@@ -229,7 +240,8 @@ export async function extendBook(env: WorkerEnv, book: TradeBook | null, budget:
     // No node going further back must not cost the new trades above.
     const older = await signatures(env, pool, { before: next.oldestSig, limit: Math.min(PAGE, left) }, (list) =>
       list.every((s) => s.signature !== next.oldestSig && timeOf(s) <= next.coveredFrom)).catch(() => [])
-    const back = await readRun(env, pool, older, singles)
+    const back = await readRun(env, pool, older, singles, giveUp)
+    stoppedAt = older[back.length]
     for (const r of back) {
       next.oldestSig = r.sig.signature
       next.sigs.unshift([r.sig.signature, timeOf(r.sig)])
@@ -238,6 +250,7 @@ export async function extendBook(env: WorkerEnv, book: TradeBook | null, budget:
       else next.trades.unshift(...r.trades)
     }
   }
+  if (cron) next.stuck = stoppedAt && { sig: stoppedAt.signature, runs: book.stuck?.sig === stoppedAt.signature ? book.stuck.runs + 1 : 1 }
   if (next.sigs.length > PAGE) {
     // Whole seconds only: the order within one second is not certain.
     const cut = next.sigs[next.sigs.length - PAGE]![1]
@@ -292,10 +305,8 @@ export async function syncPoolTrades(env: WorkerEnv): Promise<void> {
   const next = await extendBook(env, memo, CRON_BUDGET, Date.now())
   if (!next) return
   memo = next
-  // Also stored when only `readAt` moved, at most once per cron run, so every isolate knows the read is fresh.
-  if (!saved || next.readAt !== saved.readAt || next.oldestSig !== saved.oldestSig || next.newestSig !== saved.newestSig) {
-    await getIndexerStore(env).setMeta(META_KEY, JSON.stringify(next))
-  }
+  const text = JSON.stringify(next)
+  if (text !== JSON.stringify(saved)) await getIndexerStore(env).setMeta(META_KEY, text)
 }
 
 /**

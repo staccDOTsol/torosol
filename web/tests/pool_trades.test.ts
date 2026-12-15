@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { PublicKey } from '@solana/web3.js'
 import { ADDR, fetchLiveTorosolT22FeeBps, parseMintT22, resetRpcCircuitBreakersForTest } from '../functions/api/_shared'
 import { barsFromTrades, extendBook, loadPoolTrades, parseTrades, resetPoolTradesForTest, syncPoolTrades, volume24hSol, type TradeBook } from '../functions/api/_poolTrades'
+import { getIndexerStore } from '../functions/api/_indexerStore'
 import { handleGetCandles } from '../functions/api/candles'
 import { handlePrepareCreate } from '../functions/api/prepare-create'
 import { handlePrepareWrapTrade } from '../functions/api/prepare-wrap-trade'
@@ -264,6 +265,33 @@ describe('nodes that forget history', () => {
     expect((await extendBook(multi, b, 400, NOW))!.trades.length).toBe(51)
   })
 
+  test('a trade no node has the log of holds the history up for an hour, then counts as unknown', async () => {
+    const whole = { 'full.test': 1e6 }
+    nodes(2080, whole, { skip: { 'full.test': [2070] } })
+    const a = (await extendBook(multi, null, 100, NOW))!
+    nodes(2090, whole, { noLog: { 'full.test': [2070] } })
+    let b = a
+    for (let i = 1; i <= 12; i++) b = (await extendBook(multi, b, 100, NOW + i))!
+    expect([b.newestSig, b.readAt, b.unread.length]).toEqual(['s2089', NOW, 0]) // new trades still arrive
+    b = (await extendBook(multi, b, 100, NOW + 13))!
+    expect([b.readAt, b.unread.length, b.stuck]).toEqual([NOW + 13, 1, undefined])
+    expect(volume24hSol(b, NOW)).toBeNull()
+    expect(b.oldestSig).not.toBe(a.oldestSig) // older history grows again
+  })
+
+  test('a partly recovered gap is stored even when nothing else changed', async () => {
+    const whole = { 'full.test': 1e6 }
+    nodes(50, whole, { skip: { 'full.test': [20, 21, 22] } })
+    resetPoolTradesForTest()
+    const rows: string[] = []
+    const TORO_DB = { prepare: () => ({ bind: (...v: string[]) => ({ first: async () => (rows.length ? { value: rows.at(-1) } : null), run: async () => void rows.push(v[1]!) }) }) }
+    await syncPoolTrades({ ...multi, TORO_DB } as any)
+    nodes(50, whole, { noLog: { 'full.test': [21] } })
+    await syncPoolTrades({ ...multi, TORO_DB } as any)
+    expect(rows.map((r) => JSON.parse(r).trades.length)).toEqual([47, 48])
+    await getIndexerStore({} as any).setMeta('pool_trades_v1', '') // the in-memory mirror is shared between tests
+  })
+
   test('a failed read of the stored book never overwrites it', async () => {
     let writes = 0
     const TORO_DB = { prepare: (q: string) => ({ bind: () => ({
@@ -316,6 +344,9 @@ describe('an unread transfer fee is never a usual rate', () => {
   test('changing a creator fee needs a stated fee', async () => {
     await expect(
       handlePrepareCreatorAction(env, { payer: '12Nqk2jyA3XNe3rPxAaLFixytmohnMrBfCsdwrCfWNm2', mint: ADDR.TORO_MINT, action: 'set_fee' } as any),
+    ).rejects.toThrow('newFeeBps is required')
+    await expect(
+      handlePrepareCreatorAction(env, { payer: ADDR.OPERATOR, mint: ADDR.TORO_MINT, action: 'set_fee', newFeeBps: null } as any),
     ).rejects.toThrow('newFeeBps is required')
   })
 
