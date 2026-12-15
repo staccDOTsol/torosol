@@ -549,7 +549,9 @@ describe('torosol.fun holosol.game.v1 Verifiable x402 Games, Parlay Wares & Disc
       const res = await worker.fetch(new Request('https://torosol.fun/api/x402/games'), env, makeCtx())
       expect(res.status).toBe(200)
       expect(res.headers.get('Access-Control-Allow-Origin')).toBe('*')
-      expect(res.headers.get('Cache-Control')).toBe('no-store')
+      // 8b955f3 made the free catalog publicly cacheable for 60 s to cut Worker cost.
+      expect(res.headers.get('Cache-Control')).toBe('public, max-age=60, stale-while-revalidate=300')
+      expect(res.headers.get('X-Catalog-Cache')).toMatch(/^(HIT|MISS|STALE)$/)
       expect(res.headers.get('X-Holosol-Arena')).toBe(HOLOSOL_ARENA_URL)
       expect(res.headers.get('X-Holosol-Wares')).toBe(HOLOSOL_WARES_URL)
       expect(res.headers.get('X-Holosol-Top-EV')).toContain('torosol:nav=')
