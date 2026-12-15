@@ -1645,10 +1645,10 @@ input[type="range"].cc-slider::-moz-range-thumb {
   margin-bottom: 18px;
 }
 
-/* 4-Box Stats Strip (.cc-strip) */
+/* 3-Box Stats Strip (.cc-strip) */
 .cc-strip {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   padding: 6px;
   gap: 0;
 }

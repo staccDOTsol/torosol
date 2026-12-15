@@ -1,3 +1,4 @@
+import { byKnownDesc, derive } from './nullable'
 import { Buffer } from 'buffer'
 import {
   ComputeBudgetProgram,
@@ -849,7 +850,7 @@ export interface OrcaLpPoolMeta {
   liquidity: string
   sqrtPrice: string
   tickCurrent: number
-  tvlUsd: number
+  tvlUsd: number | null
   gapBps: number | null
   tier: 'FLAGSHIP_SOL_TORO' | 'FLAGSHIP_USDC_TORO' | 'FLEET'
   rigTier?: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7
@@ -906,7 +907,7 @@ export const CURATED_ORCA_POOLS: OrcaLpPoolMeta[] = [
     liquidity: '963686185850',
     sqrtPrice: '16114200000000000000',
     tickCurrent: -2705,
-    tvlUsd: 187.6,
+    tvlUsd: null,
     gapBps: 235,
     tier: 'FLAGSHIP_SOL_TORO',
     rigTier: 1,
@@ -935,7 +936,7 @@ export const CURATED_ORCA_POOLS: OrcaLpPoolMeta[] = [
     liquidity: '1308598763',
     sqrtPrice: '16056500000000000000',
     tickCurrent: -2777,
-    tvlUsd: 2.12,
+    tvlUsd: null,
     gapBps: 206.1,
     tier: 'FLAGSHIP_SOL_TORO',
     rigTier: 0,
@@ -964,7 +965,7 @@ export const CURATED_ORCA_POOLS: OrcaLpPoolMeta[] = [
     liquidity: '323276373',
     sqrtPrice: '15972000000000000000',
     tickCurrent: -2882,
-    tvlUsd: 1.83,
+    tvlUsd: null,
     gapBps: 209.2,
     tier: 'FLAGSHIP_SOL_TORO',
     rigTier: 2,
@@ -993,7 +994,7 @@ export const CURATED_ORCA_POOLS: OrcaLpPoolMeta[] = [
     liquidity: '208975587',
     sqrtPrice: '61224000000000000000',
     tickCurrent: 23983,
-    tvlUsd: 7.56,
+    tvlUsd: null,
     gapBps: 236.8,
     tier: 'FLAGSHIP_USDC_TORO',
     rigTier: 3,
@@ -1022,7 +1023,7 @@ export const CURATED_ORCA_POOLS: OrcaLpPoolMeta[] = [
     liquidity: '328562520',
     sqrtPrice: '60180000000000000000',
     tickCurrent: 23635,
-    tvlUsd: 4.05,
+    tvlUsd: null,
     gapBps: 208.0,
     tier: 'FLEET',
     rigTier: 6,
@@ -1051,7 +1052,7 @@ export const CURATED_ORCA_POOLS: OrcaLpPoolMeta[] = [
     liquidity: '1525664449',
     sqrtPrice: '18423700000000000000',
     tickCurrent: -25,
-    tvlUsd: 6.99,
+    tvlUsd: null,
     gapBps: 215.0,
     tier: 'FLEET',
     rigTier: 4,
@@ -1080,7 +1081,7 @@ export const CURATED_ORCA_POOLS: OrcaLpPoolMeta[] = [
     liquidity: '953402880',
     sqrtPrice: '19152700000000000000',
     tickCurrent: 752,
-    tvlUsd: 4.14,
+    tvlUsd: null,
     gapBps: 281.0,
     tier: 'FLEET',
     rigTier: 5,
@@ -1109,7 +1110,7 @@ export const CURATED_ORCA_POOLS: OrcaLpPoolMeta[] = [
     liquidity: '2299397890',
     sqrtPrice: '19418000000000000000',
     tickCurrent: 1028,
-    tvlUsd: 4.1,
+    tvlUsd: null,
     gapBps: 220.0,
     tier: 'FLEET',
     rigTier: 7,
@@ -1138,7 +1139,7 @@ export const CURATED_ORCA_POOLS: OrcaLpPoolMeta[] = [
     liquidity: '1026380348',
     sqrtPrice: '4966867946602014908',
     tickCurrent: -26287,
-    tvlUsd: 587.33,
+    tvlUsd: null,
     gapBps: -1.7,
     tier: 'FLEET',
     ilRisk: 'SOL/USD MODERATE',
@@ -1165,7 +1166,7 @@ export const CURATED_ORCA_POOLS: OrcaLpPoolMeta[] = [
     liquidity: '2802408882',
     sqrtPrice: '3140739504307075408',
     tickCurrent: -35411,
-    tvlUsd: 476.96,
+    tvlUsd: null,
     gapBps: null,
     tier: 'FLEET',
     ilRisk: 'HIGH VOL',
@@ -1193,7 +1194,7 @@ export const CURATED_ORCA_POOLS: OrcaLpPoolMeta[] = [
     liquidity: '1130082074103',
     sqrtPrice: '1079413028919822',
     tickCurrent: -194935,
-    tvlUsd: 361.03,
+    tvlUsd: null,
     gapBps: 67.5,
     tier: 'FLEET',
     ilRisk: 'HIGH VOL',
@@ -1220,7 +1221,7 @@ export const CURATED_ORCA_POOLS: OrcaLpPoolMeta[] = [
     liquidity: '8109950081',
     sqrtPrice: '37382331436703973839',
     tickCurrent: 14126,
-    tvlUsd: 290.08,
+    tvlUsd: null,
     gapBps: null,
     tier: 'FLEET',
     ilRisk: 'HIGH VOL',
@@ -1248,7 +1249,7 @@ export const CURATED_ORCA_POOLS: OrcaLpPoolMeta[] = [
     liquidity: '1014725236043',
     sqrtPrice: '855180064789889478742',
     tickCurrent: 76732,
-    tvlUsd: 250.86,
+    tvlUsd: null,
     gapBps: null,
     tier: 'FLEET',
     ilRisk: 'HIGH VOL',
@@ -1275,7 +1276,7 @@ export const CURATED_ORCA_POOLS: OrcaLpPoolMeta[] = [
     liquidity: '153891610534579046',
     sqrtPrice: '48174984147809009924',
     tickCurrent: 19200,
-    tvlUsd: 37.41,
+    tvlUsd: null,
     gapBps: null,
     tier: 'FLEET',
     ilRisk: 'CORRELATED',
@@ -1302,7 +1303,7 @@ export const CURATED_ORCA_POOLS: OrcaLpPoolMeta[] = [
     liquidity: '181690449251',
     sqrtPrice: '1293786072540211',
     tickCurrent: -191311,
-    tvlUsd: 25.77,
+    tvlUsd: null,
     gapBps: -5.6,
     tier: 'FLEET',
     ilRisk: 'HIGH VOL',
@@ -1329,7 +1330,7 @@ export const CURATED_ORCA_POOLS: OrcaLpPoolMeta[] = [
     liquidity: '1035019740763',
     sqrtPrice: '903411220694392266529',
     tickCurrent: 77829,
-    tvlUsd: 22.77,
+    tvlUsd: null,
     gapBps: null,
     tier: 'FLEET',
     ilRisk: 'HIGH VOL',
@@ -1356,7 +1357,7 @@ export const CURATED_ORCA_POOLS: OrcaLpPoolMeta[] = [
     liquidity: '164705794111',
     sqrtPrice: '2385620591795885',
     tickCurrent: -179073,
-    tvlUsd: 21.29,
+    tvlUsd: null,
     gapBps: null,
     tier: 'FLEET',
     ilRisk: 'HIGH VOL',
@@ -1383,7 +1384,7 @@ export const CURATED_ORCA_POOLS: OrcaLpPoolMeta[] = [
     liquidity: '370171646579',
     sqrtPrice: '38329217535994732928745',
     tickCurrent: 152789,
-    tvlUsd: 12.98,
+    tvlUsd: null,
     gapBps: null,
     tier: 'FLEET',
     ilRisk: 'HIGH VOL',
@@ -1410,7 +1411,7 @@ export const CURATED_ORCA_POOLS: OrcaLpPoolMeta[] = [
     liquidity: '1036131279137',
     sqrtPrice: '903273172617901231320',
     tickCurrent: 76700,
-    tvlUsd: 19.1,
+    tvlUsd: null,
     gapBps: null,
     tier: 'FLEET',
     ilRisk: 'HIGH VOL',
@@ -1437,7 +1438,7 @@ export const CURATED_ORCA_POOLS: OrcaLpPoolMeta[] = [
     liquidity: '85738336025',
     sqrtPrice: '3110162843143289873247',
     tickCurrent: 102555,
-    tvlUsd: 29.26,
+    tvlUsd: null,
     gapBps: null,
     tier: 'FLEET',
     ilRisk: 'HIGH VOL',
@@ -1673,8 +1674,8 @@ export interface LpQuoteResult {
   uiT22FeeB: number
   depositUsd: number
   lpSharePct: number
-  estDailyFeesUsd: number
-  estAprPct: number
+  estDailyFeesUsd: number | null
+  estAprPct: number | null
 }
 
 export function quoteOrcaDeposit(args: {
@@ -1688,7 +1689,8 @@ export function quoteOrcaDeposit(args: {
   autoMintToroSol: boolean
   navSol: number
   solUsd: number
-  vol24hUsd: number
+  /** Measured 24h volume. Without it fee and APR estimates are null. */
+  vol24hUsd: number | null
 }): LpQuoteResult {
   const { pool, tickLower, tickUpper, slippageBps, autoMintToroSol, navSol, solUsd, vol24hUsd } = args
   const sqrtP = BigInt(pool.sqrtPrice || '0') > 0n
@@ -1824,14 +1826,10 @@ export function quoteOrcaDeposit(args: {
 
   // Fee APR calculation: (1 - protocolRake) * swapFee * dailyVolume * lpShare
   const lpFeeFraction = (pool.feeRate / 1_000_000) * (1 - pool.protocolFeeRate / 10_000)
-  const effectiveDailyVol =
-    pool.tier === 'FLAGSHIP_SOL_TORO'
-      ? Math.max(vol24hUsd, 5500)
-      : pool.tier === 'FLAGSHIP_USDC_TORO'
-        ? Math.max(vol24hUsd * 0.25, 850) // projected triangular volume once reactivated
-        : Math.max(pool.tvlUsd * 0.85, 50)
-  const estDailyFeesUsd = effectiveDailyVol * lpFeeFraction * (lpSharePct / 100)
-  const estAprPct = depositUsd > 0 ? Math.min(9999, (estDailyFeesUsd * 365 * 100) / depositUsd) : 0
+  // Only the SOL / toroSOL flagship has a measured volume. Other pools get no estimate.
+  const dailyVolUsd = pool.tier === 'FLAGSHIP_SOL_TORO' ? vol24hUsd : null
+  const estDailyFeesUsd = derive([dailyVolUsd], (v) => v * lpFeeFraction * (lpSharePct / 100))
+  const estAprPct = derive([estDailyFeesUsd], (f) => (depositUsd > 0 ? Math.min(9999, (f * 365 * 100) / depositUsd) : 0))
 
   return {
     tickLower,
@@ -2232,7 +2230,8 @@ export async function prepareLpTransaction(req: PrepareLpRequest): Promise<Prepa
   return buildLpTxOnChain(conn, req)
 }
 
-export async function fetchLiveLpPools(): Promise<OrcaLpPoolMeta[]> {
+/** Null when live pool state could not be read. Deposits must not be sized from the static catalog. */
+export async function fetchLiveLpPools(): Promise<OrcaLpPoolMeta[] | null> {
   try {
     const res = await fetch('/api/lp-pools', { cache: 'no-store' })
     const ct = res.headers.get('content-type') ?? ''
@@ -2241,9 +2240,9 @@ export async function fetchLiveLpPools(): Promise<OrcaLpPoolMeta[]> {
       if (Array.isArray(data.pools) && data.pools.length > 0) return data.pools
     }
   } catch {
-    // fallback to curated catalog
+    // reported as null
   }
-  return CURATED_ORCA_POOLS
+  return null
 }
 
 export async function fetchWalletOrcaPositions(owner: string): Promise<WalletOrcaPosition[]> {
@@ -2356,10 +2355,10 @@ export function mergeFleetIntoCatalog(
       if (existing) {
         existing.feeRate = row.feeRate || existing.feeRate
         existing.protocolFeeRate = row.protoRate || existing.protocolFeeRate
-        existing.tvlUsd = row.tvlUsd > 0 ? row.tvlUsd : existing.tvlUsd
+        existing.tvlUsd = row.tvlUsd ?? existing.tvlUsd
         existing.gapBps = row.gapBps ?? existing.gapBps
         existing.dualControl = row.dualControl || existing.dualControl
-      } else if (row.tvlUsd >= 5 && row.mintA && row.mintB) {
+      } else if ((row.tvlUsd ?? 0) >= 5 && row.mintA && row.mintB) {
         const metaA = KNOWN_MINT_SYMBOLS[row.mintA]
         const metaB = KNOWN_MINT_SYMBOLS[row.mintB]
         const parts = row.pair.split('/').map((s) => s.trim())
@@ -2404,7 +2403,7 @@ export function mergeFleetIntoCatalog(
       t === 'FLAGSHIP_SOL_TORO' ? 0 : t === 'FLAGSHIP_USDC_TORO' ? 1 : 2
     const rd = rank(a.tier) - rank(b.tier)
     if (rd !== 0) return rd
-    return b.tvlUsd - a.tvlUsd
+    return byKnownDesc(a.tvlUsd, b.tvlUsd)
   })
 }
 

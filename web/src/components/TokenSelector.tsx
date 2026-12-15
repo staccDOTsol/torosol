@@ -1,3 +1,4 @@
+import { byKnownDesc, derive, show } from '../lib/nullable'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Check, ChevronDown, Search, Shield, Sparkles, X } from 'lucide-react'
@@ -225,7 +226,7 @@ export function TokenSelector({
         if (va !== vb) return vb - va
       }
       if (a.isProtocolLaunch && b.isProtocolLaunch) {
-        return (b.tvlUsd ?? 0) - (a.tvlUsd ?? 0)
+        return byKnownDesc(a.tvlUsd, b.tvlUsd)
       }
       return 0
     })
@@ -424,22 +425,22 @@ export function TokenSelector({
                     const badge = formatKindBadge(opt)
                     const bal = walletConnected ? (walletBalances[opt.mint] ?? 0) : 0
                     const hasBal = walletConnected && bal > 0
-                    const balUsd = bal * (opt.usdPrice || 0)
+                    const balUsd = derive([opt.usdPrice], (p) => bal * p)
                     const hasFloor =
                       opt.kind === 'TOROSOL' || opt.kind === 'WRAPPED' || opt.kind === 'LST'
                     const floorText =
                       opt.kind === 'WRAPPED'
                         ? opt.wrapDepth >= 2
-                          ? `${opt.stackedFloorMultiplier.toFixed(4)}x`
-                          : `${opt.floorInUnderlying.toFixed(4)}x`
+                          ? show(opt.stackedFloorMultiplier, (n) => `${n.toFixed(4)}x`)
+                          : show(opt.floorInUnderlying, (n) => `${n.toFixed(4)}x`)
                         : hasFloor
-                          ? `${opt.floorInUnderlying.toFixed(4)} SOL`
+                          ? show(opt.floorInUnderlying, (n) => `${n.toFixed(4)} SOL`)
                           : formatUsd(opt.usdPrice, opt.kind === 'STABLE' ? 4 : 2)
                     const gainPct =
                       opt.floorGainPct !== undefined
                         ? opt.floorGainPct
-                        : opt.stackedFloorMultiplier > 1
-                          ? (opt.stackedFloorMultiplier - 1) * 100
+                        : (opt.stackedFloorMultiplier ?? 0) > 1
+                          ? ((opt.stackedFloorMultiplier ?? 1) - 1) * 100
                           : 0
 
                     return (
@@ -488,10 +489,10 @@ export function TokenSelector({
                             <>
                               <div className="ts-bal-val mono">{formatCompactBalance(bal)}</div>
                               <div className="ts-bal-sub mono">
-                                {balUsd > 0 ? formatUsd(balUsd, 2) : ''}
+                                {balUsd !== null && balUsd > 0 ? formatUsd(balUsd, 2) : ''}
                                 {hasFloor && (
                                   <span className="ts-floor-inline">
-                                    {balUsd > 0 ? ' · ' : ''}
+                                    {balUsd !== null && balUsd > 0 ? ' · ' : ''}
                                     NAV {floorText}
                                   </span>
                                 )}
@@ -503,10 +504,10 @@ export function TokenSelector({
                                 {hasFloor ? `NAV ${floorText}` : floorText}
                               </div>
                               <div className="ts-bal-sub mono">
-                                {hasFloor && gainPct >= 0.01 ? (
+                                {hasFloor && gainPct !== null && gainPct >= 0.01 ? (
                                   <span className="pos">+{gainPct.toFixed(gainPct >= 10 ? 1 : 2)}% floor</span>
                                 ) : hasFloor ? (
-                                  <span>{formatUsd(opt.usdPrice, opt.usdPrice < 10 ? 3 : 2)}</span>
+                                  <span>{formatUsd(opt.usdPrice, (opt.usdPrice ?? 0) < 10 ? 3 : 2)}</span>
                                 ) : (
                                   <span>0% T22 fee</span>
                                 )}

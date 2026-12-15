@@ -1,3 +1,4 @@
+import { derive, finiteOrNull } from '../../src/lib/nullable'
 import { ADDR, base64ToBytes, jsonResponse, parseStakePool, readU64LE, rpcCall, type WorkerEnv } from './_shared'
 import { KNOWN_MINTS_EDGE, parseMintEdge, parseWhirlpoolEdge, sqrtPriceX64ToPrice } from './_orca'
 import { matchEdgeCache, putEdgeCache } from './_indexerStore'
@@ -272,9 +273,9 @@ export async function handleLpPools(env: WorkerEnv) {
   ])
 
   const oracleRaw = poolRes?.value?.[0]?.data?.[0]
-  const solUsd = oracleRaw ? sqrtPriceX64ToPrice(parseWhirlpoolEdge(base64ToBytes(oracleRaw)).sqrtPrice, 9, 6) : 72.5
+  const solUsd = oracleRaw ? sqrtPriceX64ToPrice(parseWhirlpoolEdge(base64ToBytes(oracleRaw)).sqrtPrice, 9, 6) : null
   const spRaw = poolRes?.value?.[1]?.data?.[0]
-  const toroNavSol = spRaw ? parseStakePool(base64ToBytes(spRaw)).navSol : 1.297
+  const toroNavSol = spRaw ? parseStakePool(base64ToBytes(spRaw)).navSol : null
 
   const parsedPools = SEED_POOLS.map((spec, idx) => {
     const raw = poolRes?.value?.[idx + 2]?.data?.[0]
@@ -324,24 +325,24 @@ export async function handleLpPools(env: WorkerEnv) {
     const balB = vBRaw ? Number(readU64LE(base64ToBytes(vBRaw), 64)) / Math.pow(10, infoB.decimals) : 0
 
     const pBPerA = sqrtPriceX64ToPrice(wp.sqrtPrice, infoA.decimals, infoB.decimals)
-    let tvlUsd = 0
-    if (mA === ADDR.WSOL_MINT) {
-      const pB = pBPerA > 0 ? solUsd / pBPerA : 0
-      tvlUsd = balA * solUsd + balB * pB
+    // Unknown until both vaults and a price are read. A measured empty pool is 0.
+    const toroUsd = derive([toroNavSol, solUsd], (n, p) => n * p)
+    let tvlUsd: number | null = null
+    if (!vARaw || !vBRaw) {
+      tvlUsd = null
+    } else if (mA === ADDR.WSOL_MINT) {
+      tvlUsd = derive([solUsd], (p) => balA * p + balB * (pBPerA > 0 ? p / pBPerA : 0))
     } else if (mA === ADDR.USDC_MINT) {
       const pB = pBPerA > 0 ? 1 / pBPerA : 0
       tvlUsd = balA + balB * pB
     } else if (mB === ADDR.USDC_MINT) {
       tvlUsd = balB + balA * pBPerA
     } else if (mB === ADDR.WSOL_MINT) {
-      tvlUsd = balB * solUsd + balA * pBPerA * solUsd
+      tvlUsd = derive([solUsd], (p) => balB * p + balA * pBPerA * p)
     } else if (mA === ADDR.TORO_MINT) {
-      const toroUsd = toroNavSol * solUsd
-      const pB = pBPerA > 0 ? toroUsd / pBPerA : toroUsd
-      tvlUsd = balA * toroUsd + balB * pB
+      tvlUsd = derive([toroUsd], (p) => balA * p + balB * (pBPerA > 0 ? p / pBPerA : 0))
     } else if (mB === ADDR.TORO_MINT) {
-      const toroUsd = toroNavSol * solUsd
-      tvlUsd = balB * toroUsd + balA * pBPerA * toroUsd
+      tvlUsd = derive([toroUsd], (p) => balB * p + balA * pBPerA * p)
     }
 
     return {
@@ -364,7 +365,7 @@ export async function handleLpPools(env: WorkerEnv) {
       liquidity: wp.liquidity.toString(),
       sqrtPrice: wp.sqrtPrice.toString(),
       tickCurrent: wp.tickCurrentIndex,
-      tvlUsd: Number.isFinite(tvlUsd) ? tvlUsd : 0,
+      tvlUsd: finiteOrNull(tvlUsd),
       gapBps: spec.gapBps,
       tier: spec.tier,
       rigTier: spec.rigTier,

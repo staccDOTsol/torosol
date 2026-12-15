@@ -1,3 +1,4 @@
+import { show } from '../lib/nullable'
 import { Flame, Sparkles, TrendingUp, Users } from 'lucide-react'
 import type { ArenaState, YieldMetrics } from '../lib/types'
 
@@ -20,10 +21,11 @@ function formatWhole(n: number): string {
   return Math.round(n).toLocaleString('en-US')
 }
 
-function computeFallbackYield(navSol: number): YieldMetrics {
+function computeFallbackYield(navSol: number | null): YieldMetrics | null {
+  if (navSol === null) return null
   const nowSec = Math.floor(Date.now() / 1000)
   const elapsedDays = Math.max(0.25, (nowSec - FIRST_MINT_FALLBACK_UNIX) / 86400)
-  const safeNav = Math.max(1, Number.isFinite(navSol) && navSol > 0 ? navSol : 1)
+  const safeNav = navSol
   const gainPct = (safeNav - 1) * 100
   const simpleDailyPct = gainPct / elapsedDays
   const simpleAprPct = (safeNav - 1) * (365 / elapsedDays) * 100
@@ -53,8 +55,8 @@ function computeFallbackYield(navSol: number): YieldMetrics {
 
 interface YieldStripProps {
   state: ArenaState | null
-  navSol: number
-  solUsd: number
+  navSol: number | null
+  solUsd: number | null
 }
 
 export function YieldStrip({ state, navSol, solUsd }: YieldStripProps) {
@@ -66,8 +68,16 @@ export function YieldStrip({ state, navSol, solUsd }: YieldStripProps) {
   const unrealizedPnlSol = summary?.totalHumanUnrealizedPnlSol ?? 0
   const totalHumans = summary?.totalHumans ?? 0
   const activeHumans = summary?.activeHumans ?? 0
-  const supplyDrift = state?.backing.supplyDrift ?? 0
-  const driftLabel = Math.abs(supplyDrift) < 0.0001 ? '0 drift' : `${supplyDrift.toFixed(4)} drift`
+  const supplyDrift = state?.backing.supplyDrift ?? null
+  const driftLabel = supplyDrift === null ? 'drift —' : Math.abs(supplyDrift) < 0.0001 ? '0 drift' : `${supplyDrift.toFixed(4)} drift`
+
+  if (!ym) {
+    return (
+      <section className="card yield-strip-card section-gap" aria-label="Since First Mint Real NAV Yield">
+        <span className="micro-tag">NAV UNAVAILABLE</span>
+      </section>
+    )
+  }
 
   return (
     <section className="card yield-strip-card section-gap" aria-label="Since First Mint Real NAV Yield">
@@ -79,7 +89,7 @@ export function YieldStrip({ state, navSol, solUsd }: YieldStripProps) {
         <div className="yield-strip-pill">
           <span>GENESIS: NOV 24</span>
           <span className="yield-strip-sep">|</span>
-          <span>1.0000 -&gt; {navSol.toFixed(4)} SOL</span>
+          <span>1.0000 -&gt; {show(navSol, (n) => n.toFixed(4))} SOL</span>
         </div>
       </div>
 
@@ -131,7 +141,7 @@ export function YieldStrip({ state, navSol, solUsd }: YieldStripProps) {
           <div className={`yield-tile-val ${totalHumanPnlSol >= 0 ? 'pos' : 'neg'}`}>
             {totalHumanPnlSol >= 0 ? '+' : ''}
             {totalHumanPnlSol.toFixed(2)} SOL
-            {solUsd > 0 && totalHumanPnlSol > 0 ? (
+            {solUsd !== null && totalHumanPnlSol > 0 ? (
               <span className="yield-tile-unit"> (~${Math.round(totalHumanPnlSol * solUsd)})</span>
             ) : null}
           </div>

@@ -1,3 +1,4 @@
+import { derive, show } from '../lib/nullable'
 import { useMemo, useState } from 'react'
 import {
   Check,
@@ -31,7 +32,7 @@ export interface FleetNode {
   group: FleetNodeGroup
   feeBps: number
   protoPct: number
-  tvlUsd: number
+  tvlUsd: number | null
   gapBps: number | null
   active: boolean
   regime: 'detonating' | 'stationary' | 'shock' | 'launched'
@@ -113,9 +114,9 @@ export function DynamicFleetmap({
   const [cranking, setCranking] = useState(false)
   const [crankResult, setCrankResult] = useState<{ ok: boolean; msg: string; sig?: string } | null>(null)
 
-  const navSol = state?.prices.navSol ?? fleet?.summary.navSol ?? 3.2849
-  const navGainPct = state?.prices.navGainPct ?? fleet?.summary.navGainPct ?? 228.5
-  const tvlSol = state?.backing.tvlSol ?? fleet?.summary.holosolStakedSol ?? 23.69
+  const navSol = state?.prices.navSol ?? fleet?.summary.navSol ?? null
+  const navGainPct = state?.prices.navGainPct ?? fleet?.summary.navGainPct ?? null
+  const tvlSol = state?.backing.tvlSol ?? null
   const protocolClosed = state?.protocol?.programClosed ?? true
 
   const nodes: FleetNode[] = useMemo(() => {
@@ -131,7 +132,7 @@ export function DynamicFleetmap({
         group: 'core',
         feeBps,
         protoPct: 25,
-        tvlUsd: t.poolAddress === CHAIN.ORCA_SOL_POOL ? (state?.pools.solToro.tvlUsd ?? 950) : 140,
+        tvlUsd: t.poolAddress === CHAIN.ORCA_SOL_POOL ? (state?.pools.solToro.tvlUsd ?? null) : null,
         gapBps: t.radar?.spotVsNavBp ?? null,
         active: t.status.includes('LIVE'),
         regime: classifyRegime(feeBps, 'core'),
@@ -154,7 +155,7 @@ export function DynamicFleetmap({
         group: grp,
         feeBps,
         protoPct: 25,
-        tvlUsd: 48,
+        tvlUsd: null,
         gapBps: null,
         active: Boolean(r.activeOnChain ?? r.status === 'live'),
         regime: classifyRegime(feeBps, grp),
@@ -171,7 +172,7 @@ export function DynamicFleetmap({
         group: 'launched',
         feeBps: a.currentFeeBps,
         protoPct: 25,
-        tvlUsd: a.tvlSol * (state?.prices.solUsd ?? 71.5),
+        tvlUsd: derive([a.tvlSol, state?.prices.solUsd], (t, p) => t * p),
         gapBps: a.premiumBps,
         active: a.liveOnChain,
         regime: 'launched',
@@ -189,7 +190,7 @@ export function DynamicFleetmap({
         group: 'empire',
         feeBps,
         protoPct: p.protoPct ?? 25,
-        tvlUsd: Number(p.tvlUsd ?? 0),
+        tvlUsd: p.tvlUsd,
         gapBps: p.gapBps ?? null,
         active: Number(p.tvlUsd ?? 0) > 0 || (p.statuses ?? []).includes('LIVE FILLING'),
         regime: classifyRegime(feeBps, 'empire'),
@@ -218,7 +219,7 @@ export function DynamicFleetmap({
       if (count === 0) return
       list.forEach((n, idx) => {
         const theta = offset + (idx / count) * Math.PI * 2
-        const r = baseR + Math.min(4, Math.log10(Math.max(10, n.tvlUsd + 10)))
+        const r = baseR + Math.min(4, Math.log10(Math.max(10, (n.tvlUsd ?? 0) + 10)))
         placed.push({ ...n, x: cx + Math.cos(theta) * rx, y: cy + Math.sin(theta) * ry, r })
       })
     }
@@ -335,9 +336,9 @@ export function DynamicFleetmap({
         <div className="d4-fleet-head-left">
           <h1 className="d4-title">Network</h1>
           <div className="d4-stat-pills">
-            <span className="d4-stat-chip pos">FLOOR {navSol.toFixed(4)} SOL (+{Math.round(navGainPct)}%)</span>
+            <span className="d4-stat-chip pos">FLOOR {show(navSol, (n) => n.toFixed(4))} SOL (+{show(navGainPct, (n) => String(Math.round(n)))}%)</span>
             <span className="d4-stat-chip cyan">{liveToroCount} Active Rigs</span>
-            <span className="d4-stat-chip gold">TVL {tvlSol.toFixed(2)} SOL</span>
+            <span className="d4-stat-chip gold">TVL {show(tvlSol, (n) => n.toFixed(2))} SOL</span>
             <span className="d4-stat-chip pos">BLENDER 4/4 + TORO v2 LIVE</span>
           </div>
         </div>
@@ -479,10 +480,10 @@ export function DynamicFleetmap({
                     toroSOL
                   </text>
                   <text y="8" textAnchor="middle" fill="#00ff94" fontFamily="JetBrains Mono, monospace" fontSize="10.5" fontWeight="700">
-                    +{navGainPct.toFixed(1)}%
+                    +{show(navGainPct, (n) => n.toFixed(1))}%
                   </text>
                   <text y="23" textAnchor="middle" fill="#8b93a7" fontFamily="JetBrains Mono, monospace" fontSize="8.5">
-                    {tvlSol.toFixed(1)} SOL · {liveToroCount}P
+                    {show(tvlSol, (n) => n.toFixed(1))} SOL · {liveToroCount}P
                   </text>
                 </g>
               </svg>
@@ -653,7 +654,7 @@ export function DynamicFleetmap({
                     <span>{n.group.toUpperCase()}</span>
                     <span>·</span>
                     <span>{n.protoPct}% rake</span>
-                    {n.tvlUsd > 0 && (
+                    {n.tvlUsd !== null && n.tvlUsd > 0 && (
                       <>
                         <span>·</span>
                         <span>{formatUsd(n.tvlUsd, 0)}</span>

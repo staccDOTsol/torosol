@@ -4,6 +4,7 @@
 // computes automatic floor gain vs plain SOL, live holder rank/percentile, and wallet burn/keeper scores.
 // 5s Cloudflare caches.default edge cache, ZERO KV writes!
 
+import { byKnownDesc, derive, finiteOrNull } from '../../src/lib/nullable'
 import { ADDR, jsonResponse, rpcCall, type WorkerEnv } from './_shared'
 import { PublicKey } from './_sol'
 import { ALL_ORCA_VAULT_OWNERS, HOLDER_LEDGER_SEED } from './_holderLedgerSeed'
@@ -23,8 +24,8 @@ export interface PortfolioAllocationSlice {
   symbol: string
   mint: string
   valueSol: number
-  valueUsd: number
-  pct: number
+  valueUsd: number | null
+  pct: number | null
   color: string
 }
 
@@ -36,13 +37,13 @@ export interface PortfolioHoldingItem {
   tokenProgram: 'token-2022' | 'spl-token' | 'native'
   balance: number
   decimals: number
-  navFloorSol: number
-  spotPriceSol: number
-  floorValueSol: number
-  floorValueUsd: number
-  spotValueSol: number
-  autoFloorGainSol: number
-  floorGainPct: number
+  navFloorSol: number | null
+  spotPriceSol: number | null
+  floorValueSol: number | null
+  floorValueUsd: number | null
+  spotValueSol: number | null
+  autoFloorGainSol: number | null
+  floorGainPct: number | null
   aggroPreset?: string
   imageUrl?: string
   sparkline?: number[]
@@ -62,22 +63,22 @@ export interface PortfolioActivityItem {
 export interface PortfolioApiResponse {
   wallet: string
   updatedAt: string
-  solUsd: number
-  navSol: number
-  spotSol: number
+  solUsd: number | null
+  navSol: number | null
+  spotSol: number | null
   summary: {
     nativeSol: number
     toroSolBalance: number
-    toroSolFloorValueSol: number
-    toroSolSpotValueSol: number
-    totalFloorValueSol: number
-    totalFloorValueUsd: number
-    totalSpotValueSol: number
-    totalSpotValueUsd: number
-    autoFloorGainSol: number
-    autoFloorGainUsd: number
-    autoFloorGainPct: number
-    vsPlainSolDeltaSol: number
+    toroSolFloorValueSol: number | null
+    toroSolSpotValueSol: number | null
+    totalFloorValueSol: number | null
+    totalFloorValueUsd: number | null
+    totalSpotValueSol: number | null
+    totalSpotValueUsd: number | null
+    autoFloorGainSol: number | null
+    autoFloorGainUsd: number | null
+    autoFloorGainPct: number | null
+    vsPlainSolDeltaSol: number | null
     holderRank: number | null
     totalHolders: number
     holderPercentile: number | null
@@ -162,17 +163,17 @@ export async function handleGetPortfolio(
   const store = getIndexerStore(env)
 
   const [balRes, splAccsRes, t22AccsRes, largestRes, liveSnap, assetsRes, allEvents] = await Promise.all([
-    rpcCall<{ value?: number }>(env, 'getBalance', [wallet, { commitment: 'confirmed' }]).catch(() => ({ value: 0 })),
+    rpcCall<{ value?: number }>(env, 'getBalance', [wallet, { commitment: 'confirmed' }]).catch(() => null),
     rpcCall<{ value?: Array<{ account?: { data?: { parsed?: { info?: any } } } }> }>(
       env,
       'getTokenAccountsByOwner',
       [wallet, { programId: ADDR.TOKEN_PROGRAM }, { encoding: 'jsonParsed', commitment: 'confirmed' }],
-    ).catch(() => ({ value: [] })),
+    ).catch(() => null),
     rpcCall<{ value?: Array<{ account?: { data?: { parsed?: { info?: any } } } }> }>(
       env,
       'getTokenAccountsByOwner',
       [wallet, { programId: ADDR.TOKEN_2022_PROGRAM }, { encoding: 'jsonParsed', commitment: 'confirmed' }],
-    ).catch(() => ({ value: [] })),
+    ).catch(() => null),
     rpcCall<{ value?: Array<{ address?: string; uiAmount?: number }> }>(
       env,
       'getTokenLargestAccounts',
@@ -183,10 +184,16 @@ export async function handleGetPortfolio(
     store.getEvents({ limit: 500 }),
   ])
 
-  const nativeSol = roundNum(safeNonNeg(balRes?.value, 0) / 1e9, 6)
-  const navSol = safePositive(liveSnap.navSol, 2.12)
-  const spotSol = safePositive(liveSnap.spotSol, navSol)
-  const solUsd = safePositive(liveSnap.solUsd, 72.5)
+  // An unread wallet is not an empty one.
+  const lamports = finiteOrNull(balRes?.value)
+  if (lamports === null || !Array.isArray(splAccsRes?.value) || !Array.isArray(t22AccsRes?.value)) {
+    throw new Error('Wallet balances could not be read. Try again shortly.')
+  }
+  const nativeSol = roundNum(lamports / 1e9, 6)
+  const { navSol, spotSol, solUsd } = liveSnap
+  const usd = (sol: number | null) => derive([sol, solUsd], (x, p) => roundNum(x * p, 2))
+  const r6 = (v: number | null) => derive([v], (x) => roundNum(x, 6))
+  const plus = (a: number | null, b: number | null) => derive([a, b], (x, y) => x + y)
 
   const assetByMint = new Map<string, AssetScreenerItem>()
   for (const a of assetsRes?.assets ?? []) {
@@ -206,21 +213,22 @@ export async function handleGetPortfolio(
 
   const holdings: PortfolioHoldingItem[] = []
   let toroSolBalance = 0
-  let totalFloorValueSol = nativeSol
-  let totalSpotValueSol = nativeSol
-  let autoFloorGainSol = 0
+  // One holding with an unknown value makes the total unknown, not smaller.
+  let totalFloorValueSol: number | null = nativeSol
+  let totalSpotValueSol: number | null = nativeSol
+  let autoFloorGainSol: number | null = 0
 
   // 1. Canonical toroSOL & all toro-protocol launched assets held by this wallet
   for (const [mint, tok] of byMint.entries()) {
     const knownAsset = assetByMint.get(mint)
     if (mint === ADDR.TORO_MINT) {
       toroSolBalance = roundNum(tok.amount, 6)
-      const floorVal = tok.amount * navSol
-      const spotVal = tok.amount * spotSol
-      const gainSol = tok.amount * Math.max(0, navSol - 1)
-      totalFloorValueSol += floorVal
-      totalSpotValueSol += spotVal
-      autoFloorGainSol += gainSol
+      const floorVal = derive([navSol], (n) => tok.amount * n)
+      const spotVal = derive([spotSol], (x) => tok.amount * x)
+      const gainSol = derive([navSol], (n) => tok.amount * (n - 1))
+      totalFloorValueSol = plus(totalFloorValueSol, floorVal)
+      totalSpotValueSol = plus(totalSpotValueSol, spotVal)
+      autoFloorGainSol = plus(autoFloorGainSol, gainSol)
       holdings.push({
         mint,
         symbol: 'toroSOL',
@@ -229,21 +237,21 @@ export async function handleGetPortfolio(
         tokenProgram: 'token-2022',
         balance: toroSolBalance,
         decimals: tok.decimals,
-        navFloorSol: roundNum(navSol, 6),
-        spotPriceSol: roundNum(spotSol, 6),
-        floorValueSol: roundNum(floorVal, 6),
-        floorValueUsd: roundNum(floorVal * solUsd, 2),
-        spotValueSol: roundNum(spotVal, 6),
-        autoFloorGainSol: roundNum(gainSol, 6),
-        floorGainPct: roundNum((navSol - 1) * 100, 2),
+        navFloorSol: r6(navSol),
+        spotPriceSol: r6(spotSol),
+        floorValueSol: r6(floorVal),
+        floorValueUsd: usd(floorVal),
+        spotValueSol: r6(spotVal),
+        autoFloorGainSol: r6(gainSol),
+        floorGainPct: derive([navSol], (n) => roundNum((n - 1) * 100, 2)),
         aggroPreset: knownAsset?.aggroPreset ?? 'MostAggro',
         imageUrl: sanitizeTokenAvatarUrl(knownAsset?.imageUrl, ADDR.TORO_MINT),
-        sparkline: knownAsset?.sparkline ?? [1.0, 1.34, 1.81, navSol],
+        sparkline: knownAsset?.sparkline ?? [],
       })
     } else if (knownAsset) {
-      const aNav = safePositive(knownAsset.navFloorSol, 1)
-      const aSpot = safePositive(knownAsset.spotPriceSol, aNav)
-      const stackedMult = safePositive(knownAsset.stackedFloorMultiplier, aNav)
+      const aNav = knownAsset.navFloorSol
+      const aSpot = knownAsset.spotPriceSol
+      const stackedMult = knownAsset.stackedFloorMultiplier
       const USD_MINTS = new Set([
         ADDR.USDC_MINT,
         ADDR.USDT_MINT,
@@ -266,35 +274,35 @@ export async function handleGetPortfolio(
         knownAsset.kind === 'WRAPPED_SPL_T22' &&
         (USD_MINTS.has(rootMint) || knownAsset.symbol.toUpperCase().includes('USD'))
 
-      let floorVal: number
-      let floorUsd: number
-      let spotVal: number
-      let gainSol: number
-      let gainPct: number
-      let unitNavSol: number
-      let unitSpotSol: number
+      let floorVal: number | null
+      let floorUsd: number | null
+      let spotVal: number | null
+      let gainSol: number | null
+      let gainPct: number | null
+      let unitNavSol: number | null
+      let unitSpotSol: number | null
 
       if (isUsdWrapped) {
-        floorUsd = tok.amount * stackedMult
-        floorVal = solUsd > 0 ? floorUsd / solUsd : 0
+        floorUsd = derive([stackedMult], (m) => tok.amount * m)
+        floorVal = derive([floorUsd, solUsd], (f, p) => f / p)
         spotVal = floorVal
-        gainSol = solUsd > 0 ? (tok.amount * Math.max(0, stackedMult - 1)) / solUsd : 0
-        gainPct = (stackedMult - 1) * 100
-        unitNavSol = solUsd > 0 ? stackedMult / solUsd : 0
+        gainSol = derive([stackedMult, solUsd], (m, p) => (tok.amount * (m - 1)) / p)
+        gainPct = derive([stackedMult], (m) => (m - 1) * 100)
+        unitNavSol = derive([stackedMult, solUsd], (m, p) => m / p)
         unitSpotSol = unitNavSol
       } else {
-        floorVal = tok.amount * aNav
-        floorUsd = floorVal * solUsd
-        spotVal = tok.amount * aSpot
-        gainSol = tok.amount * Math.max(0, aNav - 1)
-        gainPct = (aNav - 1) * 100
+        floorVal = derive([aNav], (n) => tok.amount * n)
+        floorUsd = derive([floorVal, solUsd], (f, p) => f * p)
+        spotVal = derive([aSpot], (x) => tok.amount * x)
+        gainSol = derive([aNav], (n) => tok.amount * (n - 1))
+        gainPct = derive([aNav], (n) => (n - 1) * 100)
         unitNavSol = aNav
         unitSpotSol = aSpot
       }
 
-      totalFloorValueSol += floorVal
-      totalSpotValueSol += spotVal
-      autoFloorGainSol += gainSol
+      totalFloorValueSol = plus(totalFloorValueSol, floorVal)
+      totalSpotValueSol = plus(totalSpotValueSol, spotVal)
+      autoFloorGainSol = plus(autoFloorGainSol, gainSol)
       holdings.push({
         mint,
         symbol: knownAsset.symbol,
@@ -303,20 +311,20 @@ export async function handleGetPortfolio(
         tokenProgram: tok.tokenProgram,
         balance: roundNum(tok.amount, 6),
         decimals: tok.decimals,
-        navFloorSol: roundNum(unitNavSol, 6),
-        spotPriceSol: roundNum(unitSpotSol, 6),
-        floorValueSol: roundNum(floorVal, 6),
-        floorValueUsd: roundNum(floorUsd, 2),
-        spotValueSol: roundNum(spotVal, 6),
-        autoFloorGainSol: roundNum(gainSol, 6),
-        floorGainPct: roundNum(gainPct, 2),
+        navFloorSol: r6(unitNavSol),
+        spotPriceSol: r6(unitSpotSol),
+        floorValueSol: r6(floorVal),
+        floorValueUsd: derive([floorUsd], (f) => roundNum(f, 2)),
+        spotValueSol: r6(spotVal),
+        autoFloorGainSol: r6(gainSol),
+        floorGainPct: derive([gainPct], (g) => roundNum(g, 2)),
         aggroPreset: knownAsset.aggroPreset,
         imageUrl: sanitizeTokenAvatarUrl(knownAsset.imageUrl, mint),
         sparkline: knownAsset.sparkline,
       })
     } else if (mint === ADDR.WSOL_MINT) {
-      totalFloorValueSol += tok.amount
-      totalSpotValueSol += tok.amount
+      totalFloorValueSol = plus(totalFloorValueSol, tok.amount)
+      totalSpotValueSol = plus(totalSpotValueSol, tok.amount)
       holdings.push({
         mint,
         symbol: 'wSOL',
@@ -328,11 +336,16 @@ export async function handleGetPortfolio(
         navFloorSol: 1,
         spotPriceSol: 1,
         floorValueSol: roundNum(tok.amount, 6),
-        floorValueUsd: roundNum(tok.amount * solUsd, 2),
+        floorValueUsd: usd(tok.amount),
         spotValueSol: roundNum(tok.amount, 6),
         autoFloorGainSol: 0,
         floorGainPct: 0,
       })
+    } else if (tok.tokenProgram === 'token-2022' && tok.amount > 0 && assetsRes?.coinsRead !== true) {
+      // Launched coins are Token-2022. While their list is unread this may be one, so the totals are unknown.
+      totalFloorValueSol = null
+      totalSpotValueSol = null
+      autoFloorGainSol = null
     }
   }
 
@@ -349,7 +362,7 @@ export async function handleGetPortfolio(
       navFloorSol: 1,
       spotPriceSol: 1,
       floorValueSol: nativeSol,
-      floorValueUsd: roundNum(nativeSol * solUsd, 2),
+      floorValueUsd: usd(nativeSol),
       spotValueSol: nativeSol,
       autoFloorGainSol: 0,
       floorGainPct: 0,
@@ -357,18 +370,18 @@ export async function handleGetPortfolio(
     })
   }
 
-  holdings.sort((a, b) => b.floorValueSol - a.floorValueSol)
+  holdings.sort((a, b) => byKnownDesc(a.floorValueSol, b.floorValueSol))
 
   // Allocation breakdown for visual donut / bar infographic
   const allocation: PortfolioAllocationSlice[] = holdings
-    .filter((h) => h.floorValueSol > 0)
+    .flatMap((h) => (h.floorValueSol !== null && h.floorValueSol > 0 ? [{ ...h, floorValueSol: h.floorValueSol }] : []))
     .slice(0, 6)
     .map((h, idx) => ({
       symbol: h.symbol,
       mint: h.mint,
       valueSol: h.floorValueSol,
       valueUsd: h.floorValueUsd,
-      pct: totalFloorValueSol > 0 ? roundNum((h.floorValueSol / totalFloorValueSol) * 100, 1) : 0,
+      pct: derive([totalFloorValueSol], (t) => roundNum((h.floorValueSol / t) * 100, 1)),
       color: ALLOC_COLORS[idx % ALLOC_COLORS.length]!,
     }))
 
@@ -438,38 +451,37 @@ export async function handleGetPortfolio(
   const realizedPnlSol = seedRec ? roundNum(seedRec.realizedPnlSol, 6) : null
   const unrealizedPnlSol =
     seedRec && toroSolBalance > 0.000001
-      ? roundNum(toroSolBalance * (navSol - seedRec.avgEntryNavSol), 6)
+      ? derive([navSol], (n) => roundNum(toroSolBalance * (n - seedRec.avgEntryNavSol), 6))
       : null
 
-  const toroSolFloorValueSol = roundNum(toroSolBalance * navSol, 6)
-  const toroSolSpotValueSol = roundNum(toroSolBalance * spotSol, 6)
-  const basePrincipalSol = Math.max(0, totalFloorValueSol - autoFloorGainSol)
+  const toroSolFloorValueSol = derive([navSol], (n) => roundNum(toroSolBalance * n, 6))
+  const toroSolSpotValueSol = derive([spotSol], (x) => roundNum(toroSolBalance * x, 6))
   const autoFloorGainPct =
     toroSolBalance > 0.000001
-      ? roundNum((navSol - 1) * 100, 2)
-      : basePrincipalSol > 0
-        ? roundNum((autoFloorGainSol / basePrincipalSol) * 100, 2)
-        : 0
+      ? derive([navSol], (n) => roundNum((n - 1) * 100, 2))
+      : derive([totalFloorValueSol, autoFloorGainSol], (total, gain) =>
+          total - gain > 0 ? roundNum((gain / (total - gain)) * 100, 2) : 0,
+        )
 
   const payload: PortfolioApiResponse = {
     wallet,
     updatedAt: new Date(now).toISOString(),
-    solUsd: roundNum(solUsd, 2),
-    navSol: roundNum(navSol, 6),
-    spotSol: roundNum(spotSol, 6),
+    solUsd: derive([solUsd], (p) => roundNum(p, 2)),
+    navSol: r6(navSol),
+    spotSol: r6(spotSol),
     summary: {
       nativeSol,
       toroSolBalance,
       toroSolFloorValueSol,
       toroSolSpotValueSol,
-      totalFloorValueSol: roundNum(totalFloorValueSol, 6),
-      totalFloorValueUsd: roundNum(totalFloorValueSol * solUsd, 2),
-      totalSpotValueSol: roundNum(totalSpotValueSol, 6),
-      totalSpotValueUsd: roundNum(totalSpotValueSol * solUsd, 2),
-      autoFloorGainSol: roundNum(autoFloorGainSol, 6),
-      autoFloorGainUsd: roundNum(autoFloorGainSol * solUsd, 2),
+      totalFloorValueSol: r6(totalFloorValueSol),
+      totalFloorValueUsd: usd(totalFloorValueSol),
+      totalSpotValueSol: r6(totalSpotValueSol),
+      totalSpotValueUsd: usd(totalSpotValueSol),
+      autoFloorGainSol: r6(autoFloorGainSol),
+      autoFloorGainUsd: usd(autoFloorGainSol),
       autoFloorGainPct,
-      vsPlainSolDeltaSol: roundNum(autoFloorGainSol, 6),
+      vsPlainSolDeltaSol: r6(autoFloorGainSol),
       holderRank,
       totalHolders,
       holderPercentile,

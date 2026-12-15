@@ -152,8 +152,10 @@ export function timeAgo(unixSec: number | null | undefined): string {
   return `${Math.floor(diff / 86400)}d ago`
 }
 
+/** Unknown values print a dash. Only a measured zero prints $0.00. */
 export function formatUsd(n: number | null | undefined, decimals = 2): string {
-  const v = Number.isFinite(Number(n)) ? Number(n) : 0
+  if (n === null || n === undefined || !Number.isFinite(n)) return '—'
+  const v = n
   if (Math.abs(v) >= 1_000_000) return `$${(v / 1_000_000).toFixed(2)}M`
   if (Math.abs(v) >= 10_000) return `$${(v / 1_000).toFixed(2)}k`
   return `$${v.toLocaleString('en-US', { minimumFractionDigits: decimals, maximumFractionDigits: decimals })}`

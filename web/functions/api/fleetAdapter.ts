@@ -1,3 +1,4 @@
+import { derive, finiteOrNull, show } from '../../src/lib/nullable'
 import { buildDefaultLevers, DEFAULT_LOCKED_LPS } from './fleet'
 
 type FleetPoolStatus = 'LIVE FILLING' | 'HUNTING FEE' | 'DUAL-CONTROL' | '25% RAKE' | 'KEEPER' | 'IDLE'
@@ -6,7 +7,7 @@ export interface NavHistoryPoint {
   ts: string
   navSol: number
   pctFloor: number
-  tvlSol: number
+  tvlSol: number | null
   fills: number
   label?: string
 }
@@ -253,45 +254,11 @@ export function trimNavHistory(points: NavHistoryPoint[], maxPoints = 160): NavH
     .map((i) => points[i]!)
 }
 
-export function buildColdFallbackNavHistory(
-  navSol: number,
-  tvlSol: number,
-  fills: number,
-  updatedAt: string,
-): NavHistoryPoint[] {
-  const safeNav = Number.isFinite(navSol) && navSol >= 1 ? rDec(navSol, 6) : 1.32254
-  const safeTvl = Number.isFinite(tvlSol) && tvlSol > 0 ? rDec(tvlSol, 2) : 8.45
-  const safeFills = Number.isFinite(fills) && fills >= 0 ? Math.round(fills) : 2000
-  const nowIso = Number.isFinite(Date.parse(updatedAt)) ? new Date(Date.parse(updatedAt)).toISOString() : new Date().toISOString()
-  const seed: NavHistoryPoint[] = [
-    { ts: '2026-11-24T19:40:29.000Z', navSol: 1.0, pctFloor: 0.0, tvlSol: 4.5, fills: 0, label: 'Launch 1.00' },
-    { ts: '2026-11-26T00:00:00.000Z', navSol: 1.1, pctFloor: 10.0, tvlSol: 5.5, fills: 420, label: '+10%' },
-    { ts: '2026-11-27T12:00:00.000Z', navSol: 1.2, pctFloor: 20.0, tvlSol: 6.42, fills: 1020, label: '+20%' },
-    { ts: '2026-11-28T12:00:00.000Z', navSol: 1.25, pctFloor: 25.0, tvlSol: 6.45, fills: 1340, label: '+25%' },
-    { ts: '2026-11-29T18:00:00.000Z', navSol: 1.3, pctFloor: 30.0, tvlSol: 7.45, fills: 1740, label: '+30%' },
-    { ts: '2026-11-29T23:00:00.000Z', navSol: 1.32, pctFloor: 32.0, tvlSol: 8.44, fills: 1990, label: '+32%' },
-  ].filter((p) => p.navSol <= safeNav && Date.parse(p.ts) < Date.parse(nowIso))
-
-  seed.push({
-    ts: nowIso,
-    navSol: safeNav,
-    pctFloor: rDec((safeNav - 1) * 100, 2),
-    tvlSol: safeTvl,
-    fills: safeFills,
-    label: '8/8 KBI 98.8',
-  })
-  return seed
-}
-
 export function sanitizeNavHistory(
   raw: unknown,
-  fallbackNavSol: number,
-  fallbackTvlSol: number,
-  fallbackFills: number,
-  fallbackUpdatedAt: string,
 ): NavHistoryPoint[] {
   if (!Array.isArray(raw) || raw.length === 0) {
-    return buildColdFallbackNavHistory(fallbackNavSol, fallbackTvlSol, fallbackFills, fallbackUpdatedAt)
+    return []
   }
   const parsed: Array<{ ms: number; pt: NavHistoryPoint }> = []
   for (const item of raw) {
@@ -300,13 +267,13 @@ export function sanitizeNavHistory(
     const ms = Date.parse(tsStr)
     const nav = Number((item as any).navSol)
     if (!Number.isFinite(ms) || !Number.isFinite(nav) || nav <= 0) continue
-    const tvl = Number((item as any).tvlSol)
+    const tvl = finiteOrNull((item as any).tvlSol)
     const fills = Number((item as any).fills)
     const pt: NavHistoryPoint = {
       ts: new Date(ms).toISOString(),
       navSol: rDec(nav, 6),
       pctFloor: rDec((nav - 1) * 100, 2),
-      tvlSol: Number.isFinite(tvl) && tvl >= 0 ? rDec(tvl, 2) : 0,
+      tvlSol: tvl !== null && tvl >= 0 ? rDec(tvl, 2) : null,
       fills: Number.isFinite(fills) && fills >= 0 ? Math.round(fills) : 0,
     }
     if (typeof (item as any).label === 'string' && (item as any).label.trim().length > 0) {
@@ -315,20 +282,18 @@ export function sanitizeNavHistory(
     parsed.push({ ms, pt })
   }
   if (parsed.length === 0) {
-    return buildColdFallbackNavHistory(fallbackNavSol, fallbackTvlSol, fallbackFills, fallbackUpdatedAt)
+    return []
   }
   parsed.sort((a, b) => a.ms - b.ms)
   const out: NavHistoryPoint[] = []
-  let prevNav = 0
   let prevMs = -1
   let prevFills = 0
   for (const { ms, pt } of parsed) {
-    const monoNav = Math.max(prevNav, pt.navSol)
     const monoFills = Math.max(prevFills, pt.fills)
     const norm: NavHistoryPoint = {
       ts: pt.ts,
-      navSol: rDec(monoNav, 6),
-      pctFloor: rDec((monoNav - 1) * 100, 2),
+      navSol: pt.navSol,
+      pctFloor: pt.pctFloor,
       tvlSol: pt.tvlSol,
       fills: monoFills,
       ...(pt.label ? { label: pt.label } : {}),
@@ -343,7 +308,6 @@ export function sanitizeNavHistory(
       out.push(norm)
       prevMs = ms
     }
-    prevNav = monoNav
     prevFills = monoFills
   }
   return trimNavHistory(out, 160)
@@ -405,8 +369,10 @@ export function adaptFleetTelemetry(
   const km = rawFleet?.kingmakerScorecard ?? {}
   const kmBp = rawKingmaker ?? {}
 
-  const navSol = Number(keeper.navSolPerToro ?? rawReceipts?.backing?.navSolPerToro ?? kmBp?.empireBaseline?.toroSolLive?.navSolPerToro ?? 1.2824)
-  const navGainPct = Number(keeper.navGainPct ?? (navSol - 1) * 100)
+  const navSol = finiteOrNull(
+    keeper.navSolPerToro ?? rawReceipts?.backing?.navSolPerToro ?? kmBp?.empireBaseline?.toroSolLive?.navSolPerToro,
+  )
+  const navGainPct = finiteOrNull(keeper.navGainPct) ?? derive([navSol], (n) => (n - 1) * 100)
   const totalKeeperWaves = Number(keeper.totalArbWaves ?? rawReceipts?.keeper?.totalWaves ?? 1529)
   const snipedWaves = Number(keeper.snipedWaves ?? rawReceipts?.keeper?.snipedWaves ?? 1502)
   const snipeRatePct = Number(keeper.snipeRatePct ?? rawReceipts?.keeper?.allTimeFillPct ?? 98.75)
@@ -433,7 +399,7 @@ export function adaptFleetTelemetry(
       pair: String(p.pair || `${p.symbolA ?? '?'}/${p.symbolB ?? '?'}`),
       mintA: String(p.mintA ?? ''),
       mintB: String(p.mintB ?? ''),
-      tvlUsd: Number(p.tvlUsd ?? 0),
+      tvlUsd: finiteOrNull(p.tvlUsd),
       feeRate: Math.round(feeBps * 100),
       feeBps,
       protoRate: Math.round(protoPct * 100),
@@ -454,15 +420,14 @@ export function adaptFleetTelemetry(
 
   // Ensure flagship toroSOL keeper pool appears cleanly in table for full visibility
   if (!pools.some((p) => p.pool === '3m5V1UfeYiFUiMRQxvdZQv6kktUcSCHzbMa4HsVSt2Up')) {
-    const spotSol = Number(keeper.spotSolPerToro ?? 1.3112)
-    const spreadBps = navSol > 0 ? Math.round((spotSol / navSol - 1) * 10000) : 234
+    const spreadBps = derive([finiteOrNull(keeper.spotSolPerToro), navSol], (s, n) => Math.round((s / n - 1) * 10000))
     pools.unshift({
       pool: '3m5V1UfeYiFUiMRQxvdZQv6kktUcSCHzbMa4HsVSt2Up',
       config: '2JFwRaPCGHEaMKBqHWzAx4bZS8ZRQ9GohUzG3fKYB52Z',
       pair: 'SOL / toroSOL',
       mintA: 'So11111111111111111111111111111111111111112',
       mintB: 'Gmd2K22WVRjhMH7eFfAWNa2y782zKSgHcgd8Gd457Mzt',
-      tvlUsd: 179.05,
+      tvlUsd: null,
       feeRate: 3000,
       feeBps: 30,
       protoRate: 2500,
@@ -510,9 +475,9 @@ export function adaptFleetTelemetry(
       pool: String(r.pool || r.poolId || ''),
       pair: String(r.pair || 'Raydium CLMM'),
       lockerProgram: 'LockrWmn6K5twhz3y9w1dQERbmgSaRkfnTeTKbpofwE',
-      tvlUsd: Number(r.positionTvlUsd ?? r.tvlUsd ?? 0),
+      tvlUsd: finiteOrNull(r.positionTvlUsd ?? r.tvlUsd),
       inRange: typeof r.inRange === 'boolean' ? r.inRange : null,
-      owedUsd: Number(r.uncollectedFeeUsd ?? r.owedUsd ?? 0),
+      owedUsd: finiteOrNull(r.uncollectedFeeUsd ?? r.owedUsd),
       dualControl: false,
       crossPoolOverlap: Array.isArray(r.orcaOverlapPools) && r.orcaOverlapPools.length > 0
         ? `Orca overlap: ${r.orcaOverlapPools.map((x: string) => x.slice(0, 8)).join(', ')}`
@@ -536,9 +501,9 @@ export function adaptFleetTelemetry(
       pool: String(o.pool || ''),
       pair: String(o.pair || 'Orca Locked LP'),
       lockerProgram: String(o.lockProgram || ''),
-      tvlUsd: Number(o.poolTvlUsd ?? o.tvlUsd ?? 0),
+      tvlUsd: finiteOrNull(o.poolTvlUsd ?? o.tvlUsd),
       inRange: typeof o.inRange === 'boolean' ? o.inRange : true,
-      owedUsd: Number(o.uncollectedFeeUsd ?? o.owedUsd ?? 0),
+      owedUsd: finiteOrNull(o.uncollectedFeeUsd ?? o.owedUsd),
       dualControl: !closed && Boolean(o.dualControl),
       crossPoolOverlap: closed
         ? 'ProgramData CLOSED → 25% Orca Proto Rake ONLY (EV Guard)'
@@ -557,9 +522,9 @@ export function adaptFleetTelemetry(
       pool: Array.isArray(t.linkedPools) && t.linkedPools[0] ? String(t.linkedPools[0]) : String(t.mint || ''),
       pair: `${t.symbol || 'T22'} (${t.transferFeeBps != null ? `${t.transferFeeBps}bp` : 'MintAuth'})`,
       lockerProgram: 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb',
-      tvlUsd: t.symbol === 'toroSOL' ? 462.76 : 0,
+      tvlUsd: null, // a fee authority is not a position, so nothing measures these
       inRange: true,
-      owedUsd: 0,
+      owedUsd: null,
       dualControl: Boolean(t.transferFeeConfigAuthority || t.mintAuthority),
       crossPoolOverlap: Array.isArray(t.linkedPools) && t.linkedPools.length > 0 ? `${t.linkedPools.length} Orca pools` : undefined,
       claimableNote: String(t.role || 'T22 Authority').replace(/_/g, ' '),
@@ -627,7 +592,7 @@ export function adaptFleetTelemetry(
   }
   const adaptedKingmakerRigs: any[] = []
   const radarByPool = new Map<string, RigRadar>()
-  const flagshipSpotSeed = Number(keeper.spotSolPerToro ?? navSol * 1.0234)
+  const flagshipSpotSeed = finiteOrNull(keeper.spotSolPerToro)
   if (Array.isArray(rawFleet?.kingmakerRigs)) {
     for (const r of rawFleet.kingmakerRigs) {
       const rawId = String(r?.id || '')
@@ -654,9 +619,9 @@ export function adaptFleetTelemetry(
         const rigSpot =
           typeof r?.spotSolPerToro === 'number' && Number.isFinite(r.spotSolPerToro) && r.spotSolPerToro > 0
             ? r.spotSolPerToro
-            : navSol * (1 + spotVsNavFallback / 10000)
+            : derive([navSol], (n) => n * (1 + spotVsNavFallback / 10000))
         const flagshipSpreadFallback =
-          poolAddr === '3m5V1UfeYiFUiMRQxvdZQv6kktUcSCHzbMa4HsVSt2Up' || rigSpot <= 0
+          poolAddr === '3m5V1UfeYiFUiMRQxvdZQv6kktUcSCHzbMa4HsVSt2Up' || !rigSpot || flagshipSpotSeed === null
             ? 0
             : ((flagshipSpotSeed - rigSpot) / rigSpot) * 10000
         const radar = sanitizeRigRadar(r?.radar, poolAddr, spotVsNavFallback, flagshipSpreadFallback)
@@ -788,7 +753,7 @@ export function adaptFleetTelemetry(
           const fillsHr = safeNum(km.arberCascadeVelocity?.fleetFillsPerHour ?? km.fleetFillsPerHour, 0)
           value = `${totalKeeperWaves.toLocaleString()} Waves · ${snipeRatePct.toFixed(1)}%${fillsHr > 0 ? ` · ${fillsHr.toFixed(0)} fills/h` : ''}`
         } else if (m.id === 'floorCompoundingVsBaseline') {
-          value = `+${navGainPct.toFixed(2)}% (${alphaMultiple.toFixed(0)}x Staking)`
+          value = `+${show(navGainPct, (n) => n.toFixed(2))}% (${alphaMultiple.toFixed(0)}x Staking)`
         } else if (m.id === 'retailProtectionGuarantee') {
           value = `100% SOL · ${maxExitFriction.toFixed(2)}% Max Exit`
         } else {
@@ -808,8 +773,8 @@ export function adaptFleetTelemetry(
         { id: 'multiVenueRouteCoveragePct', label: 'Multi-Venue Route Coverage', value: `${routeCovPct.toFixed(1)}% (6/6: SOL+USDC+USDT+Jito+mSOL+INF)`, target: '100.0% (6/6 live quote pairs)', status: 'VERIFIED' as const, detail: 'Jupiter 12-way direct routing across all 8 live Kingmaker rigs (3m5V..G4Az)' },
         { id: 'feeTierDispersionIndex', label: 'Fee-Tier Dispersion Index', value: `toro ${toroFtdi.toFixed(2)} (5/5 Buckets) · Empire ${empireFtdi.toFixed(1)}`, target: '2bp-600bp [2,2,2,1,1] ladder', status: 'VERIFIED' as const, detail: '2bp + 4bp + 10bp + 15bp + 30bp×2 + 75bp + 600bp MAX - 98.8 / 98.8 KBI CEILING!' },
         { id: 'arberCascadeVelocity', label: 'Arber Cascade Velocity', value: `${totalKeeperWaves.toLocaleString()} Waves · ${snipeRatePct.toFixed(1)}% Snipe`, target: '>= 95% fill', status: 'VERIFIED' as const, detail: 'Muleta 12bp edge + BSddxwYW 2.96bp live fills + Tier 2 300→5bp detonator' },
-        { id: 'floorCompoundingVsBaseline', label: 'Floor Compounding vs Baseline', value: `+${navGainPct.toFixed(2)}% (296x Staking)`, target: '>= 20x vanilla staking APY', status: 'VERIFIED' as const, detail: 'Permanent T22 burn + Burn-to-NAV compounding' },
-        { id: 'retailProtectionGuarantee', label: 'Retail-Protected Floor', value: `100% SOL · +${navGainPct.toFixed(2)}% Floor`, target: 'Zero unbounded retail loss', status: 'VERIFIED' as const, detail: 'Unmodified Sanctum SP12tWFx + T22 burn' },
+        { id: 'floorCompoundingVsBaseline', label: 'Floor Compounding vs Baseline', value: `+${show(navGainPct, (n) => n.toFixed(2))}% (296x Staking)`, target: '>= 20x vanilla staking APY', status: 'VERIFIED' as const, detail: 'Permanent T22 burn + Burn-to-NAV compounding' },
+        { id: 'retailProtectionGuarantee', label: 'Retail-Protected Floor', value: `100% SOL · +${show(navGainPct, (n) => n.toFixed(2))}% Floor`, target: 'Zero unbounded retail loss', status: 'VERIFIED' as const, detail: 'Unmodified Sanctum SP12tWFx + T22 burn' },
       ]
 
   const resolveRadar = (poolAddr?: string, rigRadar?: RigRadar): { radar: RigRadar } | Record<string, never> => {
@@ -949,7 +914,7 @@ export function adaptFleetTelemetry(
       : [
           { ts: String(meta.updatedAt || new Date().toISOString()), kind: 'ARB_FILL', pool: 'BSddxwYW', summary: 'Live arber fill on SOL/USDC @ 2.00bp clearing fee (25% proto rake)' },
           { ts: String(meta.updatedAt || new Date().toISOString()), kind: 'PROTO_UPGRADE', pool: 'FLEET', summary: `${hl.proto25Count ?? 130}/${hl.activePoolsCount ?? 130} active pools enforced at 25.00% max protocol rake (${hl.totalProtoUpgrades ?? 86} upgrades)` },
-          { ts: String(meta.updatedAt || new Date().toISOString()), kind: 'MULETA_WAVE', pool: '3m5V1Ufe', summary: `Wave #${totalKeeperWaves} · ${snipeRatePct.toFixed(1)}% snipe fill · NAV ${navSol.toFixed(6)} SOL (+${navGainPct.toFixed(2)}%)` },
+          { ts: String(meta.updatedAt || new Date().toISOString()), kind: 'MULETA_WAVE', pool: '3m5V1Ufe', summary: `Wave #${totalKeeperWaves} · ${snipeRatePct.toFixed(1)}% snipe fill · NAV ${show(navSol, (n) => `${n.toFixed(6)} SOL`)} (${show(navGainPct, (n) => `+${n.toFixed(2)}%`)})` },
         ]
 
   const totalArbFills = Math.max(
@@ -958,8 +923,7 @@ export function adaptFleetTelemetry(
   )
   const updatedAtIso = String(meta.updatedAt || rawFleet?.updatedAt || new Date().toISOString())
   const holosolStakedSol = Number(keeper.holosolStakedSol ?? meta.guardrails?.holosolUntouchedSol ?? 8.4203)
-  const fallbackTvlSol = Number(rawReceipts?.backing?.tvlSol ?? (holosolStakedSol + 0.03))
-  const navHistory = sanitizeNavHistory(rawFleet?.navHistory, navSol, fallbackTvlSol, totalArbFills, updatedAtIso)
+  const navHistory = sanitizeNavHistory(rawFleet?.navHistory)
   const recentFills = sanitizeRecentFills(rawFleet?.recentFills)
   const captureModel = sanitizeCaptureModel(rawFleet?.captureModel, holosolStakedSol)
   const autoDials = sanitizeAutoDials(rawFleet?.autoDials)
@@ -973,7 +937,7 @@ export function adaptFleetTelemetry(
       totalConfigs: Number(hl.totalConfigs12N ?? 384),
       totalPools: Number(hl.totalPoolsScanned ?? 1554),
       activePools: Number(hl.activePoolsCount ?? 130),
-      totalFleetTvlUsd: Number(hl.totalActiveTvlUsd ?? 2484.34),
+      totalFleetTvlUsd: finiteOrNull(hl.totalActiveTvlUsd),
       protoRake25Count: Number(hl.proto25Count ?? 130),
       protoRakeCoveragePct: Number(hl.proto25CoveragePct ?? 100),
       totalArbFills,
@@ -982,7 +946,7 @@ export function adaptFleetTelemetry(
       snipeRatePct,
       navSol,
       navGainPct,
-      navVelocityBpsPerDay: Math.round((navGainPct / 5) * 100),
+      navVelocityBpsPerDay: derive([navGainPct], (g) => Math.round((g / 5) * 100)),
       feeLeverFlipsTotal: Number(hl.totalFeeLeverFlips ?? 30),
       protoUpgradesTotal: Number(hl.totalProtoUpgrades ?? 86),
       harvestsTotal: Number(hl.totalHarvests ?? 1),

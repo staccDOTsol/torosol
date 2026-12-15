@@ -99,12 +99,12 @@ export async function handleHeliusWebhook(
 
   const store = getIndexerStore(env)
   const [solUsd, liveSnap] = await Promise.all([
-    fetchSolUsd(env).catch(() => 72.5),
+    fetchSolUsd(env).catch(() => null),
     fetchLiveToroSpotAndNav(env).catch(() => ({
-      navSol: 2.12,
-      spotSol: 2.12,
-      tvlSol: 16.94,
-      solUsd: 72.5,
+      navSol: null,
+      spotSol: null,
+      tvlSol: null,
+      solUsd: null,
       nowSec: Math.floor(Date.now() / 1000),
     })),
   ])
@@ -115,8 +115,8 @@ export async function handleHeliusWebhook(
 
   for (const tx of txBatch) {
     const decoded = decodeSolanaTransaction(tx, {
-      solUsd: solUsd || liveSnap.solUsd,
-      currentNavSol: liveSnap.navSol,
+      solUsd: solUsd ?? liveSnap.solUsd ?? undefined,
+      currentNavSol: liveSnap.navSol ?? undefined,
     })
 
     for (const ev of decoded.events) {

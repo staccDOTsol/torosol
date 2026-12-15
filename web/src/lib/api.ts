@@ -1,10 +1,12 @@
 import { CHAIN } from './constants'
+import { derive, finiteOrNull } from './nullable'
 import type {
   AggroPresetKey,
   AssetsResponse,
   CandleBar,
   CandleBurnMarker,
   CandlesResponse,
+  CandlesStatus,
   CandleTimeframe,
   FeeLeverModeKey,
   LaunchedAssetItem,
@@ -18,6 +20,11 @@ import type {
 function num(v: unknown, fallback = 0): number {
   const n = Number(v)
   return Number.isFinite(n) ? n : fallback
+}
+
+const pick = (...vs: unknown[]): number | null => {
+  for (const v of vs) if (v !== undefined) return finiteOrNull(v)
+  return null
 }
 
 function normAggro(raw: unknown): AggroPresetKey {
@@ -49,18 +56,17 @@ export function normalizeCandleBar(raw: any): CandleBar | null {
   const low = num(raw.low, 0)
   const close = num(raw.close, 0)
   if (time <= 0 || close <= 0) return null
-  const navFloor = num(raw.navFloor ?? raw.nav_floor, close)
   return {
     time,
     open: open > 0 ? open : close,
     high: Math.max(high, open > 0 ? open : close, close),
     low: low > 0 ? Math.min(low, open > 0 ? open : close, close) : Math.min(open > 0 ? open : close, close),
     close,
-    navFloor: navFloor > 0 ? navFloor : close,
+    navFloor: pick(raw.navFloor, raw.nav_floor),
     volSol: Math.max(0, num(raw.volSol ?? raw.vol_sol, 0)),
-    volUsd: Math.max(0, num(raw.volUsd ?? raw.vol_usd, 0)),
-    burnsCount: Math.max(0, Math.floor(num(raw.burnsCount ?? raw.burns_count, 0))),
-    swapsCount: Math.max(0, Math.floor(num(raw.swapsCount ?? raw.swaps_count, 0))),
+    volUsd: pick(raw.volUsd, raw.vol_usd),
+    burnsCount: pick(raw.burnsCount, raw.burns_count),
+    swapsCount: pick(raw.swapsCount, raw.swaps_count),
   }
 }
 
@@ -81,7 +87,8 @@ export function normalizeProtocolEvent(raw: any): ProtocolEventItem | null {
     amountIn: num(raw.amountIn ?? raw.amount_in, 0),
     amountOut: num(raw.amountOut ?? raw.amount_out, 0),
     toroBurned: num(raw.toroBurned ?? raw.toro_burned, 0),
-    navAfter: num(raw.navAfter ?? raw.nav_after, 0),
+    // Stored events use 0 for "not recorded".
+    navAfter: pick(raw.navAfter, raw.nav_after) || null,
     feeBps: num(raw.feeBps ?? raw.fee_bps, 0),
     label: String(raw.label || raw.kind || 'ON-CHAIN EVENT'),
     detail: String(raw.detail || ''),
@@ -92,16 +99,14 @@ export function normalizeLaunchedAsset(raw: any): LaunchedAssetItem | null {
   if (!raw || typeof raw !== 'object') return null
   const mint = String(raw.mint || '')
   if (!mint) return null
-  const navFloorSol = num(raw.navFloorSol ?? raw.nav_floor ?? raw.navSol, 1)
-  const spotPriceSol = num(raw.spotPriceSol ?? raw.spot_price ?? raw.spotSol, navFloorSol)
-  const premiumBps = num(
-    raw.premiumBps ?? raw.premium_bps,
-    navFloorSol > 0 ? Math.round(((spotPriceSol / navFloorSol) - 1) * 10_000) : 0,
-  )
-  const floorGainPct = num(
-    raw.floorGainPct ?? raw.floor_gain_pct ?? raw.floorClimbPct ?? raw.floor_climb_pct,
-    navFloorSol > 0 ? Number(((navFloorSol - 1) * 100).toFixed(2)) : 0,
-  )
+  const navFloorSol = pick(raw.navFloorSol, raw.nav_floor, raw.navSol)
+  const spotPriceSol = pick(raw.spotPriceSol, raw.spot_price, raw.spotSol)
+  const premiumBps =
+    pick(raw.premiumBps, raw.premium_bps) ??
+    derive([spotPriceSol, navFloorSol], (s, n) => (n > 0 ? Math.round((s / n - 1) * 10_000) : NaN))
+  const floorGainPct =
+    pick(raw.floorGainPct, raw.floor_gain_pct, raw.floorClimbPct, raw.floor_climb_pct) ??
+    derive([navFloorSol], (n) => Number(((n - 1) * 100).toFixed(2)))
   const optNum = (v: unknown): number | undefined => {
     if (v === undefined || v === null || v === '') return undefined
     const n = Number(v)
@@ -175,8 +180,8 @@ export function normalizeLaunchedAsset(raw: any): LaunchedAssetItem | null {
     navFloorSol,
     spotPriceSol,
     premiumBps,
-    tvlSol: num(raw.tvlSol ?? raw.tvl_sol, 0),
-    vol24hUsd: num(raw.vol24hUsd ?? raw.vol_24h_usd, 0),
+    tvlSol: pick(raw.tvlSol, raw.tvl_sol),
+    vol24hUsd: pick(raw.vol24hUsd, raw.vol_24h_usd),
     totalBurned: num(raw.totalBurned ?? raw.total_burned, 0),
     totalToroSolBurned: num(raw.totalToroSolBurned ?? raw.total_torosol_burned, 0),
     creator: String(raw.creator || CHAIN.OPERATOR),
@@ -187,7 +192,7 @@ export function normalizeLaunchedAsset(raw: any): LaunchedAssetItem | null {
     sparkline: Array.isArray(raw.sparkline) ? raw.sparkline.map((x: unknown) => num(x, 0)).filter((x: number) => x > 0) : undefined,
     floorGainPct,
     wrapDepth: num(raw.wrapDepth ?? raw.wrap_depth, raw.kind === 'WRAPPED_SPL_T22' ? 1 : 0),
-    stackedFloorMultiplier: optNum(raw.stackedFloorMultiplier ?? raw.stacked_floor_multiplier),
+    stackedFloorMultiplier: pick(raw.stackedFloorMultiplier, raw.stacked_floor_multiplier),
     protocolSinkBps: optNum(raw.protocolSinkBps ?? raw.protocol_sink_bps),
     crankTipBps: optNum(raw.crankTipBps ?? raw.crank_tip_bps),
     creatorHarvestBps: optNum(raw.creatorHarvestBps ?? raw.creator_harvest_bps),
@@ -209,6 +214,8 @@ export function normalizeLaunchedAsset(raw: any): LaunchedAssetItem | null {
   }
 }
 
+const CANDLE_STATUSES: CandlesStatus[] = ['ok', 'stale', 'no_market', 'unavailable']
+
 export async function fetchCandles(
   mint: string,
   tf: CandleTimeframe,
@@ -217,8 +224,9 @@ export async function fetchCandles(
 ): Promise<CandlesResponse | null> {
   const qs = new URLSearchParams({ mint, tf, limit: String(limit) })
   const res = await fetch(`/api/candles?${qs.toString()}`, { cache: 'no-store', signal })
-  if (!res.ok) return null
-  const json = await res.json()
+  // A 503 carries a body that says why, so it is read like any other answer.
+  const json = await res.json().catch(() => null)
+  if (!json || !CANDLE_STATUSES.includes(json.status)) return null
   const rawBars = Array.isArray(json?.candles) ? json.candles : []
   const byTime = new Map<number, CandleBar>()
   for (const item of rawBars) {
@@ -233,21 +241,23 @@ export async function fetchCandles(
     .map((m: any) => ({
       time: Math.floor(num(m.time ?? m.block_time ?? m.bucket_ts, 0)),
       toroBurned: num(m.toroBurned ?? m.toro_burned, 0),
-      navAfter: num(m.navAfter ?? m.nav_after, 0),
+      navAfter: pick(m.navAfter, m.nav_after) || null,
       sig: String(m.sig ?? m.signature ?? ''),
       label: String(m.label || 'BURN'),
     }))
     .filter((m: CandleBurnMarker) => m.time > 0)
     .sort((a: CandleBurnMarker, b: CandleBurnMarker) => a.time - b.time)
 
-  const last = candles[candles.length - 1]
   return {
     mint: String(json?.mint || mint),
     tf: (json?.tf || tf) as CandleTimeframe,
-    source: String(json?.source || 'live'),
-    updatedAt: String(json?.updatedAt ?? json?.updated_at ?? new Date().toISOString()),
-    latestSpotSol: num(json?.latestSpotSol ?? json?.latest_spot_sol, last?.close ?? 0),
-    latestNavFloorSol: num(json?.latestNavFloorSol ?? json?.latest_nav_floor_sol, last?.navFloor ?? 0),
+    source: String(json.source ?? ''),
+    updatedAt: String(json.updatedAt ?? ''),
+    status: json.status,
+    reason: typeof json.reason === 'string' ? json.reason : null,
+    lastTradeAt: typeof json.lastTradeAt === 'string' ? json.lastTradeAt : null,
+    latestSpotSol: finiteOrNull(json.latestSpotSol),
+    latestNavFloorSol: finiteOrNull(json.latestNavFloorSol),
     candles,
     burnMarkers,
   }
@@ -286,7 +296,7 @@ export async function fetchAssets(signal?: AbortSignal): Promise<AssetsResponse 
     .filter((x: LaunchedAssetItem | null): x is LaunchedAssetItem => x !== null)
   return {
     updatedAt: String(json?.updatedAt ?? json?.updated_at ?? new Date().toISOString()),
-    totalToroRigs: Math.floor(num(json?.totalToroRigs ?? json?.total_toro_rigs, 51)),
+    totalToroRigs: Math.floor(num(json?.totalToroRigs ?? json?.total_toro_rigs, 0)),
     totalBurntToroSol: num(json?.totalBurntToroSol ?? json?.total_burnt_torosol, 0),
     assets,
     rigs: Array.isArray(json?.rigs) ? json.rigs : undefined,

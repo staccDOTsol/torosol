@@ -1,3 +1,4 @@
+import { derive, firstKnown, show } from '../lib/nullable'
 import { useEffect, useMemo, useState } from 'react'
 import { Check, Copy, ExternalLink, Flame, Radio, Share2, ShieldCheck, Sparkles, Terminal, Zap } from 'lucide-react'
 import { CHAIN, LINKS, shortAddr, timeAgo } from '../lib/constants'
@@ -165,12 +166,12 @@ export function X402GamesStrip({
   }, [])
 
   // Instant 0ms first paint hydrated in real time by SSE + /api/ws + /api/x402/games
-  const rawNavFloorSol = sse.toroSolNavSol || summary?.navFloorSol || state?.prices.navSol || 3.2851
-  const rawNavFloorUsd = summary?.navFloorUsd || state?.prices.navUsd || rawNavFloorSol * (state?.prices.solUsd || 57.7)
+  const rawNavFloorSol = firstKnown(sse.toroSolNavSol || null, summary?.navFloorSol, state?.prices.navSol)
+  const rawNavFloorUsd = firstKnown(summary?.navFloorUsd, state?.prices.navUsd)
   const navGainPct =
     summary?.navGainSinceGenesisPct ??
     state?.prices.navGainPct ??
-    Math.max(0, (rawNavFloorSol - 1) * 100)
+    derive([rawNavFloorSol], (n) => (n - 1) * 100)
   const liveEpoch = epoch ?? state?.epoch.current ?? 1113
   const rawLiveSlot = Math.max(sse.slot, arenaLiveSlot, slot ?? 0, state?.epoch.slot ?? 0)
   const raw402PerHr = sse.live402PerHr ?? games402PerHr ?? 0
@@ -185,14 +186,15 @@ export function X402GamesStrip({
   const settledExt = sse.settledExt
 
   // 60fps requestAnimationFrame odometer interpolation for smooth dopamine digit rolls
-  const animNavSol = useAnimatedNumber(rawNavFloorSol, 340)
+  const animNavRaw = useAnimatedNumber(rawNavFloorSol ?? 0, 340)
+  const animNavSol = rawNavFloorSol === null ? null : animNavRaw || rawNavFloorSol // the first frame has nothing to animate from
   const animSlot = useAnimatedNumber(rawLiveSlot, 320)
   const anim402PerHr = useAnimatedNumber(raw402PerHr, 360)
   const displaySlot = Math.round(animSlot)
   const display402PerHr = Math.round(anim402PerHr)
 
   const parsedSol = Number(solInput)
-  const estToroOut = Number.isFinite(parsedSol) && parsedSol > 0 && rawNavFloorSol > 0 ? parsedSol / rawNavFloorSol : 0
+  const estToroOut = Number.isFinite(parsedSol) && parsedSol > 0 ? derive([rawNavFloorSol], (n) => parsedSol / n) : 0
   const normalizedSol = Number.isFinite(parsedSol) ? String(parsedSol) : solInput.trim()
 
   const parlayJump = useMemo(() => spotlightToUrl(spotlight), [spotlight])
@@ -290,7 +292,7 @@ export function X402GamesStrip({
   const handleShareFlex = () => {
     const slotBit = displaySlot > 0 ? ` · SLOT #${displaySlot.toLocaleString('en-US')}` : ''
     const txBit = receipt?.txSig ? ` · https://solscan.io/tx/${receipt.txSig}` : ''
-    const flexText = `toroSOL FLOOR ${rawNavFloorSol.toFixed(4)} SOL (+${Math.round(navGainPct)}% REALIZED)${slotBit} · 0% MINT · https://torosol.fun${txBit}`
+    const flexText = `toroSOL FLOOR ${show(rawNavFloorSol, (n) => n.toFixed(4))} SOL (${show(navGainPct, (n) => `${n >= 0 ? '+' : ''}${Math.round(n)}%`)} REALIZED)${slotBit} · 0% MINT · https://torosol.fun${txBit}`
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
       void navigator.clipboard.writeText(flexText).catch(() => {})
     }
@@ -314,10 +316,10 @@ export function X402GamesStrip({
           <div className="x402-floor-row">
             <span className="x402-floor-k">toroSOL FLOOR</span>
             <strong className={`x402-floor-giant ${tickPulseOn ? 'tick-shimmer' : ''}`}>
-              {animNavSol.toFixed(4)} SOL
+              {show(animNavSol, (n) => n.toFixed(4))} SOL
             </strong>
-            <span className="x402-realized-badge">+{Math.round(navGainPct)}% REALIZED</span>
-            <span className="x402-usd-chip">${rawNavFloorUsd.toFixed(2)}</span>
+            <span className="x402-realized-badge">{show(navGainPct, (n) => `${n >= 0 ? '+' : ''}${Math.round(n)}%`)} REALIZED</span>
+            <span className="x402-usd-chip">{show(rawNavFloorUsd, (n) => `$${n.toFixed(2)}`)}</span>
           </div>
 
           <div className="x402-status-pills" aria-label="Live mainnet protocol status">
@@ -425,7 +427,7 @@ export function X402GamesStrip({
           >
             {isConfirmedBurst ? <Check size={15} /> : <Flame size={15} />}
             <span>{ctaStageLabel(mintStage, mintBusy, depositFeeBps)}</span>
-            {estToroOut > 0 && !mintBusy && !isConfirmedBurst && (
+            {estToroOut !== null && estToroOut > 0 && !mintBusy && !isConfirmedBurst && (
               <span className="x402-cta-out">+{estToroOut.toFixed(3)}</span>
             )}
           </button>
@@ -510,7 +512,7 @@ export function X402GamesStrip({
           <span className="x402-slot-num">
             {displaySlot > 0 ? `#${displaySlot.toLocaleString('en-US')}` : 'LIVE'}
           </span>{' '}
-          · {animNavSol.toFixed(4)} SOL
+          · {show(animNavSol, (n) => n.toFixed(4))} SOL
         </span>
         <span className="x402-sync-chip cyan">
           x402 $0.0002 · BASE+SOL USDC

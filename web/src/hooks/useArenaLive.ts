@@ -3,6 +3,7 @@ import { CHAIN } from '../lib/constants'
 import type { ArenaEvent, ArenaEventKind, ArenaState, Vol24hBreakdown } from '../lib/types'
 
 const WS_REFRESH_COOLDOWN_MS = 4_500
+const STATE_MAX_AGE_MS = 15 * 60_000
 
 export function useArenaLive(args: {
   onDetonate: (ev: ArenaEvent, combo: number) => void
@@ -49,10 +50,11 @@ export function useArenaLive(args: {
     try {
       const res = await fetch('/api/state', { cache: 'no-store' })
       if (!res.ok) throw new Error(`State HTTP ${res.status}`)
-      const next = (await res.json()) as ArenaState
+      const next = (await res.json()) as ArenaState & { stale?: boolean }
+      if (next.prices.vol24hSource === 'unavailable') next.prices.vol24hUsd = null
 
       // Client-side retention guard: NEVER let a transient 0 or degraded response wipe a good 24h DEX volume!
-      if (next.prices.vol24hUsd > 0 && next.prices.vol24hSource !== 'unavailable') {
+      if (next.prices.vol24hUsd !== null && next.prices.vol24hUsd > 0 && next.prices.vol24hSource !== 'unavailable') {
         lastGoodVolRef.current = {
           usd: next.prices.vol24hUsd,
           breakdown: next.prices.vol24hBreakdown,
@@ -69,7 +71,7 @@ export function useArenaLive(args: {
       }
 
       setState(next)
-      setError(null)
+      setError(next.stale ? 'showing the last measured values' : null)
       if (next.epoch.slot > 0) setLiveSlot((s) => Math.max(s, next.epoch.slot))
 
       setEvents((prev) => {
@@ -86,6 +88,8 @@ export function useArenaLive(args: {
       })
     } catch (e: any) {
       setError(e?.message || 'RPC sync paused')
+      // Values older than this are no longer shown as the current floor.
+      setState((prev) => (prev && Date.now() - Date.parse(prev.fetchedAt) < STATE_MAX_AGE_MS ? prev : null))
     }
   }, [])
 

@@ -3,16 +3,15 @@ import {
   fetchAssets,
   fetchCandles,
   fetchProtocolEvents,
-  normalizeCandleBar,
   normalizeLaunchedAsset,
   normalizeProtocolEvent,
 } from '../lib/api'
 import { CHAIN } from '../lib/constants'
+import { derive, firstKnown } from '../lib/nullable'
 import type {
   ArenaEvent,
   ArenaState,
   AssetsResponse,
-  CandleBar,
   CandleBurnMarker,
   CandlesResponse,
   CandleTimeframe,
@@ -30,7 +29,7 @@ const TF_SECONDS: Record<CandleTimeframe, number> = {
   '1d': 86400,
 }
 
-function mapArenaEventToProtocolEvent(ev: ArenaEvent, navSol: number): ProtocolEventItem {
+function mapArenaEventToProtocolEvent(ev: ArenaEvent): ProtocolEventItem {
   const kind =
     ev.kind === 'BURN_CRANK' || ev.kind === 'BURN_TO_NAV'
       ? 'BURN'
@@ -56,94 +55,11 @@ function mapArenaEventToProtocolEvent(ev: ArenaEvent, navSol: number): ProtocolE
     amountIn: Math.abs(ev.solDelta || 0),
     amountOut: Math.abs(ev.toroDelta || 0),
     toroBurned: kind === 'BURN' ? Math.abs(ev.toroDelta || 0) : 0,
-    navAfter: navSol,
+    navAfter: null, // today's NAV is not the NAV after this event
     feeBps: kind === 'BURN' ? 200 : 30,
     label: ev.label,
     detail: ev.detail,
     isNew: ev.isNew,
-  }
-}
-
-function deriveLiveFallbackCandles(
-  mint: string,
-  tf: CandleTimeframe,
-  state: ArenaState | null,
-  fleet: FleetTelemetryPayload | null,
-): CandlesResponse | null {
-  if (mint !== CHAIN.TORO_MINT) return null
-  const navHist = fleet?.navHistory ?? []
-  const liveNav = state?.prices.navSol ?? fleet?.summary.navSol ?? 0
-  const liveSpot = state?.pools.solToro.spotSolPerToro ?? liveNav
-  if (liveNav <= 0 && navHist.length === 0) return null
-
-  const stepSec = TF_SECONDS[tf]
-  const buckets = new Map<number, CandleBar>()
-
-  for (let i = 0; i < navHist.length; i++) {
-    const pt = navHist[i]!
-    const tsSec = Math.floor(Date.parse(pt.ts) / 1000)
-    if (!Number.isFinite(tsSec) || tsSec <= 0 || !Number.isFinite(pt.navSol) || pt.navSol <= 0) continue
-    const bucket = Math.floor(tsSec / stepSec) * stepSec
-    const prev = buckets.get(bucket)
-    if (!prev) {
-      buckets.set(bucket, {
-        time: bucket,
-        open: pt.navSol,
-        high: pt.navSol,
-        low: pt.navSol,
-        close: pt.navSol,
-        navFloor: pt.navSol,
-        volSol: 0,
-        volUsd: 0,
-        burnsCount: 0,
-        swapsCount: 0,
-      })
-    } else {
-      prev.high = Math.max(prev.high, pt.navSol)
-      prev.low = Math.min(prev.low, pt.navSol)
-      prev.close = pt.navSol
-      prev.navFloor = Math.max(prev.navFloor, pt.navSol)
-    }
-  }
-
-  if (liveSpot > 0 && liveNav > 0) {
-    const nowBucket = Math.floor(Date.now() / 1000 / stepSec) * stepSec
-    const existing = buckets.get(nowBucket)
-    if (existing) {
-      existing.high = Math.max(existing.high, liveSpot, liveNav)
-      existing.low = Math.min(existing.low, liveSpot, liveNav)
-      existing.close = liveSpot
-      existing.navFloor = Math.max(existing.navFloor, liveNav)
-    } else {
-      const sortedPrev = Array.from(buckets.values()).sort((a, b) => a.time - b.time)
-      const prevClose = sortedPrev[sortedPrev.length - 1]?.close ?? liveNav
-      buckets.set(nowBucket, {
-        time: nowBucket,
-        open: prevClose,
-        high: Math.max(prevClose, liveSpot, liveNav),
-        low: Math.min(prevClose, liveSpot, liveNav),
-        close: liveSpot,
-        navFloor: liveNav,
-        volSol: 0,
-        volUsd: 0,
-        burnsCount: 0,
-        swapsCount: 0,
-      })
-    }
-  }
-
-  const candles = Array.from(buckets.values()).sort((a, b) => a.time - b.time)
-  if (candles.length === 0) return null
-
-  return {
-    mint,
-    tf,
-    source: 'onchain-nav-history',
-    updatedAt: state?.fetchedAt ?? new Date().toISOString(),
-    latestSpotSol: liveSpot > 0 ? liveSpot : liveNav,
-    latestNavFloorSol: liveNav,
-    candles,
-    burnMarkers: [],
   }
 }
 
@@ -171,13 +87,20 @@ export function useIndexerLive(args: {
   tfRef.current = tf
 
   const refreshCandles = useCallback(async (signal?: AbortSignal) => {
+    const unreachable = (prev: CandlesResponse | null): CandlesResponse => {
+      const kept = prev && prev.mint === mint && prev.tf === tf && prev.candles.length > 0 ? prev : null
+      if (kept) return { ...kept, status: 'stale', reason: 'api_unreachable' }
+      return {
+        mint, tf, source: '', updatedAt: '', status: 'unavailable', reason: 'api_unreachable', lastTradeAt: null,
+        latestSpotSol: null, latestNavFloorSol: null, candles: [], burnMarkers: [],
+      }
+    }
     try {
       const data = await fetchCandles(mint, tf, 300, signal)
-      if (data && data.candles.length > 0) {
-        setCandlesRes(data)
-      }
+      if (signal?.aborted) return
+      setCandlesRes((prev) => (data && data.status !== 'unavailable' ? data : data?.reason ? { ...unreachable(prev), reason: data.reason } : unreachable(prev)))
     } catch {
-      // keep previous or live nav fallback
+      if (!signal?.aborted) setCandlesRes(unreachable)
     } finally {
       if (!signal?.aborted) setCandlesLoading(false)
     }
@@ -220,8 +143,8 @@ export function useIndexerLive(args: {
     void refreshCandles(ctrl.signal)
     void refreshEvents(ctrl.signal)
     const timer = window.setInterval(() => {
-      void refreshCandles()
-      void refreshEvents()
+      void refreshCandles(ctrl.signal)
+      void refreshEvents(ctrl.signal)
     }, 22_000)
     return () => {
       ctrl.abort()
@@ -260,31 +183,6 @@ export function useIndexerLive(args: {
         setStreamStatus('SSE LIVE')
       }
 
-      es.addEventListener('candle', (ev) => {
-        try {
-          const parsed = JSON.parse((ev as MessageEvent).data)
-          if (parsed?.mint && parsed.mint !== mintRef.current) return
-          if (parsed?.tf && parsed.tf !== tfRef.current) return
-          const bar = normalizeCandleBar(parsed?.candle ?? parsed)
-          if (!bar) return
-          setCandlesRes((prev) => {
-            if (!prev || prev.mint !== mintRef.current || prev.tf !== tfRef.current) return prev
-            const next = [...prev.candles]
-            const idx = next.findIndex((c) => c.time === bar.time)
-            if (idx >= 0) next[idx] = bar
-            else next.push(bar)
-            next.sort((a, b) => a.time - b.time)
-            return {
-              ...prev,
-              updatedAt: new Date().toISOString(),
-              latestSpotSol: bar.close,
-              latestNavFloorSol: bar.navFloor,
-              candles: next.slice(-320),
-            }
-          })
-        } catch {}
-      })
-
       es.addEventListener('protocol_event', (ev) => {
         try {
           const parsed = JSON.parse((ev as MessageEvent).data)
@@ -313,7 +211,7 @@ export function useIndexerLive(args: {
             const nextAssets = idx >= 0 ? list.map((a, i) => (i === idx ? item : a)) : [item, ...list]
             return {
               updatedAt: new Date().toISOString(),
-              totalToroRigs: prev?.totalToroRigs ?? 51,
+              totalToroRigs: prev?.totalToroRigs ?? 0,
               totalBurntToroSol: prev?.totalBurntToroSol ?? 0,
               assets: nextAssets,
               rigs: prev?.rigs,
@@ -353,59 +251,18 @@ export function useIndexerLive(args: {
     }
   }, [mint, tf])
 
-  // Merge live on-chain fallback if /api/candles hasn't populated yet
-  // Depend on primitive liveNav/liveSpot rather than whole state/fleet objects so unchanged polls never churn references
-  const liveNavForChart = state?.prices.navSol ?? fleet?.summary.navSol ?? 0
-  const liveSpotForChart = state?.pools.solToro.spotSolPerToro ?? 0
-  const fallbackNavHistory = fleet?.navHistory
-  const effectiveCandles: CandlesResponse | null = useMemo(() => {
-    if (candlesRes && candlesRes.mint === mint && candlesRes.tf === tf && candlesRes.candles.length > 0) {
-      // Live-patch the latest bar with current mainnet NAV/spot only if values actually moved
-      if (mint === CHAIN.TORO_MINT && liveNavForChart > 0 && liveSpotForChart > 0) {
-        const last = candlesRes.candles[candlesRes.candles.length - 1]
-        if (last) {
-          const nextHigh = Math.max(last.high, liveSpotForChart)
-          const nextLow = Math.min(last.low, liveSpotForChart)
-          const nextFloor = Math.max(last.navFloor, liveNavForChart)
-          if (
-            Math.abs(last.close - liveSpotForChart) < 1e-9 &&
-            Math.abs(last.high - nextHigh) < 1e-9 &&
-            Math.abs(last.low - nextLow) < 1e-9 &&
-            Math.abs(last.navFloor - nextFloor) < 1e-9
-          ) {
-            return candlesRes
-          }
-          const updatedLast: CandleBar = {
-            ...last,
-            close: liveSpotForChart,
-            high: nextHigh,
-            low: nextLow,
-            navFloor: nextFloor,
-          }
-          return {
-            ...candlesRes,
-            latestSpotSol: liveSpotForChart,
-            latestNavFloorSol: liveNavForChart,
-            candles: [...candlesRes.candles.slice(0, -1), updatedLast],
-          }
-        }
-      }
-      return candlesRes
-    }
-    return deriveLiveFallbackCandles(mint, tf, state, fleet)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [candlesRes, mint, tf, liveNavForChart, liveSpotForChart, fallbackNavHistory])
+  // Bars come from /api/candles only. The server marks them stale or unavailable itself.
+  const effectiveCandles = candlesRes && candlesRes.mint === mint && candlesRes.tf === tf ? candlesRes : null
 
   // Merge live WebSocket / RPC events with /api/events without duplicates
   const mergedEvents: ProtocolEventItem[] = useMemo(() => {
-    const navSol = state?.prices.navSol ?? fleet?.summary.navSol ?? 0
     const byKey = new Map<string, ProtocolEventItem>()
     for (const ev of eventsRaw) {
       byKey.set(`${ev.sig}:${ev.ixIndex}`, ev)
     }
     if (mint === CHAIN.TORO_MINT) {
       for (const aev of arenaEvents) {
-        const mapped = mapArenaEventToProtocolEvent(aev, navSol)
+        const mapped = mapArenaEventToProtocolEvent(aev)
         const key = `${mapped.sig}:0`
         if (!byKey.has(key)) byKey.set(key, mapped)
       }
@@ -413,7 +270,7 @@ export function useIndexerLive(args: {
     return Array.from(byKey.values())
       .sort((a, b) => (b.blockTime - a.blockTime) || (b.slot - a.slot))
       .slice(0, 100)
-  }, [eventsRaw, arenaEvents, mint, state?.prices.navSol, fleet?.summary.navSol])
+  }, [eventsRaw, arenaEvents, mint])
 
   // Synthesize burn markers on chart from mergedEvents if candlesRes didn't supply them
   const burnMarkers: CandleBurnMarker[] = useMemo(() => {
@@ -439,22 +296,21 @@ export function useIndexerLive(args: {
 
   // Ensure live mainnet toroSOL is always present & fresh in the assets list (zero mock data)
   const assets: LaunchedAssetItem[] = useMemo(() => {
-    const liveNav = state?.prices.navSol ?? fleet?.summary.navSol ?? 2.12
-    const liveSpot = state?.pools.solToro.spotSolPerToro ?? liveNav
-    const liveTvlSol = state?.backing.tvlSol ?? fleet?.summary.holosolStakedSol ?? 20.1
-    const liveVol24h = state?.prices.vol24hUsd ?? 0
-    const liveT22Bps = state?.backing.transferFeeBps ?? 200
-    const burntEst = Math.max(
-      totalBurntToroSol,
-      fleet?.empireEngines?.harvesterAndJackpots.burnToNavTotalSol
-        ? fleet.empireEngines.harvesterAndJackpots.burnToNavTotalSol / Math.max(1, liveNav)
-        : 1.62,
-    )
+    const fromApi = assetsRes?.assets ?? []
+    const apiToro = fromApi.find((a) => a.mint === CHAIN.TORO_MINT)
+    // A failed newer read (null) falls through to the next measured source, never to a fixed number.
+    const liveNav = firstKnown(state?.prices.navSol, apiToro?.navFloorSol, fleet?.summary.navSol)
+    const liveSpot = firstKnown(state?.pools.solToro.spotSolPerToro || null, apiToro?.spotPriceSol)
+    const liveTvlSol = firstKnown(state?.backing.tvlSol, apiToro?.tvlSol)
+    const liveVol24h = firstKnown(state?.prices.vol24hUsd, apiToro?.vol24hUsd)
+    const liveT22Bps = state?.backing.transferFeeBps ?? apiToro?.currentFeeBps ?? 200
+    const burntEst = Math.max(totalBurntToroSol, apiToro?.totalToroSolBurned ?? 0)
     const sparkline = (fleet?.navHistory ?? [])
       .slice(-24)
       .map((p) => p.navSol)
-      .filter((x) => Number.isFinite(x) && x > 0)
+      .filter((x): x is number => x !== null && Number.isFinite(x) && x > 0)
 
+    const gainPct = derive([liveNav], (n) => Number(((n - 1) * 100).toFixed(2)))
     const liveToroAsset: LaunchedAssetItem = {
       mint: CHAIN.TORO_MINT,
       symbol: 'toroSOL',
@@ -467,7 +323,7 @@ export function useIndexerLive(args: {
       currentFeeBps: liveT22Bps,
       navFloorSol: liveNav,
       spotPriceSol: liveSpot,
-      premiumBps: liveNav > 0 ? Math.round(((liveSpot / liveNav) - 1) * 10_000) : 0,
+      premiumBps: derive([liveSpot, liveNav], (x, n) => (n > 0 ? Math.round((x / n - 1) * 10_000) : NaN)),
       tvlSol: liveTvlSol,
       vol24hUsd: liveVol24h,
       totalBurned: burntEst,
@@ -477,31 +333,26 @@ export function useIndexerLive(args: {
       liveOnChain: true,
       imageUrl: 'https://torosol.fun/toro-logo.png',
       sparkline: sparkline.length >= 2 ? sparkline : undefined,
-      floorGainPct: Number(((liveNav - 1) * 100).toFixed(2)),
+      floorGainPct: gainPct,
     }
 
-    const fromApi = assetsRes?.assets ?? []
-    if (fromApi.length === 0) return [liveToroAsset]
-
-    let foundToro = false
-    const merged = fromApi.map((a) => {
-      if (a.mint === CHAIN.TORO_MINT) {
-        foundToro = true
-        return {
-          ...a,
-          navFloorSol: liveNav > 0 ? liveNav : a.navFloorSol,
-          spotPriceSol: liveSpot > 0 ? liveSpot : a.spotPriceSol,
-          tvlSol: liveTvlSol > 0 ? liveTvlSol : a.tvlSol,
-          vol24hUsd: liveVol24h > 0 ? liveVol24h : a.vol24hUsd,
-          currentFeeBps: liveT22Bps > 0 ? liveT22Bps : a.currentFeeBps,
-          totalToroSolBurned: Math.max(a.totalToroSolBurned, burntEst),
-          sparkline: a.sparkline && a.sparkline.length >= 2 ? a.sparkline : liveToroAsset.sparkline,
-          floorGainPct: liveNav > 0 ? Number(((liveNav - 1) * 100).toFixed(2)) : a.floorGainPct,
-        }
-      }
-      return a
-    })
-    return foundToro ? merged : [liveToroAsset, ...merged]
+    if (!apiToro) return [liveToroAsset, ...fromApi]
+    return fromApi.map((a) =>
+      a.mint === CHAIN.TORO_MINT
+        ? {
+            ...a,
+            navFloorSol: liveNav,
+            spotPriceSol: liveSpot,
+            premiumBps: liveToroAsset.premiumBps,
+            tvlSol: liveTvlSol,
+            vol24hUsd: liveVol24h,
+            currentFeeBps: liveT22Bps,
+            totalToroSolBurned: burntEst,
+            sparkline: a.sparkline && a.sparkline.length >= 2 ? a.sparkline : liveToroAsset.sparkline,
+            floorGainPct: gainPct,
+          }
+        : a,
+    )
   }, [assetsRes, state, fleet, totalBurntToroSol])
 
   const effectiveTotalBurnt = useMemo(() => {
@@ -512,7 +363,6 @@ export function useIndexerLive(args: {
   const totalToroRigs = Math.max(
     assetsRes?.totalToroRigs ?? 0,
     fleet?.empireEngines?.keeper.activeToroRigs ?? 0,
-    51,
   )
 
   return {

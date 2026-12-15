@@ -1,3 +1,4 @@
+import { byKnownDesc, derive, firstKnown, show } from '../lib/nullable'
 import { useMemo } from 'react'
 import { PlusCircle, Search } from 'lucide-react'
 import { CHAIN, formatUsd } from '../lib/constants'
@@ -17,35 +18,19 @@ function getAggroColor(preset: AggroPresetKey): string {
   return AGGRO_PRESETS[preset]?.accent || '#ffb800'
 }
 
-function computeFloorGainPct(asset: LaunchedAssetItem): number {
-  if (typeof asset.floorGainPct === 'number' && Number.isFinite(asset.floorGainPct)) {
-    return asset.floorGainPct
-  }
-  return asset.navFloorSol > 0 ? Number(((asset.navFloorSol - 1) * 100).toFixed(2)) : 0
-}
+const computeFloorGainPct = (asset: LaunchedAssetItem): number | null =>
+  firstKnown(asset.floorGainPct, derive([asset.navFloorSol], (n) => Number(((n - 1) * 100).toFixed(2))))
 
+/** Measured points only. An asset without history has no line. */
 function buildSparklinePoints(asset: LaunchedAssetItem): { floor: number[]; spot: number[] } {
-  if (Array.isArray(asset.sparkline) && asset.sparkline.length >= 2) {
-    const floor = asset.sparkline
-    if (Array.isArray(asset.spotSparkline) && asset.spotSparkline.length === floor.length) {
-      return { floor, spot: asset.spotSparkline }
-    }
-    const mult = 1 + Math.max(0, asset.premiumBps || 0) / 10_000
-    const spot = floor.map((v) => Number((v * mult).toFixed(6)))
-    return { floor, spot }
-  }
-  const endFloor = Math.max(1, asset.navFloorSol || 1)
-  const startFloor = Math.min(1, endFloor)
-  const endSpot = Math.max(endFloor, asset.spotPriceSol || endFloor)
-  return {
-    floor: [startFloor, endFloor],
-    spot: [Math.min(1, endSpot), endSpot],
-  }
+  const real = (xs: number[] | undefined) => (Array.isArray(xs) && xs.length >= 2 ? xs : [])
+  return { floor: real(asset.sparkline), spot: real(asset.spotSparkline) }
 }
 
 function FloorSpotSparkline({ asset, idSuffix }: { asset: LaunchedAssetItem; idSuffix: string }) {
   const { floor, spot } = useMemo(() => buildSparklinePoints(asset), [asset])
   const all = [...floor, ...spot]
+  if (all.length === 0) return <div className="d4-spark-none">No history</div>
   const minV = Math.min(...all) * 0.995
   const maxV = Math.max(...all) * 1.005
   const span = Math.max(1e-6, maxV - minV)
@@ -128,15 +113,13 @@ export function ExploreDiscoveryView(props: ExploreDiscoveryViewProps) {
     })
 
     list.sort((a, b) => {
-      if (showFilterBar && sort === 'tvl') return (b.tvlSol || 0) - (a.tvlSol || 0)
+      if (showFilterBar && sort === 'tvl') return byKnownDesc(a.tvlSol, b.tvlSol)
       if (showFilterBar && sort === 'burned') return (b.totalToroSolBurned || 0) - (a.totalToroSolBurned || 0)
       if (showFilterBar && sort === 'new') return (b.createdSlot || 0) - (a.createdSlot || 0)
-      return computeFloorGainPct(b) - computeFloorGainPct(a)
+      return byKnownDesc(computeFloorGainPct(a), computeFloorGainPct(b))
     })
     return list
   }, [assets, kind, aggro, query, sort, showFilterBar])
-
-  const safeSolUsd = solUsd > 0 ? solUsd : 72.15
 
   return (
     <section className="d4-explore-shell" aria-label="Tokens">
@@ -230,8 +213,8 @@ export function ExploreDiscoveryView(props: ExploreDiscoveryViewProps) {
             const gainPct = computeFloorGainPct(a)
             const floorText =
               a.kind === 'WRAPPED_SPL_T22'
-                ? `${a.navFloorSol.toFixed(2)}x`
-                : `${a.navFloorSol.toFixed(2)} SOL`
+                ? show(a.navFloorSol, (n) => `${n.toFixed(2)}x`)
+                : show(a.navFloorSol, (n) => `${n.toFixed(2)} SOL`)
             return (
               <div
                 key={a.mint}
@@ -251,7 +234,7 @@ export function ExploreDiscoveryView(props: ExploreDiscoveryViewProps) {
                     <AssetAvatar asset={a} />
                     <strong className="d4-card-sym">{a.symbol}</strong>
                   </div>
-                  <span className="d4-floor-badge">+{gainPct.toFixed(1)}%</span>
+                  <span className="d4-floor-badge">{show(gainPct, (n) => `${n >= 0 ? '+' : ''}${n.toFixed(1)}%`)}</span>
                 </div>
 
                 <div className="d4-spark-box">
@@ -265,7 +248,7 @@ export function ExploreDiscoveryView(props: ExploreDiscoveryViewProps) {
                     </span>
                     <span className="muted">·</span>
                     <span>
-                      TVL <strong>{formatUsd(a.tvlSol * safeSolUsd, 0)}</strong>
+                      TVL <strong>{formatUsd(derive([a.tvlSol, solUsd], (t, p) => t * p), 0)}</strong>
                     </span>
                   </div>
                   <button

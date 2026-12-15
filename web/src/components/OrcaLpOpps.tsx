@@ -1,3 +1,4 @@
+import { byKnownDesc, show } from '../lib/nullable'
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { Keypair } from '@solana/web3.js'
 import {
@@ -51,9 +52,9 @@ export interface OrcaLpWalletProp {
 
 export interface OrcaLpOppsProps {
   wallet: OrcaLpWalletProp
-  navSol?: number
-  solUsd?: number
-  vol24hUsd?: number
+  navSol: number
+  solUsd: number
+  vol24hUsd: number | null
   toroTransferFeeBps?: number
   fleetPools?: FleetPoolRow[]
   onTxConfirmed?: (evt: {
@@ -82,14 +83,15 @@ function fmtNum(v: number, dp = 4): string {
 
 export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
   wallet,
-  navSol = 1.281,
-  solUsd = 72.5,
-  vol24hUsd = 6200,
+  navSol,
+  solUsd,
+  vol24hUsd,
   toroTransferFeeBps = 200,
   fleetPools,
   onTxConfirmed,
 }) => {
   // Live on-chain Orca pool hydration + merged fleet telemetry
+  const [poolsLive, setPoolsLive] = useState(false)
   const [livePools, setLivePools] = useState<OrcaLpPoolMeta[]>(CURATED_ORCA_POOLS)
   const [poolsRefreshing, setPoolsRefreshing] = useState(false)
 
@@ -97,7 +99,8 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
     setPoolsRefreshing(true)
     try {
       const fetched = await fetchLiveLpPools()
-      setLivePools(fetched)
+      if (fetched) setLivePools(fetched)
+      setPoolsLive(fetched !== null)
     } finally {
       setPoolsRefreshing(false)
     }
@@ -156,7 +159,7 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
           (a, b) =>
             Number((b.rigTier ?? 99) <= 7) - Number((a.rigTier ?? 99) <= 7) ||
             (a.rigTier ?? 99) - (b.rigTier ?? 99) ||
-            b.tvlUsd - a.tvlUsd,
+            byKnownDesc(a.tvlUsd, b.tvlUsd),
         ),
     [allPools],
   )
@@ -363,6 +366,10 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
       const { pool, quote, autoMintToroSol, setBusy, setBanner } = args
       if (!wallet.connected || !wallet.address) {
         wallet.openConnectModal()
+        return
+      }
+      if (!poolsLive) {
+        setBanner({ tone: 'err', text: 'Live pool price unavailable, so no deposit was built. Try again shortly.' })
         return
       }
       if (quote.liquidity <= 0n) {
@@ -930,9 +937,9 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
               <span className="lp-quote-v emerald">{solQuote.lpSharePct.toFixed(2)}% of active L</span>
             </div>
             <div className="lp-quote-row">
-              <span className="lp-quote-k">Est. Daily LP Fees / APR (at {formatUsd(Math.max(vol24hUsd, 5500), 0)}/d)</span>
+              <span className="lp-quote-k">Est. Daily LP Fees / APR (at {formatUsd(vol24hUsd, 0)}/d)</span>
               <span className="lp-quote-v emerald">
-                {formatUsd(solQuote.estDailyFeesUsd, 2)}/day · {solQuote.estAprPct.toFixed(0)}% APR
+                {formatUsd(solQuote.estDailyFeesUsd, 2)}/day · {show(solQuote.estAprPct, (n) => n.toFixed(0))}% APR
               </span>
             </div>
           </div>
@@ -1223,7 +1230,7 @@ export const OrcaLpOpps: React.FC<OrcaLpOppsProps> = ({
                 {BigInt(usdcToroPool.liquidity || '0') > 0n ? 'Est. Daily LP Yield' : 'Est. Reactivated Yield'}
               </span>
               <span className="lp-quote-v emerald">
-                {formatUsd(usdcQuote.estDailyFeesUsd, 2)}/day · {usdcQuote.estAprPct.toFixed(0)}% APR
+                {formatUsd(usdcQuote.estDailyFeesUsd, 2)}/day · {show(usdcQuote.estAprPct, (n) => n.toFixed(0))}% APR
               </span>
             </div>
           </div>

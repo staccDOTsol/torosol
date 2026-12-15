@@ -1,3 +1,4 @@
+import { derive, show } from './lib/nullable'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
@@ -460,11 +461,11 @@ export function App() {
         aggroPreset: 'MostAggro',
         feeMode: 'AutoTwap',
         currentFeeBps: state?.backing.transferFeeBps ?? 500,
-        navFloorSol: state?.prices.navSol ?? 3.2849,
-        spotPriceSol: state?.pools.solToro.spotSolPerToro ?? state?.prices.navSol ?? 3.4649,
-        premiumBps: 548,
-        tvlSol: state?.backing.tvlSol ?? 23.69,
-        vol24hUsd: state?.prices.vol24hUsd ?? 0,
+        navFloorSol: state?.prices.navSol ?? null,
+        spotPriceSol: state?.pools.solToro.spotSolPerToro || null,
+        premiumBps: null,
+        tvlSol: state?.backing.tvlSol ?? null,
+        vol24hUsd: state?.prices.vol24hUsd ?? null,
         totalBurned: indexer.totalBurntToroSol,
         totalToroSolBurned: indexer.totalBurntToroSol,
         creator: CHAIN.OPERATOR,
@@ -474,15 +475,16 @@ export function App() {
     )
   }, [indexer.assets, indexer.totalBurntToroSol, activeTerminalMint, state])
 
-  const navSol = state?.prices.navSol ?? fleetData.fleet?.summary.navSol ?? 3.2849
-  const solUsd = state?.prices.solUsd ?? 57.5
+  const navSol = state?.prices.navSol ?? fleetData.fleet?.summary.navSol ?? null
+  const solUsd = state?.prices.solUsd ?? null
+  const usd = (sol: number | null) => formatUsd(derive([sol, solUsd], (x, p) => x * p))
   const solAmtNum = Number(solInput)
-  const estToroOut = Number.isFinite(solAmtNum) && solAmtNum > 0 && navSol > 0 ? solAmtNum / navSol : 0
+  const estToroOut = Number.isFinite(solAmtNum) && solAmtNum > 0 ? derive([navSol], (n) => solAmtNum / n) : 0
   const redeemAmtNum = Number(redeemInput)
   const estRedeemSolOut = redeemQuote
     ? redeemQuote.estSolOut
     : Number.isFinite(redeemAmtNum) && redeemAmtNum > 0
-      ? redeemAmtNum * navSol * 0.995
+      ? derive([navSol], (n) => redeemAmtNum * n * 0.995)
       : 0
   const applySolBalanceFrac = (frac: number) => {
     if (wallet.solBalance === null || wallet.solBalance <= 0) return
@@ -503,7 +505,7 @@ export function App() {
     .reduce((acc, s) => acc + s.sol, 0)
   const reserveSol = state?.backing.reserveSol ?? 0
   const totalStakeBar = Math.max(1e-4, holoSol + coolSol + reserveSol)
-  const vol24hUsd = state?.prices.vol24hUsd ?? 0
+  const vol24hUsd = state?.prices.vol24hUsd ?? null
 
   const lpWalletProp = {
     address: wallet.connected?.address ?? null,
@@ -893,7 +895,7 @@ export function App() {
                               {wallet.solBalance !== null
                                 ? `Bal: ${wallet.solBalance.toFixed(3)} SOL`
                                 : Number.isFinite(solAmtNum) && solAmtNum > 0
-                                  ? formatUsd(solAmtNum * solUsd)
+                                  ? usd(solAmtNum)
                                   : '$0.00'}
                             </span>
                           </div>
@@ -931,9 +933,9 @@ export function App() {
                         <div className="d4-out-pill">
                           <span>You receive</span>
                           <strong className="pos">
-                            {estToroOut.toFixed(4)} toroSOL
-                            {estToroOut > 0 && (
-                              <small className="d4-out-usd"> ({formatUsd(estToroOut * navSol * solUsd)})</small>
+                            {show(estToroOut, (n) => n.toFixed(4))} toroSOL
+                            {estToroOut !== null && estToroOut > 0 && (
+                              <small className="d4-out-usd"> ({usd(solAmtNum)})</small>
                             )}
                           </strong>
                         </div>
@@ -970,7 +972,7 @@ export function App() {
                               {wallet.toroBalance !== null
                                 ? `Bal: ${wallet.toroBalance.toFixed(3)}`
                                 : Number.isFinite(redeemAmtNum) && redeemAmtNum > 0
-                                  ? formatUsd(redeemAmtNum * navSol * solUsd)
+                                  ? usd(derive([navSol], (n) => redeemAmtNum * n))
                                   : '$0.00'}
                             </span>
                           </div>
@@ -1006,9 +1008,9 @@ export function App() {
                         <div className="d4-out-pill">
                           <span>You receive</span>
                           <strong className="pos">
-                            {estRedeemSolOut.toFixed(4)} SOL
-                            {estRedeemSolOut > 0 && (
-                              <small className="d4-out-usd"> ({formatUsd(estRedeemSolOut * solUsd)})</small>
+                            {show(estRedeemSolOut, (n) => n.toFixed(4))} SOL
+                            {estRedeemSolOut !== null && estRedeemSolOut > 0 && (
+                              <small className="d4-out-usd"> ({usd(estRedeemSolOut)})</small>
                             )}
                           </strong>
                         </div>
@@ -1267,12 +1269,14 @@ export function App() {
               walletConnected={Boolean(wallet.connected)}
               onOpenConnectWallet={() => setShowWalletPicker(true)}
               onSignAndBroadcast={wallet.signAndBroadcast}
-              lpSection={
+              lpSection={navSol === null || solUsd === null ? (
+                <div className="card" data-testid="lp-unavailable"><span className="micro-tag">LP UNAVAILABLE · no live price</span></div>
+              ) : (
                 <OrcaLpOpps
                   wallet={lpWalletProp}
                   navSol={navSol}
                   solUsd={solUsd}
-                  vol24hUsd={vol24hUsd > 0 ? vol24hUsd : 6200}
+                  vol24hUsd={vol24hUsd}
                   toroTransferFeeBps={state?.backing.transferFeeBps ?? 200}
                   fleetPools={fleetData.fleet?.pools}
                   onTxConfirmed={(evt) => {
@@ -1293,7 +1297,7 @@ export function App() {
                     void wallet.refreshBalances()
                   }}
                 />
-              }
+              )}
             />
           )}
 

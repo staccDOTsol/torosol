@@ -4,7 +4,6 @@ import { join } from 'node:path'
 import { ADDR } from '../functions/api/_shared'
 import { calcT22OrcaTokenMax, handlePrepareCreate } from '../functions/api/prepare-create'
 import { resolveWrapVaultOnChain } from '../functions/api/prepare-wrap-trade'
-import { buildHonestPostGenesisCandles } from '../functions/api/candles'
 import {
   isDeadProgramSymbol,
   isLivePlayableAsset,
@@ -55,66 +54,6 @@ describe('Wave 4 & 5: TradingView (#1113), Zero-GPA MintAuthority (#1134), Hones
     expect(vault).not.toBeNull()
     expect(vault?.programId).toBe(ADDR.TORO_PROTOCOL_V2_PROGRAM)
     expect(vault?.wrappedMint).toBe('BiFTmLPu1jvfv3tJ6QLYBTDCHaDTG42sxZL6FAjgdk7w')
-  })
-
-  it('emits strictly honest post-genesis candles with 0 synthetic pre-launch bars (#1136)', () => {
-    const nowSec = 1_776_000_000
-    // 1. Brand-new coin launched 20s ago -> EXACTLY 1 bar (open=1.0, close=1.052692)
-    const fresh = buildHonestPostGenesisCandles({
-      existingCandles: [],
-      doWrapEvents: [{ tsMs: (nowSec - 20) * 1000, backing: 1.0, amountIn: 0.1, kind: 'LAUNCH' }],
-      tfSec: 900,
-      nowSec,
-      liveFloor: 1.052692,
-      liveSpot: 1.052692,
-      limit: 300,
-    })
-    expect(fresh.length).toBe(1)
-    expect(fresh[0]!.open).toBe(1)
-    expect(fresh[0]!.high).toBeCloseTo(1.052692, 5)
-    expect(fresh[0]!.low).toBe(1)
-    expect(fresh[0]!.close).toBeCloseTo(1.052692, 5)
-
-    // 2. 30-min-old coin on 15m -> at most 3 bars, quiet middle bucket strictly flat with 0 volume
-    const aged = buildHonestPostGenesisCandles({
-      existingCandles: [],
-      doWrapEvents: [
-        { tsMs: (nowSec - 1800) * 1000, backing: 1.0, amountIn: 1.0, kind: 'LAUNCH' },
-      ],
-      tfSec: 900,
-      nowSec,
-      liveFloor: 1.02,
-      liveSpot: 1.02,
-      limit: 300,
-    })
-    expect(aged.length).toBeGreaterThanOrEqual(2)
-    expect(aged.length).toBeLessThanOrEqual(3)
-    // 3. On-chain getSignaturesForAddress genesis anchor (e.g. 9XNZc3f2: genesis 1797214225 -> lift 1797214227 -> 1.067251) (#1143)
-    const sigBars = buildHonestPostGenesisCandles({
-      existingCandles: [],
-      doWrapEvents: [],
-      sigGenesisSec: 1797214225,
-      sigLiftSec: 1797214227,
-      sigTxCount: 3,
-      tfSec: 60,
-      nowSec: 1797215220,
-      liveFloor: 1.067251,
-      liveSpot: 1.067251,
-      limit: 300,
-    })
-    expect(sigBars[0]!.time).toBe(1797214200)
-    expect(sigBars[0]!.open).toBe(1)
-    expect(sigBars[0]!.close).toBe(1)
-    expect(sigBars[1]!.time).toBe(1797214260)
-    expect(sigBars[1]!.open).toBe(1)
-    expect(sigBars[1]!.high).toBeCloseTo(1.067251, 5)
-    expect(sigBars[1]!.close).toBeCloseTo(1.067251, 5)
-    expect(sigBars[sigBars.length - 1]!.close).toBeCloseTo(1.067251, 5)
-    expect(sigBars.every((b) => b.time >= 1797214200)).toBe(true)
-
-    const tvSrc = readFileSync(join(import.meta.dir, '..', 'src', 'components', 'TradingViewWrapChart.tsx'), 'utf8')
-    expect(tvSrc).toContain("'mainSeriesProperties.style': 3")
-    expect(tvSrc).toContain('#10B981')
   })
 
   it('strictly hides ALL dead 62c8kgj1 coins and dead rigs on /wrap* (#1132)', () => {

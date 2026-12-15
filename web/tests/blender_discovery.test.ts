@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from 'bun:test'
 import { PublicKey, Transaction } from '@solana/web3.js'
 import { BLENDER_ACCOUNT_DISC, resetBlenderDiscoverCacheForTest } from '../functions/api/blender'
-import { ADDR } from '../functions/api/_shared'
-import { BLENDER_MAINNET_ACCOUNTS, BLENDER_VAULTS_PROGRAM_ID } from '../src/lib/blenderInteropMath'
+import { ADDR, resetRpcCircuitBreakersForTest } from '../functions/api/_shared'
+import { BLENDER_BINARY_PROGRAM_ID, BLENDER_MAINNET_ACCOUNTS, BLENDER_VAULTS_PROGRAM_ID } from '../src/lib/blenderInteropMath'
 import worker, { type Env } from '../src/worker'
 
 const origin = 'https://torosol.fun'
@@ -23,6 +23,8 @@ function rpc(replies: (method: string, params: any[]) => unknown) {
 
 beforeEach(() => {
   resetBlenderDiscoverCacheForTest()
+  // Earlier files leave endpoints in cooldown, which made these tests depend on file order.
+  resetRpcCircuitBreakersForTest()
 })
 
 afterEach(() => {
@@ -79,6 +81,23 @@ test('a non-default deposit Blink preserves its vault, decimals and required sho
   expect(ix.data.readBigUInt64LE(9)).toBe(9n)
   expect(ix.keys[15].pubkey.equals(PublicKey.findProgramAddressSync([Buffer.from('perp_pos'), market.toBuffer(), short.toBuffer()], venue)[0])).toBe(true)
   expect(ix.keys[16].pubkey.equals(PublicKey.findProgramAddressSync([Buffer.from('short_qvault'), short.toBuffer()], program)[0])).toBe(true)
+})
+
+test('one unread program is unknown, not zero, and the answer is not cached', async () => {
+  rpc((method, params) => {
+    if (method === 'getMultipleAccounts') return { value: params[0].map(() => null) }
+    return params[0] === BLENDER_BINARY_PROGRAM_ID ? null : []
+  })
+  for (let i = 0; i < 2; i++) {
+    const res = await request('/api/blender/discover')
+    const json = (await res.json()) as any
+    expect(json.degraded).toBe(true)
+    expect(json.cached).toBe(false)
+    expect(json.counts.binaryMarkets).toBeNull()
+    expect(json.counts.total).toBeNull()
+    expect(json.counts.vaults).toBe(0)
+    expect(res.headers.get('Cache-Control')).toBe('no-store')
+  }
 })
 
 test('discovery reports a provider failure and retries before caching a genuinely empty listing', async () => {

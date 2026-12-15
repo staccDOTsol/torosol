@@ -3,6 +3,7 @@
 // 5s Cloudflare caches.default edge cache, ZERO KV writes, ZERO custodial keys!
 // Points searchers directly to POST /api/prepare-crank and `npx @staccdot/toro-keeper`.
 
+import { derive } from '../../src/lib/nullable'
 import {
   ADDR,
   base64ToBytes,
@@ -56,7 +57,7 @@ export interface SearcherBountyItem {
   inRange: boolean | null
   oorTicks: number
   dutchAuction: DutchAuctionState | null
-  navFloor: number
+  navFloor: number | null
   currentFeeBps: number
   nextEpochFeeBps: number | null
   nextFeeEpoch: number | null
@@ -280,7 +281,7 @@ export async function handleGetBounties(env: WorkerEnv): Promise<BountiesApiResp
       inRange,
       oorTicks,
       dutchAuction,
-      navFloor: roundNum(a.navFloorSol, 6),
+      navFloor: derive([a.navFloorSol], (n) => roundNum(n, 6)),
       currentFeeBps: a.currentFeeBps,
       nextEpochFeeBps: a.nextEpochFeeBps ?? null,
       nextFeeEpoch: a.nextFeeEpoch ?? null,

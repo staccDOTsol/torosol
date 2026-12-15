@@ -232,7 +232,7 @@ describe('[mcp-blinks-polish] MCP burn tools, ProtocolConfig offsets, GET /mcp 4
     expect(card.status).toBe(200)
     expect(card.headers.get('Content-Type')).toContain('application/json')
     const cardJson = (await card.json()) as any
-    expect(cardJson.serverInfo.name).toBe('torosol-mcp')
+    expect(cardJson.serverInfo.name).toBe('xyz.holosol/torosol')
     expect(cardJson.transport).toEqual({ type: 'streamable-http', endpoint: 'https://torosol.fun/mcp' })
     expect(cardJson.tools.length).toBe(MCP_TOOLS.length)
     expect(buildMcpServerCard().authentication.required).toBe(false)

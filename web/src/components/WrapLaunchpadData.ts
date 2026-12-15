@@ -1,3 +1,4 @@
+import { derive, finiteOrNull, firstKnown } from '../lib/nullable'
 import { useEffect, useRef, useState } from 'react'
 import { CHAIN } from '../lib/constants'
 import type { LaunchedAssetItem, ProtocolEventItem } from '../lib/types'
@@ -40,8 +41,9 @@ export interface LaunchpadDish {
   wrappedSymbol: string
   name: string
   kind: 'TOROSOL' | 'WRAPPED_SPL_T22' | 'LAUNCHED_LST'
-  backing: number
-  boostPct: number
+  /** Null = escrow or supply not read. */
+  backing: number | null
+  boostPct: number | null
   cookFeeBps: number
   uncookFeeBps: number
   transferFeeBps: number
@@ -51,7 +53,7 @@ export interface LaunchpadDish {
   creatorHarvestBps: number
   roundTripPct: number
   breakEvenPct: number
-  tvlSol: number
+  tvlSol: number | null
   totalBurned: number
   totalToroSolBurned: number
   createdSlot: number
@@ -265,18 +267,12 @@ export function isLivePlayableAsset(a: LaunchedAssetItem, freshMints?: Set<strin
 
 export function assetToDish(
   a: LaunchedAssetItem,
-  toroNavSol: number,
+  toroNavSol: number | null,
   freshMints: Set<string>,
 ): LaunchpadDish {
   const isToro = a.mint === CHAIN.TORO_MINT || a.kind === 'TOROSOL'
-  const backing = isToro
-    ? Math.max(1, toroNavSol || a.navFloorSol || 3.285)
-    : Math.max(1, a.navFloorSol > 0 ? a.navFloorSol : 1 + (a.floorGainPct || 0) / 100)
-  const boostPct = isToro
-    ? (backing - 1) * 100
-    : (a.floorGainPct ?? 0) > 0
-      ? Number(a.floorGainPct)
-      : Math.max(0, (backing - 1) * 100)
+  const backing = isToro ? firstKnown(toroNavSol, a.navFloorSol) : a.navFloorSol
+  const boostPct = derive([backing], (b) => (b - 1) * 100)
 
   const cookFeeBps = isToro
     ? 0
@@ -332,14 +328,14 @@ export function assetToDish(
     creatorHarvestBps,
     roundTripPct,
     breakEvenPct,
-    tvlSol: Number(a.tvlSol ?? 0),
+    tvlSol: a.tvlSol,
     totalBurned: Number(a.totalBurned ?? 0),
     totalToroSolBurned: Number(a.totalToroSolBurned ?? 0),
     createdSlot: Number(a.createdSlot ?? 0),
     creator: a.creator || '',
     pool: a.torosolPool || '',
     wrapDepth: Math.max(1, Number(a.wrapDepth ?? 1)),
-    sparkline: Array.isArray(a.sparkline) && a.sparkline.length >= 2 ? a.sparkline : [1, backing],
+    sparkline: Array.isArray(a.sparkline) && a.sparkline.length >= 2 ? a.sparkline : [],
     colors: paletteForSymbol(a.symbol || rawSymbol, isToro ? CHAIN.TORO_MINT : underlyingMint),
     isNewStreamed: freshMints.has(a.mint),
     isFlagship: isToro,
@@ -360,7 +356,7 @@ export interface DirectCoinMintInfo {
   wrapEngine?: 'toro_protocol_v2' | 'wrap_nav_pinocchio' | null
   underlyingMint?: string | null
   underlyingSymbol?: string | null
-  backing?: number
+  backing?: number | null
   wrapDepth?: number
   programId?: string
 }
@@ -397,8 +393,8 @@ export function buildDirectCoinDish(
   const isV2 =
     progId === '62sN5ruWpmEssLxmfwgvEPpsE9oAcUAhJgtWeDdNahHP' ||
     mintInfo?.wrapEngine === 'toro_protocol_v2'
-  const backing = Math.max(1, Number(tradeQuote?.quote?.backing ?? mintInfo?.backing ?? 1) || 1)
-  const boostPct = Math.max(0, (backing - 1) * 100)
+  const backing = finiteOrNull(tradeQuote?.quote?.backing ?? mintInfo?.backing)
+  const boostPct = derive([backing], (b) => (b - 1) * 100)
   const transferFeeBps = Number(tradeQuote?.quote?.transferFeeBps ?? mintInfo?.existingT22FeeBps ?? 0)
   const cookFeeBps = isPinocchio ? 0 : Number(tradeQuote?.quote?.feeBps ?? 0)
   const uncookFeeBps = isPinocchio ? 0 : cookFeeBps
@@ -437,14 +433,14 @@ export function buildDirectCoinDish(
     creatorHarvestBps: 0,
     roundTripPct,
     breakEvenPct,
-    tvlSol: 0,
+    tvlSol: null,
     totalBurned: 0,
     totalToroSolBurned: 0,
     createdSlot: 0,
     creator: '',
     pool: '',
     wrapDepth: Math.max(1, Number(mintInfo?.wrapDepth ?? 1)),
-    sparkline: [1, backing],
+    sparkline: [],
     colors: paletteForSymbol(wrappedSymbol || rawSymbol, isToro ? CHAIN.TORO_MINT : underlyingMint),
     isNewStreamed: true,
     isFlagship: isToro,
@@ -502,8 +498,8 @@ export async function announceWrapEvent(payload: {
 }
 
 export function useWrapLaunchpadStream(opts: {
-  fallbackNavSol: number
-  fallbackSolUsd: number
+  fallbackNavSol: number | null
+  fallbackSolUsd: number | null
   recentProtocolEvents?: ProtocolEventItem[]
   deadMints?: Set<string>
   onNewLaunch?: (mint: string) => void
@@ -512,8 +508,8 @@ export function useWrapLaunchpadStream(opts: {
   const [localConnected, setLocalConnected] = useState(false)
   const [localTicks, setLocalTicks] = useState(0)
   const [localSlot, setLocalSlot] = useState(0)
-  const [localNavSol, setLocalNavSol] = useState(opts.fallbackNavSol)
-  const [localSolUsd, setLocalSolUsd] = useState(opts.fallbackSolUsd)
+  const [localNavSol, setLocalNavSol] = useState<number | null>(opts.fallbackNavSol)
+  const [localSolUsd, setLocalSolUsd] = useState<number | null>(opts.fallbackSolUsd)
   const [streamEvents, setStreamEvents] = useState<WrapLiveTapeItem[]>([])
   const [freshMints, setFreshMints] = useState<Set<string>>(() => new Set())
   const onNewLaunchRef = useRef(opts.onNewLaunch)
@@ -556,8 +552,8 @@ export function useWrapLaunchpadStream(opts: {
           const d = JSON.parse((ev as MessageEvent).data)
           setLocalConnected(true)
           if (Number(d.slot) > 0) setLocalSlot(Number(d.slot))
-          if (Number(d.navSol) > 0) setLocalNavSol(Number(d.navSol))
-          if (Number(d.solUsd) > 0) setLocalSolUsd(Number(d.solUsd))
+          setLocalNavSol(finiteOrNull(d.navSol))
+          setLocalSolUsd(finiteOrNull(d.solUsd))
           setLocalTicks((t) => t + 1)
           if (Array.isArray(d.recentEvents) && d.recentEvents.length > 0) {
             const mapped: WrapLiveTapeItem[] = d.recentEvents.map((r: any) => ({
@@ -597,8 +593,8 @@ export function useWrapLaunchpadStream(opts: {
           const d = JSON.parse((ev as MessageEvent).data)
           setLocalConnected(true)
           if (Number(d.slot) > 0) setLocalSlot(Number(d.slot))
-          if (Number(d.navSol) > 0) setLocalNavSol(Number(d.navSol))
-          if (Number(d.solUsd) > 0) setLocalSolUsd(Number(d.solUsd))
+          setLocalNavSol(finiteOrNull(d.navSol))
+          setLocalSolUsd(finiteOrNull(d.solUsd))
           setLocalTicks((t) => t + 1)
         } catch {}
       })
@@ -729,7 +725,7 @@ export function useWrapLaunchpadStream(opts: {
         })
 
   const combinedSlot = Math.max(localSlot, pulse.slot)
-  const combinedNav = localNavSol > 0 ? localNavSol : pulse.toroSolNavSol > 0 ? pulse.toroSolNavSol : opts.fallbackNavSol
+  const combinedNav = firstKnown(localNavSol, opts.fallbackNavSol, pulse.toroSolNavSol || null)
   const combinedTicks = localTicks + pulse.tickSeq
   const isLive = localConnected || pulse.connected
 
@@ -740,7 +736,7 @@ export function useWrapLaunchpadStream(opts: {
     ticks: combinedTicks,
     slot: combinedSlot,
     navSol: combinedNav,
-    solUsd: localSolUsd > 0 ? localSolUsd : opts.fallbackSolUsd,
+    solUsd: firstKnown(localSolUsd, opts.fallbackSolUsd),
     tapeItems: seededEvents,
     freshMints,
     pushTapeItem,

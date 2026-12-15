@@ -10,6 +10,7 @@
 // - NEVER broadcast transactions; return unsigned V0 transactions + simulateTransaction diffs only.
 // - ZERO KV writes, ZERO secrets, ZERO raw server IPv4s.
 
+import { show } from '../../src/lib/nullable'
 import {
   ComputeBudgetProgram,
   PublicKey,
@@ -640,7 +641,7 @@ export async function fetchLiveToroGamesContext(env: WorkerEnv, force = false): 
         'getEpochInfo',
         [{ commitment: 'confirmed' }],
       ),
-      raceWithTimeout(fetchSolUsd(env), 900, 0),
+      raceWithTimeout(fetchSolUsd(env).catch(() => 0), 900, 0),
       raceWithTimeout(fetchDeterministicVol24h(env), 1_100, emptyVol),
       rpcCall<{
         context?: { slot?: number }
@@ -735,7 +736,7 @@ export async function fetchLiveToroGamesContext(env: WorkerEnv, force = false): 
       }
     }
     if (!Number.isFinite(solUsd) || solUsd <= 1) {
-      solUsd = ctxCache?.ctx.solUsd ?? 57.5
+      throw new Error('Live SOL/USD price is unavailable')
     }
   }
 
@@ -757,16 +758,16 @@ export async function fetchLiveToroGamesContext(env: WorkerEnv, force = false): 
 
   const readVaultBal = (idx: number, dec: number): number => {
     const raw = vaultsRes?.value?.[idx]?.data?.[0]
-    if (!raw) return 0
-    const b = base64ToBytes(raw)
-    if (b.length < 72) return 0
+    const b = raw ? base64ToBytes(raw) : null
+    if (!b || b.length < 72) throw new Error('Live toroSOL pool vaults could not be read')
     return Number(readU64LE(b, 64)) / 10 ** dec
   }
 
-  const navSol = sp?.navSol ?? 0
+  if (!sp) throw new Error('Live toroSOL StakePool could not be read')
+  const navSol = sp.navSol
   const navUsd = navSol * solUsd
   const navGainPct = navSol > 0 ? (navSol - 1) * 100 : 0
-  const tvlSol = sp ? Number(sp.totalLamports) / 1e9 : 0
+  const tvlSol = Number(sp.totalLamports) / 1e9
   const tvlUsd = tvlSol * solUsd
   const poolTokenSupply = sp ? Number(sp.poolTokenSupply) / 1e9 : 0
   const mintSupply = mint ? Number(mint.supply) / 1e9 : poolTokenSupply
@@ -806,6 +807,9 @@ export async function fetchLiveToroGamesContext(env: WorkerEnv, force = false): 
   const protocol62c8Closed = !(
     protoProgDataBytes && protoProgDataBytes.length >= 45 && readU32LE(protoProgDataBytes, 0) === 3
   )
+
+  // Every game below is priced from these two pools. An unread pool is an error, not a zero price.
+  if (!solWp || !usdcWp) throw new Error('Live toroSOL pools could not be read')
 
   // Orca SOL/toroSOL pool metrics
   const solIsA = solWp ? solWp.tokenMintA.toBase58() === ADDR.WSOL_MINT : true
@@ -908,7 +912,7 @@ export async function fetchLiveToroGamesContext(env: WorkerEnv, force = false): 
   // Realized historical NAV metrics since first mint (labeled explicitly as historical, never guaranteed future!)
   const nowSec = Math.floor(now / 1000)
   const elapsedDays = Math.max(0.25, (nowSec - FIRST_MINT_UNIX_SEC) / 86_400)
-  const safeNav = Math.max(1, navSol)
+  const safeNav = navSol
   const historicalLinearNavAprPct = (safeNav - 1) * (365 / elapsedDays) * 100
   const historicalCompoundDailyPct = (Math.pow(safeNav, 1 / elapsedDays) - 1) * 100
 
@@ -3040,23 +3044,23 @@ export async function buildHolosolGameV1Scoreboard(env: WorkerEnv) {
 }
 
 export function renderLiveTorosolOgSvg(args: {
-  navFloorSol: number
-  navFloorUsd: number
-  navGainPct: number
+  navFloorSol: number | null
+  navFloorUsd: number | null
+  navGainPct: number | null
   slot: number
   epoch: number
   t22FeeBps: number
   playableCount: number
   totalGames: number
-  tvlSol: number
+  tvlSol: number | null
   blenderPdas: number
 }): string {
-  const navTxt = args.navFloorSol.toFixed(4)
-  const usdTxt = args.navFloorUsd.toFixed(2)
-  const gainTxt = `+${args.navGainPct.toFixed(1)}%`
+  const navTxt = show(args.navFloorSol, (n) => n.toFixed(4))
+  const usdTxt = show(args.navFloorUsd, (n) => n.toFixed(2))
+  const gainTxt = show(args.navGainPct, (n) => `${n >= 0 ? '+' : ''}${n.toFixed(1)}%`)
   const slotTxt = args.slot > 0 ? `#${args.slot.toLocaleString('en-US')}` : 'MAINNET LIVE'
   const feePct = (args.t22FeeBps / 100).toFixed(args.t22FeeBps % 100 === 0 ? 0 : 1)
-  const tvlTxt = args.tvlSol.toFixed(2)
+  const tvlTxt = show(args.tvlSol, (n) => n.toFixed(2))
   return `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">

@@ -1,3 +1,4 @@
+import { show } from '../lib/nullable'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   Activity,
@@ -123,8 +124,8 @@ export function FleetArbTab({
   })
 
   const sum = fleet?.summary
-  const liveNavSol = state?.prices.navSol ?? sum?.navSol ?? 3.2849
-  const liveNavGain = state?.prices.navGainPct ?? sum?.navGainPct ?? 228.5
+  const liveNavSol = state?.prices.navSol ?? sum?.navSol ?? null
+  const liveNavGain = state?.prices.navGainPct ?? sum?.navGainPct ?? null
   const liveT22Bps = state?.backing.transferFeeBps ?? 500
   const liveT22PctLabel = `${(liveT22Bps / 100).toFixed(liveT22Bps % 100 === 0 ? 0 : 2)}%`
   const liveBurnBaitRatio = (liveT22Bps / 12).toFixed(1)
@@ -175,8 +176,8 @@ export function FleetArbTab({
     [recentFills],
   )
 
-  const liveTvlSol = state?.backing.tvlSol ?? liveHolosolSol
-  const liveVelocityBpsPerDay = sum?.navVelocityBpsPerDay ?? Math.round((liveNavGain / 5) * 100)
+  const liveTvlSol = state?.backing.tvlSol ?? null
+  const liveVelocityBpsPerDay = sum?.navVelocityBpsPerDay ?? null
 
   const cm = fleet?.captureModel
   const recoupMaxPct = cm?.recoupMaxPct ?? 99
@@ -320,7 +321,7 @@ export function FleetArbTab({
           <div>
             <h1 style={{ fontFamily: 'var(--font-display)', fontSize: 'clamp(1.45rem, 2.6vw, 2.05rem)', letterSpacing: '0.03em', lineHeight: 1.15 }}>
               <span className="gold">{sum?.totalConfigs ?? 384} ORCA CONFIGS</span> ·{' '}
-              <span className="pos">FLOOR {liveNavSol.toFixed(4)} SOL (+{liveNavGain.toFixed(0)}%)</span>
+              <span className="pos">FLOOR {show(liveNavSol, (n) => n.toFixed(4))} SOL ({show(liveNavGain, (n) => `${n >= 0 ? '+' : ''}${n.toFixed(0)}%`)})</span>
             </h1>
             <div className="tag-row" style={{ marginTop: 8 }}>
               <span className="micro-tag green">25% MAX RAKE</span>
@@ -346,7 +347,7 @@ export function FleetArbTab({
           <div className="fleet-kpi-card accent-cyan">
             <div className="kpi-label"><span>Orca Configs &amp; Active Pools</span><Layers size={13} className="cyan" /></div>
             <div className="fleet-kpi-big cyan">{sum?.totalConfigs ?? 384} / {sum?.activePools ?? 130}</div>
-            <div className="kpi-sub">{(sum?.totalPools ?? 1554).toLocaleString()} scanned · {formatUsd(sum?.totalFleetTvlUsd ?? 2484.34)} active TVL</div>
+            <div className="kpi-sub">{(sum?.totalPools ?? 1554).toLocaleString()} scanned · {formatUsd(sum?.totalFleetTvlUsd)} active TVL</div>
           </div>
 
           <div className="fleet-kpi-card accent-emerald">
@@ -363,8 +364,8 @@ export function FleetArbTab({
 
           <div className="fleet-kpi-card accent-crimson">
             <div className="kpi-label"><span>NAV Floor &amp; Burn Leverage</span><Flame size={13} style={{ color: 'var(--crimson)' }} /></div>
-            <div className="fleet-kpi-big" style={{ color: '#fff' }}>+{liveNavGain.toFixed(2)}%</div>
-            <div className="kpi-sub">{liveNavSol.toFixed(6)} SOL · {liveBurnBaitRatio}x burn/bait ({liveT22Bps}bp/12bp)</div>
+            <div className="fleet-kpi-big" style={{ color: '#fff' }}>{show(liveNavGain, (n) => `${n >= 0 ? '+' : ''}${n.toFixed(2)}%`)}</div>
+            <div className="kpi-sub">{show(liveNavSol, (n) => n.toFixed(6))} SOL · {liveBurnBaitRatio}x burn/bait ({liveT22Bps}bp/12bp)</div>
           </div>
 
           <div className="fleet-kpi-card">
@@ -589,7 +590,7 @@ export function FleetArbTab({
           <div className="tag-row">
             <span className="micro-tag green">{liveRigCount} toroSOL RIGS LIVE (8 CORE + {liveBridgeCount} BRIDGES)</span>
             <span className="micro-tag cyan">100.0% ROUTES · 98.1 FTDI · LOOPS 11-12</span>
-            <span className="micro-tag gold">98.8 / 98.8 KBI CEILING · +{liveNavGain.toFixed(2)}% FLOOR</span>
+            <span className="micro-tag gold">98.8 / 98.8 KBI CEILING · {show(liveNavGain, (n) => `${n >= 0 ? '+' : ''}${n.toFixed(2)}%`)} FLOOR</span>
           </div>
         </div>
 
@@ -1107,7 +1108,7 @@ export function FleetArbTab({
               4. PERMANENT VALUE CAPTURE SINK (POSITIVE-SUM FLOOR)
             </text>
             <text x="340" y="387" textAnchor="middle" fill="#f4f6fb" fontFamily="JetBrains Mono, monospace" fontSize="9.8">
-              Monotonic toroSOL NAV Floor (+{liveNavGain.toFixed(2)}%) · Zero-Waste SOL/USDC Harvests · 100% Holosol Backed
+              Monotonic toroSOL NAV Floor ({show(liveNavGain, (n) => `${n >= 0 ? '+' : ''}${n.toFixed(2)}%`)}) · Zero-Waste SOL/USDC Harvests · 100% Holosol Backed
             </text>
           </svg>
         </div>
@@ -1179,10 +1180,10 @@ export function FleetArbTab({
                 </div>
                 <div style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                   <div style={{ fontWeight: 800, color: 'var(--gold)' }}>
-                    {item.tvlUsd > 0 ? formatUsd(item.tvlUsd) : '--'}
+                    {formatUsd(item.tvlUsd)}
                   </div>
                   <div style={{ fontSize: 10.5, color: 'var(--muted)' }}>
-                    Owed: ${item.owedUsd.toFixed(3)}
+                    Owed: {formatUsd(item.owedUsd, 3)}
                   </div>
                 </div>
               </div>

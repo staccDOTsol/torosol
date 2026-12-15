@@ -10,6 +10,7 @@
 //   - Live Token-2022 `TokenMetadata` symbols (`inSymbol`, `outSymbol`) for every launched/wrapped token
 // ZERO KV writes, ZERO external jup.ag redirects, single-signer ephemeral WSOL (never touches DrfWXM7a)!
 
+import { derive } from '../../src/lib/nullable'
 import {
   ADDR,
   ORCA_POL_MESH_POOLS,
@@ -18,6 +19,7 @@ import {
   concatBytes,
   deriveAta,
   fetchSolUsd,
+  requireStakePoolNav,
   ixCreateAtaIdempotent,
   jsonResponse,
   parseStakePool,
@@ -1285,14 +1287,14 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
         ADDR.STAKE_POOL,
         { encoding: 'base64', commitment: 'confirmed' },
       ]),
-      fetchSolUsd(env).catch(() => 60),
+      fetchSolUsd(env).catch(() => null),
     ])
     const spBytes = spRes?.value?.data?.[0] ? base64ToBytes(spRes.value.data[0]) : null
     const sp = spBytes ? parseStakePool(spBytes) : null
-    const navSol = sp && sp.navSol > 0 ? sp.navSol : 3.2848
+    const navSol = requireStakePoolNav(sp)
     const outToro = amountIn / navSol
-    const inUsdValue = amountIn * solUsd
-    const netOutUsd = outToro * navSol * solUsd
+    const inUsdValue = derive([solUsd], (p) => roundNum(amountIn * p, 4))
+    const netOutUsd = derive([solUsd], (p) => roundNum(outToro * navSol * p, 4))
     return {
       ok: true,
       quoteOnly: true,
@@ -1304,10 +1306,10 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
         inSymbol: 'SOL',
         outSymbol: 'toroSOL',
         amountIn: roundNum(amountIn, 8),
-        inUsdValue: roundNum(inUsdValue, 4),
+        inUsdValue,
         grossOut: roundNum(outToro, 8),
         netOutPostT22: roundNum(outToro, 8),
-        netOutUsd: roundNum(netOutUsd, 4),
+        netOutUsd,
         minOut: roundNum(outToro * (1 - slippageBps / 10_000), 8),
         t22FeeBps: 0,
         routerFeeBps: 0,
@@ -1349,10 +1351,10 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
           inSymbol: 'toroSOL',
           outSymbol: 'SOL',
           amountIn: roundNum(amountIn, 8),
-          inUsdValue: roundNum(amountIn * redeem.navSol * redeem.solUsd, 4),
+          inUsdValue: derive([redeem.solUsd], (p) => roundNum(amountIn * redeem.navSol * p, 4)),
           grossOut: roundNum(redeem.estSolOut, 8),
           netOutPostT22: roundNum(redeem.estSolOut, 8),
-          netOutUsd: roundNum(redeem.estSolOut * redeem.solUsd, 4),
+          netOutUsd: derive([redeem.solUsd], (p) => roundNum(redeem.estSolOut * p, 4)),
           minOut: roundNum(redeem.estSolOut * (1 - slippageBps / 10_000), 8),
           t22FeeBps: 0,
           routerFeeBps: Math.round(redeem.feeBreakdown.totalFeeBps),
@@ -1377,11 +1379,11 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
           ADDR.STAKE_POOL,
           { encoding: 'base64', commitment: 'confirmed' },
         ]),
-        fetchSolUsd(env).catch(() => 60),
+        fetchSolUsd(env).catch(() => null),
       ])
       const spBytes = spRes?.value?.data?.[0] ? base64ToBytes(spRes.value.data[0]) : null
       const sp = spBytes ? parseStakePool(spBytes) : null
-      const navSol = sp && sp.navSol > 0 ? sp.navSol : 3.2848
+      const navSol = requireStakePoolNav(sp)
       const feeBps = 15
       const estSolOut = amountIn * navSol * (1 - feeBps / 10_000)
       return {
@@ -1396,10 +1398,10 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
           inSymbol: 'toroSOL',
           outSymbol: 'SOL',
           amountIn: roundNum(amountIn, 8),
-          inUsdValue: roundNum(amountIn * navSol * solUsd, 4),
+          inUsdValue: derive([solUsd], (p) => roundNum(amountIn * navSol * p, 4)),
           grossOut: roundNum(estSolOut, 8),
           netOutPostT22: roundNum(estSolOut, 8),
-          netOutUsd: roundNum(estSolOut * solUsd, 4),
+          netOutUsd: derive([solUsd], (p) => roundNum(estSolOut * p, 4)),
           minOut: roundNum(estSolOut * (1 - slippageBps / 10_000), 8),
           t22FeeBps: 0,
           routerFeeBps: feeBps,
@@ -1838,9 +1840,9 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
   const solUsdcPool = findBestPool(ADDR.WSOL_MINT, ADDR.USDC_MINT)?.info
   const solUsd = solUsdcPool
     ? sqrtPriceX64ToPrice(solUsdcPool.pool.sqrtPrice, solUsdcPool.decimalsA, solUsdcPool.decimalsB)
-    : 73.3
+    : await fetchSolUsd(env)
   const toroSp = stakePoolByMint.get(ADDR.TORO_MINT)
-  const navSol = toroSp?.navSol ?? 2.17
+  const navSol = requireStakePoolNav(toroSp)
 
   const inMeta = getMintMeta(inMintStr)
   const outMeta = getMintMeta(outMintStr)
@@ -1850,8 +1852,8 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
   const inAtoms = BigInt(Math.max(1, Math.round(amountIn * 10 ** inMeta.decimals)))
 
   // Helper: USD price of any supported mint (recursive WrapVault floor + live StakePool NAV + direct pool spot)
-  const getUsdPrice = (mStr: string, depth = 0): number => {
-    if (depth > 8) return solUsd
+  const getUsdPrice = (mStr: string, depth = 0): number | null => {
+    if (depth > 8) return null
     if (mStr === ADDR.WSOL_MINT) return solUsd
     if (mStr === ADDR.USDC_MINT || mStr === ADDR.USDT_MINT) return 1.0
     const sp = stakePoolByMint.get(mStr)
@@ -1859,19 +1861,19 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
     const wv = wrapByWrappedMint.get(mStr)
     if (wv) {
       const ratio = wv.wrappedSupply > 0n && wv.escrowAtoms > 0n ? Number(wv.escrowAtoms) / Number(wv.wrappedSupply) : 1.0
-      return ratio * getUsdPrice(wv.unwrappedMint.toBase58(), depth + 1)
+      return derive([getUsdPrice(wv.unwrappedMint.toBase58(), depth + 1)], (p) => ratio * p)
     }
     const solP = findBestPool(mStr, ADDR.WSOL_MINT)
     if (solP) {
       const pA = sqrtPriceX64ToPrice(solP.info.pool.sqrtPrice, solP.info.decimalsA, solP.info.decimalsB)
-      return (solP.aToB ? pA : pA > 0 ? 1 / pA : 1) * solUsd
+      return pA > 0 ? (solP.aToB ? pA : 1 / pA) * solUsd : null
     }
     const usdcP = findBestPool(mStr, ADDR.USDC_MINT)
     if (usdcP) {
       const pA = sqrtPriceX64ToPrice(usdcP.info.pool.sqrtPrice, usdcP.info.decimalsA, usdcP.info.decimalsB)
-      return usdcP.aToB ? pA : pA > 0 ? 1 / pA : 1
+      return pA > 0 ? (usdcP.aToB ? pA : 1 / pA) : null
     }
-    return solUsd
+    return null // no pool prices this mint
   }
 
   // Helper: find recursive WrapVault chain from `fromMint` -> `toMint` (wrapping UP)
@@ -2022,7 +2024,7 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
     outAtoms: bigint
     t22FeeBps: number
     routerFeeBps: number
-    estToroSolBurned: number
+    estToroSolBurned: number | null
     routeHops: Array<{ label: string; detail: string }>
     useAlt: boolean
     buildIxs: (compact?: boolean) => TransactionInstruction[]
@@ -2536,7 +2538,7 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
         routerFeeBps: Math.round(directWp.info.pool.feeRate / 100),
         estToroSolBurned:
           inMintStr === ADDR.TORO_MINT || outMintStr === ADDR.TORO_MINT
-            ? roundNum((amountIn * getUsdPrice(inMintStr) * toroFeeRate) / (solUsd * navSol), 6)
+            ? derive([getUsdPrice(inMintStr)], (p) => roundNum((amountIn * p * toroFeeRate) / (solUsd * navSol), 6))
             : 0,
         routeHops: [
           { label: getSymbol(inMintStr), detail: 'Input' },
@@ -2625,7 +2627,7 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
           outAtoms,
           t22FeeBps: toroPool.info.t22FeeBpsA + toroPool.info.t22FeeBpsB,
           routerFeeBps: Math.round(toroPool.info.pool.feeRate / 100),
-          estToroSolBurned: roundNum((amountIn * getUsdPrice(inMintStr) * toroFeeRate) / (solUsd * navSol), 6),
+          estToroSolBurned: derive([getUsdPrice(inMintStr)], (p) => roundNum((amountIn * p * toroFeeRate) / (solUsd * navSol), 6)),
           routeHops:
             direction === 0
               ? [
@@ -3218,7 +3220,7 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
       routerFeeBps: Math.round((hop1.info.pool.feeRate + hop2.info.pool.feeRate) / 100),
       estToroSolBurned:
         inMintStr === ADDR.TORO_MINT || midMintStr === ADDR.TORO_MINT || outMintStr === ADDR.TORO_MINT
-          ? roundNum((amountIn * getUsdPrice(inMintStr) * toroFeeRate) / (solUsd * navSol), 6)
+          ? derive([getUsdPrice(inMintStr)], (p) => roundNum((amountIn * p * toroFeeRate) / (solUsd * navSol), 6))
           : 0,
       routeHops: [
         { label: getSymbol(inMintStr), detail: 'Input' },
@@ -3335,9 +3337,9 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
 
   const netOutUi = Number(best.outAtoms) / 10 ** outMeta.decimals
   const minOutUi = netOutUi * (1 - slippageBps / 10_000)
-  const inUsdValue = amountIn * getUsdPrice(inMintStr)
+  const inUsdValue = derive([getUsdPrice(inMintStr)], (p) => roundNum(amountIn * p, 4))
   const outUsdPrice = getUsdPrice(outMintStr)
-  const netOutUsd = netOutUi * outUsdPrice
+  const netOutUsd = derive([outUsdPrice], (p) => roundNum(netOutUi * p, 4))
 
   const quotePayload = {
     inMint: inMintStr,
@@ -3345,16 +3347,16 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
     inSymbol: getSymbol(inMintStr),
     outSymbol: getSymbol(outMintStr),
     amountIn: roundNum(amountIn, 8),
-    inUsdValue: roundNum(inUsdValue, 4),
+    inUsdValue,
     grossOut: roundNum(netOutUi, 8),
     netOutPostT22: roundNum(netOutUi, 8),
-    netOutUsd: roundNum(netOutUsd, 4),
+    netOutUsd,
     minOut: roundNum(minOutUi, 8),
     t22FeeBps: best.t22FeeBps,
     routerFeeBps: best.routerFeeBps,
-    estToroSolBurned: roundNum(best.estToroSolBurned, 8),
+    estToroSolBurned: derive([best.estToroSolBurned], (n) => roundNum(n, 8)),
     effectiveRate: amountIn > 0 ? roundNum(netOutUi / amountIn, 8) : 0,
-    pr694FloorRatio: roundNum(outUsdPrice, 6),
+    pr694FloorRatio: derive([outUsdPrice], (p) => roundNum(p, 6)),
     routeKind: best.routeKind,
     routeLabel: best.routeLabel,
     routeProgram: best.routeProgram,
@@ -3394,7 +3396,7 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
     env,
     'simulateTransaction',
     [primaryTxBase64, { encoding: 'base64', sigVerify: false, replaceRecentBlockhash: true, commitment: 'confirmed' }],
-  ).catch(() => ({ value: { err: null, unitsConsumed: 0, logs: [] } }))
+  ).catch(() => ({ value: { err: 'RPC simulation error', unitsConsumed: 0, logs: [] } }))
 
   return {
     ok: true,

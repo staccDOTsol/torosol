@@ -260,15 +260,15 @@ export async function handleGetOgSvg(
   }
 
   const svg = renderLiveTorosolOgSvg({
-    navFloorSol: board?.summary.navFloorSol ?? 3.2851,
-    navFloorUsd: board?.summary.navFloorUsd ?? 189.68,
-    navGainPct: board?.summary.navGainSinceGenesisPct ?? 228.5,
+    navFloorSol: board?.summary.navFloorSol ?? null,
+    navFloorUsd: board?.summary.navFloorUsd ?? null,
+    navGainPct: board?.summary.navGainSinceGenesisPct ?? null,
     slot: board?.slot ?? 0,
     epoch: board?.epoch ?? 1113,
     t22FeeBps: board?.summary.liveTransferFeeBps ?? 500,
     playableCount: board?.summary.playableNowCount ?? 5,
     totalGames: board?.summary.totalGames ?? 6,
-    tvlSol: board?.summary.tvlSol ?? 23.72,
+    tvlSol: board?.summary.tvlSol ?? null,
     blenderPdas: board?.summary.blenderGenesisPdasLive ?? 5,
   })
   return new Response(request.method === 'HEAD' ? null : svg, {

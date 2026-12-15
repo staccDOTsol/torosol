@@ -5,7 +5,7 @@ import type { EmpireEnginesPayload } from '../lib/types'
 interface EmpireEnginesPanelProps {
   engines: EmpireEnginesPayload | null | undefined
   operatorSol?: number
-  liveNavSol?: number
+  liveNavSol?: number | null
 }
 
 export function EmpireEnginesPanel({ engines, operatorSol, liveNavSol }: EmpireEnginesPanelProps) {

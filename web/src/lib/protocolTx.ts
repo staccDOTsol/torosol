@@ -1,3 +1,4 @@
+import { derive, firstKnown, show } from './nullable'
 import { Buffer } from 'buffer'
 import { PublicKey, SystemProgram, TransactionInstruction, type AccountMeta } from '@solana/web3.js'
 import { CHAIN, shortAddr } from './constants'
@@ -42,15 +43,16 @@ export interface RouterTokenOption {
   imageUrl?: string
   accentColor?: string
   isProtocolLaunch?: boolean
-  floorGainPct?: number
-  tvlUsd?: number
+  floorGainPct?: number | null
+  tvlUsd?: number | null
   kind: 'NATIVE' | 'TOROSOL' | 'LST' | 'STABLE' | 'WRAPPED' | 'CUSTOM'
   decimals: number
   t22FeeBps: number
-  usdPrice: number
-  solPerToken: number
-  floorInUnderlying: number
-  stackedFloorMultiplier: number
+  /** Null = no live price. Quotes that need it return null instead of an amount. */
+  usdPrice: number | null
+  solPerToken: number | null
+  floorInUnderlying: number | null
+  stackedFloorMultiplier: number | null
   underlyingMint?: string
   rootUnderlyingMint?: string
   wrapDepth: number
@@ -69,27 +71,27 @@ const USD_STABLE_MINTS = new Set<string>([
  * Resolves the root underlying mint, recursive stacked floor multiplier, and USD price
  * for any asset (including depth-1/depth-2+ PR #694 Shield Wraps like `toroUSDC` & `toro2USDC`!).
  */
+/** Product, or null when either side is unknown. */
+const times = (a: number | null | undefined, b: number | null | undefined): number | null => derive([a, b], (x, y) => x * y)
+
 export function resolveAssetValuation(
   asset: LaunchedAssetItem,
   assetByMint: Map<string, LaunchedAssetItem>,
-  solUsd: number,
-  toroNavSol: number,
+  solUsd: number | null,
+  toroNavSol: number | null,
 ): {
   decimals: number
-  usdPrice: number
-  solPerToken: number
+  usdPrice: number | null
+  solPerToken: number | null
   rootUnderlyingMint: string
   wrapDepth: number
-  stackedMultiplier: number
+  stackedMultiplier: number | null
 } {
-  const safeSolUsd = Number.isFinite(solUsd) && solUsd > 0 ? solUsd : 73.0
-  const safeToroNav = Number.isFinite(toroNavSol) && toroNavSol > 0 ? toroNavSol : 2.17
-
   if (asset.mint === CHAIN.TORO_MINT) {
-    const nav = asset.navFloorSol > 0 ? asset.navFloorSol : safeToroNav
+    const nav = firstKnown(asset.navFloorSol, toroNavSol)
     return {
       decimals: 9,
-      usdPrice: nav * safeSolUsd,
+      usdPrice: times(nav, solUsd),
       solPerToken: nav,
       rootUnderlyingMint: CHAIN.WSOL_MINT,
       wrapDepth: 0,
@@ -99,10 +101,10 @@ export function resolveAssetValuation(
 
   if (asset.kind !== 'WRAPPED_SPL_T22') {
     // StakePool LST denominated in SOL
-    const nav = asset.navFloorSol > 0 ? asset.navFloorSol : 1.0
+    const nav = asset.navFloorSol
     return {
       decimals: 9,
-      usdPrice: nav * safeSolUsd,
+      usdPrice: times(nav, solUsd),
       solPerToken: nav,
       rootUnderlyingMint: CHAIN.WSOL_MINT,
       wrapDepth: 0,
@@ -113,29 +115,27 @@ export function resolveAssetValuation(
   // Walk recursive WrapVault chain (e.g. toro2USDC -> toroUSDC -> USDC)
   let cur: LaunchedAssetItem | undefined = asset
   let depth = 0
-  let stacked = 1.0
+  let stacked: number | null = 1
   let rootMint = asset.underlyingMint || CHAIN.USDC_MINT
   const visited = new Set<string>()
 
   while (cur && cur.kind === 'WRAPPED_SPL_T22' && depth < 8 && !visited.has(cur.mint)) {
     visited.add(cur.mint)
     depth += 1
-    const layerNav = cur.navFloorSol > 0 ? cur.navFloorSol : 1.0
-    stacked *= layerNav
+    stacked = times(stacked, cur.navFloorSol)
     rootMint = cur.underlyingMint || rootMint
     cur = assetByMint.get(rootMint)
   }
 
   const effectiveDepth = Math.max(depth, asset.wrapDepth ?? 1)
-  const rawStacked = (asset as LaunchedAssetItem & { stackedFloorMultiplier?: number }).stackedFloorMultiplier
-  const effectiveStacked = rawStacked && rawStacked > stacked ? rawStacked : stacked
+  const effectiveStacked = firstKnown(asset.stackedFloorMultiplier, stacked)
 
   if (USD_STABLE_MINTS.has(rootMint)) {
-    const usdPrice = effectiveStacked * 1.0
+    const usdPrice = effectiveStacked
     return {
       decimals: 6,
       usdPrice,
-      solPerToken: safeSolUsd > 0 ? usdPrice / safeSolUsd : 0,
+      solPerToken: derive([usdPrice, solUsd], (u, p) => u / p),
       rootUnderlyingMint: rootMint,
       wrapDepth: effectiveDepth,
       stackedMultiplier: effectiveStacked,
@@ -143,10 +143,10 @@ export function resolveAssetValuation(
   }
 
   if (rootMint === CHAIN.TORO_MINT) {
-    const solPerToken = effectiveStacked * safeToroNav
+    const solPerToken = times(effectiveStacked, toroNavSol)
     return {
       decimals: 9,
-      usdPrice: solPerToken * safeSolUsd,
+      usdPrice: times(solPerToken, solUsd),
       solPerToken,
       rootUnderlyingMint: rootMint,
       wrapDepth: effectiveDepth,
@@ -156,11 +156,11 @@ export function resolveAssetValuation(
 
   // Root is SOL or an LST denominated in SOL
   const rootAsset = assetByMint.get(rootMint)
-  const rootSol = rootAsset && rootAsset.navFloorSol > 0 ? rootAsset.navFloorSol : 1.0
-  const solPerToken = effectiveStacked * rootSol
+  const rootSol = rootMint === CHAIN.WSOL_MINT ? 1 : rootAsset?.navFloorSol ?? null
+  const solPerToken = times(effectiveStacked, rootSol)
   return {
     decimals: 9,
-    usdPrice: solPerToken * safeSolUsd,
+    usdPrice: times(solPerToken, solUsd),
     solPerToken,
     rootUnderlyingMint: rootMint,
     wrapDepth: effectiveDepth,
@@ -170,18 +170,16 @@ export function resolveAssetValuation(
 
 export function buildRouterTokenCatalog(args: {
   assets: LaunchedAssetItem[]
-  navSol: number
-  solUsd: number
+  navSol: number | null
+  solUsd: number | null
   t22Bps: number
 }): RouterTokenOption[] {
   const { assets, navSol, solUsd, t22Bps } = args
-  const safeSolUsd = Number.isFinite(solUsd) && solUsd > 0 ? solUsd : 73.0
-  const safeNav = Number.isFinite(navSol) && navSol > 0 ? navSol : 2.17
   const assetByMint = new Map<string, LaunchedAssetItem>()
   for (const a of assets) assetByMint.set(a.mint, a)
 
   const toroAsset = assetByMint.get(CHAIN.TORO_MINT)
-  const liveToroNav = toroAsset && toroAsset.navFloorSol > 0 ? toroAsset.navFloorSol : safeNav
+  const liveToroNav = firstKnown(toroAsset?.navFloorSol, navSol)
   const liveToroFeeBps =
     toroAsset && Number.isFinite(toroAsset.currentFeeBps) ? toroAsset.currentFeeBps : t22Bps
 
@@ -194,7 +192,7 @@ export function buildRouterTokenCatalog(args: {
       kind: 'NATIVE',
       decimals: 9,
       t22FeeBps: 0,
-      usdPrice: safeSolUsd,
+      usdPrice: solUsd,
       solPerToken: 1,
       floorInUnderlying: 1,
       stackedFloorMultiplier: 1,
@@ -208,12 +206,12 @@ export function buildRouterTokenCatalog(args: {
       imageUrl: toroAsset?.imageUrl,
       accentColor: '#ffb800',
       isProtocolLaunch: true,
-      floorGainPct: Math.max(0, (liveToroNav - 1) * 100),
-      tvlUsd: toroAsset ? toroAsset.tvlSol * safeSolUsd : undefined,
+      floorGainPct: derive([liveToroNav], (n) => (n - 1) * 100),
+      tvlUsd: times(toroAsset?.tvlSol, solUsd),
       kind: 'TOROSOL',
       decimals: 9,
       t22FeeBps: liveToroFeeBps,
-      usdPrice: liveToroNav * safeSolUsd,
+      usdPrice: times(liveToroNav, solUsd),
       solPerToken: liveToroNav,
       floorInUnderlying: liveToroNav,
       stackedFloorMultiplier: liveToroNav,
@@ -230,7 +228,7 @@ export function buildRouterTokenCatalog(args: {
       decimals: 6,
       t22FeeBps: 0,
       usdPrice: 1.0,
-      solPerToken: 1 / safeSolUsd,
+      solPerToken: derive([solUsd], (p) => 1 / p),
       floorInUnderlying: 1,
       stackedFloorMultiplier: 1,
       rootUnderlyingMint: CHAIN.USDC_MINT,
@@ -245,7 +243,7 @@ export function buildRouterTokenCatalog(args: {
       decimals: 6,
       t22FeeBps: 0,
       usdPrice: 1.0,
-      solPerToken: 1 / safeSolUsd,
+      solPerToken: derive([solUsd], (p) => 1 / p),
       floorInUnderlying: 1,
       stackedFloorMultiplier: 1,
       rootUnderlyingMint: CHAIN.USDT_MINT,
@@ -259,10 +257,10 @@ export function buildRouterTokenCatalog(args: {
   for (const a of assets) {
     if (seen.has(a.mint)) continue
     seen.add(a.mint)
-    const val = resolveAssetValuation(a, assetByMint, safeSolUsd, liveToroNav)
+    const val = resolveAssetValuation(a, assetByMint, solUsd, liveToroNav)
     const isWrap = a.kind === 'WRAPPED_SPL_T22'
-    const layerFloor = a.navFloorSol > 0 ? a.navFloorSol : 1
-    const gainPct = Math.max(0, (val.stackedMultiplier - 1) * 100)
+    const layerFloor = a.navFloorSol
+    const gainPct = derive([val.stackedMultiplier], (m) => (m - 1) * 100)
     base.push({
       mint: a.mint,
       symbol: a.symbol,
@@ -271,7 +269,7 @@ export function buildRouterTokenCatalog(args: {
       accentColor: isWrap ? '#06b6d4' : '#10b981',
       isProtocolLaunch: true,
       floorGainPct: gainPct,
-      tvlUsd: a.tvlSol * safeSolUsd,
+      tvlUsd: times(a.tvlSol, solUsd),
       kind: isWrap ? 'WRAPPED' : 'LST',
       decimals: val.decimals,
       t22FeeBps: a.currentFeeBps,
@@ -286,14 +284,14 @@ export function buildRouterTokenCatalog(args: {
     })
   }
 
-  // Canonical external StakePool LSTs
-  const extLsts: Array<{ mint: string; symbol: string; name: string; solPerToken: number; accent: string }> = [
-    { mint: CHAIN.JITOSOL_MINT, symbol: 'JitoSOL', name: 'Jito Staked SOL', solPerToken: 1.24, accent: '#22c55e' },
-    { mint: CHAIN.MSOL_MINT, symbol: 'mSOL', name: 'Marinade Staked SOL', solPerToken: 1.33, accent: '#38bdf8' },
-    { mint: CHAIN.INF_MINT, symbol: 'INF', name: 'Sanctum Infinity', solPerToken: 1.38, accent: '#c084fc' },
-    { mint: CHAIN.BSOL_MINT, symbol: 'bSOL', name: 'BlazeStake Staked SOL', solPerToken: 1.21, accent: '#f97316' },
-    { mint: CHAIN.JUPSOL_MINT, symbol: 'JupSOL', name: 'Jupiter Staked SOL', solPerToken: 1.15, accent: '#84cc16' },
-    { mint: CHAIN.HSOL_MINT, symbol: 'hSOL', name: 'Helius Staked SOL', solPerToken: 1.13, accent: '#ef4444' },
+  // External LSTs. The client has no live rate for these, so only the server quote prices them.
+  const extLsts: Array<{ mint: string; symbol: string; name: string; accent: string }> = [
+    { mint: CHAIN.JITOSOL_MINT, symbol: 'JitoSOL', name: 'Jito Staked SOL', accent: '#22c55e' },
+    { mint: CHAIN.MSOL_MINT, symbol: 'mSOL', name: 'Marinade Staked SOL', accent: '#38bdf8' },
+    { mint: CHAIN.INF_MINT, symbol: 'INF', name: 'Sanctum Infinity', accent: '#c084fc' },
+    { mint: CHAIN.BSOL_MINT, symbol: 'bSOL', name: 'BlazeStake Staked SOL', accent: '#f97316' },
+    { mint: CHAIN.JUPSOL_MINT, symbol: 'JupSOL', name: 'Jupiter Staked SOL', accent: '#84cc16' },
+    { mint: CHAIN.HSOL_MINT, symbol: 'hSOL', name: 'Helius Staked SOL', accent: '#ef4444' },
   ]
   for (const l of extLsts) {
     if (seen.has(l.mint)) continue
@@ -306,10 +304,10 @@ export function buildRouterTokenCatalog(args: {
       kind: 'LST',
       decimals: 9,
       t22FeeBps: 0,
-      usdPrice: l.solPerToken * safeSolUsd,
-      solPerToken: l.solPerToken,
-      floorInUnderlying: l.solPerToken,
-      stackedFloorMultiplier: l.solPerToken,
+      usdPrice: null,
+      solPerToken: null,
+      floorInUnderlying: null,
+      stackedFloorMultiplier: null,
       underlyingMint: CHAIN.WSOL_MINT,
       rootUnderlyingMint: CHAIN.WSOL_MINT,
       wrapDepth: 0,
@@ -319,13 +317,14 @@ export function buildRouterTokenCatalog(args: {
   return base
 }
 
+/** Amounts are null when a price they need is not live. */
 export interface LocalRouteQuote {
-  inUsdValue: number
-  netReceived: number
-  netReceivedUsd: number
+  inUsdValue: number | null
+  netReceived: number | null
+  netReceivedUsd: number | null
   effectiveT22Bps: number
   poolFeeBps: number
-  burntToroSink: number
+  burntToroSink: number | null
   routeKind: string
   routeLabel: string
   hops: Array<{ label: string; detail: string; accent?: 'cyan' | 'gold' | 'green' }>
@@ -336,21 +335,23 @@ export function computeLocalRouteQuote(args: {
   outTok: RouterTokenOption
   amountIn: number
   catalog: RouterTokenOption[]
-  navSol: number
-  solUsd: number
+  navSol: number | null
+  solUsd: number | null
 }): LocalRouteQuote {
   const { inTok, outTok, amountIn, catalog, navSol } = args
   const amt = Number.isFinite(amountIn) && amountIn > 0 ? amountIn : 0
   const byMint = new Map(catalog.map((t) => [t.mint, t]))
-  const inUsdValue = amt * inTok.usdPrice
+  const inUsdValue = times(amt, inTok.usdPrice)
+  const over = (a: number | null, b: number | null) => derive([a, b], (x, y) => (y > 0 ? x / y : NaN))
+  const afterT22 = (a: number | null, bps: number) => derive([a], (x) => (bps > 0 ? calcT22CeilingFee(x, bps).net : x))
 
   // 1. Direct SOL -> toroSOL or SOL -> LaunchedLst (0% NAV DepositSol)
   if (inTok.mint === CHAIN.WSOL_MINT && (outTok.mint === CHAIN.TORO_MINT || outTok.kind === 'LST')) {
-    const netOut = outTok.usdPrice > 0 ? inUsdValue / outTok.usdPrice : 0
+    const netOut = over(amt, outTok.solPerToken)
     return {
       inUsdValue,
       netReceived: netOut,
-      netReceivedUsd: netOut * outTok.usdPrice,
+      netReceivedUsd: times(netOut, outTok.usdPrice),
       effectiveT22Bps: 0,
       poolFeeBps: 0,
       burntToroSink: 0,
@@ -359,7 +360,7 @@ export function computeLocalRouteQuote(args: {
       hops: [
         { label: inTok.symbol, detail: 'Native SOL' },
         { label: '0% NAV', detail: 'SP12tWFx DepositSol', accent: 'green' },
-        { label: outTok.symbol, detail: `${outTok.floorInUnderlying.toFixed(4)} SOL floor`, accent: 'gold' },
+        { label: outTok.symbol, detail: `${show(outTok.floorInUnderlying, (n) => n.toFixed(4))} SOL floor`, accent: 'gold' },
       ],
     }
   }
@@ -367,12 +368,11 @@ export function computeLocalRouteQuote(args: {
   // 1b. Direct toroSOL -> SOL (Instant Sanctum SP12tWFx StakePool Reserve Redeem, zero 62c8kgj1)
   if (inTok.mint === CHAIN.TORO_MINT && outTok.mint === CHAIN.WSOL_MINT) {
     const withdrawFeeBps = 15
-    const grossSol = amt * navSol
-    const netSol = grossSol * (1 - withdrawFeeBps / 10_000)
+    const netSol = derive([navSol], (n) => amt * n * (1 - withdrawFeeBps / 10_000))
     return {
       inUsdValue,
       netReceived: netSol,
-      netReceivedUsd: netSol * outTok.usdPrice,
+      netReceivedUsd: times(netSol, outTok.usdPrice),
       effectiveT22Bps: 0,
       poolFeeBps: withdrawFeeBps,
       burntToroSink: 0,
@@ -397,7 +397,7 @@ export function computeLocalRouteQuote(args: {
     cursor = byMint.get(cursor.underlyingMint)
   }
   if (wrapChain.length > 0 && wrapChain[0]?.underlyingMint === inTok.mint) {
-    let curAmt = amt
+    let curAmt: number | null = amt
     let totalT22Bps = 0
     const hops: LocalRouteQuote['hops'] = [{ label: inTok.symbol, detail: 'Input' }]
     for (let i = 0; i < wrapChain.length; i++) {
@@ -405,9 +405,9 @@ export function computeLocalRouteQuote(args: {
       const prevTok = i === 0 ? inTok : wrapChain[i - 1]!
       // Transferring T22 underlying into WrapVault escrow incurs prevTok's T22 transfer fee (burned into floor!)
       const feeBps = prevTok.t22FeeBps
-      const afterFee = feeBps > 0 ? calcT22CeilingFee(curAmt, feeBps).net : curAmt
+      const afterFee = afterT22(curAmt, feeBps)
       totalT22Bps += feeBps
-      curAmt = layer.floorInUnderlying > 0 ? afterFee / layer.floorInUnderlying : afterFee
+      curAmt = over(afterFee, layer.floorInUnderlying)
       hops.push({
         label: layer.symbol,
         detail: `62c8kgj1 Wrap (0% mint)`,
@@ -417,7 +417,7 @@ export function computeLocalRouteQuote(args: {
     return {
       inUsdValue,
       netReceived: curAmt,
-      netReceivedUsd: curAmt * outTok.usdPrice,
+      netReceivedUsd: times(curAmt, outTok.usdPrice),
       effectiveT22Bps: totalT22Bps,
       poolFeeBps: 0,
       burntToroSink: 0,
@@ -438,16 +438,16 @@ export function computeLocalRouteQuote(args: {
     uCur = byMint.get(uCur.underlyingMint)
   }
   if (unwrapChain.length > 0 && unwrapChain[unwrapChain.length - 1]?.underlyingMint === outTok.mint) {
-    let curAmt = amt
+    let curAmt: number | null = amt
     let totalT22Bps = 0
     const hops: LocalRouteQuote['hops'] = [{ label: inTok.symbol, detail: 'Wrapped input' }]
     for (let i = 0; i < unwrapChain.length; i++) {
       const layer = unwrapChain[i]!
       const nextTok = byMint.get(layer.underlyingMint!) ?? outTok
       // Unwrap burns wrapped token (0% T22 burn) and transfers underlying out of escrow (incurs underlying T22 if any)
-      const grossUnderlying = curAmt * layer.floorInUnderlying
+      const grossUnderlying: number | null = times(curAmt, layer.floorInUnderlying)
       const nextFeeBps = nextTok.t22FeeBps
-      const netUnderlying = nextFeeBps > 0 ? calcT22CeilingFee(grossUnderlying, nextFeeBps).net : grossUnderlying
+      const netUnderlying = afterT22(grossUnderlying, nextFeeBps)
       totalT22Bps += nextFeeBps
       curAmt = netUnderlying
       hops.push({
@@ -459,7 +459,7 @@ export function computeLocalRouteQuote(args: {
     return {
       inUsdValue,
       netReceived: curAmt,
-      netReceivedUsd: curAmt * outTok.usdPrice,
+      netReceivedUsd: times(curAmt, outTok.usdPrice),
       effectiveT22Bps: totalT22Bps,
       poolFeeBps: 0,
       burntToroSink: 0,
@@ -472,7 +472,7 @@ export function computeLocalRouteQuote(args: {
   // 4. Cross-Asset SOL -> USD Shield Wrap (SOL -> USDC [Orca 4bp] -> toroUSDC -> toro2USDC)
   if (inTok.mint === CHAIN.WSOL_MINT && outTok.isWrap && USD_STABLE_MINTS.has(outTok.rootUnderlyingMint || '')) {
     const poolFeeBps = 4
-    const usdcAfterSwap = inUsdValue * (1 - poolFeeBps / 10_000)
+    const usdcAfterSwap = times(inUsdValue, 1 - poolFeeBps / 10_000)
     const layers: RouterTokenOption[] = []
     let c: RouterTokenOption | undefined = outTok
     const seenL = new Set<string>()
@@ -491,9 +491,9 @@ export function computeLocalRouteQuote(args: {
     for (let i = 0; i < layers.length; i++) {
       const layer = layers[i]!
       const prevFee = i === 0 ? 0 : layers[i - 1]!.t22FeeBps
-      const afterFee = prevFee > 0 ? calcT22CeilingFee(curAmt, prevFee).net : curAmt
+      const afterFee = afterT22(curAmt, prevFee)
       totalT22Bps += prevFee
-      curAmt = layer.floorInUnderlying > 0 ? afterFee / layer.floorInUnderlying : afterFee
+      curAmt = over(afterFee, layer.floorInUnderlying)
       hops.push({
         label: layer.symbol,
         detail: '62c8kgj1 Wrap',
@@ -503,7 +503,7 @@ export function computeLocalRouteQuote(args: {
     return {
       inUsdValue,
       netReceived: curAmt,
-      netReceivedUsd: curAmt * outTok.usdPrice,
+      netReceivedUsd: times(curAmt, outTok.usdPrice),
       effectiveT22Bps: totalT22Bps,
       poolFeeBps,
       burntToroSink: 0,
@@ -516,7 +516,7 @@ export function computeLocalRouteQuote(args: {
   // 5. Cross-Asset USD Shield Wrap -> SOL (toro2USDC -> toroUSDC -> USDC -> SOL)
   if (inTok.isWrap && USD_STABLE_MINTS.has(inTok.rootUnderlyingMint || '') && outTok.mint === CHAIN.WSOL_MINT) {
     const poolFeeBps = 4
-    let curAmt = amt
+    let curAmt: number | null = amt
     let totalT22Bps = 0
     let c: RouterTokenOption | undefined = inTok
     const seenL = new Set<string>()
@@ -524,9 +524,9 @@ export function computeLocalRouteQuote(args: {
     while (c && c.isWrap && c.underlyingMint && !seenL.has(c.mint)) {
       seenL.add(c.mint)
       const nextTok = byMint.get(c.underlyingMint)
-      const gross = curAmt * c.floorInUnderlying
+      const gross: number | null = times(curAmt, c.floorInUnderlying)
       const nextFee = nextTok?.t22FeeBps ?? 0
-      curAmt = nextFee > 0 ? calcT22CeilingFee(gross, nextFee).net : gross
+      curAmt = afterT22(gross, nextFee)
       totalT22Bps += nextFee
       hops.push({
         label: nextTok?.symbol ?? 'USDC',
@@ -536,12 +536,12 @@ export function computeLocalRouteQuote(args: {
       if (USD_STABLE_MINTS.has(c.underlyingMint)) break
       c = nextTok
     }
-    const netSol = outTok.usdPrice > 0 ? (curAmt * (1 - poolFeeBps / 10_000)) / outTok.usdPrice : 0
+    const netSol = over(times(curAmt, 1 - poolFeeBps / 10_000), outTok.usdPrice)
     hops.push({ label: 'SOL', detail: 'Orca 4bp', accent: 'green' })
     return {
       inUsdValue,
       netReceived: netSol,
-      netReceivedUsd: netSol * outTok.usdPrice,
+      netReceivedUsd: times(netSol, outTok.usdPrice),
       effectiveT22Bps: totalT22Bps,
       poolFeeBps,
       burntToroSink: 0,
@@ -559,13 +559,13 @@ export function computeLocalRouteQuote(args: {
     const routerFeeBps = 10
     const effectiveT22Bps = inTok.t22FeeBps
     const afterIn = effectiveT22Bps > 0 ? calcT22CeilingFee(amt, effectiveT22Bps).net : amt
-    const afterInUsd = afterIn * inTok.usdPrice
-    const netOut = outTok.usdPrice > 0 ? (afterInUsd * (1 - routerFeeBps / 10_000)) / outTok.usdPrice : 0
-    const burntToroSink = navSol > 0 && args.solUsd > 0 ? ((inUsdValue * routerFeeBps) / 10_000 / args.solUsd) / navSol : 0
+    const afterInUsd = times(afterIn, inTok.usdPrice)
+    const netOut = over(times(afterInUsd, 1 - routerFeeBps / 10_000), outTok.usdPrice)
+    const burntToroSink = derive([inUsdValue, args.solUsd, navSol], (v, p, n) => (v * routerFeeBps) / 10_000 / p / n)
     return {
       inUsdValue,
       netReceived: netOut,
-      netReceivedUsd: netOut * outTok.usdPrice,
+      netReceivedUsd: times(netOut, outTok.usdPrice),
       effectiveT22Bps,
       poolFeeBps: routerFeeBps,
       burntToroSink,
@@ -582,17 +582,17 @@ export function computeLocalRouteQuote(args: {
   // 7. General USD-normalized multi-hop route via toroSOL / Orca / 62c8kgj1
   const poolFeeBps = inTok.mint === CHAIN.WSOL_MINT && outTok.mint === CHAIN.USDC_MINT ? 4 : 30
   const effectiveT22Bps = inTok.t22FeeBps + outTok.t22FeeBps
-  const grossOut = outTok.usdPrice > 0 ? (inUsdValue * (1 - poolFeeBps / 10_000)) / outTok.usdPrice : 0
-  const netOut = effectiveT22Bps > 0 ? calcT22CeilingFee(grossOut, effectiveT22Bps).net : grossOut
+  const grossOut = over(times(inUsdValue, 1 - poolFeeBps / 10_000), outTok.usdPrice)
+  const netOut = afterT22(grossOut, effectiveT22Bps)
   const burntToroSink =
-    navSol > 0 && args.solUsd > 0 && (inTok.mint === CHAIN.TORO_MINT || outTok.mint === CHAIN.TORO_MINT)
-      ? ((inUsdValue * 0.002) / args.solUsd) / navSol
+    inTok.mint === CHAIN.TORO_MINT || outTok.mint === CHAIN.TORO_MINT
+      ? derive([inUsdValue, args.solUsd, navSol], (v, p, n) => (v * 0.002) / p / n)
       : 0
 
   return {
     inUsdValue,
     netReceived: netOut,
-    netReceivedUsd: netOut * outTok.usdPrice,
+    netReceivedUsd: times(netOut, outTok.usdPrice),
     effectiveT22Bps,
     poolFeeBps,
     burntToroSink,
@@ -881,10 +881,10 @@ export function resolveFallbackTokenOption(mint: string, catalog: RouterTokenOpt
     kind: 'CUSTOM',
     decimals: 9,
     t22FeeBps: 0,
-    usdPrice: 1,
-    solPerToken: 1 / 73,
-    floorInUnderlying: 1,
-    stackedFloorMultiplier: 1,
+    usdPrice: null,
+    solPerToken: null,
+    floorInUnderlying: null,
+    stackedFloorMultiplier: null,
     wrapDepth: 0,
   }
 }

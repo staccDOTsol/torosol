@@ -17,6 +17,7 @@ import {
   jsonResponse,
   parseMintT22,
   parseStakePool,
+  requireStakePoolNav,
   readU16LE,
   readU32LE,
   readU64LE,
@@ -588,10 +589,8 @@ export async function handlePrepareWrapTrade(env: WorkerEnv, body: PrepareWrapTr
           { encoding: 'base64', commitment: 'confirmed' },
         ])
         const buf = spInfo?.value?.data?.[0] ? base64ToBytes(spInfo.value.data[0]) : null
-        const totalLamports = buf && buf.length >= 274 ? Number(readU64LE(buf, 258)) : 0
-        const poolSupply = buf && buf.length >= 274 ? Number(readU64LE(buf, 266)) : 0
-        const navSol = poolSupply > 0 ? totalLamports / poolSupply : 3.285
-        const netOut = navSol > 0 ? amount / navSol : 0
+        const navSol = requireStakePoolNav(buf && buf.length >= 282 ? parseStakePool(buf) : null)
+        const netOut = amount / navSol
         return {
           ok: true,
           playableNow: true,
@@ -641,7 +640,7 @@ export async function handlePrepareWrapTrade(env: WorkerEnv, body: PrepareWrapTr
         toroAmount: amount,
         quoteOnly,
       })) as Record<string, any>
-      const navSol = Number(redeemed.navSol ?? 3.285)
+      const navSol = requireStakePoolNav({ navSol: Number(redeemed.navSol) })
       const feeBps = Number(redeemed.withdrawalFeeBps ?? redeemed.selectedQuote?.feeBps ?? 15)
       const grossSol = amount * navSol
       const rawNet = Number(
@@ -1326,7 +1325,7 @@ export async function handlePrepareWrapTrade(env: WorkerEnv, body: PrepareWrapTr
       ]).catch(() => null)
       const spBuf = spRes?.value?.data?.[0] ? base64ToBytes(spRes.value.data[0]) : null
       toroSpInfo = spBuf && spBuf.length >= 282 ? parseStakePool(spBuf) : null
-      const navSol = toroSpInfo && toroSpInfo.navSol > 0 ? toroSpInfo.navSol : 3.285
+      const navSol = requireStakePoolNav(toroSpInfo)
       if (wantSolIn) {
         estRawFromSol = (solInAmount ?? 0.25) / navSol
         estSolForShortfall = solInAmount ?? 0.25
@@ -1405,7 +1404,7 @@ export async function handlePrepareWrapTrade(env: WorkerEnv, body: PrepareWrapTr
       ]).catch(() => null)
       const spBuf = spRes?.value?.data?.[0] ? base64ToBytes(spRes.value.data[0]) : null
       toroSpInfo = spBuf && spBuf.length >= 282 ? parseStakePool(spBuf) : null
-      const navSol = toroSpInfo && toroSpInfo.navSol > 0 ? toroSpInfo.navSol : 3.285
+      const navSol = requireStakePoolNav(toroSpInfo)
       const wdFeeBps = toroSpInfo?.solWithdrawalFeeBps ?? 15
       estSolOut = netRawOut * navSol * (1 - wdFeeBps / 10_000)
     } else if (outputMode === 'sol' && vault.unwrappedMint !== ADDR.WSOL_MINT && netRawOut > 0) {

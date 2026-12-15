@@ -18,8 +18,8 @@ const WRAP_STREAM_EDGE_CACHE_KEY = 'https://torosol.fun/__internal_cache/wrap_st
 interface SharedWrapStreamSnapshot {
   ts: number
   slot: number
-  navSol: number
-  solUsd: number
+  navSol: number | null
+  solUsd: number | null
   wrapsCount: number
   rawCoinsCount: number
   bestSlicePct: number
@@ -84,10 +84,10 @@ async function getSharedWrapSnapshot(env: WorkerEnv, forceRefresh = false): Prom
   const snap: SharedWrapStreamSnapshot = {
     ts: Date.now(),
     slot: Number(liveSlot || sharedSnapCache?.slot || 0),
-    navSol: Number(liveSpotNav?.navSol ?? sharedSnapCache?.navSol ?? 3.2848),
-    solUsd: Number(liveSpotNav?.solUsd ?? sharedSnapCache?.solUsd ?? 80),
-    wrapsCount: Math.max(1, wrapsOnly.length),
-    rawCoinsCount: Math.max(1, rawSet.size),
+    navSol: liveSpotNav?.navSol ?? null,
+    solUsd: liveSpotNav?.solUsd ?? null,
+    wrapsCount: wrapsOnly.length,
+    rawCoinsCount: rawSet.size,
     bestSlicePct: Number(bestSlicePct.toFixed(2)),
     timesFell: 0,
     recentEvents,
@@ -147,8 +147,8 @@ export const onRequestGet: PagesFunction<WorkerEnv> = async ({ request, env }) =
             sharedSnapCache ?? {
               ts: Date.now(),
               slot: 0,
-              navSol: 3.2848,
-              solUsd: 80,
+              navSol: null,
+              solUsd: null,
               wrapsCount: 1,
               rawCoinsCount: 1,
               bestSlicePct: 0,

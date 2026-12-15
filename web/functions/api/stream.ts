@@ -82,12 +82,14 @@ export const onRequestGet: PagesFunction<WorkerEnv> = async ({ request, env }) =
             mint,
             tf,
             updatedAt: new Date().toISOString(),
-            latestSpotSol: candles?.latestSpotSol ?? 0,
-            latestNavFloorSol: candles?.latestNavFloorSol ?? 0,
+            candlesStatus: candles?.status ?? 'unavailable',
+            lastTradeAt: candles?.lastTradeAt ?? null,
+            latestSpotSol: null,
+            latestNavFloorSol: null,
             latestCandle,
-            totalBurntToroSol: events?.totalBurntToroSol ?? assets?.totalBurntToroSol ?? 1.62,
+            totalBurntToroSol: events?.totalBurntToroSol ?? assets?.totalBurntToroSol ?? null,
             totalBurnsCount: events?.totalBurnsCount ?? 0,
-            totalToroRigs: assets?.totalToroRigs ?? 51,
+            totalToroRigs: assets?.totalToroRigs ?? null,
             recentEvents: events?.events?.slice(0, 15) ?? [],
           }),
         )
@@ -106,6 +108,8 @@ export const onRequestGet: PagesFunction<WorkerEnv> = async ({ request, env }) =
       }
 
       unsubscribe = subscribeStreamDeltas((delta) => {
+        // Webhook rollups are not Atlas candles. Price bars reach clients only through /api/candles.
+        if (delta.event === 'candle') return
         safeEnqueue(formatSseFrame(delta.event, delta.data))
       })
 

@@ -1,3 +1,4 @@
+import { derive } from '../../src/lib/nullable'
 import {
   buildUnsignedV1Transaction,
   ComputeBudgetProgram,
@@ -161,7 +162,7 @@ export async function handlePrepareBurn(
         { encoding: 'base64', commitment: 'confirmed' },
       ]),
       rpcCall<{ value: { blockhash: string } }>(env, 'getLatestBlockhash', [{ commitment: 'confirmed' }]),
-      fetchSolUsd(env),
+      fetchSolUsd(env).catch(() => null),
     ])
     const spRaw = multiBurnSol?.value?.[0]?.data?.[0]
     if (!spRaw) throw new Error('StakePool account not found')
@@ -237,7 +238,7 @@ export async function handlePrepareBurn(
       impact: {
         solAmount: solAmt,
         estToroBurned,
-        valueDonatedUsd: solAmt * solUsd,
+        valueDonatedUsd: derive([solUsd], (p) => solAmt * p),
       },
       simulation: {
         ok: sim?.value?.err === null,
@@ -274,7 +275,7 @@ export async function handlePrepareBurn(
     ]),
     rpcCall<{ epoch: number }>(env, 'getEpochInfo', [{ commitment: 'confirmed' }]),
     rpcCall<{ value: { blockhash: string } }>(env, 'getLatestBlockhash', [{ commitment: 'confirmed' }]),
-    fetchSolUsd(env),
+    fetchSolUsd(env).catch(() => null),
   ])
 
   const accs = multiAccs?.value ?? []
@@ -415,7 +416,7 @@ export async function handlePrepareBurn(
       floorBeforePct,
       floorAfterPct,
       floorDeltaPp,
-      valueDonatedUsd: burnToro * navBefore * solUsd,
+      valueDonatedUsd: derive([solUsd], (p) => burnToro * navBefore * p),
     },
     simulation: {
       ok: sim?.value?.err === null,

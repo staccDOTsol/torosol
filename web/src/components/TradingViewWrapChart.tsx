@@ -1,78 +1,148 @@
-import { useEffect, useId, useRef, useState } from 'react'
-import { CHAIN } from '../lib/constants'
+import { useEffect, useRef, useState } from 'react'
+import {
+  CandlestickSeries,
+  ColorType,
+  HistogramSeries,
+  createChart,
+  type CandlestickData,
+  type HistogramData,
+  type IChartApi,
+  type ISeriesApi,
+  type UTCTimestamp,
+  type WhitespaceData,
+} from 'lightweight-charts'
+import { fetchCandles } from '../lib/api'
+import type { CandleBar, CandlesResponse, CandleTimeframe } from '../lib/types'
 
-declare global {
-  interface Window {
-    TradingView?: {
-      widget: new (opts: Record<string, any>) => {
-        remove: () => void
-        onChartReady?: (cb: () => void) => void
-      }
-    }
-  }
-}
+// TradingView Lightweight Charts (Apache-2.0). Its NOTICE asks for attribution, so the logo stays on.
 
 export interface TradingViewWrapChartProps {
   mint: string
   symbol: string
   rawSymbol: string
   name: string
-  backing: number
   theme?: 'cream' | 'dark'
   defaultInterval?: '1' | '5' | '15' | '60' | '240' | '1D'
+  /** Shows timeframe buttons in the chart. Leave off where the page has its own. */
+  timeframes?: boolean
 }
 
-interface TvBar {
-  time: number
-  open: number
-  high: number
-  low: number
-  close: number
-  volume?: number
-}
+const POLL_MS = 20_000
+const KEEP_MS = 6 * 3600_000 // same limit as /api/candles
+const MAX_SLOTS = 20_000 // 14 days of 1m buckets; older bars are left out, never squeezed together
 
-let tvScriptPromise: Promise<void> | null = null
+const TFS: readonly CandleTimeframe[] = ['1m', '5m', '15m', '1h', '4h', '1d']
+const TF_SEC: Record<CandleTimeframe, number> = { '1m': 60, '5m': 300, '15m': 900, '1h': 3600, '4h': 14400, '1d': 86400 }
 
-function ensureTradingViewLibraryLoaded(): Promise<void> {
-  if (typeof window === 'undefined') return Promise.resolve()
-  if (window.TradingView?.widget) return Promise.resolve()
-  if (tvScriptPromise) return tvScriptPromise
-  tvScriptPromise = new Promise<void>((resolve, reject) => {
-    const existing = document.querySelector<HTMLScriptElement>(
-      'script[data-tv-cl="1"]',
-    )
-    if (existing) {
-      if (window.TradingView?.widget) {
-        resolve()
-        return
-      }
-      existing.addEventListener('load', () => resolve(), { once: true })
-      existing.addEventListener('error', () => reject(new Error('TradingView script failed')), { once: true })
-      return
-    }
-    const script = document.createElement('script')
-    script.src = '/charting_library/charting_library.standalone.js'
-    script.async = true
-    script.dataset.tvCl = '1'
-    script.onload = () => resolve()
-    script.onerror = () => {
-      tvScriptPromise = null
-      reject(new Error('Failed to load TradingView Charting Library'))
-    }
-    document.head.appendChild(script)
-  })
-  return tvScriptPromise
-}
-
-function resolutionToMs(resolution: string): number {
+export function resolutionToTf(resolution: string): CandleTimeframe {
   const r = resolution.toUpperCase()
-  if (r === '1') return 60_000
-  if (r === '5') return 300_000
-  if (r === '15') return 900_000
-  if (r === '60') return 3_600_000
-  if (r === '240') return 14_400_000
-  if (r === '1D' || r === 'D') return 86_400_000
-  return 900_000
+  if (r === '1') return '1m'
+  if (r === '5') return '5m'
+  if (r === '60') return '1h'
+  if (r === '240') return '4h'
+  if (r === '1D' || r === 'D') return '1d'
+  return '15m'
+}
+
+export interface ChartFeed {
+  status: CandlesResponse['status']
+  lastTradeAt: string | null // opening time of the newest bar, so the trade itself can be up to one bar later
+  tf?: CandleTimeframe
+}
+
+/** One short label for what the bars are. Quiet markets say when they last traded. */
+export function feedLabel(feed: ChartFeed, nowMs: number): { text: string; tone: 'ok' | 'warn' | 'off' } {
+  if (feed.status === 'no_market') return { text: 'NO MARKET YET', tone: 'off' }
+  if (feed.status === 'unavailable') return { text: 'PRICE FEED UNAVAILABLE', tone: 'off' }
+  const at = feed.lastTradeAt ? Date.parse(feed.lastTradeAt) : NaN
+  const min = Number.isFinite(at) ? Math.max(0, Math.round((nowMs - at) / 60_000)) : null
+  // Long bars only bound the age: 1h and 4h show the most it can be, 1d shows the (UTC) day.
+  const most = feed.tf === '1h' || feed.tf === '4h'
+  const whole = (n: number) => (most ? `≤${Math.ceil(n)}` : `${Math.floor(n)}`)
+  const ago =
+    min === null ? '—'
+    : feed.tf === '1d' ? new Date(at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })
+    : min < 60 ? `${whole(min)}m ago`
+    : min < 2880 ? `${whole(min / 60)}h ago`
+    : `${whole(min / 1440)}d ago`
+  return feed.status === 'stale' ? { text: `STALE · last trade ${ago}`, tone: 'warn' } : { text: `LAST TRADE ${ago}`, tone: 'ok' }
+}
+
+export interface ChartSnapshot extends ChartFeed {
+  mint: string
+  tf: CandleTimeframe
+  updatedAt: string
+  candles: CandleBar[]
+}
+
+/**
+ * What to show after a read. `res` is null when the API itself could not be reached: bars already read
+ * for this mint and timeframe then stay as stale. An answer of unavailable or no_market has no bars.
+ */
+export function nextSnapshot(
+  prev: ChartSnapshot | null,
+  res: CandlesResponse | null,
+  mint: string,
+  tf: CandleTimeframe,
+  nowMs: number,
+): ChartSnapshot {
+  if (res && res.mint === mint && res.tf === tf) {
+    const { status, updatedAt } = res
+    const hasBars = (status === 'ok' || status === 'stale') && res.candles.length > 0
+    if (hasBars) return { mint, tf, status, updatedAt, lastTradeAt: res.lastTradeAt, candles: res.candles }
+    return { mint, tf, status: status === 'no_market' ? status : 'unavailable', updatedAt, lastTradeAt: null, candles: [] }
+  }
+  const age = prev ? nowMs - Date.parse(prev.updatedAt) : NaN
+  if (prev && prev.mint === mint && prev.tf === tf && prev.candles.length > 0 && age < KEEP_MS) return { ...prev, status: 'stale' }
+  return { mint, tf, status: 'unavailable', updatedAt: '', lastTradeAt: null, candles: [] }
+}
+
+type Slot<T> = T | WhitespaceData<UTCTimestamp>
+
+/**
+ * One slot per bucket. The library spaces points by position, so a bucket without trades needs an
+ * empty slot or the bars around it would touch and hide the quiet period.
+ */
+export function toSlots(candles: readonly CandleBar[], tf: CandleTimeframe): Array<CandleBar | { time: number }> {
+  const step = TF_SEC[tf]
+  const last = candles[candles.length - 1]
+  if (!last) return []
+  const oldest = last.time - (MAX_SLOTS - 1) * step
+  const out: Array<CandleBar | { time: number }> = []
+  let prev: number | null = null
+  for (const c of candles) {
+    if (c.time < oldest) continue
+    if (prev !== null) for (let t = prev + step; t < c.time; t += step) out.push({ time: t })
+    out.push(c)
+    prev = c.time
+  }
+  return out
+}
+
+const isBar = (s: CandleBar | { time: number }): s is CandleBar => 'close' in s
+
+/** First slot of the opening view: at least 160 slots, wider when trades are sparse, never over 480. */
+export function viewStart(slots: ReadonlyArray<CandleBar | { time: number }>): number {
+  let i = slots.length
+  for (let bars = 0; i > 0 && bars < 40; ) if (isBar(slots[--i]!)) bars++
+  return Math.max(0, slots.length - 480, Math.min(i, slots.length - 160))
+}
+
+/** Enough decimals to tell neighbouring prices apart, for tokens far below 1 as well. */
+export function priceDecimals(price: number): number {
+  if (!(price > 0)) return 4
+  return Math.min(12, Math.max(4, 3 - Math.floor(Math.log10(price))))
+}
+
+const PALETTE = {
+  dark: { bg: '#060D17', text: '#94A3B8', grid: 'rgba(255,255,255,0.05)', up: '#10F5A0', down: '#F43F5E', upVol: 'rgba(16,245,160,0.28)', downVol: 'rgba(244,63,94,0.28)' },
+  cream: { bg: '#FFFCF6', text: '#3A281E', grid: 'rgba(58,40,30,0.08)', up: '#10B981', down: '#FF6B9D', upVol: 'rgba(16,185,129,0.28)', downVol: 'rgba(255,107,157,0.28)' },
+} as const
+
+interface Rendered {
+  chart: IChartApi
+  price: ISeriesApi<'Candlestick'>
+  volume: ISeriesApi<'Histogram'>
 }
 
 export function TradingViewWrapChart({
@@ -80,324 +150,135 @@ export function TradingViewWrapChart({
   symbol,
   rawSymbol,
   name,
-  backing,
   theme = 'cream',
   defaultInterval = '15',
+  timeframes = false,
 }: TradingViewWrapChartProps) {
-  const rawId = useId()
-  const containerId = `tv-wrap-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`
   const hostRef = useRef<HTMLDivElement | null>(null)
-  const [ready, setReady] = useState(false)
-  const [err, setErr] = useState<string | null>(null)
+  const drawn = useRef<Rendered | null>(null)
+  const framed = useRef('')
+  const [tf, setTf] = useState<CandleTimeframe>(() => resolutionToTf(defaultInterval))
+  const [snap, setSnap] = useState<ChartSnapshot | null>(null)
+  const [reload, setReload] = useState(0)
 
-  const latestBackingRef = useRef<number>(backing)
-  latestBackingRef.current = backing
+  useEffect(() => setTf(resolutionToTf(defaultInterval)), [defaultInterval, mint])
 
   useEffect(() => {
-    let disposed = false
-    let tvWidget: { remove: () => void; onChartReady?: (cb: () => void) => void } | null = null
-    const subscribers = new Map<
-      string,
-      { es: EventSource | null; resMs: number; onRealtime: (b: TvBar) => void }
-    >()
-    const lastBarByRes = new Map<string, TvBar>()
-
-    const displayTicker = `${symbol}/${rawSymbol}`
-    const fullDesc = `${name} (${rawSymbol} floor)`
-    const isDark = theme === 'dark'
-
-    const datafeed = {
-      onReady: (cb: (cfg: Record<string, unknown>) => void) => {
-        window.setTimeout(() => {
-          cb({
-            supported_resolutions: ['1', '5', '15', '60', '240', '1D'],
-            supports_marks: false,
-            supports_timescale_marks: false,
-            supports_time: true,
-            exchanges: [{ value: 'TOROSOL', name: 'toroSOL Mainnet', desc: 'Solana On-Chain Floor' }],
-            symbols_types: [{ name: 'crypto', value: 'crypto' }],
-          })
-        }, 0)
-      },
-      searchSymbols: (
-        _userInput: string,
-        _exchange: string,
-        _symbolType: string,
-        onResult: (items: unknown[]) => void,
-      ) => {
-        onResult([])
-      },
-      resolveSymbol: (
-        _symName: string,
-        onResolve: (info: Record<string, unknown>) => void,
-      ) => {
-        window.setTimeout(() => {
-          onResolve({
-            name: displayTicker,
-            ticker: mint,
-            description: fullDesc,
-            type: 'crypto',
-            session: '24x7',
-            timezone: 'Etc/UTC',
-            exchange: 'SOLANA',
-            minmov: 1,
-            pricescale: 10_000,
-            has_intraday: true,
-            has_daily: true,
-            has_weekly_and_monthly: false,
-            supported_resolutions: ['1', '5', '15', '60', '240', '1D'],
-            volume_precision: 4,
-            data_status: 'streaming',
-          })
-        }, 0)
-      },
-      getBars: async (
-        _symbolInfo: unknown,
-        resolution: string,
-        periodParams: { from: number; to: number; firstDataRequest?: boolean },
-        onHistoryCallback: (bars: TvBar[], meta: { noData?: boolean }) => void,
-        onErrorCallback: (reason: string) => void,
-      ) => {
-        try {
-          const qs = new URLSearchParams({
-            mint,
-            resolution,
-            limit: '300',
-          })
-          const res = await fetch(`/api/candles?${qs.toString()}`)
-          if (!res.ok) throw new Error(`HTTP ${res.status}`)
-          const json = (await res.json()) as {
-            bars?: TvBar[]
-            candles?: Array<{
-              time: number
-              open: number
-              high: number
-              low: number
-              close: number
-              volSol?: number
-              swapsCount?: number
-            }>
-          }
-          const rawBars: TvBar[] = Array.isArray(json.bars) && json.bars.length > 0
-            ? json.bars
-            : (json.candles ?? []).map((c) => ({
-                time: c.time > 1e12 ? c.time : c.time * 1000,
-                open: c.open,
-                high: c.high,
-                low: c.low,
-                close: c.close,
-                volume: c.volSol ?? c.swapsCount ?? 0,
-              }))
-
-          // Deduplicate + enforce strictly ascending timestamps for TradingView
-          const byTime = new Map<number, TvBar>()
-          for (const b of rawBars) {
-            if (!Number.isFinite(b.time) || !Number.isFinite(b.close) || b.close <= 0) continue
-            const tMs = b.time > 1e12 ? Math.floor(b.time) : Math.floor(b.time * 1000)
-            byTime.set(tMs, {
-              time: tMs,
-              open: b.open,
-              high: Math.max(b.open, b.high, b.close),
-              low: Math.min(b.open, b.low, b.close),
-              close: b.close,
-              volume: Math.max(0, Number(b.volume ?? 0)),
-            })
-          }
-          const sorted = Array.from(byTime.values()).sort((a, b) => a.time - b.time)
-          if (sorted.length === 0) {
-            onHistoryCallback([], { noData: true })
-            return
-          }
-          const firstSec = Math.floor(sorted[0]!.time / 1000)
-          if (!periodParams.firstDataRequest && periodParams.to < firstSec) {
-            onHistoryCallback([], { noData: true })
-            return
-          }
-          const filtered = periodParams.firstDataRequest
-            ? sorted
-            : sorted.filter((b) => {
-                const s = Math.floor(b.time / 1000)
-                return s >= periodParams.from && s <= periodParams.to
-              })
-          if (filtered.length > 0) {
-            lastBarByRes.set(resolution, filtered[filtered.length - 1]!)
-            onHistoryCallback(filtered, { noData: false })
-          } else {
-            onHistoryCallback([], { noData: true })
-          }
-        } catch (e) {
-          onErrorCallback(e instanceof Error ? e.message : 'Candles error')
-        }
-      },
-      subscribeBars: (
-        _symbolInfo: unknown,
-        resolution: string,
-        onRealtimeCallback: (bar: TvBar) => void,
-        subscriberUID: string,
-      ) => {
-        if (typeof EventSource === 'undefined') return
-        const resMs = resolutionToMs(resolution)
-        const es = new EventSource('/api/wrap-stream')
-
-        const pushPrice = (price: number, volDelta = 0) => {
-          if (disposed || !Number.isFinite(price) || price <= 0) return
-          const nowBucket = Math.floor(Date.now() / resMs) * resMs
-          const prev = lastBarByRes.get(resolution)
-          let nextBar: TvBar
-          if (prev && prev.time === nowBucket) {
-            nextBar = {
-              time: nowBucket,
-              open: prev.open,
-              high: Math.max(prev.high, price),
-              low: Math.min(prev.low, price),
-              close: price,
-              volume: (prev.volume ?? 0) + volDelta,
-            }
-          } else {
-            const open = prev ? prev.close : Math.min(price, latestBackingRef.current || price)
-            const t = prev && nowBucket <= prev.time ? prev.time : nowBucket
-            nextBar = {
-              time: t,
-              open,
-              high: Math.max(open, price),
-              low: Math.min(open, price),
-              close: price,
-              volume: volDelta,
-            }
-          }
-          lastBarByRes.set(resolution, nextBar)
-          onRealtimeCallback(nextBar)
-        }
-
-        const handleMsg = (ev: MessageEvent) => {
-          try {
-            const data = JSON.parse(String(ev.data)) as Record<string, any>
-            if (mint === CHAIN.TORO_MINT) {
-              const nav = Number(data.navSol ?? data.nav ?? 0)
-              if (nav > 0) pushPrice(nav, 0)
-              return
-            }
-            const evs: Array<Record<string, any>> = Array.isArray(data.events) ? data.events : []
-            for (const item of evs) {
-              if (item?.wrappedMint === mint || item?.mint === mint) {
-                const b = Number(item.backing ?? 0)
-                if (b > 0) pushPrice(b, Number(item.amountIn ?? 0))
-                break
-              }
-            }
-          } catch {}
-        }
-
-        es.addEventListener('tick', handleMsg as EventListener)
-        es.addEventListener('snapshot', handleMsg as EventListener)
-        subscribers.set(subscriberUID, { es, resMs, onRealtime: onRealtimeCallback })
-      },
-      unsubscribeBars: (subscriberUID: string) => {
-        const sub = subscribers.get(subscriberUID)
-        if (sub?.es) {
-          try {
-            sub.es.close()
-          } catch {}
-        }
-        subscribers.delete(subscriberUID)
-      },
-    }
-
-    setReady(false)
-    setErr(null)
-
-    void ensureTradingViewLibraryLoaded()
-      .then(() => {
-        if (disposed || !hostRef.current || !window.TradingView?.widget) return
-        tvWidget = new window.TradingView.widget({
-          symbol: displayTicker,
-          interval: defaultInterval,
-          container: hostRef.current,
-          datafeed,
-          library_path: '/charting_library/',
-          locale: 'en',
-          autosize: true,
-          theme: isDark ? 'dark' : 'light',
-          toolbar_bg: isDark ? '#0B1320' : '#FFF6E8',
-          loading_screen: {
-            backgroundColor: isDark ? '#060D17' : '#FFFCF6',
-            foregroundColor: isDark ? '#10F5A0' : '#F06292',
-          },
-          disabled_features: [
-            'header_symbol_search',
-            'header_compare',
-            'use_localstorage_for_settings',
-            'popup_hints',
-          ],
-          enabled_features: ['hide_left_toolbar_by_default'],
-          overrides: isDark
-            ? {
-                'paneProperties.backgroundType': 'solid',
-                'paneProperties.background': '#060D17',
-                'paneProperties.vertGridProperties.color': 'rgba(255,255,255,0.05)',
-                'paneProperties.horzGridProperties.color': 'rgba(255,255,255,0.05)',
-                'scalesProperties.textColor': '#94A3B8',
-                'mainSeriesProperties.candleStyle.upColor': '#10F5A0',
-                'mainSeriesProperties.candleStyle.borderUpColor': '#10F5A0',
-                'mainSeriesProperties.candleStyle.wickUpColor': '#10F5A0',
-                'mainSeriesProperties.candleStyle.downColor': '#F43F5E',
-                'mainSeriesProperties.candleStyle.borderDownColor': '#F43F5E',
-                'mainSeriesProperties.candleStyle.wickDownColor': '#F43F5E',
-              }
-            : {
-                'paneProperties.backgroundType': 'solid',
-                'paneProperties.background': '#FFFCF6',
-                'paneProperties.vertGridProperties.color': 'rgba(58, 40, 30, 0.08)',
-                'paneProperties.horzGridProperties.color': 'rgba(58, 40, 30, 0.08)',
-                'scalesProperties.textColor': '#3A281E',
-                'scalesProperties.lineColor': 'rgba(58, 40, 30, 0.16)',
-                'scalesProperties.autoScale': true,
-                'mainSeriesProperties.style': 3,
-                'mainSeriesProperties.areaStyle.color1': 'rgba(16, 185, 129, 0.28)',
-                'mainSeriesProperties.areaStyle.color2': 'rgba(16, 185, 129, 0.03)',
-                'mainSeriesProperties.areaStyle.linecolor': '#10B981',
-                'mainSeriesProperties.areaStyle.linewidth': 2,
-                'mainSeriesProperties.areaStyle.priceSource': 'close',
-                'mainSeriesProperties.candleStyle.upColor': '#10B981',
-                'mainSeriesProperties.candleStyle.borderUpColor': '#059669',
-                'mainSeriesProperties.candleStyle.wickUpColor': '#059669',
-                'mainSeriesProperties.candleStyle.downColor': '#FF6B9D',
-                'mainSeriesProperties.candleStyle.borderDownColor': '#F06292',
-                'mainSeriesProperties.candleStyle.wickDownColor': '#F06292',
-              },
-        })
-        tvWidget.onChartReady?.(() => {
-          if (!disposed) setReady(true)
-        })
-      })
-      .catch((e) => {
-        if (!disposed) setErr(e instanceof Error ? e.message : 'Chart load error')
-      })
-
+    const host = hostRef.current
+    if (!host) return
+    const c = PALETTE[theme]
+    const chart = createChart(host, {
+      autoSize: true,
+      layout: { background: { type: ColorType.Solid, color: c.bg }, textColor: c.text, attributionLogo: true },
+      grid: { vertLines: { color: c.grid }, horzLines: { color: c.grid } },
+      rightPriceScale: { borderColor: c.grid, scaleMargins: { top: timeframes ? 0.26 : 0.14, bottom: 0.22 } },
+      timeScale: { borderColor: c.grid, timeVisible: true, secondsVisible: false, rightOffset: 4, minBarSpacing: 0.5 },
+    })
+    const price = chart.addSeries(CandlestickSeries, {
+      upColor: c.up, wickUpColor: c.up, downColor: c.down, wickDownColor: c.down, borderVisible: false,
+    })
+    const volume = chart.addSeries(HistogramSeries, {
+      priceScaleId: 'volume', priceFormat: { type: 'volume' }, lastValueVisible: false, priceLineVisible: false,
+    })
+    volume.priceScale().applyOptions({ scaleMargins: { top: 0.84, bottom: 0 } })
+    drawn.current = { chart, price, volume }
+    framed.current = ''
     return () => {
-      disposed = true
-      for (const sub of subscribers.values()) {
-        try {
-          sub.es?.close()
-        } catch {}
-      }
-      subscribers.clear()
-      if (tvWidget) {
-        try {
-          tvWidget.remove()
-        } catch {}
-      }
+      drawn.current = null
+      chart.remove()
     }
-  }, [mint, symbol, rawSymbol, name, theme, defaultInterval])
+  }, [theme, timeframes])
+
+  // History and updates both come from /api/candles. Each mint and timeframe has its own reads.
+  useEffect(() => {
+    const ctrl = new AbortController()
+    let busy = false
+    setSnap(null)
+    const read = async () => {
+      if (busy) return
+      busy = true
+      const res = await fetchCandles(mint, tf, 300, ctrl.signal).catch(() => null)
+      busy = false
+      if (!ctrl.signal.aborted) setSnap((prev) => nextSnapshot(prev, res, mint, tf, Date.now()))
+    }
+    void read()
+    const timer = window.setInterval(() => void read(), POLL_MS)
+    return () => {
+      ctrl.abort()
+      window.clearInterval(timer)
+    }
+  }, [mint, tf, reload])
+
+  // A render can hold the previous series until its effect clears it. Never draw or label that one.
+  const shown = snap && snap.mint === mint && snap.tf === tf ? snap : null
+
+  useEffect(() => {
+    const d = drawn.current
+    if (!d) return
+    const c = PALETTE[theme]
+    const slots = shown ? toSlots(shown.candles, shown.tf) : []
+    const last = shown?.candles[shown.candles.length - 1]
+    if (last) {
+      const precision = priceDecimals(last.close)
+      d.price.applyOptions({ priceFormat: { type: 'price', precision, minMove: 10 ** -precision } })
+    }
+    d.price.setData(
+      slots.map((s): Slot<CandlestickData<UTCTimestamp>> =>
+        isBar(s)
+          ? { time: s.time as UTCTimestamp, open: s.open, high: s.high, low: s.low, close: s.close }
+          : { time: s.time as UTCTimestamp }),
+    )
+    d.volume.setData(
+      slots.map((s): Slot<HistogramData<UTCTimestamp>> =>
+        isBar(s)
+          ? { time: s.time as UTCTimestamp, value: s.volSol, color: s.close >= s.open ? c.upVol : c.downVol }
+          : { time: s.time as UTCTimestamp }),
+    )
+    // Frame a new series once. Later polls keep the reader's pan and zoom.
+    const key = shown && slots.length > 0 ? `${shown.mint}|${shown.tf}` : ''
+    if (key && framed.current !== key) {
+      d.chart.timeScale().setVisibleLogicalRange({ from: viewStart(slots), to: slots.length + 3 })
+    }
+    framed.current = key
+  }, [shown, theme, timeframes])
+
+  const label = shown ? feedLabel(shown, Date.now()) : null
+  const empty = shown !== null && shown.candles.length === 0
 
   return (
     <div
       className={`cc-tv-chart-shell ${theme === 'dark' ? 'dark' : 'cream'}`}
       data-testid="tv-wrap-chart"
-      data-tv-ready={ready ? '1' : '0'}
+      data-tv-ready={shown && !empty ? '1' : '0'}
+      aria-label={`${name}: ${symbol} price in ${rawSymbol}`}
     >
-      <div id={containerId} ref={hostRef} className="cc-tv-chart-host" />
-      {err && <div className="cc-tv-chart-err">{err}</div>}
+      <div ref={hostRef} className="cc-tv-chart-host" />
+      <div className="cc-tv-bar">
+        {timeframes && (
+          <div className="cc-tv-tfs" role="group" aria-label="Timeframe">
+            {TFS.map((t) => (
+              <button key={t} type="button" aria-pressed={t === tf} onClick={() => setTf(t)}>
+                {t}
+              </button>
+            ))}
+          </div>
+        )}
+        {label && !empty && (
+          <span className={`cc-tv-feed ${label.tone}`} role="status" data-testid="chart-feed" data-feed-status={shown?.status}>
+            {label.text}
+          </span>
+        )}
+      </div>
+      {label && empty && (
+        <div className="cc-tv-chart-err" role="status" data-testid="chart-feed" data-feed-status={shown?.status}>
+          <span>{label.text}</span>
+          {shown?.status === 'unavailable' && (
+            <button type="button" className="copy-mini" onClick={() => setReload((n) => n + 1)}>
+              Retry
+            </button>
+          )}
+        </div>
+      )}
     </div>
   )
 }

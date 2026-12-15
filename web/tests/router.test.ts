@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import fs from 'node:fs'
 import path from 'node:path'
-import { Keypair, VersionedTransaction } from '@solana/web3.js'
+import { Keypair, PublicKey, VersionedTransaction } from '@solana/web3.js'
 import { CHAIN } from '../src/lib/constants'
 import {
   buildRouterTokenCatalog,
@@ -196,7 +196,7 @@ describe('toroWtvp /router 100% Dynamic Discovery, USD-Normalized Quotes & Live 
     expect(apiSrc).toContain('nextEpochFeeBps:')
     expect(apiSrc).toContain('pendingLiftPct:')
     expect(termSrc).toContain('const assetElimDisplay = isToroSol ? totalBurntToroSol : asset.totalBurned')
-    expect(termSrc).toContain('const vol24hUsd = isToroSol ? (asset.vol24hUsd || state?.prices.vol24hUsd || 0) : (asset.vol24hUsd || 0)')
+    expect(termSrc).toContain('const vol24hUsd = firstKnown(asset.vol24hUsd, isToroSol ? state?.prices.vol24hUsd : null)')
 
     // Iron-Law #904: ZERO static tables of toroWtvp launches, wraps, pairs, or Whirlpools!
     const forbiddenStaticTokens = [
@@ -283,12 +283,14 @@ describe('toroWtvp /router 100% Dynamic Discovery, USD-Normalized Quotes & Live 
   })
 
   test('toroWtvp wrap/unwrap/actorRef PDA derivations and instruction layouts match deployed mainnet PDAs', () => {
-    const pdas1 = deriveWrapVaultSubPdas(USDC_MINT_PK, 1n)
+    // These vaults were created by the first program, which still owns them on mainnet.
+    const firstProgram = new PublicKey('toroWtvp7DNVwSBp3RiYf3g8yydrmRUgmmvfHkwBbqG')
+    const pdas1 = deriveWrapVaultSubPdas(USDC_MINT_PK, 1n, firstProgram)
     expect(pdas1.wrapVault.toBase58()).toBe('54gbPDBLWzNP3bjFVfc43cMp4QNUeFVucUkwADDPZsDL')
     expect(pdas1.wrappedMint.toBase58()).toBe(TORO_USDC_MINT)
     expect(pdas1.escrow.toBase58()).toBe('68GF6dQP2hnf2KLPvAZTjKmebbvGSiJBrwhSjjcZLpRH')
 
-    const pdas2 = deriveWrapVaultSubPdas(pdas1.wrappedMint, 2n)
+    const pdas2 = deriveWrapVaultSubPdas(pdas1.wrappedMint, 2n, firstProgram)
     expect(pdas2.wrapVault.toBase58()).toBe('7pK3m1kMLgzGgyNvXAqKvdyWmk497ELJv8QujJptCPqt')
     expect(pdas2.wrappedMint.toBase58()).toBe(TORO_2USDC_MINT)
     expect(pdas2.escrow.toBase58()).toBe('9xr4TdDa4imHxZEgvere2ptc4Cwyr8XKL18VwySmR7WL')

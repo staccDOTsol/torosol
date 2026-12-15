@@ -1331,7 +1331,7 @@ export function decodeSolanaTransaction(
     1,
     Math.floor(safeFinite(tx?.blockTime ?? tx?.timestamp, Math.floor(Date.now() / 1000))),
   )
-  const solUsd = safeNonNeg(opts.solUsd, 72.5) || 72.5
+  const solUsd = safeNonNeg(opts.solUsd, 0) // unknown price: USD volume is not estimated
   const currentNavSol = safeNonNeg(opts.currentNavSol, 0)
 
   const logs: string[] = Array.isArray(tx?.meta?.logMessages)
@@ -1704,8 +1704,8 @@ function parseLiveToroSolMainnetFact(
     solLeg > 0.0005
   ) {
     const rawSpot = solLeg / Math.abs(toroDelta)
-    const ref = currentNavSol > 0 ? currentNavSol : 2.0
-    if (rawSpot >= ref * 0.85 && rawSpot <= ref * 1.25) {
+    const ref = currentNavSol // 0 here means no live NAV was read, so there is nothing to sanity-check against
+    if (ref > 0 && rawSpot >= ref * 0.85 && rawSpot <= ref * 1.25) {
       impliedSpot = roundNum(rawSpot, 8)
     }
   }

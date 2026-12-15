@@ -203,7 +203,8 @@ export interface ArenaState {
     navSol: number
     navUsd: number
     navGainPct: number
-    vol24hUsd: number
+    /** Null when no volume source answered. */
+    vol24hUsd: number | null
     vol24hSource?: Vol24hBreakdown['source']
     vol24hUpdatedAt?: string
     vol24hBreakdown?: Vol24hBreakdown
@@ -212,8 +213,8 @@ export interface ArenaState {
     tvlSol: number
     tvlUsd: number
     poolTokenSupply: number
-    mintSupply: number
-    supplyDrift: number
+    mintSupply: number | null
+    supplyDrift: number | null
     reserveSol: number
     liquidReserveSol?: number
     operatorSol: number
@@ -237,12 +238,12 @@ export interface ArenaState {
       tickCurrent: number
       feePct: number
       protocolRakePct: number
-      spotSolPerToro: number
-      spotUsdPerToro: number
-      spreadVsNavPct: number
-      vaultSol: number
-      vaultToro: number
-      tvlUsd: number
+      spotSolPerToro: number | null
+      spotUsdPerToro: number | null
+      spreadVsNavPct: number | null
+      vaultSol: number | null
+      vaultToro: number | null
+      tvlUsd: number | null
     }
     usdcToro: {
       address: string
@@ -251,12 +252,12 @@ export interface ArenaState {
       tickCurrent: number
       feePct: number
       protocolRakePct: number
-      spotUsdPerToro: number
-      impliedSolPerToro: number
-      spreadVsNavPct: number
-      vaultUsdc: number
-      vaultToro: number
-      tvlUsd: number
+      spotUsdPerToro: number | null
+      impliedSolPerToro: number | null
+      spreadVsNavPct: number | null
+      vaultUsdc: number | null
+      vaultToro: number | null
+      tvlUsd: number | null
     }
     tier0Funnel?: {
       address: string
@@ -266,8 +267,8 @@ export interface ArenaState {
       tickCurrent: number
       feePct: number
       protocolRakePct: number
-      spotSolPerToro: number
-      spreadVsNavPct: number
+      spotSolPerToro: number | null
+      spreadVsNavPct: number | null
     }
     tier2Fomo?: {
       address: string
@@ -277,8 +278,8 @@ export interface ArenaState {
       tickCurrent: number
       feePct: number
       protocolRakePct: number
-      spotSolPerToro: number
-      spreadVsNavPct: number
+      spotSolPerToro: number | null
+      spreadVsNavPct: number | null
     }
     tier4Jitosol?: {
       address: string
@@ -288,7 +289,7 @@ export interface ArenaState {
       tickCurrent: number
       feePct: number
       protocolRakePct: number
-      spotJitosolPerToro?: number
+      spotJitosolPerToro?: number | null
     }
     tier4bMsol?: {
       address: string
@@ -298,8 +299,8 @@ export interface ArenaState {
       tickCurrent: number
       feePct: number
       protocolRakePct: number
-      spotToroPerMsol?: number
-      spotMsolPerToro?: number
+      spotToroPerMsol?: number | null
+      spotMsolPerToro?: number | null
     }
     tier3bUsdt?: {
       address: string
@@ -309,8 +310,8 @@ export interface ArenaState {
       tickCurrent: number
       feePct: number
       protocolRakePct: number
-      spotUsdtPerToro?: number
-      spotUsdPerToro?: number
+      spotUsdtPerToro?: number | null
+      spotUsdPerToro?: number | null
     }
     tier4cInf?: {
       address: string
@@ -320,8 +321,8 @@ export interface ArenaState {
       tickCurrent: number
       feePct: number
       protocolRakePct: number
-      spotInfPerToro?: number
-      spotToroPerInf?: number
+      spotInfPerToro?: number | null
+      spotToroPerInf?: number | null
     }
   }
   hero?: {
@@ -365,7 +366,7 @@ export interface BurnNavImpact {
   floorBeforePct: number
   floorAfterPct: number
   floorDeltaPp: number
-  valueDonatedUsd: number
+  valueDonatedUsd: number | null
 }
 
 export interface PrepareBurnResponse {
@@ -452,9 +453,9 @@ export interface LockedLpEntry {
   pool: string
   pair: string
   lockerProgram: string
-  tvlUsd: number
+  tvlUsd: number | null
   inRange: boolean | null
-  owedUsd: number
+  owedUsd: number | null
   dualControl: boolean
   crossPoolOverlap?: string
   claimableNote: string
@@ -471,9 +472,9 @@ export interface KingmakerMetric {
 
 export interface NavHistoryPoint {
   ts: string
-  navSol: number
+  navSol: number | null
   pctFloor: number
-  tvlSol: number
+  tvlSol: number | null
   fills: number
   label?: string
 }
@@ -548,16 +549,16 @@ export interface FleetTelemetryPayload {
     totalConfigs: number
     totalPools: number
     activePools: number
-    totalFleetTvlUsd: number
+    totalFleetTvlUsd: number | null
     protoRake25Count: number
     protoRakeCoveragePct: number
     totalArbFills: number
     totalKeeperWaves: number
     snipedWaves: number
     snipeRatePct: number
-    navSol: number
-    navGainPct: number
-    navVelocityBpsPerDay: number
+    navSol: number | null
+    navGainPct: number | null
+    navVelocityBpsPerDay: number | null
     feeLeverFlipsTotal: number
     protoUpgradesTotal: number
     harvestsTotal: number
@@ -728,10 +729,10 @@ export interface PrepareRedeemResponse {
   needsEpochCrank: boolean
   toroAmount: number
   toroAtoms: string
-  navSol: number
-  solUsd: number
+  navSol: number | null
+  solUsd: number | null
   estSolOut: number
-  estUsdOut: number
+  estUsdOut: number | null
   instantExitCapSol: number
   availableReserveSol: number
   activeHolosolSol: number
@@ -760,28 +761,34 @@ export interface CandleBar {
   high: number
   low: number
   close: number
-  navFloor: number
+  navFloor: number | null
   volSol: number
-  volUsd: number
-  burnsCount: number
-  swapsCount: number
+  volUsd: number | null
+  burnsCount: number | null
+  swapsCount: number | null
 }
 
 export interface CandleBurnMarker {
   time: number
   toroBurned: number
-  navAfter: number
+  navAfter: number | null
   sig: string
   label: string
 }
+
+export type CandlesStatus = 'ok' | 'stale' | 'no_market' | 'unavailable'
 
 export interface CandlesResponse {
   mint: string
   tf: CandleTimeframe
   source: string
   updatedAt: string
-  latestSpotSol: number
-  latestNavFloorSol: number
+  status: CandlesStatus
+  reason: string | null
+  /** ISO time of the newest bucket that contains a trade. */
+  lastTradeAt: string | null
+  latestSpotSol: number | null
+  latestNavFloorSol: number | null
   candles: CandleBar[]
   burnMarkers: CandleBurnMarker[]
 }
@@ -812,7 +819,7 @@ export interface ProtocolEventItem {
   amountIn: number
   amountOut: number
   toroBurned: number
-  navAfter: number
+  navAfter: number | null
   feeBps: number
   label: string
   detail: string
@@ -841,11 +848,11 @@ export interface LaunchedAssetItem {
   aggroPreset: AggroPresetKey
   feeMode: FeeLeverModeKey
   currentFeeBps: number
-  navFloorSol: number
-  spotPriceSol: number
-  premiumBps: number
-  tvlSol: number
-  vol24hUsd: number
+  navFloorSol: number | null
+  spotPriceSol: number | null
+  premiumBps: number | null
+  tvlSol: number | null
+  vol24hUsd: number | null
   totalBurned: number
   totalToroSolBurned: number
   creator: string
@@ -856,9 +863,9 @@ export interface LaunchedAssetItem {
   metadataUrl?: string
   sparkline?: number[]
   spotSparkline?: number[]
-  floorGainPct?: number
+  floorGainPct?: number | null
   wrapDepth?: number
-  stackedFloorMultiplier?: number
+  stackedFloorMultiplier?: number | null
   protocolSinkBps?: number
   crankTipBps?: number
   creatorHarvestBps?: number
@@ -942,8 +949,8 @@ export interface PortfolioAllocationItem {
   symbol: string
   mint: string
   valueSol: number
-  valueUsd: number
-  pct: number
+  valueUsd: number | null
+  pct: number | null
   color: string
 }
 
@@ -955,13 +962,13 @@ export interface PortfolioHoldingItem {
   tokenProgram: string
   balance: number
   decimals: number
-  navFloorSol: number
-  spotPriceSol: number
-  floorValueSol: number
-  floorValueUsd: number
-  spotValueSol: number
-  autoFloorGainSol: number
-  floorGainPct: number
+  navFloorSol: number | null
+  spotPriceSol: number | null
+  floorValueSol: number | null
+  floorValueUsd: number | null
+  spotValueSol: number | null
+  autoFloorGainSol: number | null
+  floorGainPct: number | null
   aggroPreset?: AggroPresetKey
   imageUrl?: string
   sparkline?: number[]
@@ -983,22 +990,22 @@ export interface PortfolioActivityItem {
 export interface PortfolioResponse {
   wallet: string
   updatedAt: string
-  solUsd: number
-  navSol: number
-  spotSol: number
+  solUsd: number | null
+  navSol: number | null
+  spotSol: number | null
   summary: {
     nativeSol: number
     toroSolBalance: number
-    toroSolFloorValueSol: number
-    toroSolSpotValueSol: number
-    totalFloorValueSol: number
-    totalFloorValueUsd: number
-    totalSpotValueSol: number
-    totalSpotValueUsd: number
-    autoFloorGainSol: number
-    autoFloorGainUsd: number
-    autoFloorGainPct: number
-    vsPlainSolDeltaSol: number
+    toroSolFloorValueSol: number | null
+    toroSolSpotValueSol: number | null
+    totalFloorValueSol: number | null
+    totalFloorValueUsd: number | null
+    totalSpotValueSol: number | null
+    totalSpotValueUsd: number | null
+    autoFloorGainSol: number | null
+    autoFloorGainUsd: number | null
+    autoFloorGainPct: number | null
+    vsPlainSolDeltaSol: number | null
     holderRank: number | null
     totalHolders: number
     holderPercentile: number | null
@@ -1007,8 +1014,8 @@ export interface PortfolioResponse {
     burnsCount: number
     keeperBountiesSol: number
     cranksCount: number
-    costBasisSol: number
-    unrealizedPnlSol: number
+    costBasisSol: number | null
+    unrealizedPnlSol: number | null
     realizedPnlSol: number
   }
   allocation: PortfolioAllocationItem[]
@@ -1054,8 +1061,8 @@ export interface CreateLaunchpadViewProps {
   onSyncQuery: (patch: { mode?: 'lst' | 'wrap'; aggro?: AggroSlug; underlying?: string }) => void
   onNavigateToken: (mint: string, opts?: { action?: TokenActionKey }) => void
   onNavigateExplore: () => void
-  toroNavSol: number
-  solUsd: number
+  toroNavSol: number | null
+  solUsd: number | null
 }
 
 export interface ExploreDiscoveryViewProps {
@@ -1063,9 +1070,9 @@ export interface ExploreDiscoveryViewProps {
   loading: boolean
   totalToroRigs: number
   totalBurntToroSol: number
-  totalVol24hUsd: number
-  solUsd: number
-  toroNavSol: number
+  totalVol24hUsd: number | null
+  solUsd: number | null
+  toroNavSol: number | null
   sort: ExploreSortKey
   kind: ExploreKindFilter
   aggro: ExploreAggroFilter

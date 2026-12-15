@@ -1,3 +1,4 @@
+import { byKnownDesc, firstKnown } from '../lib/nullable'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Check,
@@ -551,40 +552,10 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
   const liveDishes = useMemo(() => {
     const mapped = assets
       .filter((a) => isLivePlayableAsset(a, wrapStream.freshMints))
-      .map((a) => assetToDish(a, wrapStream.navSol || toroNavSol, wrapStream.freshMints))
+      .map((a) => assetToDish(a, firstKnown(wrapStream.navSol, toroNavSol), wrapStream.freshMints))
       .filter((d) => d.isLiveExecutable)
-    if (!mapped.some((d) => d.mint === CHAIN.TORO_MINT)) {
-      mapped.unshift(
-        assetToDish(
-          {
-            mint: CHAIN.TORO_MINT,
-            symbol: 'toroSOL',
-            name: 'toroSOL',
-            kind: 'TOROSOL',
-            underlyingMint: CHAIN.WSOL_MINT,
-            torosolPool: CHAIN.ORCA_SOL_POOL,
-            aggroPreset: 'MostAggro',
-            feeMode: 'AutoTwap',
-            currentFeeBps: 500,
-            navFloorSol: wrapStream.navSol || toroNavSol || 3.285,
-            spotPriceSol: wrapStream.navSol || toroNavSol || 3.285,
-            premiumBps: 0,
-            tvlSol: 20,
-            vol24hUsd: 0,
-            totalBurned: 1.62,
-            totalToroSolBurned: 1.62,
-            creator: '',
-            createdSlot: 0,
-            liveOnChain: true,
-            playableNow: true,
-          },
-          wrapStream.navSol || toroNavSol,
-          wrapStream.freshMints,
-        ),
-      )
-    }
     return mapped.sort(
-      (a, b) => (b.isNewStreamed ? 1 : 0) - (a.isNewStreamed ? 1 : 0) || b.boostPct - a.boostPct,
+      (a, b) => (b.isNewStreamed ? 1 : 0) - (a.isNewStreamed ? 1 : 0) || byKnownDesc(a.boostPct, b.boostPct),
     )
   }, [assets, wrapStream.navSol, wrapStream.freshMints, toroNavSol])
 
@@ -1052,8 +1023,9 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
   const animRoundTrip = useAnimatedNumber(liveStats.roundTripPct, 220)
   const animBreakEven = useAnimatedNumber(liveStats.breakEvenPct, 240)
   const animSlot = useAnimatedNumber(wrapStream.slot, 300)
-  const liveNavDisplay = wrapStream.navSol || toroNavSol || 3.2851
-  const animNav = useAnimatedNumber(liveNavDisplay, 320)
+  const liveNavDisplay = firstKnown(wrapStream.navSol, toroNavSol)
+  const animNavRaw = useAnimatedNumber(liveNavDisplay ?? 0, 320)
+  const animNav = liveNavDisplay === null ? null : animNavRaw || liveNavDisplay // the first frame has nothing to animate from
 
   const baseSym =
     mode === 'lst'

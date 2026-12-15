@@ -5,6 +5,7 @@
 // - All 51+ live toroSOL Orca Whirlpool rigs (8 core + 43 drop-in/graph bridges) + separate Redeemable Protocol Backing vs Operator Fleet summary
 // 5s Cloudflare caches.default edge cache, ZERO KV writes!
 
+import { byKnownDesc, derive, finiteOrNull } from '../../src/lib/nullable'
 import {
   ADDR,
   MONOLITH_CAPABILITIES,
@@ -34,7 +35,8 @@ import {
   type AssetKindName,
   type FeeLeverModeName,
 } from './_indexerStore'
-import { fetchAndBackfillCandles, fetchLiveToroSpotAndNav } from './_candlesEngine'
+import { fetchLiveToroSpotAndNav } from './_candlesEngine'
+import { handleGetCandles } from './candles'
 import { resolveImageUrlFromMetadataUri, sanitizeTokenAvatarUrl } from './_mediaStore'
 import { discoverLiveToroProtocolAssets } from './_protocolDiscovery'
 import { loadLiveFleetSnapshot } from './fleet'
@@ -49,12 +51,12 @@ export interface AssetScreenerItem {
   aggroPreset: AggroPresetName
   feeMode: FeeLeverModeName
   currentFeeBps: number
-  navFloorSol: number
-  spotPriceSol: number
-  premiumBps: number
-  floorGainPct: number
-  floorClimbPct: number
-  tvlSol: number
+  navFloorSol: number | null
+  spotPriceSol: number | null
+  premiumBps: number | null
+  floorGainPct: number | null
+  floorClimbPct: number | null
+  tvlSol: number | null
   vol24hUsd: number
   totalBurned: number
   totalToroSolBurned: number
@@ -67,7 +69,7 @@ export interface AssetScreenerItem {
   sparkline: number[]
   spotSparkline?: number[]
   wrapDepth: number
-  stackedFloorMultiplier: number
+  stackedFloorMultiplier: number | null
   protocolSinkBps?: number
   crankTipBps?: number
   creatorHarvestBps?: number
@@ -111,8 +113,12 @@ export interface AssetsRigItem {
   activeOnChain: boolean
 }
 
+const STORED_VALUE_MAX_AGE_MS = 15 * 60_000
+
 export interface AssetsApiResponse {
   updatedAt: string
+  /** False when launched coins could not be read from the chain, so a held coin may be missing here. */
+  coinsRead?: boolean
   protocol?: typeof MONOLITH_CAPABILITIES
   totalToroRigs: number
   totalBurntToroSol: number
@@ -121,7 +127,7 @@ export interface AssetsApiResponse {
     activeProto25Pools: number
     toroRigs: number
     lockedCrossAmmLps: number
-    redeemableProtocolBackingSol: number
+    redeemableProtocolBackingSol: number | null
     operatorFleetPoolCount: number
   }
   assets: AssetScreenerItem[]
@@ -186,8 +192,7 @@ export async function handleGetAssets(
     } else {
       const store = getIndexerStore(env)
 
-      // Hydrate live canonical toroSOL first so fetchAndBackfillCandles reuses the warm 5s liveSpotNavCache
-      // (eliminating redundant concurrent RPC bursts) and protocolDiscovery receives live solUsd.
+      // Read live toroSOL first so protocolDiscovery receives the measured SOL/USD price and NAV.
       const [liveSnap, volInfo, burnSummary, liveFleetSnap] = await Promise.all([
         fetchLiveToroSpotAndNav(env),
         fetchDeterministicVol24h(env),
@@ -206,8 +211,9 @@ export async function handleGetAssets(
             { commitment: 'confirmed' },
           ]).catch(() => ({ epoch: 1102, slotIndex: 0, slotsInEpoch: 432_000 })),
         ]),
-        fetchAndBackfillCandles(env, store, ADDR.TORO_MINT, '1h', 24, ADDR.ORCA_SOL_POOL).catch(() => null),
-        discoverLiveToroProtocolAssets(env, store, liveSnap.solUsd).catch(() => ({
+        handleGetCandles(env, { mint: ADDR.TORO_MINT, tf: '1h', limit: 24 }).catch(() => null),
+        discoverLiveToroProtocolAssets(env, store, liveSnap.solUsd, liveSnap.navSol).catch(() => ({
+          scanned: false,
           discoveredCount: 0,
           protocolTotalTorosolBurned: 0,
           protocolSlotRef: undefined,
@@ -255,20 +261,26 @@ export async function handleGetAssets(
         ),
         6,
       )
-      const effectiveToroNav = Math.max(liveSnap.navSol, sparkCandles?.latestNavFloorSol ?? 0)
-      const effectiveToroSpot = Math.max(liveSnap.spotSol, effectiveToroNav)
+      const { navSol: toroNav, spotSol: toroSpot, tvlSol: toroTvl } = liveSnap
+      // Mints whose live values could not be read. Their stored rows are old, so they are not shown as live.
+      const unknownNav = new Set<string>(toroNav === null ? [ADDR.TORO_MINT] : [])
+      const unknownSpot = new Set<string>(toroSpot === null ? [ADDR.TORO_MINT] : [])
+      const unknownTvl = new Set<string>(toroTvl === null ? [ADDR.TORO_MINT] : [])
 
-      await store.upsertAsset({
-        ...INITIAL_TOROSOL_ASSET,
-        currentFeeBps: liveFeeBps,
-        navFloor: effectiveToroNav,
-        spotPrice: effectiveToroSpot,
-        tvlSol: liveSnap.tvlSol,
-        vol24hUsd: safeNonNeg(volInfo.vol24hUsd, 0),
-        totalBurned: toroBurntTotal,
-        totalToroSolBurned: toroBurntTotal,
-        updatedAt: new Date(now).toISOString(),
-      })
+      // Persist only a complete read. A missing value must never overwrite a measured one.
+      if (toroNav !== null && toroSpot !== null && toroTvl !== null) {
+        await store.upsertAsset({
+          ...INITIAL_TOROSOL_ASSET,
+          currentFeeBps: liveFeeBps,
+          navFloor: toroNav,
+          spotPrice: toroSpot,
+          tvlSol: toroTvl,
+          vol24hUsd: safeNonNeg(volInfo.vol24hUsd, 0),
+          totalBurned: toroBurntTotal,
+          totalToroSolBurned: toroBurntTotal,
+          updatedAt: new Date(now).toISOString(),
+        })
+      }
 
       const storedAssets = await store.getAssets()
       const assetMap = new Map(storedAssets.map((a) => [a.mint, a]))
@@ -310,9 +322,9 @@ export async function handleGetAssets(
             slotRefSlowFloorBps: protocolDiscovery.protocolSlotRef?.slowFloorBps ?? 5,
             slotRefSlowCapBps: protocolDiscovery.protocolSlotRef?.slowCapBps ?? 1000,
           },
-          navFloor: Math.max(prevToro.navFloor, effectiveToroNav),
-          spotPrice: Math.max(effectiveToroSpot, effectiveToroNav),
-          tvlSol: Math.max(prevToro.tvlSol, liveSnap.tvlSol),
+          navFloor: toroNav ?? prevToro.navFloor,
+          spotPrice: toroSpot ?? prevToro.spotPrice,
+          tvlSol: toroTvl ?? prevToro.tvlSol,
           vol24hUsd: Math.max(prevToro.vol24hUsd, safeNonNeg(volInfo.vol24hUsd, 0)),
           totalBurned: Math.max(prevToro.totalBurned, toroBurntTotal),
           totalToroSolBurned: Math.max(prevToro.totalToroSolBurned, toroBurntTotal),
@@ -320,16 +332,19 @@ export async function handleGetAssets(
       }
       for (const live of protocolDiscovery.assets) {
         const prev = assetMap.get(live.mint)
-        const liveNav = safePositive(live.navFloor, 1)
+        const liveNav = finiteOrNull(live.navFloor)
+        if (liveNav === null) unknownNav.add(live.mint)
+        if (finiteOrNull(live.spotPrice) === null) unknownSpot.add(live.mint)
+        if (finiteOrNull(live.tvlSol) === null) unknownTvl.add(live.mint)
         const liveImg = sanitizeTokenAvatarUrl(live.imageUrl, live.mint)
         if (prev) {
           const prevImg = sanitizeTokenAvatarUrl(prev.imageUrl, live.mint)
-          const nextNav = Math.max(prev.navFloor, liveNav)
           assetMap.set(live.mint, {
             ...prev,
             ...live,
-            navFloor: nextNav,
-            spotPrice: Math.max(safePositive(live.spotPrice, nextNav), nextNav),
+            navFloor: liveNav ?? prev.navFloor,
+            spotPrice: finiteOrNull(live.spotPrice) ?? prev.spotPrice,
+            tvlSol: finiteOrNull(live.tvlSol) ?? prev.tvlSol,
             totalBurned: Math.max(prev.totalBurned, safeNonNeg(live.totalBurned, 0)),
             totalToroSolBurned: Math.max(prev.totalToroSolBurned, safeNonNeg(live.totalToroSolBurned, 0)),
             imageUrl: liveImg || prevImg,
@@ -347,9 +362,10 @@ export async function handleGetAssets(
             aggroPreset: live.aggroPreset ?? 'MostAggro',
             feeMode: live.feeMode ?? 'AutoTwap',
             currentFeeBps: live.currentFeeBps ?? 200,
-            navFloor: liveNav,
-            spotPrice: Math.max(safePositive(live.spotPrice, liveNav), liveNav),
-            tvlSol: safeNonNeg(live.tvlSol, 0),
+            // Unknown values are reported as null below through unknownNav / unknownSpot / unknownTvl.
+            navFloor: liveNav ?? 0,
+            spotPrice: finiteOrNull(live.spotPrice) ?? 0,
+            tvlSol: finiteOrNull(live.tvlSol) ?? 0,
             vol24hUsd: safeNonNeg(live.vol24hUsd, 0),
             totalBurned: safeNonNeg(live.totalBurned, 0),
             totalToroSolBurned: safeNonNeg(live.totalToroSolBurned, 0),
@@ -380,67 +396,48 @@ export async function handleGetAssets(
         }
       }
       const liveAssetsList = Array.from(assetMap.values())
-      const computeWrapLineage = (asset: (typeof liveAssetsList)[number]): { wrapDepth: number; stackedFloorMultiplier: number } => {
+      // A stored row that was not re-read recently is history, not a live value.
+      const readNow = new Set<string>([ADDR.TORO_MINT, ...protocolDiscovery.assets.map((a) => a.mint)])
+      for (const a of liveAssetsList) {
+        if (readNow.has(a.mint)) continue
+        // The stored column is NOT NULL, so a stored 0 may mean "never measured". Only live reads report a real zero.
+        if (a.tvlSol === 0) unknownTvl.add(a.mint)
+        if (now - Date.parse(a.updatedAt) < STORED_VALUE_MAX_AGE_MS) continue
+        for (const unknown of [unknownNav, unknownSpot, unknownTvl]) unknown.add(a.mint)
+      }
+      const knownNav = (x: (typeof liveAssetsList)[number]): number | null => (unknownNav.has(x.mint) ? null : finiteOrNull(x.navFloor))
+      const computeWrapLineage = (asset: (typeof liveAssetsList)[number]): { wrapDepth: number; stackedFloorMultiplier: number | null } => {
         if (asset.kind !== 'WRAPPED_SPL_T22') {
-          return { wrapDepth: 0, stackedFloorMultiplier: roundNum(safePositive(asset.navFloor, 1), 6) }
+          return { wrapDepth: 0, stackedFloorMultiplier: derive([knownNav(asset)], (n) => roundNum(n, 6)) }
         }
         let depth = 1
-        let mult = safePositive(asset.navFloor, 1)
+        let mult = knownNav(asset)
         const visited = new Set<string>([asset.mint])
         let parentMint = asset.underlyingMint
         while (parentMint && !visited.has(parentMint) && depth < 8) {
           visited.add(parentMint)
           const parent = assetMap.get(parentMint)
           if (!parent) break
-          mult *= safePositive(parent.navFloor, 1)
+          mult = derive([mult, knownNav(parent)], (m, n) => m * n)
           depth += 1
           if (parent.kind !== 'WRAPPED_SPL_T22') break
           parentMint = parent.underlyingMint
         }
-        return { wrapDepth: depth, stackedFloorMultiplier: roundNum(mult, 6) }
+        return { wrapDepth: depth, stackedFloorMultiplier: derive([mult], (m) => roundNum(m, 6)) }
       }
-      const toroSparkline =
-        sparkCandles && sparkCandles.candles.length > 0
-          ? sparkCandles.candles.slice(-24).map((c) => c.navFloor)
-          : [1.0, 1.25, 1.34, 1.81, effectiveToroNav]
-      const toroSpotSparkline =
-        sparkCandles && sparkCandles.candles.length > 0
-          ? sparkCandles.candles.slice(-24).map((c) => safePositive(c.close, c.navFloor))
-          : []
+      // Real trade closes only. NAV history is not a candle series, so `sparkline` stays empty here.
+      const toroSpotSparkline = (sparkCandles?.candles ?? []).map((c) => c.close)
 
       const assets: AssetScreenerItem[] = await Promise.all(
         liveAssetsList.map(async (a) => {
-          const navFloorSol = safePositive(a.navFloor, 1)
-          const spotPriceSol = safePositive(a.spotPrice, navFloorSol)
-          const premiumBps = Math.round((spotPriceSol / navFloorSol - 1) * 10_000)
-          const floorGainPct = roundNum((navFloorSol - 1) * 100, 2)
+          const navFloorSol = unknownNav.has(a.mint) ? null : finiteOrNull(a.navFloor)
+          const spotPriceSol = unknownSpot.has(a.mint) ? null : finiteOrNull(a.spotPrice)
+          const tvlSol = unknownTvl.has(a.mint) ? null : finiteOrNull(a.tvlSol)
+          const premiumBps = derive([spotPriceSol, navFloorSol], (s, n) => Math.round((s / n - 1) * 10_000))
+          const floorGainPct = derive([navFloorSol], (n) => roundNum((n - 1) * 100, 2))
           const { wrapDepth, stackedFloorMultiplier } = computeWrapLineage(a)
-          let sparkline = a.mint === ADDR.TORO_MINT ? toroSparkline : []
-          let spotSparkline = a.mint === ADDR.TORO_MINT ? toroSpotSparkline : []
-          if (sparkline.length === 0) {
-            const c = await store.getCandles(a.mint, '1h', 24)
-            const maxSane = navFloorSol * 1.15
-            const cleanFloors: number[] = []
-            const cleanSpots: number[] = []
-            let running = 0
-            for (const bar of c) {
-              if (!Number.isFinite(bar.navFloor) || bar.navFloor <= 0 || bar.navFloor > maxSane) continue
-              const clamped = roundNum(Math.min(bar.navFloor, navFloorSol), 6)
-              running = Math.max(running, clamped)
-              cleanFloors.push(running)
-              cleanSpots.push(roundNum(safePositive(bar.close, running), 6))
-            }
-            sparkline = cleanFloors.length > 0 ? cleanFloors : [Math.min(1.0, navFloorSol), navFloorSol]
-            spotSparkline = cleanSpots.length > 0 ? cleanSpots : [Math.min(1.0, spotPriceSol), spotPriceSol]
-            if (sparkline[sparkline.length - 1]! < navFloorSol) {
-              sparkline = [...sparkline, roundNum(navFloorSol, 6)]
-              spotSparkline = [...spotSparkline, roundNum(spotPriceSol, 6)]
-            }
-            if (sparkline.length === 1) {
-              sparkline = [Math.min(1.0, navFloorSol), sparkline[0]!]
-              spotSparkline = [Math.min(1.0, spotPriceSol), spotSparkline[0]!]
-            }
-          }
+          const sparkline: number[] = []
+          const spotSparkline = a.mint === ADDR.TORO_MINT ? toroSpotSparkline : []
           let resolvedImg = sanitizeTokenAvatarUrl(a.imageUrl, a.mint)
           if (!resolvedImg && a.metadataUrl) {
             resolvedImg = await resolveImageUrlFromMetadataUri(env, a.metadataUrl, a.mint)
@@ -488,7 +485,7 @@ export async function handleGetAssets(
             premiumBps,
             floorGainPct,
             floorClimbPct: floorGainPct,
-            tvlSol: roundNum(a.tvlSol, 4),
+            tvlSol: derive([tvlSol], (t) => roundNum(t, 4)),
             vol24hUsd: roundNum(a.vol24hUsd, 2),
             totalBurned: roundNum(a.totalBurned, 6),
             totalToroSolBurned: roundNum(a.totalToroSolBurned, 6),
@@ -562,9 +559,10 @@ export async function handleGetAssets(
         6,
       )
 
-      const redeemableProtocolBackingSol = roundNum(
-        assets.reduce((acc, a) => acc + (a.tvlSol > 0 ? a.tvlSol : 0), 0),
-        4,
+      // A total with an unknown part is unknown, not smaller.
+      const redeemableProtocolBackingSol = derive(
+        assets.map((a) => a.tvlSol),
+        (...t) => roundNum(t.reduce((acc, x) => acc + x, 0), 4),
       )
 
       for (const a of assets) {
@@ -575,6 +573,7 @@ export async function handleGetAssets(
 
       basePayload = {
         updatedAt: new Date(now).toISOString(),
+        coinsRead: protocolDiscovery.scanned === true,
         protocol: MONOLITH_CAPABILITIES,
         totalToroRigs: liveToroRigCount,
         totalBurntToroSol: Math.max(toroBurntTotal, totalBurntToroSol),
@@ -633,10 +632,10 @@ export async function handleGetAssets(
   }
 
   filtered.sort((a, b) => {
-    if (sortKey === 'tvl') return b.tvlSol - a.tvlSol
+    if (sortKey === 'tvl') return byKnownDesc(a.tvlSol, b.tvlSol)
     if (sortKey === 'burned') return b.totalToroSolBurned - a.totalToroSolBurned
     if (sortKey === 'new') return b.createdSlot - a.createdSlot
-    return b.floorGainPct - a.floorGainPct || b.tvlSol - a.tvlSol
+    return byKnownDesc(a.floorGainPct, b.floorGainPct) || byKnownDesc(a.tvlSol, b.tvlSol)
   })
 
   return {

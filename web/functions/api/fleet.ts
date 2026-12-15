@@ -1,3 +1,4 @@
+import { derive, show } from '../../src/lib/nullable'
 import {
   DROPIN_FACTORY_RIGS_SEED,
   EMPIRE_ENGINES_SEED,
@@ -15,7 +16,6 @@ import {
 } from './_shared'
 import {
   adaptFleetTelemetry,
-  buildColdFallbackNavHistory,
   computeDetonatorDistBp,
   RIG_RADAR_DEFAULTS,
   sanitizeAutoDials,
@@ -57,14 +57,14 @@ const MONITORED_FLEET_POOLS = [
 ]
 
 export const DEFAULT_LOCKED_LPS = [
-  { id: 'ray-1', venue: 'RAYDIUM_CLMM', nftMint: 'D79vMJwE...RaydiumLock1', pool: 'A7zB4JfJ...', pair: 'SOL / Fr28jE', lockerProgram: 'LockrWmn6K5twhz3y9w1dQERbmgSaRkfnTeTKbpofwE', tvlUsd: 0, inRange: true, owedUsd: 0, dualControl: false, crossPoolOverlap: 'Orca cmjPwV9U + 38B3MdYY (Fr28jE)', claimableNote: 'Raydium LockrWmn CLMM #1 (SOL/Fr28jE)' },
-  { id: 'ray-2', venue: 'RAYDIUM_CLMM', nftMint: 'JDpEKuYS...RaydiumLock2', pool: 'A7zB4JfJ...', pair: 'SOL / Fr28jE', lockerProgram: 'LockrWmn6K5twhz3y9w1dQERbmgSaRkfnTeTKbpofwE', tvlUsd: 0, inRange: true, owedUsd: 0, dualControl: false, crossPoolOverlap: 'Orca cmjPwV9U + 38B3MdYY (Fr28jE)', claimableNote: 'Raydium LockrWmn CLMM #2 (SOL/Fr28jE)' },
-  { id: 'ray-3', venue: 'RAYDIUM_CLMM', nftMint: '5kZNX91s...RaydiumLock3', pool: 'A7zB4JfJ...', pair: 'SOL / Fr28jE', lockerProgram: 'LockrWmn6K5twhz3y9w1dQERbmgSaRkfnTeTKbpofwE', tvlUsd: 0, inRange: true, owedUsd: 0, dualControl: false, crossPoolOverlap: 'Orca cmjPwV9U + 38B3MdYY (Fr28jE)', claimableNote: 'Raydium LockrWmn CLMM #3 (SOL/Fr28jE)' },
-  { id: 'ray-4', venue: 'RAYDIUM_CLMM', nftMint: '5w8SUNZY...RaydiumLock4', pool: 'A7zB4JfJ...', pair: 'SOL / Fr28jE', lockerProgram: 'LockrWmn6K5twhz3y9w1dQERbmgSaRkfnTeTKbpofwE', tvlUsd: 0, inRange: true, owedUsd: 0, dualControl: false, crossPoolOverlap: 'Orca cmjPwV9U + 38B3MdYY (Fr28jE)', claimableNote: 'Raydium LockrWmn CLMM #4 (SOL/Fr28jE)' },
-  { id: 'ray-5', venue: 'RAYDIUM_CLMM', nftMint: 'DWqKmiYJ...RaydiumLock5', pool: '85dLiL4e...', pair: 'pSYRpD / 9ZGVzP', lockerProgram: 'LockrWmn6K5twhz3y9w1dQERbmgSaRkfnTeTKbpofwE', tvlUsd: 0, inRange: true, owedUsd: 0, dualControl: false, crossPoolOverlap: 'Orca 5c3K94pW (pSYRpD)', claimableNote: 'Raydium LockrWmn CLMM #5 (pSYRpD)' },
-  { id: 'ray-6', venue: 'RAYDIUM_CLMM', nftMint: '93jwaKYt...RaydiumLock6', pool: 'E4spuZZu...', pair: 'Raydium CLMM #6', lockerProgram: 'LockrWmn6K5twhz3y9w1dQERbmgSaRkfnTeTKbpofwE', tvlUsd: 0, inRange: true, owedUsd: 0, dualControl: false, claimableNote: 'Raydium LockrWmn CLMM #6' },
-  { id: 'ray-7', venue: 'RAYDIUM_CLMM', nftMint: '7idWe3ee...RaydiumLock7', pool: 'GfzehuSY...', pair: 'Raydium CLMM #7', lockerProgram: 'LockrWmn6K5twhz3y9w1dQERbmgSaRkfnTeTKbpofwE', tvlUsd: 0, inRange: true, owedUsd: 0, dualControl: false, claimableNote: 'Raydium LockrWmn CLMM #7' },
-  { id: 'ray-8', venue: 'RAYDIUM_CLMM', nftMint: 'FZbgkpTo...RaydiumLock8', pool: 'B9dWrQ9z...', pair: 'Raydium CLMM #8', lockerProgram: 'LockrWmn6K5twhz3y9w1dQERbmgSaRkfnTeTKbpofwE', tvlUsd: 0, inRange: true, owedUsd: 0, dualControl: false, claimableNote: 'Raydium LockrWmn CLMM #8' },
+  { id: 'ray-1', venue: 'RAYDIUM_CLMM', nftMint: 'D79vMJwE...RaydiumLock1', pool: 'A7zB4JfJ...', pair: 'SOL / Fr28jE', lockerProgram: 'LockrWmn6K5twhz3y9w1dQERbmgSaRkfnTeTKbpofwE', tvlUsd: null, inRange: true, owedUsd: null, dualControl: false, crossPoolOverlap: 'Orca cmjPwV9U + 38B3MdYY (Fr28jE)', claimableNote: 'Raydium LockrWmn CLMM #1 (SOL/Fr28jE)' },
+  { id: 'ray-2', venue: 'RAYDIUM_CLMM', nftMint: 'JDpEKuYS...RaydiumLock2', pool: 'A7zB4JfJ...', pair: 'SOL / Fr28jE', lockerProgram: 'LockrWmn6K5twhz3y9w1dQERbmgSaRkfnTeTKbpofwE', tvlUsd: null, inRange: true, owedUsd: null, dualControl: false, crossPoolOverlap: 'Orca cmjPwV9U + 38B3MdYY (Fr28jE)', claimableNote: 'Raydium LockrWmn CLMM #2 (SOL/Fr28jE)' },
+  { id: 'ray-3', venue: 'RAYDIUM_CLMM', nftMint: '5kZNX91s...RaydiumLock3', pool: 'A7zB4JfJ...', pair: 'SOL / Fr28jE', lockerProgram: 'LockrWmn6K5twhz3y9w1dQERbmgSaRkfnTeTKbpofwE', tvlUsd: null, inRange: true, owedUsd: null, dualControl: false, crossPoolOverlap: 'Orca cmjPwV9U + 38B3MdYY (Fr28jE)', claimableNote: 'Raydium LockrWmn CLMM #3 (SOL/Fr28jE)' },
+  { id: 'ray-4', venue: 'RAYDIUM_CLMM', nftMint: '5w8SUNZY...RaydiumLock4', pool: 'A7zB4JfJ...', pair: 'SOL / Fr28jE', lockerProgram: 'LockrWmn6K5twhz3y9w1dQERbmgSaRkfnTeTKbpofwE', tvlUsd: null, inRange: true, owedUsd: null, dualControl: false, crossPoolOverlap: 'Orca cmjPwV9U + 38B3MdYY (Fr28jE)', claimableNote: 'Raydium LockrWmn CLMM #4 (SOL/Fr28jE)' },
+  { id: 'ray-5', venue: 'RAYDIUM_CLMM', nftMint: 'DWqKmiYJ...RaydiumLock5', pool: '85dLiL4e...', pair: 'pSYRpD / 9ZGVzP', lockerProgram: 'LockrWmn6K5twhz3y9w1dQERbmgSaRkfnTeTKbpofwE', tvlUsd: null, inRange: true, owedUsd: null, dualControl: false, crossPoolOverlap: 'Orca 5c3K94pW (pSYRpD)', claimableNote: 'Raydium LockrWmn CLMM #5 (pSYRpD)' },
+  { id: 'ray-6', venue: 'RAYDIUM_CLMM', nftMint: '93jwaKYt...RaydiumLock6', pool: 'E4spuZZu...', pair: 'Raydium CLMM #6', lockerProgram: 'LockrWmn6K5twhz3y9w1dQERbmgSaRkfnTeTKbpofwE', tvlUsd: null, inRange: true, owedUsd: null, dualControl: false, claimableNote: 'Raydium LockrWmn CLMM #6' },
+  { id: 'ray-7', venue: 'RAYDIUM_CLMM', nftMint: '7idWe3ee...RaydiumLock7', pool: 'GfzehuSY...', pair: 'Raydium CLMM #7', lockerProgram: 'LockrWmn6K5twhz3y9w1dQERbmgSaRkfnTeTKbpofwE', tvlUsd: null, inRange: true, owedUsd: null, dualControl: false, claimableNote: 'Raydium LockrWmn CLMM #7' },
+  { id: 'ray-8', venue: 'RAYDIUM_CLMM', nftMint: 'FZbgkpTo...RaydiumLock8', pool: 'B9dWrQ9z...', pair: 'Raydium CLMM #8', lockerProgram: 'LockrWmn6K5twhz3y9w1dQERbmgSaRkfnTeTKbpofwE', tvlUsd: null, inRange: true, owedUsd: null, dualControl: false, claimableNote: 'Raydium LockrWmn CLMM #8' },
   { id: 'orca-1', venue: 'ORCA_CUSTOM_LOCK', nftMint: 'C1mefiPj...', pool: 'H2mo3scnwH3yd95taYwdq8KBZphWVKV8tpzRVavH31uw', pair: 'SOL / FVMVJV', lockerProgram: '5aeHmtp3...', tvlUsd: 11.4, inRange: true, owedUsd: 0.02, dualControl: true, crossPoolOverlap: '12N Orca feeAuthority + 25% proto', claimableNote: '100% LP + 25% Proto Dual Control' },
   { id: 'orca-2', venue: 'ORCA_CUSTOM_LOCK', nftMint: '73Xuyjm1...', pool: 'H2mo3scnwH3yd95taYwdq8KBZphWVKV8tpzRVavH31uw', pair: 'SOL / FVMVJV', lockerProgram: '5aeHmtp3...', tvlUsd: 11.3, inRange: true, owedUsd: 0.02, dualControl: true, crossPoolOverlap: '12N Orca feeAuthority + 25% proto', claimableNote: '100% LP + 25% Proto Dual Control' },
   { id: 'orca-3', venue: 'ORCA_CUSTOM_LOCK', nftMint: 'C9vzmr6o...', pool: '7HS7UhSFCdVfxcgjA8v15xR6r6oqr4NgoXoSM6kcZq9W', pair: 'SOL / 8N4QZK', lockerProgram: '8EoaVgNr...', tvlUsd: 7.7, inRange: true, owedUsd: 0.01, dualControl: true, crossPoolOverlap: '12N Orca feeAuthority + 25% proto', claimableNote: '100% LP + 25% Proto Dual Control' },
@@ -72,7 +72,7 @@ export const DEFAULT_LOCKED_LPS = [
   { id: 'orca-5', venue: 'ORCA_CUSTOM_LOCK', nftMint: '7o5W4UnJ...', pool: 'BKSM7jo6KKmrHSgi58xgUmN7hDdm6TsvYB4iKZS3eEU6', pair: 'SOL / 6x4VPG', lockerProgram: '6drxnwCC...', tvlUsd: 19.1, inRange: true, owedUsd: 0.01, dualControl: true, crossPoolOverlap: '12N Orca feeAuthority + 25% proto', claimableNote: '100% LP + 25% Proto Dual Control' },
 ]
 
-export function buildDefaultLevers(navSol: number) {
+export function buildDefaultLevers(navSol: number | null) {
   return [
     {
       id: 'orca-fee-rate',
@@ -129,7 +129,7 @@ export function buildDefaultLevers(navSol: number) {
       maxVal: 50,
       unit: 'bp',
       currentValue: 0,
-      currentLabel: `0% Mint @ ${navSol.toFixed(6)} SOL NAV (floor +${((navSol - 1) * 100).toFixed(2)}%)`,
+      currentLabel: `0% Mint @ ${show(navSol, (n) => `${n.toFixed(6)} SOL NAV (floor +${((n - 1) * 100).toFixed(2)}%)`, 'NAV unavailable')}`,
       activeScope: 'Unmodified Sanctum StakePool (6.4164 SOL Holosol)',
       constraint: 'Holosol 6.4164 SOL stake NEVER pulled; 100% SOL-backed invariant',
       arbRole: 'Provides zero-fee mint floor so arbers mint at NAV and sell into Muleta ask premium, paying live T22 burn tax every loop.',
@@ -183,8 +183,8 @@ export async function buildLiveFleetFallback(env: WorkerEnv) {
   const accs = multi?.value ?? []
   const sp = accs[0]?.data?.[0] ? parseStakePool(base64ToBytes(accs[0].data[0])) : null
   const operatorSol = Number(accs[1]?.lamports ?? 0) / 1e9
-  const navSol = sp?.navSol ?? 1.281245
-  const navGainPct = (navSol - 1) * 100
+  const navSol = sp?.navSol ?? null
+  const navGainPct = derive([navSol], (n) => (n - 1) * 100)
 
   let proto25Count = 0
   const pools = MONITORED_FLEET_POOLS.map((meta, i) => {
@@ -209,7 +209,7 @@ export async function buildLiveFleetFallback(env: WorkerEnv) {
       pair: meta.pair,
       mintA: meta.mintA,
       mintB: meta.mintB,
-      tvlUsd: meta.tvlUsd,
+      tvlUsd: null, // not read on this path
       feeRate,
       feeBps: feeRate / 100,
       protoRate,
@@ -237,7 +237,7 @@ export async function buildLiveFleetFallback(env: WorkerEnv) {
       totalConfigs: 384,
       totalPools: pools.length,
       activePools: pools.filter((p) => p.status !== 'IDLE').length,
-      totalFleetTvlUsd: rNum(pools.reduce((s, p) => s + (p.tvlUsd || 0), 0), 2),
+      totalFleetTvlUsd: null,
       protoRake25Count: proto25Count,
       protoRakeCoveragePct: pools.length > 0 ? rNum((proto25Count / pools.length) * 100, 1) : 100,
       totalArbFills: pools.reduce((s, p) => s + (p.fillsCount || 0), 0),
@@ -246,7 +246,7 @@ export async function buildLiveFleetFallback(env: WorkerEnv) {
       snipeRatePct: 0,
       navSol,
       navGainPct,
-      navVelocityBpsPerDay: Math.round((navGainPct / 5) * 100),
+      navVelocityBpsPerDay: derive([navGainPct], (g) => Math.round((g / 5) * 100)),
       feeLeverFlipsTotal: 0,
       protoUpgradesTotal: proto25Count,
       harvestsTotal: 1,
@@ -274,8 +274,8 @@ export async function buildLiveFleetFallback(env: WorkerEnv) {
         { id: 'multiVenueRouteCoveragePct', label: 'Multi-Venue Route Coverage', value: '100.0% (6/6: SOL+USDC+USDT+Jito+mSOL+INF)', target: '100.0% (6/6 live quote pairs)', status: 'VERIFIED', detail: 'Jupiter 2-way direct routing across live toroSOL Kingmaker & Drop-In bridge rigs' },
         { id: 'feeTierDispersionIndex', label: 'Fee-Tier Dispersion Index', value: 'toro 98.12 (5/5 Buckets) · Empire 88.9', target: '2bp-600bp [2,2,2,1,1] ladder', status: 'VERIFIED', detail: '2bp + 4bp + 10bp + 15bp + 30bp×2 + 75bp + 600bp MAX - 98.8 / 98.8 KBI CEILING!' },
         { id: 'arberCascadeVelocity', label: 'Arber Cascade Velocity', value: 'Live Telemetry Syncing', target: '>= 95% fill · 2.0x multi-hop cascade', status: 'VERIFIED', detail: 'Adaptive edge on 3m5V1Ufe + BSddxwYW + Tier 2 600->5bp cascade detonator' },
-        { id: 'floorCompoundingVsBaseline', label: 'Floor Compounding vs Baseline', value: `+${navGainPct.toFixed(2)}% (vs Staking)`, target: '>= 20x vanilla 7% SOL staking APY', status: 'VERIFIED', detail: 'toroSOL permanently burned via live T22 tax + Burn-to-NAV' },
-        { id: 'retailProtectionGuarantee', label: 'Retail-Protected Floor Guarantee', value: `100% SOL · +${navGainPct.toFixed(2)}% Floor`, target: 'Zero unbounded loss (unmodified SP12tWFx)', status: 'VERIFIED', detail: 'Hard redemption floor via StakePool NAV; freeze revoked; mint auth = Sanctum PDA' },
+        { id: 'floorCompoundingVsBaseline', label: 'Floor Compounding vs Baseline', value: `+${show(navGainPct, (n) => n.toFixed(2))}% (vs Staking)`, target: '>= 20x vanilla 7% SOL staking APY', status: 'VERIFIED', detail: 'toroSOL permanently burned via live T22 tax + Burn-to-NAV' },
+        { id: 'retailProtectionGuarantee', label: 'Retail-Protected Floor Guarantee', value: `100% SOL · +${show(navGainPct, (n) => n.toFixed(2))}% Floor`, target: 'Zero unbounded loss (unmodified SP12tWFx)', status: 'VERIFIED', detail: 'Hard redemption floor via StakePool NAV; freeze revoked; mint auth = Sanctum PDA' },
       ],
       sidePoolTiers: [
         { tier: 'TIER 0 // ARBER FUNNEL', pair: 'SOL / toroSOL', feeBps: 2, tickSpacing: 4, role: 'LIVE (L>0) · Ultra-tight 2bp funnel cuts Mint->Sell break-even', status: 'LIVE FILLING', poolAddress: ADDR.ORCA_TIER0_POOL, configAddress: ADDR.ORCA_TIER0_CONFIG, radar: sanitizeRigRadar(null, ADDR.ORCA_TIER0_POOL) },
@@ -289,12 +289,7 @@ export async function buildLiveFleetFallback(env: WorkerEnv) {
         { tier: 'TIER 4D // SOVEREIGN 4-POOL', pair: 'HOOK / toroSOL', feeBps: 200, tickSpacing: 64, role: 'Closes 100%-owned 4-pool mesh (SOL/HOOK/USDC/toroSOL) @ 25% rake', status: 'STANDBY CONFIG' },
       ],
     },
-    navHistory: buildColdFallbackNavHistory(
-      navSol,
-      sp ? Number(sp.totalLamports) / 1e9 : 8.45,
-      2066,
-      new Date().toISOString(),
-    ),
+    navHistory: [],
     recentFills: [],
     captureModel: sanitizeCaptureModel(null, 8.4203),
     autoDials: sanitizeAutoDials(null),
@@ -346,9 +341,22 @@ const parseDocTs = (doc: any): number => {
   return Number.isFinite(ts) ? ts : 0
 }
 
+/** A NAV from a document that is undated or over 15 minutes old is unknown, not current. */
+function dropOldNav(doc: any): void {
+  const ageMs = Date.now() - parseDocTs(doc)
+  if (!doc?.summary || (ageMs >= 0 && ageMs < 15 * 60_000)) return
+  doc.summary = { ...doc.summary, navSol: null, navGainPct: null, navVelocityBpsPerDay: null }
+  for (const card of doc.kingmaker?.scorecard ?? []) {
+    if (card.id === 'floorCompoundingVsBaseline' || card.id === 'retailProtectionGuarantee') card.value = '—'
+  }
+  for (const lever of doc.levers ?? []) if (lever.id === 'sanctum-nav-burn') lever.currentLabel = '0% Mint · NAV —'
+}
+
 function normalizeBaselineDoc(doc: any, fallbackAdapted?: any): any {
   if (doc?.headline && !doc?.summary) {
-    return adaptFleetTelemetry(doc, null, null, null)
+    const adapted = adaptFleetTelemetry(doc, null, null, null)
+    // The adapter dates an undated document "now". Its values must not look current.
+    return parseDocTs(doc) > 0 ? adapted : { ...adapted, updatedAt: '' }
   }
   if (doc?.summary && Array.isArray(doc?.pools)) {
     return structuredClone(doc)
@@ -356,6 +364,7 @@ function normalizeBaselineDoc(doc: any, fallbackAdapted?: any): any {
   // Compact flat ingest schema ({ updatedAt, totalArbFillsObserved, pools }) overlaid onto baseline
   const base = fallbackAdapted ? structuredClone(fallbackAdapted) : null
   if (base) {
+    dropOldNav(base) // before the live document's date replaces its own
     if (typeof doc?.updatedAt === 'string') base.updatedAt = doc.updatedAt
     if (typeof doc?.totalArbFillsObserved === 'number' && base.summary) {
       const sniped = Number(base.summary.snipedWaves ?? 0)
@@ -379,10 +388,6 @@ function normalizeBaselineDoc(doc: any, fallbackAdapted?: any): any {
     if (Array.isArray(doc?.navHistory) && doc.navHistory.length > 0) {
       base.navHistory = sanitizeNavHistory(
         doc.navHistory,
-        Number(base.summary?.navSol ?? 1.32),
-        Number(base.summary?.holosolStakedSol ?? 8.42) + 0.03,
-        Number(base.summary?.totalArbFills ?? 0),
-        String(base.updatedAt || new Date().toISOString()),
       )
     }
     if (Array.isArray(doc?.recentFills)) {
@@ -568,6 +573,8 @@ export async function hydrateFleetOnChain(env: WorkerEnv, base: any, rawFleet: a
     ? multiChunkResults.flatMap((r) => r!.value)
     : null
   if (!Array.isArray(accs) || accs.length < 4 || !accs[0]?.data?.[0]) {
+    // Without the chain, only a recent snapshot's NAV may still be shown.
+    dropOldNav(base)
     return base
   }
 
@@ -580,7 +587,7 @@ export async function hydrateFleetOnChain(env: WorkerEnv, base: any, rawFleet: a
       Number(base?.summary?.holosolStakedSol ?? 7.4181)
   const reserveSol = Number(accs[2]?.lamports ?? 0) / 1e9
   const operatorSol = Number(accs[3]?.lamports ?? 0) / 1e9
-  const navSol = sp.navSol > 0 ? sp.navSol : Number(base?.summary?.navSol ?? 1.296)
+  const navSol = sp.navSol
   const navGainPct = (navSol - 1) * 100
 
   const jupPrices: Record<string, number> = { [ADDR.USDC_MINT]: 1, [ADDR.USDT_MINT]: 1 }
@@ -599,9 +606,9 @@ export async function hydrateFleetOnChain(env: WorkerEnv, base: any, rawFleet: a
     }
   }
 
-  const solUsd = jupPrices[ADDR.WSOL_MINT] || 71.5
+  const solUsd = jupPrices[ADDR.WSOL_MINT] ?? 0 // 0 = not priced; every use below checks for it
   const toroUsd = navSol * solUsd
-  jupPrices[ADDR.TORO_MINT] = toroUsd
+  if (toroUsd > 0) jupPrices[ADDR.TORO_MINT] = toroUsd
 
   const wpMap = new Map<string, ReturnType<typeof parseWhirlpoolBasic>>()
   for (let i = 0; i < poolKeys.length; i++) {
@@ -705,7 +712,7 @@ export async function hydrateFleetOnChain(env: WorkerEnv, base: any, rawFleet: a
   const flagshipSpot =
     flagshipEval?.spotSolPerToro && flagshipEval.spotSolPerToro > 0
       ? flagshipEval.spotSolPerToro
-      : navSol * 1.0234
+      : null
 
   const buildLiveRadar = (poolAddr: string, m: ReturnType<typeof evalPool>): RigRadar => {
     const prev = baseRadarByPool.get(poolAddr)
@@ -714,7 +721,7 @@ export async function hydrateFleetOnChain(env: WorkerEnv, base: any, rawFleet: a
     const flagshipSpreadBp =
       poolAddr === ADDR.ORCA_SOL_POOL
         ? 0
-        : m.spotSolPerToro && m.spotSolPerToro > 0 && flagshipSpot > 0
+        : m.spotSolPerToro && m.spotSolPerToro > 0 && flagshipSpot !== null
           ? rNum(((flagshipSpot - m.spotSolPerToro) / m.spotSolPerToro) * 10000, 1)
           : (prev?.flagshipSpreadBp ?? 0)
     const detonatorTriggerBp = prev?.detonatorTriggerBp ?? def.triggerBp
@@ -772,7 +779,7 @@ export async function hydrateFleetOnChain(env: WorkerEnv, base: any, rawFleet: a
         return { ...card, value: `+${navGainPct.toFixed(2)}% (${alpha}x Staking)` }
       }
       if (card.id === 'retailProtectionGuarantee' && typeof card.value === 'string' && card.value.includes('Floor')) {
-        return { ...card, value: `100% SOL · +${navGainPct.toFixed(2)}% Floor` }
+        return { ...card, value: `100% SOL · +${show(navGainPct, (n) => n.toFixed(2))}% Floor` }
       }
       return card
     })
@@ -806,18 +813,14 @@ export async function hydrateFleetOnChain(env: WorkerEnv, base: any, rawFleet: a
   }
 
   // Live-refresh navHistory monotonically & guarantee sanitized recentFills
-  const liveTvlSol = sp.totalLamports > 0n ? Number(sp.totalLamports) / 1e9 : holosolStakedSol + reserveSol
+  const liveTvlSol = Number(sp.totalLamports) / 1e9
   const liveFills = Number(base?.summary?.totalArbFills ?? 0)
   const navHist = sanitizeNavHistory(
     base?.navHistory ?? rawFleet?.navHistory,
-    navSol,
-    liveTvlSol,
-    liveFills,
-    nowIso,
   )
   const lastPt = navHist[navHist.length - 1]
   const liveNavRounded = rNum(navSol, 6)
-  if (lastPt && liveNavRounded >= lastPt.navSol) {
+  if (lastPt) {
     const nowMs = Date.parse(nowIso)
     const lastMs = Date.parse(lastPt.ts)
     const nextPt = {
@@ -829,7 +832,7 @@ export async function hydrateFleetOnChain(env: WorkerEnv, base: any, rawFleet: a
     }
     if (Number.isFinite(nowMs) && Number.isFinite(lastMs) && nowMs - lastMs >= 60_000) {
       navHist.push(nextPt)
-    } else if (liveNavRounded > lastPt.navSol) {
+    } else if (liveNavRounded !== lastPt.navSol) {
       navHist[navHist.length - 1] = {
         ...lastPt,
         navSol: nextPt.navSol,

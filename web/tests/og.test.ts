@@ -12,7 +12,7 @@ import {
 } from '../src/lib/ogImage'
 import worker, { __resetOgNavCacheForTest, type Env } from '../src/worker'
 import { resetAssetsCacheForTest } from '../functions/api/assets'
-import { resetBackfillCooldownForTest } from '../functions/api/_candlesEngine'
+import { resetLiveSpotNavCacheForTest } from '../functions/api/_candlesEngine'
 import { resetMemoryIndexerStoreForTest } from '../functions/api/_indexerStore'
 import { resetStateCacheForTest } from '../functions/api/state'
 import { ADDR } from '../functions/api/_shared'
@@ -283,7 +283,7 @@ describe('Worker Dynamic OG Routes & HTML Meta Injection', () => {
       },
       { path: '/portfolio', expectedImagePrefix: 'https://torosol.fun/api/og/portfolio.png?v=' },
       { path: '/fleet', expectedImagePrefix: 'https://torosol.fun/api/og/fleet.png?v=' },
-      { path: '/create', expectedImagePrefix: 'https://torosol.fun/api/og/create.png?v=' },
+      { path: '/create', expectedImagePrefix: 'https://torosol.fun/og-wrap.png?v=' },
       { path: '/router', expectedImagePrefix: 'https://torosol.fun/api/og/router.png?v=' },
     ]
 
@@ -339,7 +339,7 @@ describe('Worker Dynamic OG Routes & HTML Meta Injection', () => {
     // 1. Offline / failed RPC with cold caches: omit numbers instead of emitting 2.1703 SOL / +117.0%
     __resetOgNavCacheForTest()
     resetAssetsCacheForTest()
-    resetBackfillCooldownForTest()
+    resetLiveSpotNavCacheForTest()
     resetMemoryIndexerStoreForTest()
     resetStateCacheForTest()
     globalThis.fetch = (async () => {
@@ -363,7 +363,7 @@ describe('Worker Dynamic OG Routes & HTML Meta Injection', () => {
     // 2. Live StakePool NAV returned via RPC (3.2822 SOL = +228.2%): og:title must show live values
     __resetOgNavCacheForTest()
     resetAssetsCacheForTest()
-    resetBackfillCooldownForTest()
+    resetLiveSpotNavCacheForTest()
     resetMemoryIndexerStoreForTest()
     resetStateCacheForTest()
     const totalLamports = 23_637_536_904n

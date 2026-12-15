@@ -1,3 +1,4 @@
+import { byKnownDesc, derive, finiteOrNull, show } from '../lib/nullable'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
@@ -43,7 +44,7 @@ const QUICK_COOK_STARTERS: readonly StarterQuickCook[] = [
   { symbol: 'USDC', wrapSymbol: 'xUSDC', mint: CHAIN.USDC_MINT, tag: 'stable', colors: ['#7FB2FF', '#3D7BE0'] },
 ]
 
-function fmtNum(n: number, decimals = 4): string {
+function fmtNum(n: number, decimals: number = 4): string {
   if (!Number.isFinite(n)) return '0'
   return n.toLocaleString('en-US', {
     minimumFractionDigits: decimals,
@@ -114,11 +115,11 @@ export function LiveActivityTape({
   connected: boolean
   ticks: number
   slot: number
-  navSol: number
+  navSol: number | null
   items: WrapLiveTapeItem[]
   onSelectMint: (mint: string) => void
 }) {
-  const gainPct = Math.max(0, (navSol - 1) * 100)
+  const gainPct = derive([navSol], (n) => (n - 1) * 100)
   return (
     <div
       className="cc-tape-bar"
@@ -137,7 +138,7 @@ export function LiveActivityTape({
             <i className={`cc-live-dot ${connected ? 'on' : ''}`} />
             <span className="cc-tape-tag">🔥 LIVE</span>
             <b>
-              toroSOL floor {navSol.toFixed(4)} SOL (+{gainPct.toFixed(1)}%)
+              toroSOL floor {show(navSol, (n) => n.toFixed(4))} SOL (+{show(gainPct, (n) => n.toFixed(1))}%)
             </b>
             {slot > 0 && <small>live on Solana</small>}
           </button>
@@ -176,7 +177,7 @@ export function LiveVaultBowl({
   coinMint = CHAIN.TORO_MINT,
   coinSym = 'SOL',
   wrapSym = 'toroSOL',
-  liveFloorSol = 3.2851,
+  liveFloorSol = null,
   liveTicks = 0,
   compact = false,
   onBuyFlagship,
@@ -184,16 +185,15 @@ export function LiveVaultBowl({
   coinMint?: string
   coinSym?: string
   wrapSym?: string
-  liveFloorSol?: number
+  liveFloorSol?: number | null
   liveTicks?: number
   compact?: boolean
   onBuyFlagship?: () => void
 }) {
-  const safeFloor = Number.isFinite(liveFloorSol) && liveFloorSol > 1 ? liveFloorSol : 3.2851
-  const floorGainPct = (safeFloor - 1) * 100
+  const floorGainPct = derive([liveFloorSol], (n) => (n - 1) * 100)
   const totalTickets = 10
   // Exact visual ticket proportion derived from real on-chain backing ratio (10 / liveFloorSol)
-  const aliveTickets = Math.max(2, Math.min(totalTickets, Math.round(totalTickets / safeFloor)))
+  const aliveTickets = derive([liveFloorSol], (n) => Math.max(2, Math.min(totalTickets, Math.round(totalTickets / n)))) ?? totalTickets
   const [pulseSpark, setPulseSpark] = useState(false)
 
   useEffect(() => {
@@ -212,7 +212,7 @@ export function LiveVaultBowl({
       <div className="cc-toy-top">
         <span className="cc-label">locked vault · live on Solana</span>
         <span className="cc-up-pill" data-testid="bowl-floor-pill">
-          ▲ +{floorGainPct.toFixed(1)}% floor
+          ▲ {show(floorGainPct, (n) => `${n >= 0 ? '+' : ''}${n.toFixed(1)}%`)} floor
         </span>
       </div>
 
@@ -251,7 +251,7 @@ export function LiveVaultBowl({
 
       <div className="cc-toy-meter">
         <span className="cc-mono">
-          1 {wrapSym} = <b data-testid="bowl-live-ratio">{safeFloor.toFixed(4)}</b> {coinSym}
+          1 {wrapSym} = <b data-testid="bowl-live-ratio">{show(liveFloorSol, (n) => n.toFixed(4))}</b> {coinSym}
         </span>
         <small>burned supply lifts floor</small>
       </div>
@@ -282,12 +282,15 @@ export function LaunchpadStatsStrip({
   navSol,
 }: {
   dishes: LaunchpadDish[]
-  navSol: number
+  navSol: number | null
 }) {
   const wrapsCount = dishes.length
   const rawCount = useMemo(() => new Set(dishes.map((d) => d.underlyingMint)).size, [dishes])
   const bestBoost = useMemo(
-    () => dishes.reduce((max, d) => (d.boostPct > max ? d.boostPct : max), Math.max(0, (navSol - 1) * 100)),
+    () => {
+      const known = [derive([navSol], (n) => (n - 1) * 100), ...dishes.map((d) => d.boostPct)].filter((v) => v !== null && v !== undefined)
+      return known.length > 0 ? Math.max(...known) : null
+    },
     [dishes, navSol],
   )
 
@@ -304,12 +307,8 @@ export function LaunchpadStatsStrip({
       <div>
         <div className="cc-label">📈 best floor slice</div>
         <div className="cc-v" style={{ color: 'var(--cc-good)' }}>
-          +{bestBoost.toFixed(1)}%
+          {show(bestBoost, (b) => `${b >= 0 ? '+' : ''}${b.toFixed(1)}%`)}
         </div>
-      </div>
-      <div>
-        <div className="cc-label">🧱 times backing fell</div>
-        <div className="cc-v">0</div>
       </div>
     </div>
   )
@@ -321,8 +320,9 @@ export function LaunchpadStatsStrip({
 
 function MiniFloorSparkline({ pts }: { pts: number[] }) {
   const clean = pts.filter((v) => Number.isFinite(v) && v > 0)
-  const arr = clean.length >= 2 ? [1, ...clean] : [1, 1.05]
-  const lo = Math.min(1, ...arr)
+  if (clean.length < 2) return null
+  const arr = clean
+  const lo = Math.min(...arr)
   const hi = Math.max(lo + 0.02, ...arr)
   const W = 92
   const H = 26
@@ -375,12 +375,12 @@ export function DishCard({
             {dish.name}
           </div>
         </div>
-        <span className="cc-up">+{dish.boostPct.toFixed(1)}%</span>
+        <span className="cc-up">+{show(dish.boostPct, (n) => n.toFixed(1))}%</span>
       </div>
 
       <div className="cc-dish-mid-row">
         <div>
-          <div className="cc-dish-big">{fmtNum(dish.backing, 4)}</div>
+          <div className="cc-dish-big">{show(dish.backing, fmtNum)}</div>
           <div className="cc-dish-unit">
             {dish.rawSymbol} floor
           </div>
@@ -424,7 +424,7 @@ export function ExploreMenuView({
   onGoLaunch,
 }: {
   dishes: LaunchpadDish[]
-  navSol: number
+  navSol: number | null
   liveTicks?: number
   initialTab?: ExploreFilterKey
   initialQuery?: string
@@ -525,19 +525,19 @@ export function ExploreMenuView({
         if (freshDiff !== 0) return freshDiff
         const slotDiff = b.createdSlot - a.createdSlot
         if (slotDiff !== 0) return slotDiff
-        return b.transferFeeBps - a.transferFeeBps || b.boostPct - a.boostPct
+        return b.transferFeeBps - a.transferFeeBps || byKnownDesc(a.boostPct, b.boostPct)
       }
       if (filter === 'burn') {
-        return b.transferFeeBps - a.transferFeeBps || (b.isLiveExecutable ? 1 : 0) - (a.isLiveExecutable ? 1 : 0) || b.boostPct - a.boostPct
+        return b.transferFeeBps - a.transferFeeBps || (b.isLiveExecutable ? 1 : 0) - (a.isLiveExecutable ? 1 : 0) || byKnownDesc(a.boostPct, b.boostPct)
       }
       if (filter === 'trending') {
-        return (b.isLiveExecutable ? 1 : 0) - (a.isLiveExecutable ? 1 : 0) || b.tvlSol - a.tvlSol || b.boostPct - a.boostPct
+        return (b.isLiveExecutable ? 1 : 0) - (a.isLiveExecutable ? 1 : 0) || byKnownDesc(a.tvlSol, b.tvlSol) || byKnownDesc(a.boostPct, b.boostPct)
       }
       // Default `all` tab: flagship toroSOL #1, then ALL live playable Fwd8W2RJ/62sN5ruW launches in Row 1-2 ABOVE archived coins!
       const tier = (d: LaunchpadDish) => (d.isFlagship ? 3 : d.isLiveExecutable ? 2 : 1)
       const tierDiff = tier(b) - tier(a)
       if (tierDiff !== 0) return tierDiff
-      return b.boostPct - a.boostPct || b.transferFeeBps - a.transferFeeBps || b.createdSlot - a.createdSlot
+      return byKnownDesc(a.boostPct, b.boostPct) || b.transferFeeBps - a.transferFeeBps || b.createdSlot - a.createdSlot
     })
     return list
   }, [dishes, query, filter])
@@ -590,7 +590,7 @@ export function ExploreMenuView({
               className="cc-btn s sm"
               onClick={() => onOpenCoin(CHAIN.TORO_MINT, { side: 'cook', amount: '0.25' })}
             >
-              buy toroSOL · +{Math.max(0, (navSol - 1) * 100).toFixed(0)}%
+              buy toroSOL · +{show(navSol, (n) => ((n - 1) * 100).toFixed(0))}%
             </button>
           </div>
         </div>
@@ -796,10 +796,10 @@ export function CoinDetailView({
   } | null>(null)
   const [pendingMaxFill, setPendingMaxFill] = useState(false)
   const [liveQuote, setLiveQuote] = useState<{
-    netOut: number
-    feeAmount: number
+    netOut: number | null
+    feeAmount: number | null
     feeBps: number
-    backing: number
+    backing: number | null
     outSymbol?: string
     playableNow: boolean
     readOnly?: boolean
@@ -913,13 +913,13 @@ export function CoinDetailView({
   // Instant 0ms local estimate while debounced on-chain quote refreshes
   const instantEstimate = useMemo(() => {
     if (side === 'cook') {
-      const gross = dish.backing > 0 ? amtNum / dish.backing : amtNum
-      const fee = (gross * dish.cookFeeBps) / 10_000
-      return { netOut: Math.max(0, gross - fee), feeAmount: fee, feeBps: dish.cookFeeBps }
+      const gross = derive([dish.backing], (b) => amtNum / b)
+      const fee = derive([gross], (g) => (g * dish.cookFeeBps) / 10_000)
+      return { netOut: derive([gross, fee], (g, f) => Math.max(0, g - f)), feeAmount: fee, feeBps: dish.cookFeeBps }
     }
-    const gross = amtNum * dish.backing
-    const fee = (gross * dish.uncookFeeBps) / 10_000
-    return { netOut: Math.max(0, gross - fee), feeAmount: fee, feeBps: dish.uncookFeeBps }
+    const gross = derive([dish.backing], (b) => amtNum * b)
+    const fee = derive([gross], (g) => (g * dish.uncookFeeBps) / 10_000)
+    return { netOut: derive([gross, fee], (g, f) => Math.max(0, g - f)), feeAmount: fee, feeBps: dish.uncookFeeBps }
   }, [side, amtNum, dish])
 
   useEffect(() => {
@@ -945,10 +945,10 @@ export function CoinDetailView({
         if (ctrl.signal.aborted) return
         if (json?.quote) {
           setLiveQuote({
-            netOut: Number(json.quote.netOut ?? instantEstimate.netOut),
-            feeAmount: Number(json.quote.feeAmount ?? instantEstimate.feeAmount),
+            netOut: finiteOrNull(json.quote.netOut ?? instantEstimate.netOut),
+            feeAmount: finiteOrNull(json.quote.feeAmount ?? instantEstimate.feeAmount),
             feeBps: Number(json.quote.feeBps ?? instantEstimate.feeBps),
-            backing: Number(json.quote.backing ?? dish.backing),
+            backing: finiteOrNull(json.quote.backing ?? dish.backing),
             outSymbol: typeof json.quote.outSymbol === 'string' ? json.quote.outSymbol : undefined,
             playableNow: Boolean(json.playableNow),
             readOnly: Boolean(json.readOnly),
@@ -1042,8 +1042,8 @@ export function CoinDetailView({
         actor: addr,
         txSig: sig,
         amountIn: amtNum,
-        amountOut: Number(json.quote?.netOut ?? shownOut),
-        backing: dish.backing,
+        amountOut: finiteOrNull(json.quote?.netOut ?? shownOut) ?? undefined,
+        backing: dish.backing ?? undefined,
       })
       void onRefreshBalances?.()
     } catch (e) {
@@ -1073,7 +1073,7 @@ export function CoinDetailView({
   const shareUrl =
     typeof window !== 'undefined' ? `${window.location.origin}/wrap/coin/${dish.mint}` : `https://torosol.fun/wrap/coin/${dish.mint}`
   const xIntent = `https://x.com/intent/tweet?text=${encodeURIComponent(
-    `${dish.wrappedSymbol} backing is ${dish.backing.toFixed(4)} ${dish.rawSymbol} (+${dish.boostPct.toFixed(1)}% up-only floor on Solana mainnet)\n\n${shareUrl}`,
+    `${dish.wrappedSymbol} backing is ${show(dish.backing, (n) => n.toFixed(4))} ${dish.rawSymbol} (+${show(dish.boostPct, (n) => n.toFixed(1))}% up-only floor on Solana mainnet)\n\n${shareUrl}`,
   )}`
 
   const effectiveBurnPerVol =
@@ -1156,9 +1156,9 @@ export function CoinDetailView({
               {dish.rawSymbol} per {dish.isFlagship ? 'toroSOL' : dish.wrappedSymbol}
             </div>
             <div>
-              <div className="cc-rl-big">{fmtNum(dish.backing, 4)}</div>
+              <div className="cc-rl-big">{show(dish.backing, fmtNum)}</div>
               <div className="cc-mono" style={{ color: 'var(--cc-mute)', fontSize: 12, marginTop: 4 }}>
-                {dish.backing.toFixed(7)} · live mainnet{slot > 0 ? ` · #${slot.toLocaleString('en-US')}` : ''}
+                {show(dish.backing, (n) => n.toFixed(7))} · live mainnet{slot > 0 ? ` · #${slot.toLocaleString('en-US')}` : ''}
               </div>
             </div>
             <TradingViewWrapChart
@@ -1166,13 +1166,13 @@ export function CoinDetailView({
               symbol={dish.isFlagship ? 'toroSOL' : dish.wrappedSymbol}
               rawSymbol={dish.rawSymbol}
               name={dish.name}
-              backing={dish.backing}
               theme="cream"
               defaultInterval={dish.isFlagship ? '15' : '1'}
+              timeframes
             />
             <div className="cc-math">
               <div>
-                <b>{fmtCompact(dish.tvlSol)} SOL</b>
+                <b>{show(dish.tvlSol, fmtCompact)} SOL</b>
                 <small>pot value</small>
               </div>
               <div>
@@ -1180,7 +1180,7 @@ export function CoinDetailView({
                 <small>burned forever</small>
               </div>
               <div>
-                <b style={{ color: 'var(--cc-good)' }}>+{dish.boostPct.toFixed(1)}%</b>
+                <b style={{ color: 'var(--cc-good)' }}>+{show(dish.boostPct, (n) => n.toFixed(1))}%</b>
                 <small>vs 1:1 launch</small>
               </div>
             </div>
@@ -1427,7 +1427,7 @@ export function CoinDetailView({
                   <div className="cc-label">you get (live quote)</div>
                   <div className="cc-box-row">
                     <div className="cc-big-in" data-testid="coin-trade-out">
-                      {fmtNum(shownOut, 4)}
+                      {show(shownOut, fmtNum)}
                     </div>
                     <span className="cc-tok">
                       <TokenDot
@@ -1459,13 +1459,13 @@ export function CoinDetailView({
                     {side === 'cook' ? 'entry' : 'exit'} fee ({fmtBpsPct(shownFeeBps)})
                   </span>
                   <b>
-                    {fmtNum(shownFee, 4)} {side === 'cook' ? dish.wrappedSymbol : dish.rawSymbol}
+                    {show(shownFee, fmtNum)} {side === 'cook' ? dish.wrappedSymbol : dish.rawSymbol}
                   </b>
                 </div>
                 <div className="cc-qrow">
                   <span>on-chain floor</span>
                   <b>
-                    1 {dish.wrappedSymbol} = {dish.backing.toFixed(4)} {dish.rawSymbol}
+                    1 {dish.wrappedSymbol} = {show(dish.backing, (n) => n.toFixed(4))} {dish.rawSymbol}
                   </b>
                 </div>
               </>
@@ -1906,9 +1906,9 @@ interface PlateHolding {
   mint: string
   symbol: string
   balance: number
-  backing: number
+  backing: number | null
   rawSymbol: string
-  redeemableRaw: number
+  redeemableRaw: number | null
   colors: readonly [string, string]
   isLivePlayable: boolean
   programBadge: string
@@ -1988,7 +1988,7 @@ export function MyPlateView({
               balance: ui,
               backing: d.backing,
               rawSymbol: d.rawSymbol,
-              redeemableRaw: ui * d.backing,
+              redeemableRaw: derive([d.backing], (b) => ui * b),
               colors: d.colors,
               isLivePlayable: true,
               programBadge: d.programBadge,
@@ -2092,12 +2092,12 @@ export function MyPlateView({
                         </span>
                       </div>
                       <div className="cc-dish-sub">
-                        {fmtNum(h.balance, 4)} held · floor {fmtNum(h.backing, 4)} {h.rawSymbol}
+                        {fmtNum(h.balance, 4)} held · floor {show(h.backing, fmtNum)} {h.rawSymbol}
                       </div>
                     </div>
                   </div>
                   <div className="cc-dish-mid">
-                    <div className="cc-dish-big">{fmtNum(h.redeemableRaw, 4)}</div>
+                    <div className="cc-dish-big">{show(h.redeemableRaw, fmtNum)}</div>
                     <div className="cc-dish-unit">redeemable {h.rawSymbol}</div>
                   </div>
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>

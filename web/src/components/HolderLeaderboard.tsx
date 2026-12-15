@@ -1,3 +1,4 @@
+import { byKnownDesc, derive, show } from '../lib/nullable'
 import { useMemo, useState } from 'react'
 import { ExternalLink, Flame } from 'lucide-react'
 import { LINKS, shortAddr } from '../lib/constants'
@@ -35,10 +36,11 @@ function resolveRole(h: HolderEntry): 'human' | 'operator' | 'vault' {
 
 interface HolderLeaderboardProps {
   state: ArenaState | null
-  navSol: number
+  navSol: number | null
 }
 
 export function HolderLeaderboard({ state, navSol }: HolderLeaderboardProps) {
+  const worth = (h: { solValue?: number | null; amount: number }) => h.solValue ?? derive([navSol], (n) => h.amount * n)
   const [filter, setFilter] = useState<LeaderboardFilter>('active_humans')
 
   const allEntries: HolderEntry[] = useMemo(() => {
@@ -75,7 +77,7 @@ export function HolderLeaderboard({ state, navSol }: HolderLeaderboardProps) {
     if (filter === 'active_humans') {
       return allEntries
         .filter((e) => resolveRole(e) === 'human' && e.amount > 0.000001)
-        .sort((a, b) => (b.solValue ?? b.amount * navSol) - (a.solValue ?? a.amount * navSol))
+        .sort((a, b) => byKnownDesc(worth(a), worth(b)))
     }
     if (filter === 'all_time_humans') {
       return allEntries
@@ -181,10 +183,10 @@ export function HolderLeaderboard({ state, navSol }: HolderLeaderboardProps) {
             const isVault = role === 'vault'
             const isOp = role === 'operator'
             const isActive = h.amount > 0.000001
-            const solVal = h.solValue ?? h.amount * navSol
-            const avgEntry = h.avgEntryNavSol ?? navSol
+            const solVal = h.solValue ?? derive([navSol], (n) => h.amount * n)
+            const avgEntry = h.avgEntryNavSol ?? null
             const avgExit = h.avgExitNavSol ?? null
-            const isOg = role === 'human' && avgEntry > 0 && avgEntry <= 1.05
+            const isOg = role === 'human' && avgEntry !== null && avgEntry > 0 && avgEntry <= 1.05
             const isDiamond = role === 'human' && h.status === 'holding' && (h.outCount ?? 0) === 0
             const isPartial = role === 'human' && h.status === 'partial'
             const isExited = role === 'human' && (!isActive || h.status === 'exited')
@@ -226,17 +228,17 @@ export function HolderLeaderboard({ state, navSol }: HolderLeaderboardProps) {
                       <span>{h.vaultLabel || h.label || 'Orca Whirlpool Vault'}</span>
                     ) : isExited ? (
                       <span>
-                        In <strong>{avgEntry.toFixed(4)}</strong> -&gt; Out{' '}
-                        <strong>{(avgExit ?? avgEntry).toFixed(4)}</strong> · {formatHoldAge(h.holdDays)}
+                        In <strong>{show(avgEntry, (n) => n.toFixed(4))}</strong> -&gt; Out{' '}
+                        <strong>{show(avgExit, (n) => n.toFixed(4))}</strong> · {formatHoldAge(h.holdDays)}
                       </span>
                     ) : avgExit !== null && (h.totalOutToro ?? 0) > 0.000001 ? (
                       <span>
-                        In <strong>{avgEntry.toFixed(4)}</strong> -&gt; Out <strong>{avgExit.toFixed(4)}</strong> ·{' '}
+                        In <strong>{show(avgEntry, (n) => n.toFixed(4))}</strong> -&gt; Out <strong>{avgExit.toFixed(4)}</strong> ·{' '}
                         {formatHoldAge(h.holdDays)}
                       </span>
                     ) : (
                       <span>
-                        In <strong>{avgEntry.toFixed(4)}</strong> -&gt; Holding · {formatHoldAge(h.holdDays)}
+                        In <strong>{show(avgEntry, (n) => n.toFixed(4))}</strong> -&gt; Holding · {formatHoldAge(h.holdDays)}
                       </span>
                     )}
                   </div>
@@ -246,7 +248,7 @@ export function HolderLeaderboard({ state, navSol }: HolderLeaderboardProps) {
                 <div className="holder-lb-val">
                   {isActive ? (
                     <>
-                      <div className="holder-lb-sol">{solVal.toFixed(3)} SOL</div>
+                      <div className="holder-lb-sol">{show(solVal, (n) => n.toFixed(3))} SOL</div>
                       <div className="holder-lb-toro">{h.amount.toFixed(4)} toro</div>
                     </>
                   ) : (

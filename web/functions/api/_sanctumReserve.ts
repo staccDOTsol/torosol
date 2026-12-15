@@ -3,6 +3,7 @@
 //   Route B: SystemProgram::CreateAccountWithSeed + SP12tWFx::WithdrawStake + SanctumReserve::Unstake
 //            (1 atomic tx, 1 user wallet signature, backed by Sanctum Reserve's 620k+ SOL liquidity!)
 
+import { derive } from '../../src/lib/nullable'
 import {
   ComputeBudgetProgram,
   PublicKey,
@@ -140,9 +141,9 @@ export interface PrepareRedeemResponse {
   toroAmount: number
   toroAtoms: string
   navSol: number
-  solUsd: number
+  solUsd: number | null
   estSolOut: number
-  estUsdOut: number
+  estUsdOut: number | null
   instantExitCapSol: number
   availableReserveSol: number
   activeHolosolSol: number
@@ -750,7 +751,7 @@ export async function handlePrepareRedeem(
       () => Number(LEGACY_STAKE_RENT_LAMPORTS),
     ),
     rpcCall<{ value: { blockhash: string } }>(env, 'getLatestBlockhash', [{ commitment: 'confirmed' }]),
-    fetchSolUsd(env),
+    fetchSolUsd(env).catch(() => null),
     rpcCall<number>(env, 'getMinimumBalanceForRentExemption', [16]).catch(() => null),
   ])
 
@@ -1002,7 +1003,7 @@ export async function handlePrepareRedeem(
       navSol,
       solUsd,
       estSolOut: netSolOut,
-      estUsdOut: netSolOut * solUsd,
+      estUsdOut: derive([solUsd], (p) => netSolOut * p),
       instantExitCapSol,
       availableReserveSol,
       activeHolosolSol,
@@ -1276,7 +1277,7 @@ export async function handlePrepareRedeem(
     navSol,
     solUsd,
     estSolOut: feeBreakdown.netSolOut,
-    estUsdOut: feeBreakdown.netSolOut * solUsd,
+    estUsdOut: derive([solUsd], (p) => feeBreakdown.netSolOut * p),
     instantExitCapSol,
     availableReserveSol,
     activeHolosolSol,

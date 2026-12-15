@@ -2,6 +2,7 @@
 // Zero KV writes, zero npm deps, zero custodial keys, strict <= 1,232B wallet-safe txs!
 // Integrates directly with prepare-mint, prepare-route, prepare-crank, prepare-create, assets & ogImage.
 
+import { derive, show } from '../../src/lib/nullable'
 import {
   ADDR,
   base64ToBytes,
@@ -22,6 +23,10 @@ import { renderBlinkCardPng } from '../../src/lib/ogImage'
 // ---------------------------------------------------------------------------
 // 1. Solana Actions Spec v2.4 Constants, Headers & Strict Types (0 npm deps)
 // ---------------------------------------------------------------------------
+
+/** Signed percentage for card copy. Blink copy must not contain an em dash. */
+const pctText = (v: number | null | undefined, digits: number): string =>
+  show(v, (n) => `${n >= 0 ? '+' : ''}${n.toFixed(digits)}%`, 'n/a')
 
 export const ACTION_SPEC_VERSION = '2.4'
 export const SOLANA_MAINNET_CAIP2 = 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp'
@@ -182,10 +187,10 @@ export function handleActionsJson(method: string): Response {
 
 export interface LiveActionSnapshot {
   fetchedAtMs: number
-  navSol: number
-  navGainPct: number
-  tvlSol: number
-  supplyDriftSol: number
+  navSol: number | null
+  navGainPct: number | null
+  tvlSol: number | null
+  supplyDriftSol: number | null
   rigsCount: number
   activePools: number
   totalBurntToroSol: number
@@ -193,6 +198,9 @@ export interface LiveActionSnapshot {
 }
 
 const HERO_TTL_MS = 15_000
+
+const describeDrift = (d: number | null): string =>
+  show(d, (n) => (n === 0 ? '0 supply drift' : `${n.toFixed(6)} drift`), 'drift unavailable')
 let isolateHeroCache: LiveActionSnapshot | null = null
 
 export function resetActionHeroCacheForTest(): void {
@@ -239,16 +247,16 @@ export async function fetchLiveActionSnapshot(env: WorkerEnv): Promise<LiveActio
   const mint = mintRaw ? parseMintT22(base64ToBytes(mintRaw), sp?.lastUpdateEpoch ?? 1102) : null
 
   const toroAsset = assetsRes?.assets.find((a) => a.mint === ADDR.TORO_MINT || a.kind === 'TOROSOL')
-  const navSol = sp?.navSol || toroAsset?.navFloorSol || 2.3619
-  const navGainPct = Math.max(0, (navSol - 1) * 100)
-  const tvlSol = sp ? Number(sp.totalLamports) / 1e9 : (toroAsset?.tvlSol ?? 17.48)
+  const navSol = sp?.navSol ?? toroAsset?.navFloorSol ?? null
+  const navGainPct = derive([navSol], (n) => (n - 1) * 100)
+  const tvlSol = sp ? Number(sp.totalLamports) / 1e9 : (toroAsset?.tvlSol ?? null)
   const supplyDriftAtoms =
     sp && mint
       ? mint.supply >= sp.poolTokenSupply
         ? mint.supply - sp.poolTokenSupply
         : sp.poolTokenSupply - mint.supply
-      : 0n
-  const supplyDriftSol = Number(supplyDriftAtoms) / 1e9
+      : null
+  const supplyDriftSol = supplyDriftAtoms === null ? null : Number(supplyDriftAtoms) / 1e9
 
   const snap: LiveActionSnapshot = {
     fetchedAtMs: now,
@@ -383,19 +391,19 @@ export async function handleActionsMint(
     const isToro = targetMint === ADDR.TORO_MINT
     const staccAsset = snap.assets.find((a) => a.symbol.toLowerCase() === 'stacc')
     const staccMint = staccAsset?.mint ?? DEFAULT_STACC_MINT
-    const staccGainStr = (staccAsset?.floorGainPct ?? 6.37).toFixed(2)
-    const driftLabel = snap.supplyDriftSol === 0 ? '0 supply drift' : `${snap.supplyDriftSol.toFixed(6)} drift`
+    const staccGainStr = show(staccAsset?.floorGainPct, (n) => n.toFixed(2), 'n/a')
+    const driftLabel = describeDrift(snap.supplyDriftSol)
 
     const symbol = isToro ? 'toroSOL' : (targetAsset?.symbol || targetMint.slice(0, 8))
-    const floorVal = isToro ? snap.navSol : (targetAsset?.navFloorSol || 1.0)
-    const gainPct = isToro ? snap.navGainPct : (targetAsset?.floorGainPct || Math.max(0, (floorVal - 1) * 100))
+    const floorVal = isToro ? snap.navSol : (targetAsset?.navFloorSol ?? null)
+    const gainPct = isToro ? snap.navGainPct : (targetAsset?.floorGainPct ?? null)
     const icon = isToro
       ? `${origin}/api/og/blink/mint.png?v=${iconBucket()}`
       : `${origin}/api/og/blink/token/${encodeURIComponent(targetMint)}.png?v=${iconBucket()}`
 
     const selectOptions: ActionParameterOption[] = [
       {
-        label: `toroSOL (+${snap.navGainPct.toFixed(1)}% 7d NAV, 0% Mint)`,
+        label: `toroSOL (${pctText(snap.navGainPct, 1)} 7d NAV, 0% Mint)`,
         value: ADDR.TORO_MINT,
         selected: isToro,
       },
@@ -408,7 +416,7 @@ export async function handleActionsMint(
         .filter((a) => a.mint !== ADDR.TORO_MINT && a.mint !== staccMint)
         .slice(0, 4)
         .map((a) => ({
-          label: `${a.symbol} (+${a.floorGainPct.toFixed(2)}% Floor)`,
+          label: `${a.symbol} (${pctText(a.floorGainPct, 2)} Floor)`,
           value: a.mint,
           selected: a.mint === targetMint,
         })),
@@ -448,11 +456,11 @@ export async function handleActionsMint(
       type: 'action',
       icon,
       title: isToro
-        ? `Mint toroSOL (+${snap.navGainPct.toFixed(1)}% 7d NAV | ${snap.navSol.toFixed(4)} SOL)`
-        : `Mint ${symbol} (+${gainPct.toFixed(2)}% Floor | ${floorVal.toFixed(4)} Floor)`,
+        ? `Mint toroSOL (${pctText(snap.navGainPct, 1)} 7d NAV | ${show(snap.navSol, (n) => n.toFixed(4), 'n/a')} SOL)`
+        : `Mint ${symbol} (${pctText(gainPct, 2)} Floor | ${show(floorVal, (n) => n.toFixed(4), 'n/a')} Floor)`,
       description: isToro
-        ? `Up-only Sanctum StakePool LST, 100% on-chain backed (${snap.tvlSol.toFixed(2)} SOL TVL, ${driftLabel}). 0% direct NAV mint. ${snap.rigsCount} Orca rigs across ${snap.activePools} pools burn fees into NAV.`
-        : `1-click mint ${symbol} on 62c8kgj1 (${floorVal.toFixed(4)} floor, +${gainPct.toFixed(2)}%, 100% on-chain backed). Powered by toroSOL (+${snap.navGainPct.toFixed(1)}% 7d NAV, ${driftLabel}).`,
+        ? `Up-only Sanctum StakePool LST, 100% on-chain backed (${show(snap.tvlSol, (n) => n.toFixed(2), 'n/a')} SOL TVL, ${driftLabel}). 0% direct NAV mint. ${snap.rigsCount} Orca rigs across ${snap.activePools} pools burn fees into NAV.`
+        : `1-click mint ${symbol} on 62c8kgj1 (${show(floorVal, (n) => n.toFixed(4), 'n/a')} floor, ${pctText(gainPct, 2)}, 100% on-chain backed). Powered by toroSOL (${pctText(snap.navGainPct, 1)} 7d NAV, ${driftLabel}).`,
       label: `Mint ${symbol}`,
       links: { actions },
     }
@@ -494,7 +502,7 @@ export async function handleActionsMint(
               type: 'completed',
               icon: `${origin}/api/og/blink/mint.png?v=${iconBucket()}`,
               title: `Minted ~${minted.estimatedToroOut.toFixed(4)} toroSOL`,
-              description: `Your toroSOL floor compounds automatically (+${snap.navGainPct.toFixed(1)}% 7d NAV, 0 supply drift). Track your live rank at ${origin}/portfolio/${body.account}`,
+              description: `Your toroSOL floor compounds automatically (${pctText(snap.navGainPct, 1)} 7d NAV, 0 supply drift). Track your live rank at ${origin}/portfolio/${body.account}`,
               label: 'Minted toroSOL',
             },
           },
@@ -568,14 +576,14 @@ export async function handleActionsSwap(
     const outDefault = resolveMintAlias(slugOut || url.searchParams.get('out') || 'toroSOL', snap.assets) || ADDR.TORO_MINT
     const ref = parseValidPubkey(url.searchParams.get('ref'))
     const refSuffix = ref ? `&ref=${encodeURIComponent(ref)}` : ''
-    const driftLabel = snap.supplyDriftSol === 0 ? '0 supply drift' : `${snap.supplyDriftSol.toFixed(6)} drift`
+    const driftLabel = describeDrift(snap.supplyDriftSol)
     const staccMint = snap.assets.find((a) => a.symbol.toLowerCase() === 'stacc')?.mint ?? DEFAULT_STACC_MINT
     const toroUsdcMint = snap.assets.find((a) => a.symbol.toLowerCase() === 'torousdc')?.mint ?? DEFAULT_TOROUSDC_MINT
     const toro2UsdcMint = snap.assets.find((a) => a.symbol.toLowerCase() === 'toro2usdc')?.mint ?? DEFAULT_TORO2USDC_MINT
 
     const tokenOptions = (selectedMint: string): ActionParameterOption[] => [
       { label: 'SOL (Native)', value: ADDR.WSOL_MINT, selected: selectedMint === ADDR.WSOL_MINT },
-      { label: `toroSOL (+${snap.navGainPct.toFixed(1)}% 7d NAV)`, value: ADDR.TORO_MINT, selected: selectedMint === ADDR.TORO_MINT },
+      { label: `toroSOL (${pctText(snap.navGainPct, 1)} 7d NAV)`, value: ADDR.TORO_MINT, selected: selectedMint === ADDR.TORO_MINT },
       { label: 'USDC', value: ADDR.USDC_MINT, selected: selectedMint === ADDR.USDC_MINT },
       { label: 'stacc (Launched LST)', value: staccMint, selected: selectedMint === staccMint },
       { label: 'toroUSDC (Shield x1)', value: toroUsdcMint, selected: selectedMint === toroUsdcMint },
@@ -587,8 +595,8 @@ export async function handleActionsSwap(
     const payload: ActionGetResponse = {
       type: 'action',
       icon: `${origin}/api/og/blink/swap.png?v=${iconBucket()}`,
-      title: `62c8kgj1 Router Swap | toroSOL +${snap.navGainPct.toFixed(1)}% 7d NAV`,
-      description: `Atomic permissionless router across SOL, USDC, toroSOL (${snap.navSol.toFixed(4)} SOL floor, ${driftLabel}, 100% on-chain backed), stacc, and Shield Wraps across ${snap.activePools} pools.`,
+      title: `62c8kgj1 Router Swap | toroSOL ${pctText(snap.navGainPct, 1)} 7d NAV`,
+      description: `Atomic permissionless router across SOL, USDC, toroSOL (${show(snap.navSol, (n) => n.toFixed(4), 'n/a')} SOL floor, ${driftLabel}, 100% on-chain backed), stacc, and Shield Wraps across ${snap.activePools} pools.`,
       label: 'Swap on 62c8kgj1',
       links: {
         actions: [
@@ -708,7 +716,7 @@ export async function handleActionsCrank(
             { mint: DEFAULT_TORO2USDC_MINT, symbol: 'toro2USDC', crankTipBps: 150 },
           ]
 
-    const driftLabel = snap.supplyDriftSol === 0 ? '0 supply drift' : `${snap.supplyDriftSol.toFixed(6)} drift`
+    const driftLabel = describeDrift(snap.supplyDriftSol)
     const quickButtons: LinkedAction[] = topTargets.map((t) => ({
       type: 'transaction',
       label: `Crank ${t.symbol} (${((t.crankTipBps ?? 150) / 100).toFixed(1)}% Tip)`,
@@ -758,8 +766,8 @@ export async function handleActionsCrank(
     const payload: ActionGetResponse = {
       type: 'action',
       icon: `${origin}/api/og/blink/crank.png?v=${iconBucket()}`,
-      title: `Permissionless 60/40 Burn & Earn 1.5% Bounty | toroSOL +${snap.navGainPct.toFixed(1)}%`,
-      description: `Click to crank live 62c8kgj1 fees: 60% burns into up-only NAV floor (${snap.navSol.toFixed(4)} SOL, ${driftLabel}, 100% on-chain backed), 40% compounds Orca POL, and 1.5% pays YOU on-chain!`,
+      title: `Permissionless 60/40 Burn & Earn 1.5% Bounty | toroSOL ${pctText(snap.navGainPct, 1)}`,
+      description: `Click to crank live 62c8kgj1 fees: 60% burns into up-only NAV floor (${show(snap.navSol, (n) => n.toFixed(4), 'n/a')} SOL, ${driftLabel}, 100% on-chain backed), 40% compounds Orca POL, and 1.5% pays YOU on-chain!`,
       label: 'Crank & Earn Bounty',
       links: { actions: quickButtons },
     }
@@ -901,13 +909,13 @@ export async function handleActionsLaunch(
   }
 
   if (request.method === 'GET' || request.method === 'HEAD') {
-    const driftLabel = snap.supplyDriftSol === 0 ? '0 supply drift' : `${snap.supplyDriftSol.toFixed(6)} drift`
+    const driftLabel = describeDrift(snap.supplyDriftSol)
     const toroUsdcMint = snap.assets.find((a) => a.symbol.toLowerCase() === 'torousdc')?.mint ?? DEFAULT_TOROUSDC_MINT
 
     const payload: ActionGetResponse = {
       type: 'action',
       icon: `${origin}/api/og/blink/launch.png?v=${iconBucket()}`,
-      title: `Launch Up-Only Shield Wrap or LST | toroSOL +${snap.navGainPct.toFixed(1)}% 7d NAV`,
+      title: `Launch Up-Only Shield Wrap or LST | toroSOL ${pctText(snap.navGainPct, 1)} 7d NAV`,
       description: `Deploy an appreciating Token-2022 Shield Wrap in 1 single tx (0% wrap mint, 100% on-chain backed, ${driftLabel}) or a 3-step StakePool LST on 62c8kgj1.`,
       label: 'Launch on 62c8kgj1',
       links: {
@@ -1105,14 +1113,14 @@ export async function handleActionsWrapTrade(
 
   if (request.method === 'GET' || request.method === 'HEAD') {
     let symbol = mint === ADDR.TORO_MINT ? 'toroSOL' : 'xUSDC'
-    let floorStr = '1.0000x'
+    let floorStr = '—'
     let burnPctStr = '10%'
     try {
       const assetsRes = await handleGetAssets(env)
       const hit = assetsRes?.assets?.find((a) => a.mint === mint && a.playableNow)
       if (hit) {
         symbol = hit.symbol
-        floorStr = `${Number(hit.navFloorSol || 1).toFixed(4)}x`
+        floorStr = show(hit.navFloorSol, (n) => `${n.toFixed(4)}x`, 'n/a')
         burnPctStr = `${(Number(hit.currentFeeBps || 0) / 100).toFixed(Number(hit.currentFeeBps || 0) % 100 ? 1 : 0)}%`
       }
     } catch {}

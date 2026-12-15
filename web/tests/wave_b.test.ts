@@ -439,13 +439,9 @@ describe('Wave B + #978 Final Spec Lock: Full Live Mainnet Verification', () => 
       expect(toro2Usdc).toBeDefined()
       expect(toro2Usdc!.torosolPool.length).toBeGreaterThanOrEqual(32)
 
-      // Fresh launch (stacc) renders immediate baseline floor candles (>= 2 bars, 0 NaN)
+      // A wrapped coin without a reviewed market has no candles, never invented baseline bars.
       const staccCandles = await handleGetCandles(env, { mint: STACC_MINT, tf: '15m', limit: 50 })
-      expect(staccCandles.candles.length).toBeGreaterThanOrEqual(2)
-      for (const bar of staccCandles.candles) {
-        expect(Number.isFinite(bar.open) && bar.open > 0).toBe(true)
-        expect(Number.isFinite(bar.navFloor) && bar.navFloor > 0).toBe(true)
-      }
+      expect(staccCandles.candles).toEqual([])
 
       // Silence unused constant lint
       expect(TORO2USDC_MINT.length).toBeGreaterThan(10)
@@ -595,24 +591,6 @@ describe('Wave B + #978 Final Spec Lock: Full Live Mainnet Verification', () => 
       resetRouterDiscoveryCacheForTest()
       const trap = createZeroWriteTrapKv()
       const env: WorkerEnv = { HELIUS_RPC_URL: LIVE_RPC, TOROSOL_KV: trap.kv }
-
-      // 1. Live stacc & toroUSDC 1h candles must have zero toroSOL ~2.22 navAfter leaks (even on cold memory store!)
-      const [staccCandles, usdcCandles] = await Promise.all([
-        handleGetCandles(env, { mint: STACC_MINT, tf: '1h', limit: 100 }),
-        handleGetCandles(env, { mint: TOROUSDC_MINT, tf: '1h', limit: 100 }),
-      ])
-      expect(staccCandles.candles.length).toBeGreaterThanOrEqual(6)
-      for (const bar of staccCandles.candles) {
-        expect(bar.high).toBeLessThan(1.6)
-        expect(bar.close).toBeLessThan(1.6)
-        expect(bar.navFloor).toBeLessThan(1.6)
-      }
-      expect(usdcCandles.candles.length).toBeGreaterThanOrEqual(6)
-      for (const bar of usdcCandles.candles) {
-        expect(bar.high).toBeLessThan(1.6)
-        expect(bar.close).toBeLessThan(1.6)
-        expect(bar.navFloor).toBeLessThan(1.6)
-      }
 
       // 2. CANDIDATE 13 (STAKEPOOL_LST_TO_USDC) stacc -> USDC simulates ok with live solWithdrawalFeeBps margin
       const exitUsdc = await handlePrepareRoute(env, {

@@ -1193,14 +1193,17 @@ export interface BlenderDiscoverResponse {
     blenderKernel: string
     predictPmAmm: string
   }
+  /** True when at least one program could not be read. */
+  degraded?: boolean
+  /** Null means the program could not be read. Zero means it was read and is empty. */
   counts: {
-    vaults: number
-    shortPools: number
-    longPools: number
-    venueMarkets: number
-    venueBanks: number
-    binaryMarkets: number
-    total: number
+    vaults: number | null
+    shortPools: number | null
+    longPools: number | null
+    venueMarkets: number | null
+    venueBanks: number | null
+    binaryMarkets: number | null
+    total: number | null
   }
   vaults: DiscoveredBlenderVault[]
   shortPools: DiscoveredBlenderShortPool[]
@@ -1554,13 +1557,16 @@ export async function handleDiscoverBlender(env: WorkerEnv, fresh = false): Prom
       predictPmAmm: PREDICT_PM_AMM_PROGRAM_ID,
     },
     counts: {
-      vaults: vaults.length,
-      shortPools: shortCount,
-      longPools: longCount,
-      venueMarkets: venueMarkets.length,
-      venueBanks: venueBanks.length,
-      binaryMarkets: binaryMarkets.length,
-      total: vaults.length + shortPools.length + venueMarkets.length + venueBanks.length + binaryMarkets.length,
+      vaults: vaultGpa.failed ? null : vaults.length,
+      shortPools: vaultGpa.failed ? null : shortCount,
+      longPools: vaultGpa.failed ? null : longCount,
+      venueMarkets: venueGpa.failed ? null : venueMarkets.length,
+      venueBanks: venueGpa.failed ? null : venueBanks.length,
+      binaryMarkets: binaryGpa.failed ? null : binaryMarkets.length,
+      total:
+        gpaFailedCount > 0
+          ? null
+          : vaults.length + shortPools.length + venueMarkets.length + venueBanks.length + binaryMarkets.length,
     },
     vaults,
     shortPools,
@@ -1572,10 +1578,9 @@ export async function handleDiscoverBlender(env: WorkerEnv, fresh = false): Prom
   if (gpaFailedCount === 0) {
     discoverMemCache = { origin, at: nowMs, data: payload }
     await putEdgeCache(cacheUrl, { at: nowMs, data: payload }, 30, 60)
-  } else if (gpaFailedCount === 3) {
-    return { ...payload, degraded: true } as BlenderDiscoverResponse & { degraded: boolean }
+    return payload
   }
-  return payload
+  return { ...payload, degraded: true }
 }
 
 export const onRequestGetVault: PagesFunction<WorkerEnv> = async ({ request, env }) => {
@@ -1594,7 +1599,7 @@ export const onRequestGetDiscover: PagesFunction<WorkerEnv> = async ({ request, 
   try {
     const fresh = new URL(request.url).searchParams.get('fresh') === '1'
     const data = await handleDiscoverBlender(env, fresh)
-    const isDegraded = Boolean((data as { degraded?: boolean }).degraded)
+    const isDegraded = Boolean(data.degraded)
     return jsonResponse(data, 200, {
       'Cache-Control': isDegraded || fresh ? 'no-store' : 'public, max-age=30, s-maxage=30, stale-while-revalidate=60',
     })
@@ -1620,7 +1625,7 @@ export const onRequestGetDiscover: PagesFunction<WorkerEnv> = async ({ request, 
           blenderKernel: BLENDER_KERNEL_PROGRAM_ID,
           predictPmAmm: PREDICT_PM_AMM_PROGRAM_ID,
         },
-        counts: { vaults: 0, shortPools: 0, longPools: 0, venueMarkets: 0, venueBanks: 0, binaryMarkets: 0, total: 0 },
+        counts: { vaults: null, shortPools: null, longPools: null, venueMarkets: null, venueBanks: null, binaryMarkets: null, total: null },
         vaults: [],
         shortPools: [],
         venueMarkets: [],

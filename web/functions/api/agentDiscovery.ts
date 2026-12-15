@@ -1,6 +1,7 @@
 // AI-Agent Discovery, OpenAPI 3.1.0, llms.txt, skill.md, robots.txt & sitemap.xml
 // Live hydrated via existing zero-KV handlers, 60s caches.default edge cache, ZERO KV writes!
 
+import { show } from '../../src/lib/nullable'
 import { ADDR, jsonResponse, type WorkerEnv } from './_shared'
 import { matchEdgeCache, putEdgeCache } from './_indexerStore'
 import { handleGetAssets, type AssetsApiResponse } from './assets'
@@ -68,7 +69,7 @@ export async function buildLlmsTxt(env: WorkerEnv, full = false): Promise<string
         a.nextEpochFeeBps !== null && a.nextEpochFeeBps !== undefined && a.nextFeeEpoch
           ? `, scheduled ${a.nextEpochFeeBps}bp at Epoch ${a.nextFeeEpoch}`
           : ''
-      return `- ${a.symbol} (${a.mint}): kind=${a.kind}, floor=${a.navFloorSol.toFixed(6)}, currentT22=${a.currentFeeBps}bp${next}`
+      return `- ${a.symbol} (${a.mint}): kind=${a.kind}, floor=${show(a.navFloorSol, (n) => n.toFixed(6), 'unavailable')}, currentT22=${a.currentFeeBps}bp${next}`
     })
     .join('\n')
 

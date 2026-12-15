@@ -212,8 +212,8 @@ export async function ensureRecentMainnetEventsHydrated(
         if (!item?.tx) continue
         const decoded = decodeSolanaTransaction(item.tx, {
           fallbackSignature: item.sig,
-          solUsd: liveSnap.solUsd,
-          currentNavSol: liveSnap.navSol,
+          solUsd: liveSnap.solUsd ?? undefined,
+          currentNavSol: liveSnap.navSol ?? undefined,
         })
         for (const ev of decoded.events) newEvents.push(ev)
         for (const assetPatch of decoded.assetUpserts) {

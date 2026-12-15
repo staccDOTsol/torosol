@@ -1,3 +1,4 @@
+import { derive, show } from '../lib/nullable'
 import { useEffect, useMemo, useState } from 'react'
 import {
   ArrowDownUp,
@@ -75,10 +76,10 @@ interface LiveRouteQuoteResponse {
     inSymbol?: string
     outSymbol?: string
     amountIn: number
-    inUsdValue: number
+    inUsdValue: number | null
     grossOut: number
     netOutPostT22: number
-    netOutUsd: number
+    netOutUsd: number | null
     minOut: number
     t22FeeBps: number
     routerFeeBps: number
@@ -163,8 +164,8 @@ export function RouterSwapView({
   const [walletBalances, setWalletBalances] = useState<Record<string, number>>({})
   const [balanceTick, setBalanceTick] = useState(0)
 
-  const navSol = state?.prices.navSol ?? 2.36
-  const solUsd = state?.prices.solUsd ?? 72.15
+  const navSol = state?.prices.navSol ?? null
+  const solUsd = state?.prices.solUsd ?? null
   const t22Bps = state?.backing.transferFeeBps ?? 200
 
   const tokenCatalog: RouterTokenOption[] = useMemo(
@@ -318,8 +319,8 @@ export function RouterSwapView({
   const displayOutSym = liveMatch?.outSymbol || outTok.symbol
   const displayOutUnitUsd =
     liveMatch && liveMatch.netOutPostT22 > 0
-      ? liveMatch.netOutUsd / liveMatch.netOutPostT22
-      : liveMatch?.pr694FloorRatio || outTok.usdPrice
+      ? derive([liveMatch.netOutUsd], (u) => u / liveMatch.netOutPostT22)
+      : outTok.usdPrice
   const displayInUsd = liveMatch ? liveMatch.inUsdValue : localQuote.inUsdValue
   const displayNetOut = liveMatch ? liveMatch.netOutPostT22 : localQuote.netReceived
   const displayNetOutUsd = liveMatch ? liveMatch.netOutUsd : localQuote.netReceivedUsd
@@ -597,7 +598,7 @@ export function RouterSwapView({
         <div className="v2-swap-box-top">
           <span>Receive</span>
           <span className="mono pos">
-            {quoteLoading && displayNetOutUsd <= 0 ? 'Quoting...' : formatUsd(displayNetOutUsd)}
+            {quoteLoading && !displayNetOutUsd ? 'Quoting...' : formatUsd(displayNetOutUsd)}
           </span>
         </div>
         <div className="v2-swap-input-row">
@@ -621,13 +622,13 @@ export function RouterSwapView({
             }}
           />
           <div className="v2-swap-out-readout">
-            {displayNetOut > 0 ? displayNetOut.toFixed(4) : '0.0000'}
+            {show(displayNetOut, (n) => n.toFixed(4))}
           </div>
         </div>
       </div>
 
       {/* CLEAN 1-LINE RATE READOUT */}
-      {parsedAmt > 0 && displayNetOut > 0 && (
+      {parsedAmt > 0 && displayNetOut !== null && displayNetOut > 0 && (
         <div className="d4-rate-strip mono">
           <span>
             1 {displayInSym} = <strong>{(displayNetOut / parsedAmt).toFixed(4)}</strong> {displayOutSym}
@@ -658,9 +659,9 @@ export function RouterSwapView({
             : !walletConnected
               ? 'Connect to Swap'
               : isDirectMintToro
-                ? `Buy ${displayNetOut.toFixed(4)} toroSOL`
+                ? displayNetOut === null ? 'Buy toroSOL' : `Buy ${displayNetOut.toFixed(4)} toroSOL`
                 : isDirectRedeemToro
-                  ? `Sell for ${displayNetOut.toFixed(4)} SOL`
+                  ? displayNetOut === null ? 'Sell toroSOL' : `Sell for ${displayNetOut.toFixed(4)} SOL`
                   : `Swap ${parsedAmt || 0} ${displayInSym} -> ${displayOutSym}`}
       </button>
 
@@ -715,7 +716,7 @@ export function RouterSwapView({
               </div>
               <div>
                 <span>Est. Burn</span>
-                <strong className="gold">{displayBurntToro > 0 ? `+${displayBurntToro.toFixed(5)} toroSOL` : '0%'}</strong>
+                <strong className="gold">{displayBurntToro === null ? '—' : displayBurntToro > 0 ? `+${displayBurntToro.toFixed(5)} toroSOL` : '0%'}</strong>
               </div>
               <div>
                 <span>Program</span>

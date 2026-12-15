@@ -12,6 +12,7 @@
 // - `mode: "lst"` (New SP12tWFx StakePool T22 LST with independent `solDepositFeeBps` 0..1000 & `solWithdrawalFeeBps` 0..1000)
 // ZERO KV writes!
 
+import { derive, finiteOrNull } from '../../src/lib/nullable'
 import {
   ADDR,
   base64ToBytes,
@@ -1184,6 +1185,19 @@ async function discoverParentWrapVaultOnChain(env: WorkerEnv, underlyingMintStr:
   return undefined
 }
 
+/** Market price in SOL, or null when there is none. Never a default: it sets a new pool's opening price. */
+async function readMarketPriceSol(mint: string): Promise<number | null> {
+  try {
+    const r = await fetch(`https://lite-api.jup.ag/price/v3?ids=${mint},${ADDR.WSOL_MINT}`, { signal: AbortSignal.timeout(3_500) })
+    if (!r.ok) return null
+    const j = (await r.json()) as Record<string, { usdPrice?: number } | undefined>
+    const px = derive([finiteOrNull(j?.[mint]?.usdPrice), finiteOrNull(j?.[ADDR.WSOL_MINT]?.usdPrice)], (a, b) => a / b)
+    return px !== null && px > 0 ? px : null
+  } catch {
+    return null
+  }
+}
+
 export async function handlePrepareCreate(env: WorkerEnv, body: PrepareCreateRequest) {
   const creatorStr = String(body.creator || body.payer || body.wallet || body.walletAddress || '').trim()
   if (!creatorStr) throw new Error('Missing creator wallet address')
@@ -1249,7 +1263,8 @@ export async function handlePrepareCreate(env: WorkerEnv, body: PrepareCreateReq
   let unwrappedTokenProgram = underlyingMintPk.equals(toroMintPk) ? TOKEN_2022_PROGRAM_PK : TOKEN_PROGRAM_PK
   let unwrappedDecimals = underlyingMintPk.toBase58() === ADDR.USDC_MINT || underlyingMintPk.toBase58() === ADDR.USDT_MINT ? 6 : 9
   let creatorUnderlyingBalance = 0n
-  let solUsd = 73.5
+  let solUsd: number | null = null
+  let toroStakePoolRead = false
   let poolTickSpacing = 8
   let parentWrapVault: PublicKey | undefined
 
@@ -1293,6 +1308,7 @@ export async function handlePrepareCreate(env: WorkerEnv, body: PrepareCreateReq
       if (sp.totalLamports > 0n && sp.poolTokenSupply > 0n) {
         toroTotalLamports = sp.totalLamports
         toroPoolSupply = sp.poolTokenSupply
+        toroStakePoolRead = true
       }
       toroReserveStake = sp.reserveStake
       toroManagerFeeAta = sp.managerFeeAccount
@@ -1339,6 +1355,9 @@ export async function handlePrepareCreate(env: WorkerEnv, body: PrepareCreateReq
     // Keep deterministic offline defaults for unit tests / dry builds
   }
 
+  // The defaults above only serve offline dry builds, whose blockhash can never land. With a live blockhash,
+  // fees, deposits and pool prices need the measured NAV.
+  if (rpcAvailable && !toroStakePoolRead) throw new Error('toroSOL NAV could not be read. Try again shortly.')
   const toroSolNavSol = Number(toroTotalLamports) / Math.max(1, Number(toroPoolSupply))
 
   // Helper: prepend toroSOL StakePool epoch sync ONLY if epoch just rolled over
@@ -1547,14 +1566,18 @@ export async function handlePrepareCreate(env: WorkerEnv, body: PrepareCreateReq
 
     // Estimate underlying price in toroSOL for initial Whirlpool sqrtPrice
     const uwStr = underlyingMintPk.toBase58()
+    const opensPool = bootstrapPoolRequested && !enableTransferHook
     const underlyingSolPx =
       uwStr === ADDR.TORO_MINT
         ? toroSolNavSol
-        : uwStr === ADDR.WSOL_MINT
-          ? 1.0
+        : uwStr === ADDR.WSOL_MINT || !opensPool
+          ? 1.0 // without a pool this price is not used
           : uwStr === ADDR.USDC_MINT || uwStr === ADDR.USDT_MINT
-            ? 1.0 / Math.max(1, solUsd)
-            : 1.0 / Math.max(1, solUsd)
+            ? derive([solUsd], (p) => 1.0 / p)
+            : await readMarketPriceSol(uwStr)
+    if (underlyingSolPx === null) {
+      throw new Error("This coin's price could not be read, so its pool cannot be opened. Launch without a pool, or try again shortly.")
+    }
     const assetInToro = underlyingSolPx / Math.max(0.01, toroSolNavSol)
     const decA = assetIsA ? unwrappedDecimals : 9
     const decB = assetIsA ? 9 : unwrappedDecimals

@@ -1,3 +1,4 @@
+import { show } from '../lib/nullable'
 import { useEffect, useState } from 'react'
 import {
   ArrowRightLeft,
@@ -26,7 +27,8 @@ export interface PortfolioViewProps {
 }
 
 function MiniSpark({ points, idKey }: { points?: number[]; idKey: string }) {
-  const vals = Array.isArray(points) && points.length >= 2 ? points : [1, 1.55, 2.36]
+  if (!Array.isArray(points) || points.length < 2) return null
+  const vals = points
   const minV = Math.min(...vals) * 0.995
   const maxV = Math.max(...vals) * 1.005
   const span = Math.max(1e-6, maxV - minV)
@@ -184,7 +186,7 @@ export function PortfolioView({
                 ) : null}
                 <span className="d4-stat-chip">{shortAddr(data.wallet, 5)}</span>
               </div>
-              {sum.vsPlainSolDeltaSol > 0 && (
+              {sum.vsPlainSolDeltaSol !== null && sum.vsPlainSolDeltaSol > 0 && (
                 <span className="d4-floor-badge">
                   <TrendingUp size={12} style={{ display: 'inline', verticalAlign: '-2px', marginRight: 4 }} />
                   +{sum.vsPlainSolDeltaSol.toFixed(3)} SOL gain
@@ -196,7 +198,7 @@ export function PortfolioView({
               <div>
                 <span className="d4-node-step">FLOOR VALUE</span>
                 <div className="d4-crown-odo">
-                  <span>{sum.totalFloorValueSol.toFixed(4)}</span>
+                  <span>{show(sum.totalFloorValueSol, (n) => n.toFixed(4))}</span>
                   <span>SOL</span>
                 </div>
                 <div className="d4-crown-usd">{formatUsd(sum.totalFloorValueUsd)}</div>
@@ -205,8 +207,8 @@ export function PortfolioView({
               <div className="d4-crown-scores">
                 <div className="v2-mini-kpi gold">
                   <span className="v2-mini-lbl">FLOOR GAIN</span>
-                  <strong className="v2-mini-val pos">+{sum.autoFloorGainSol.toFixed(3)} SOL</strong>
-                  <span className="v2-mini-sub">+{sum.autoFloorGainPct.toFixed(1)}%</span>
+                  <strong className="v2-mini-val pos">{show(sum.autoFloorGainSol, (n) => `${n >= 0 ? '+' : ''}${n.toFixed(3)}`)} SOL</strong>
+                  <span className="v2-mini-sub">{show(sum.autoFloorGainPct, (n) => `${n >= 0 ? '+' : ''}${n.toFixed(1)}%`)}</span>
                 </div>
                 <div className="v2-mini-kpi burn">
                   <span className="v2-mini-lbl">
@@ -229,7 +231,7 @@ export function PortfolioView({
               </div>
             </div>
 
-            {data.allocation.length > 0 && (
+            {data.allocation.some((seg) => seg.pct !== null) && (
               <div className="d4-alloc-wrap">
                 <div className="d4-split-bar">
                   {data.allocation.map((seg) => (
@@ -237,13 +239,13 @@ export function PortfolioView({
                       key={`${seg.symbol}-${seg.mint}`}
                       className="d4-seg"
                       style={{
-                        width: `${Math.max(4, seg.pct)}%`,
+                        width: `${Math.max(4, seg.pct ?? 0)}%`,
                         background: seg.color || '#ffb800',
                         color: '#050508',
                       }}
-                      title={`${seg.symbol}: ${seg.pct.toFixed(1)}%`}
+                      title={`${seg.symbol}: ${show(seg.pct, (n) => n.toFixed(1))}%`}
                     >
-                      {seg.pct >= 14 ? `${seg.symbol} ${seg.pct.toFixed(0)}%` : ''}
+                      {seg.pct !== null && seg.pct >= 14 ? `${seg.symbol} ${seg.pct.toFixed(0)}%` : ''}
                     </div>
                   ))}
                 </div>
@@ -251,7 +253,7 @@ export function PortfolioView({
                   {data.allocation.map((seg) => (
                     <span key={`leg-${seg.symbol}-${seg.mint}`}>
                       <i style={{ background: seg.color || '#ffb800' }} />
-                      {seg.symbol} {seg.pct.toFixed(1)}% ({seg.valueSol.toFixed(3)} SOL)
+                      {seg.symbol} {show(seg.pct, (n) => n.toFixed(1))}% ({seg.valueSol.toFixed(3)} SOL)
                     </span>
                   ))}
                 </div>
@@ -306,7 +308,7 @@ export function PortfolioView({
                       <div>
                         <div className="d4-pill-pair" style={{ gap: 6 }}>
                           <strong className="d4-card-sym">{h.symbol}</strong>
-                          {h.floorGainPct > 0 && (
+                          {h.floorGainPct !== null && h.floorGainPct > 0 && (
                             <span className="micro-tag green">+{h.floorGainPct.toFixed(1)}%</span>
                           )}
                           {(h.wrapDepth ?? 0) >= 1 && (
@@ -322,7 +324,7 @@ export function PortfolioView({
                     </div>
 
                     <div className="d4-holding-val">
-                      <strong>{h.floorValueSol.toFixed(4)} SOL</strong>
+                      <strong>{show(h.floorValueSol, (n) => n.toFixed(4))} SOL</strong>
                       <small>{formatUsd(h.floorValueUsd)}</small>
                     </div>
 

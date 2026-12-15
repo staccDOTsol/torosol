@@ -1,3 +1,4 @@
+import { derive } from '../../src/lib/nullable'
 import { PublicKey } from './_sol'
 import { loadLiveFleetSnapshot } from './fleet'
 import {
@@ -372,20 +373,24 @@ export async function buildArenaState(env: WorkerEnv) {
     ),
   ])
 
-  const readTokenBal = (idx: number, dec: number) => {
+  const readTokenBal = (idx: number, dec: number): number | null => {
     const raw = vaultBalances?.value?.[idx]?.data?.[0]
-    if (!raw) return 0
+    if (!raw) return null
     const b = base64ToBytes(raw)
-    if (b.length < 72) return 0
+    if (b.length < 72) return null
     return Number(readU64LE(b, 64)) / 10 ** dec
   }
 
-  const navSol = sp?.navSol ?? 1.2804
+  // Every figure below depends on the StakePool. Without it this build fails and the handler serves
+  // the last measured state marked stale, or an error.
+  if (!sp) throw new Error('Live toroSOL StakePool could not be read')
+  const navSol = sp.navSol
   const navUsd = navSol * solUsd
   const navGainPct = (navSol - 1) * 100
-  const tvlSol = sp ? Number(sp.totalLamports) / 1e9 : 6.417
-  const poolTokenSupply = sp ? Number(sp.poolTokenSupply) / 1e9 : 5.011
-  const mintSupply = mint ? Number(mint.supply) / 1e9 : poolTokenSupply
+  const tvlSol = Number(sp.totalLamports) / 1e9
+  const poolTokenSupply = Number(sp.poolTokenSupply) / 1e9
+  const mintSupply = mint ? Number(mint.supply) / 1e9 : null
+  const shareSupply = mintSupply ?? poolTokenSupply // both are measured; only drift needs the two together
 
   // Parse holders & pending withheld T22 fees + merge live on-chain balances with verified cost-basis ledger
   let pendingWithheldAtoms = mint?.withheldInMint ?? 0n
@@ -509,7 +514,7 @@ export async function buildArenaState(env: WorkerEnv) {
     const isOperator = live?.isOperator ?? operatorOwnerSet.has(owner)
     const role: HolderRole = isPool ? 'vault' : isOperator ? 'operator' : (seed?.role ?? 'human')
     const ata = live?.ata ?? seed?.ata ?? ''
-    const pct = mintSupply > 0 ? rN((amount / mintSupply) * 100, 3) : 0
+    const pct = shareSupply > 0 ? rN((amount / shareSupply) * 100, 3) : 0
     const solValue = rN(amount * navSol, 6)
     const usdValue = rN(solValue * solUsd, 2)
 
@@ -671,7 +676,7 @@ export async function buildArenaState(env: WorkerEnv) {
 
   // Live Since-First-Mint Yield Metrics (Simple APR vs Compounding APY)
   const elapsedDays = Math.max(0.25, (nowSec - FIRST_MINT_UNIX_SEC) / 86400)
-  const safeNav = Math.max(1, navSol)
+  const safeNav = navSol
   const gainPct = (safeNav - 1) * 100
   const simpleDailyPct = gainPct / elapsedDays
   const simpleAprPct = (safeNav - 1) * (365 / elapsedDays) * 100
@@ -774,67 +779,37 @@ export async function buildArenaState(env: WorkerEnv) {
   })
 
   // Orca SOL/toroSOL pool (mintA=WSOL 9dec, mintB=toroSOL 9dec -> price = B/A, so SOL/toro = 1/price)
-  const solToroRawPrice = solWp ? sqrtPriceX64ToPrice(solWp.sqrtPrice, 9, 9) : 1 / navSol
-  const solToroSpot =
-    solWp?.mintA.toBase58() === ADDR.WSOL_MINT
-      ? solToroRawPrice > 0
-        ? 1 / solToroRawPrice
-        : navSol
-      : solToroRawPrice
+  // A pool that could not be read has no spot price. NAV is never shown in its place.
+  type PoolRead = ReturnType<typeof parseWhirlpoolBasic> | null
+  const perToro = (wp: PoolRead, quoteMint: string, quoteDec: number): number | null => {
+    if (!wp) return null
+    const quoteIsA = wp.mintA.toBase58() === quoteMint
+    const raw = quoteIsA ? sqrtPriceX64ToPrice(wp.sqrtPrice, quoteDec, 9) : sqrtPriceX64ToPrice(wp.sqrtPrice, 9, quoteDec)
+    if (!Number.isFinite(raw) || raw <= 0) return null
+    return quoteIsA ? 1 / raw : raw
+  }
+  const spreadPct = (spot: number | null, nav: number) => derive([spot], (p) => (p / nav - 1) * 100)
+
+  const solToroSpot = perToro(solWp, ADDR.WSOL_MINT, 9)
   const vaultSol = readTokenBal(0, 9)
   const vaultToroSolPool = readTokenBal(1, 9)
 
-  // Orca USDC/toroSOL pool (mintA=USDC 6dec, mintB=toroSOL 9dec or vice versa)
   const usdcIsA = usdcWp?.mintA.toBase58() === ADDR.USDC_MINT
-  const usdcRawPrice = usdcWp ? sqrtPriceX64ToPrice(usdcWp.sqrtPrice, usdcIsA ? 6 : 9, usdcIsA ? 9 : 6) : 1 / navUsd
-  const usdcSpotUsd = usdcIsA ? (usdcRawPrice > 0 ? 1 / usdcRawPrice : navUsd) : usdcRawPrice
-  const usdcImpliedSol = solUsd > 0 ? usdcSpotUsd / solUsd : navSol
+  const usdcSpotUsd = perToro(usdcWp, ADDR.USDC_MINT, 6)
+  const usdcImpliedSol = derive([usdcSpotUsd], (p) => p / solUsd)
   const vaultUsdc = readTokenBal(2, usdcIsA ? 6 : 9)
   const vaultToroUsdcPool = readTokenBal(3, usdcIsA ? 9 : 6)
 
-  const calcSolPerToro = (wp: ReturnType<typeof parseWhirlpoolBasic> | null) => {
-    if (!wp) return navSol
-    const raw = sqrtPriceX64ToPrice(wp.sqrtPrice, 9, 9)
-    return wp.mintA.toBase58() === ADDR.WSOL_MINT ? (raw > 0 ? 1 / raw : navSol) : raw
-  }
-  const tier0Spot = calcSolPerToro(tier0Wp)
-  const tier2Spot = calcSolPerToro(tier2Wp)
-  const jitoPerSol = getCachedJitoPerSol()
-  const tier4Raw = tier4Wp ? sqrtPriceX64ToPrice(tier4Wp.sqrtPrice, 9, 9) : navSol / jitoPerSol
-  const tier4SpotJito = tier4Wp
-    ? tier4Wp.mintA.toBase58() === ADDR.TORO_MINT
-      ? tier4Raw
-      : tier4Raw > 0
-        ? 1 / tier4Raw
-        : navSol / jitoPerSol
-    : navSol / jitoPerSol
-  const tier4SpotSol = tier4SpotJito * jitoPerSol
-  const msolPerSol = getCachedMsolPerSol()
-  const tier4bRaw = tier4bWp ? sqrtPriceX64ToPrice(tier4bWp.sqrtPrice, 9, 9) : msolPerSol / navSol
-  const tier4bSpotMsol = tier4bWp
-    ? tier4bWp.mintA.toBase58() === ADDR.TORO_MINT
-      ? tier4bRaw
-      : tier4bRaw > 0
-        ? 1 / tier4bRaw
-        : navSol / msolPerSol
-    : navSol / msolPerSol
-  const tier4bSpotSol = tier4bSpotMsol * msolPerSol
-  const usdtIsA = tier3bWp?.mintA.toBase58() === ADDR.USDT_MINT
-  const usdtRawPrice = tier3bWp
-    ? sqrtPriceX64ToPrice(tier3bWp.sqrtPrice, usdtIsA ? 6 : 9, usdtIsA ? 9 : 6)
-    : 1 / navUsd
-  const tier3bSpotUsd = usdtIsA ? (usdtRawPrice > 0 ? 1 / usdtRawPrice : navUsd) : usdtRawPrice
-  const tier3bImpliedSol = solUsd > 0 ? tier3bSpotUsd / solUsd : navSol
-  const infPerSol = getCachedInfPerSol()
-  const tier4cRaw = tier4cWp ? sqrtPriceX64ToPrice(tier4cWp.sqrtPrice, 9, 9) : infPerSol / navSol
-  const tier4cSpotInf = tier4cWp
-    ? tier4cWp.mintA.toBase58() === ADDR.TORO_MINT
-      ? tier4cRaw
-      : tier4cRaw > 0
-        ? 1 / tier4cRaw
-        : navSol / infPerSol
-    : navSol / infPerSol
-  const tier4cSpotSol = tier4cSpotInf * infPerSol
+  const tier0Spot = perToro(tier0Wp, ADDR.WSOL_MINT, 9)
+  const tier2Spot = perToro(tier2Wp, ADDR.WSOL_MINT, 9)
+  const tier4SpotJito = perToro(tier4Wp, ADDR.JITO_SOL_MINT, 9)
+  const tier4SpotSol = derive([tier4SpotJito, getCachedJitoPerSol()], (p, r) => p * r)
+  const tier4bSpotMsol = perToro(tier4bWp, ADDR.MSOL_MINT, 9)
+  const tier4bSpotSol = derive([tier4bSpotMsol, getCachedMsolPerSol()], (p, r) => p * r)
+  const tier3bSpotUsd = perToro(tier3bWp, ADDR.USDT_MINT, 6)
+  const tier3bImpliedSol = derive([tier3bSpotUsd], (p) => p / solUsd)
+  const tier4cSpotInf = perToro(tier4cWp, ADDR.INF_MINT, 9)
+  const tier4cSpotSol = derive([tier4cSpotInf, getCachedInfPerSol()], (p, r) => p * r)
 
   const recentEvents = recentTxResults.filter((x): x is ParsedEvent => x !== null)
   const recentWindowUsd = recentEvents
@@ -926,7 +901,7 @@ export async function buildArenaState(env: WorkerEnv) {
       tvlUsd: tvlSol * solUsd,
       poolTokenSupply,
       mintSupply,
-      supplyDrift: mintSupply - poolTokenSupply,
+      supplyDrift: derive([mintSupply], (m) => m - poolTokenSupply),
       reserveSol: reserveLamports / 1e9,
       liquidReserveSol,
       operatorSol: operatorLamports / 1e9,
@@ -951,11 +926,11 @@ export async function buildArenaState(env: WorkerEnv) {
         feePct: (solWp?.feeRate ?? 3000) / 10_000,
         protocolRakePct: (solWp?.protocolFeeRate ?? 2500) / 100,
         spotSolPerToro: solToroSpot,
-        spotUsdPerToro: solToroSpot * solUsd,
-        spreadVsNavPct: navSol > 0 ? (solToroSpot / navSol - 1) * 100 : 0,
+        spotUsdPerToro: derive([solToroSpot], (p) => p * solUsd),
+        spreadVsNavPct: spreadPct(solToroSpot, navSol),
         vaultSol,
         vaultToro: vaultToroSolPool,
-        tvlUsd: vaultSol * solUsd + vaultToroSolPool * navUsd,
+        tvlUsd: derive([vaultSol, vaultToroSolPool], (q, t) => q * solUsd + t * navUsd),
       },
       usdcToro: {
         address: ADDR.ORCA_USDC_POOL,
@@ -966,10 +941,10 @@ export async function buildArenaState(env: WorkerEnv) {
         protocolRakePct: (usdcWp?.protocolFeeRate ?? 2500) / 100,
         spotUsdPerToro: usdcSpotUsd,
         impliedSolPerToro: usdcImpliedSol,
-        spreadVsNavPct: navUsd > 0 ? (usdcSpotUsd / navUsd - 1) * 100 : 0,
+        spreadVsNavPct: spreadPct(usdcSpotUsd, navUsd),
         vaultUsdc,
         vaultToro: vaultToroUsdcPool,
-        tvlUsd: vaultUsdc + vaultToroUsdcPool * navUsd,
+        tvlUsd: derive([vaultUsdc, vaultToroUsdcPool], (q, t) => q + t * navUsd),
       },
       tier0Funnel: {
         address: ADDR.ORCA_TIER0_POOL,
@@ -980,7 +955,7 @@ export async function buildArenaState(env: WorkerEnv) {
         feePct: (tier0Wp?.feeRate ?? 200) / 10_000,
         protocolRakePct: (tier0Wp?.protocolFeeRate ?? 2500) / 100,
         spotSolPerToro: tier0Spot,
-        spreadVsNavPct: navSol > 0 ? (tier0Spot / navSol - 1) * 100 : 0,
+        spreadVsNavPct: spreadPct(tier0Spot, navSol),
       },
       tier2Fomo: {
         address: ADDR.ORCA_TIER2_POOL,
@@ -991,7 +966,7 @@ export async function buildArenaState(env: WorkerEnv) {
         feePct: (tier2Wp?.feeRate ?? 30000) / 10_000,
         protocolRakePct: (tier2Wp?.protocolFeeRate ?? 2500) / 100,
         spotSolPerToro: tier2Spot,
-        spreadVsNavPct: navSol > 0 ? (tier2Spot / navSol - 1) * 100 : 0,
+        spreadVsNavPct: spreadPct(tier2Spot, navSol),
       },
       tier4Jito: {
         address: ADDR.ORCA_TIER4_POOL,
@@ -1003,7 +978,7 @@ export async function buildArenaState(env: WorkerEnv) {
         protocolRakePct: (tier4Wp?.protocolFeeRate ?? 2500) / 100,
         spotJitoPerToro: tier4SpotJito,
         spotSolPerToro: tier4SpotSol,
-        spreadVsNavPct: navSol > 0 ? (tier4SpotSol / navSol - 1) * 100 : 0,
+        spreadVsNavPct: spreadPct(tier4SpotSol, navSol),
       },
       tier4bMsol: {
         address: ADDR.ORCA_TIER4B_POOL,
@@ -1015,7 +990,7 @@ export async function buildArenaState(env: WorkerEnv) {
         protocolRakePct: (tier4bWp?.protocolFeeRate ?? 2500) / 100,
         spotMsolPerToro: tier4bSpotMsol,
         spotSolPerToro: tier4bSpotSol,
-        spreadVsNavPct: navSol > 0 ? (tier4bSpotSol / navSol - 1) * 100 : 0,
+        spreadVsNavPct: spreadPct(tier4bSpotSol, navSol),
       },
       tier3bUsdt: {
         address: ADDR.ORCA_TIER3B_POOL,
@@ -1027,7 +1002,7 @@ export async function buildArenaState(env: WorkerEnv) {
         protocolRakePct: (tier3bWp?.protocolFeeRate ?? 2500) / 100,
         spotUsdPerToro: tier3bSpotUsd,
         impliedSolPerToro: tier3bImpliedSol,
-        spreadVsNavPct: navUsd > 0 ? (tier3bSpotUsd / navUsd - 1) * 100 : 0,
+        spreadVsNavPct: spreadPct(tier3bSpotUsd, navUsd),
       },
       tier4cInf: {
         address: ADDR.ORCA_TIER4C_POOL,
@@ -1039,7 +1014,7 @@ export async function buildArenaState(env: WorkerEnv) {
         protocolRakePct: (tier4cWp?.protocolFeeRate ?? 2500) / 100,
         spotInfPerToro: tier4cSpotInf,
         spotSolPerToro: tier4cSpotSol,
-        spreadVsNavPct: navSol > 0 ? (tier4cSpotSol / navSol - 1) * 100 : 0,
+        spreadVsNavPct: spreadPct(tier4cSpotSol, navSol),
       },
     },
     hero: {
@@ -1054,7 +1029,7 @@ export async function buildArenaState(env: WorkerEnv) {
 
 const STATE_EDGE_TTL_MS = 15_000
 const STATE_STALE_FALLBACK_MAX_MS = 120_000
-const STATE_CACHE_KEY = 'https://torosol.fun/__internal_cache/arena_state_v53_62c8kgj1'
+const STATE_CACHE_KEY = 'https://torosol.fun/__internal_cache/arena_state_v54_62c8kgj1'
 let stateIsolateCache: { data: Awaited<ReturnType<typeof buildArenaState>>; at: number } | null = null
 
 export function resetStateCacheForTest(): void {
@@ -1110,7 +1085,7 @@ export const onRequestGet: PagesFunction<WorkerEnv> = async ({ env }) => {
     })
   } catch (e: any) {
     if (stateIsolateCache && now - stateIsolateCache.at < STATE_STALE_FALLBACK_MAX_MS) {
-      return jsonResponse(stateIsolateCache.data, 200, {
+      return jsonResponse({ ...stateIsolateCache.data, stale: true }, 200, {
         'Cache-Control': 'public, max-age=2, stale-while-revalidate=15',
         'X-State-Cache': 'stale-fallback',
       })

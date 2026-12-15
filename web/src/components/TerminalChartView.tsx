@@ -1,3 +1,4 @@
+import { derive, firstKnown, show } from '../lib/nullable'
 import { useEffect, useMemo, useState } from 'react'
 import {
   ArrowRightLeft,
@@ -135,13 +136,13 @@ export function TerminalChartView({
 
   const isToroSol = mint === CHAIN.TORO_MINT
   const isWrapAsset = asset.kind === 'WRAPPED_SPL_T22'
-  const formatFloorMetric = (v: number) => (isWrapAsset ? `${v.toFixed(4)}x` : `${v.toFixed(4)} SOL`)
+  const formatFloorMetric = (v: number | null) => show(v, (n) => (isWrapAsset ? `${n.toFixed(4)}x` : `${n.toFixed(4)} SOL`))
   const latestSpot =
-    candlesRes?.latestSpotSol || asset.spotPriceSol || (isToroSol ? state?.pools.solToro.spotSolPerToro : 0) || 0
+    firstKnown(asset.spotPriceSol, isToroSol ? state?.pools.solToro.spotSolPerToro || null : null)
   const latestFloor =
-    candlesRes?.latestNavFloorSol || asset.navFloorSol || (isToroSol ? state?.prices.navSol : 1) || 0
-  const floorGainPct = latestFloor > 0 ? (latestFloor - 1) * 100 : asset.floorGainPct ?? 0
-  const vol24hUsd = isToroSol ? (asset.vol24hUsd || state?.prices.vol24hUsd || 0) : (asset.vol24hUsd || 0)
+    firstKnown(asset.navFloorSol, isToroSol ? state?.prices.navSol : null)
+  const floorGainPct = derive([latestFloor], (n) => (n - 1) * 100)
+  const vol24hUsd = firstKnown(asset.vol24hUsd, isToroSol ? state?.prices.vol24hUsd : null)
   const assetElimDisplay = isToroSol ? totalBurntToroSol : asset.totalBurned
   const presetSpec = AGGRO_PRESETS[asset.aggroPreset] ?? AGGRO_PRESETS.MostAggro
   const waterfall = useMemo(
@@ -295,8 +296,8 @@ export function TerminalChartView({
     () =>
       buildRouterTokenCatalog({
         assets,
-        navSol: state?.prices.navSol ?? 2.36,
-        solUsd: state?.prices.solUsd ?? 72.15,
+        navSol: state?.prices.navSol ?? null,
+        solUsd: state?.prices.solUsd ?? null,
         t22Bps: state?.backing.transferFeeBps ?? liveFeeBps,
       }),
     [assets, state?.prices.navSol, state?.prices.solUsd, state?.backing.transferFeeBps, liveFeeBps],
@@ -320,7 +321,7 @@ export function TerminalChartView({
           <div className="d4-hero-id">
             <div className="d4-hero-title-row">
               <h1 className="d4-sym">{asset.symbol}</h1>
-              <span className="micro-tag green">+{floorGainPct.toFixed(1)}%</span>
+              <span className="micro-tag green">{show(floorGainPct, (n) => `${n >= 0 ? '+' : ''}${n.toFixed(1)}%`)}</span>
               {assets.length > 1 && (
                 <TokenSelector
                   variant="compact"
@@ -346,11 +347,11 @@ export function TerminalChartView({
         <div className="d4-hero-prices">
           <div className="d4-hero-stat">
             <span>Floor</span>
-            <strong className="gold">{displayFloor > 0 ? formatFloorMetric(displayFloor) : '...'}</strong>
+            <strong className="gold">{formatFloorMetric(displayFloor)}</strong>
           </div>
           <div className="d4-hero-stat">
             <span>Price</span>
-            <strong>{displaySpot > 0 ? formatFloorMetric(displaySpot) : '...'}</strong>
+            <strong>{formatFloorMetric(displaySpot)}</strong>
           </div>
         </div>
       </section>
@@ -362,10 +363,10 @@ export function TerminalChartView({
           <div className="v2-chart-toolbar">
             <div className="d4-live-nums">
               <span>
-                Price <b>{displaySpot > 0 ? formatFloorMetric(displaySpot) : '...'}</b>
+                Price <b>{formatFloorMetric(displaySpot)}</b>
               </span>
               <span className="gold">
-                Floor <b>{displayFloor > 0 ? formatFloorMetric(displayFloor) : '...'}</b>
+                Floor <b>{formatFloorMetric(displayFloor)}</b>
               </span>
             </div>
 
@@ -422,15 +423,13 @@ export function TerminalChartView({
               symbol={asset.symbol}
               rawSymbol={rawBaseSym}
               name={asset.name}
-              backing={latestFloor || 1}
               theme="dark"
               defaultInterval={tvInterval}
             />
           </div>
 
           <div className="d4-chart-legend">
-            <span><i style={{ background: '#10F5A0' }} /> TradingView Live Candles</span>
-            <span><i style={{ background: '#ffb800' }} /> Monotonic Floor</span>
+            <span><i style={{ background: '#10F5A0' }} /> Pool trades</span>
             {burnMarkers.length > 0 && <span><i style={{ background: '#ffb800', borderRadius: '50%' }} /> Burns ({burnMarkers.length})</span>}
             {candlesLoading && <span className="muted">Syncing...</span>}
           </div>
@@ -483,7 +482,7 @@ export function TerminalChartView({
         {detailsOpen && (
           <div className="d4-details-body">
             <p className="d4-details-note">
-              Historical floor gain since launch is +{floorGainPct.toFixed(2)}%. New buys enter at today&apos;s on-chain floor ({latestFloor > 0 ? formatFloorMetric(latestFloor) : isWrapAsset ? '1.0000x' : '1.0000 SOL'}); future floor growth depends strictly on future fee burns and staking yield.
+              Historical floor gain since launch is {show(floorGainPct, (n) => `${n >= 0 ? '+' : ''}${n.toFixed(2)}%`)}. New buys enter at today&apos;s on-chain floor ({formatFloorMetric(latestFloor)}); future floor growth depends strictly on future fee burns and staking yield.
             </p>
 
             <div className="d4-details-grid">
@@ -494,7 +493,7 @@ export function TerminalChartView({
                   <span className="muted">Total Burned</span>
                   <strong>{assetElimDisplay.toFixed(isToroSol || assetElimDisplay >= 1 ? 3 : 4)} {asset.symbol}</strong>
                 </div>
-                {vol24hUsd > 0 && (
+                {vol24hUsd !== null && vol24hUsd > 0 && (
                   <div className="d4-tiny-meta">
                     <span className="muted">24h Volume</span>
                     <strong>{formatUsd(vol24hUsd, 0)}</strong>

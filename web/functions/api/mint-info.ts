@@ -254,7 +254,7 @@ export async function handleGetMintInfo(env: WorkerEnv, mintRaw: string) {
   let wrapDepth = 0
   let wrapUnderlyingMint: string | null = null
   let wrapProgramId: string = ADDR.TORO_PROTOCOL_V2_PROGRAM
-  let wrapBacking = 1.0
+  let wrapBacking: number | null = null // only a read escrow and supply give a backing
   let wrapEngine: 'toro_protocol_v2' | 'wrap_nav_pinocchio' | null = null
   const checkV2VaultBytes = (pda: string, wb: Uint8Array): boolean => {
     if (wb.length < 1744) return false
@@ -301,7 +301,7 @@ export async function handleGetMintInfo(env: WorkerEnv, mintRaw: string) {
           const escBuf = base64ToBytes(escB64)
           if (escBuf.length >= 72) {
             const escrowAtoms = readU64LE(escBuf, 64)
-            if (escrowAtoms > 0n) wrapBacking = Math.max(1.0, Number(escrowAtoms) / Number(supplyRaw))
+            wrapBacking = Number(escrowAtoms) / Number(supplyRaw)
           }
         }
       } catch {}
@@ -323,7 +323,7 @@ export async function handleGetMintInfo(env: WorkerEnv, mintRaw: string) {
   if (safety.externalTransferHook) unsupportedReasons.push(`External TransferHook ${safety.externalTransferHook.slice(0, 8)}`)
 
   // Self-register any verified live Fwd8W2RJ wrap into D1 launched_assets so it appears in /api/assets immediately
-  if (isWrapVault && wrapEngine === 'wrap_nav_pinocchio' && wrapUnderlyingMint) {
+  if (isWrapVault && wrapEngine === 'wrap_nav_pinocchio' && wrapUnderlyingMint && wrapBacking !== null) {
     try {
       const store = getIndexerStore(env)
       await store.upsertAsset({
@@ -338,9 +338,6 @@ export async function handleGetMintInfo(env: WorkerEnv, mintRaw: string) {
         currentFeeBps: existingT22FeeBps || 2500,
         navFloor: wrapBacking,
         spotPrice: wrapBacking,
-        tvlSol: 0,
-        totalBurned: 0,
-        totalToroSolBurned: 0,
         imageUrl: resolvedMeta?.imageUrl || '',
         metadataUrl: '',
         liveOnChain: true,
@@ -376,7 +373,7 @@ export async function handleGetMintInfo(env: WorkerEnv, mintRaw: string) {
     wrapEngine,
     underlyingMint: wrapUnderlyingMint,
     underlyingSymbol,
-    backing: Number(wrapBacking.toFixed(6)),
+    backing: wrapBacking === null ? null : Number(wrapBacking.toFixed(6)),
     wrapDepth,
     nextWrapDepth: wrapDepth + 1,
     wrappable: unsupportedReasons.length === 0,

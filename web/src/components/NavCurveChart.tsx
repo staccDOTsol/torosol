@@ -1,14 +1,15 @@
+import { show } from '../lib/nullable'
 import { useMemo, useRef, useState } from 'react'
 import { TrendingUp } from 'lucide-react'
 import type { NavHistoryPoint } from '../lib/types'
 
 interface NavCurveChartProps {
   points?: NavHistoryPoint[]
-  liveNavSol: number
-  liveNavGainPct: number
-  liveTvlSol: number
+  liveNavSol: number | null
+  liveNavGainPct: number | null
+  liveTvlSol: number | null
   liveFills: number
-  velocityBpsPerDay: number
+  velocityBpsPerDay: number | null
 }
 
 function formatShortUtc(ts: string): string {
@@ -22,7 +23,17 @@ function formatShortUtc(ts: string): string {
   return `${mon} ${day} · ${hh}:${mm}Z`
 }
 
-export function NavCurveChart({
+export function NavCurveChart(props: NavCurveChartProps) {
+  const measured = (props.points ?? []).some((p) => p?.navSol !== null && Number.isFinite(p?.navSol))
+  if (measured) return <NavCurve {...props} />
+  return (
+    <div className="card nav-curve-card" data-testid="nav-history-unavailable">
+      <span className="micro-tag">NAV HISTORY UNAVAILABLE</span>
+    </div>
+  )
+}
+
+function NavCurve({
   points,
   liveNavSol,
   liveNavGainPct,
@@ -33,66 +44,17 @@ export function NavCurveChart({
   const svgRef = useRef<SVGSVGElement | null>(null)
   const [hoverIdx, setHoverIdx] = useState<number | null>(null)
 
-  const series = useMemo<NavHistoryPoint[]>(() => {
-    const clean = (points ?? [])
-      .filter((p) => p && Number.isFinite(p.navSol) && p.navSol >= 0.99 && typeof p.ts === 'string')
-      .map((p) => ({
-        ts: p.ts,
-        navSol: Number(p.navSol),
-        pctFloor: Number.isFinite(p.pctFloor) ? Number(p.pctFloor) : (Number(p.navSol) - 1) * 100,
-        tvlSol: Number.isFinite(p.tvlSol) ? Number(p.tvlSol) : liveTvlSol,
-        fills: Number.isFinite(p.fills) ? Number(p.fills) : 0,
-        label: p.label,
-      }))
-
-    if (clean.length === 0) {
-      const nowIso = new Date().toISOString()
-      const launchIso = new Date(Date.now() - 5 * 86400 * 1000).toISOString()
-      return [
-        { ts: launchIso, navSol: 1.0, pctFloor: 0, tvlSol: 4.5, fills: 0, label: 'Launch 1.00' },
-        {
-          ts: nowIso,
-          navSol: liveNavSol,
-          pctFloor: liveNavGainPct,
-          tvlSol: liveTvlSol,
-          fills: liveFills,
-          label: 'LIVE',
-        },
-      ]
+  const series = useMemo<Array<NavHistoryPoint & { navSol: number }>>(() => {
+    // Measured samples, in order, exactly as recorded. No launch point, no smoothing.
+    const out = (points ?? [])
+      .filter((p): p is NavHistoryPoint & { navSol: number } => typeof p?.ts === 'string' && p.navSol !== null && Number.isFinite(p.navSol) && p.navSol > 0)
+      .map((p) => ({ ...p, pctFloor: (p.navSol - 1) * 100 }))
+    const last = out[out.length - 1]
+    if (last && liveNavSol !== null && Math.abs(liveNavSol - last.navSol) > 0.000005) {
+      out.push({ ts: new Date().toISOString(), navSol: liveNavSol, pctFloor: (liveNavSol - 1) * 100, tvlSol: liveTvlSol, fills: liveFills, label: 'LIVE' })
     }
-
-    // Enforce monotonic non-decreasing line & append live tip if live RPC NAV is ahead of last sample
-    const mono: NavHistoryPoint[] = []
-    let maxSeen = 1.0
-    for (const pt of clean) {
-      const nav = Math.max(maxSeen, pt.navSol)
-      maxSeen = nav
-      mono.push({ ...pt, navSol: nav, pctFloor: (nav - 1) * 100 })
-    }
-    const last = mono[mono.length - 1]!
-    if (liveNavSol > last.navSol + 0.000005) {
-      mono.push({
-        ts: new Date().toISOString(),
-        navSol: liveNavSol,
-        pctFloor: (liveNavSol - 1) * 100,
-        tvlSol: liveTvlSol > 0 ? liveTvlSol : last.tvlSol,
-        fills: Math.max(liveFills, last.fills),
-        label: 'LIVE',
-      })
-    }
-    if (mono.length === 1) {
-      const only = mono[0]!
-      mono.unshift({
-        ts: new Date(Date.parse(only.ts) - 86400 * 1000).toISOString(),
-        navSol: 1.0,
-        pctFloor: 0,
-        tvlSol: 4.5,
-        fills: 0,
-        label: 'Launch 1.00',
-      })
-    }
-    return mono
-  }, [points, liveNavSol, liveNavGainPct, liveTvlSol, liveFills])
+    return out
+  }, [points, liveNavSol, liveTvlSol, liveFills])
 
   const W = 820
   const H = 236
@@ -104,8 +66,8 @@ export function NavCurveChart({
   const plotH = H - PAD_T - PAD_B
 
   const { coords, yTicks, milestones } = useMemo(() => {
-    const minNav = 1.0
-    const rawMax = Math.max(...series.map((p) => p.navSol), liveNavSol, 1.32)
+    const minNav = Math.min(1, ...series.map((p) => p.navSol))
+    const rawMax = Math.max(...series.map((p) => p.navSol))
     const maxNav = Math.max(1.05, Math.ceil(rawMax * 20) / 20 + 0.01)
     const span = Math.max(0.05, maxNav - minNav)
 
@@ -152,7 +114,7 @@ export function NavCurveChart({
     }
 
     return { coords: pts, yTicks: ticks, milestones: chosen }
-  }, [series, liveNavSol, plotW, plotH])
+  }, [series, plotW, plotH])
 
   const linePath = useMemo(() => {
     return coords.map((c, i) => `${i === 0 ? 'M' : 'L'} ${c.x.toFixed(1)} ${c.y.toFixed(1)}`).join(' ')
@@ -191,11 +153,11 @@ export function NavCurveChart({
       <div className="sec-head" style={{ marginBottom: 10 }}>
         <div className="sec-title">
           <TrendingUp size={18} style={{ color: 'var(--emerald)' }} />
-          MONOTONIC UP-ONLY NAV FLOOR CURVE
+          NAV FLOOR HISTORY
         </div>
         <div className="tag-row">
-          <span className="micro-tag green">+{liveNavGainPct.toFixed(2)}% FLOOR</span>
-          <span className="micro-tag gold">+{Math.max(1, Math.round(velocityBpsPerDay))} bps/day</span>
+          <span className="micro-tag green">{show(liveNavGainPct, (n) => `${n >= 0 ? '+' : ''}${n.toFixed(2)}%`)} FLOOR</span>
+          <span className="micro-tag gold">{show(velocityBpsPerDay, (n) => `${n >= 0 ? '+' : ''}${Math.round(n)}`)} bps/day</span>
           <span className="micro-tag cyan">{series.length} ON-CHAIN SAMPLES</span>
         </div>
       </div>
@@ -208,11 +170,11 @@ export function NavCurveChart({
         </div>
         <div className="nav-readout-item">
           <span className="nav-readout-lbl">FLOOR LIFT</span>
-          <strong className="gold">+{activePt.pctFloor.toFixed(2)}%</strong>
+          <strong className="gold">{show(activePt.pctFloor, (n) => `${n >= 0 ? '+' : ''}${n.toFixed(2)}%`)}</strong>
         </div>
         <div className="nav-readout-item">
           <span className="nav-readout-lbl">POOL TVL</span>
-          <strong>{activePt.tvlSol.toFixed(2)} SOL</strong>
+          <strong>{show(activePt.tvlSol, (n) => n.toFixed(2))} SOL</strong>
         </div>
         <div className="nav-readout-item">
           <span className="nav-readout-lbl">WAVES / FILLS</span>

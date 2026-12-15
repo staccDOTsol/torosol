@@ -22,6 +22,8 @@ export function escapeHtmlAttr(input: string): string {
     .replace(/>/g, '&gt;')
 }
 
+const NAV_MAX_AGE_MS = 15 * 60_000
+
 export async function resolveDynamicOgTags(
   pathname: string,
   env: WorkerEnv,
@@ -39,12 +41,23 @@ export async function resolveDynamicOgTags(
       loadHostedMetadataByMint(env, rawMint).catch(() => null),
     ])
 
+    // Old rows and the seed row (NAV 1, never measured) are not a live floor.
+    const measured = asset && Date.now() - Date.parse(asset.updatedAt) < NAV_MAX_AGE_MS && asset.navFloor > 0 ? asset.navFloor : null
     if (rawMint === ADDR.TORO_MINT) {
-      const nav = asset?.navFloor ?? 2.12
-      const gainPct = ((nav - 1) * 100).toFixed(2)
+      const nav = measured
+      if (nav === null) {
+        return {
+          title: 'toroSOL | torosol.fun Terminal',
+          description: 'toroSOL StakePool LST terminal: mint, redeem, and burn-to-NAV.',
+          image: defaultImage,
+          url: `${origin}/token/${encodeURIComponent(rawMint)}`,
+        }
+      }
+      const gain = (nav - 1) * 100
+      const gainPct = `${gain >= 0 ? '+' : ''}${gain.toFixed(2)}`
       return {
-        title: `toroSOL (${nav.toFixed(4)} SOL Floor, +${gainPct}%) | torosol.fun Terminal`,
-        description: `Live toroSOL up-only floor at ${nav.toFixed(4)} SOL (+${gainPct}%), 51+ live Orca rigs, MostAggro fee levers, and atomic 1x 4KB TransactionV1 Mint/Redeem/Burn-to-NAV.`,
+        title: `toroSOL (${nav.toFixed(4)} SOL Floor, ${gainPct}%) | torosol.fun Terminal`,
+        description: `Live toroSOL up-only floor at ${nav.toFixed(4)} SOL (${gainPct}%), 51+ live Orca rigs, MostAggro fee levers, and atomic 1x 4KB TransactionV1 Mint/Redeem/Burn-to-NAV.`,
         image: defaultImage,
         url: `${origin}/token/${encodeURIComponent(rawMint)}`,
       }
@@ -52,7 +65,7 @@ export async function resolveDynamicOgTags(
 
     const symbol = hostedMeta?.symbol || asset?.symbol || rawMint.slice(0, 8)
     const name = hostedMeta?.name || asset?.name || `Token ${rawMint.slice(0, 8)}`
-    const navStr = asset && asset.navFloor > 0 ? `${asset.navFloor.toFixed(4)} SOL Floor` : 'Up-Only Floor'
+    const navStr = measured !== null ? `${measured.toFixed(4)} SOL Floor` : 'Up-Only Floor'
     const preset = asset?.aggroPreset || 'MostAggro'
     const image = hostedMeta?.metadata?.image || asset?.imageUrl || defaultImage
     return {

@@ -27,11 +27,7 @@ import {
 import {
   aggregateCandlesToHigherTf,
   bucketTimestamp,
-  buildCandlesFromRealNavHistory,
   extractBurnMarkers,
-  fetchAndBackfillCandles,
-  interpolateMonotonicNavFloor,
-  resetBackfillCooldownForTest,
   rollupTickAcrossAllTimeframes,
 } from '../functions/api/_candlesEngine'
 import {
@@ -112,7 +108,6 @@ beforeEach(() => {
   resetAssetsCacheForTest()
   resetProtocolDiscoveryCacheForTest()
   resetPortfolioCacheForTest()
-  resetBackfillCooldownForTest()
 })
 
 describe('Anchor v2 emit! & truncation-proof self-CPI emit_cpi! decoder', () => {
@@ -461,15 +456,6 @@ describe('OHLCV candle rollups across 1m..1d + zero NaN/Infinity invariants', ()
     expect(agg1h[0]!.close).toBe(direct1h[0]!.close)
     expect(agg1h[0]!.volSol).toBeCloseTo(direct1h[0]!.volSol, 5)
 
-    // Verify monotonic navFloor interpolation
-    const nowSec = Math.floor(Date.now() / 1000)
-    const f1 = interpolateMonotonicNavFloor(1795600000, 2.13, nowSec)
-    const f2 = interpolateMonotonicNavFloor(1795800000, 2.13, nowSec)
-    const f3 = interpolateMonotonicNavFloor(nowSec, 2.13, nowSec)
-    expect(f1).toBeGreaterThanOrEqual(1.0)
-    expect(f2).toBeGreaterThanOrEqual(f1)
-    expect(f3).toBeGreaterThanOrEqual(f2)
-    expect(f3).toBeCloseTo(2.13, 5)
     expect(bucketTimestamp(1796090459, '15m')).toBe(1796090400)
   })
 })
@@ -601,7 +587,7 @@ describe('Hosted Media, Token-2022 Metadata Pipeline & Dynamic OG Security', () 
     expect(uploaded.imageUrl).toBe(`https://torosol.fun/api/img/${uploaded.imageHash}`)
     expect(uploaded.metadataUrl).toBe(`https://torosol.fun/api/meta/${uploaded.metaHash}.json`)
     expect(uploaded.hash).toBe(uploaded.metaHash)
-    expect(uploaded.metadata.symbol).toBe('BULLSOL')
+    expect(uploaded.metadata.symbol).toBe('bullSOL') // keeps the creator's casing
     expect(uploaded.metadata.image).toBe(uploaded.imageUrl)
 
     // Fetch hosted image
@@ -687,7 +673,10 @@ describe('1x Atomic <= 4,096 B Solana TransactionV1 (0x81) & 51-Rig Tracking', (
       seedSol: 1.0,
     })
     expect(createRes.txVersion).toBe('v1')
-    expect(createRes.txCount).toBe(1)
+    // A launch is signed as separate steps. The single 0x81 packet is for simulation.
+    expect(createRes.txCount).toBe(createRes.walletTransactions.length)
+    expect(createRes.txCount).toBeGreaterThan(1)
+    for (const step of createRes.walletTransactions) expect(step.bytes).toBeLessThanOrEqual(1232)
     expect(createRes.txBytes).toBeLessThanOrEqual(4096)
     expect(Buffer.from(createRes.unsignedTxV1Base64, 'base64')[0]).toBe(0x81)
 
@@ -718,42 +707,19 @@ describe('1x Atomic <= 4,096 B Solana TransactionV1 (0x81) & 51-Rig Tracking', (
 })
 
 describe('Live Mainnet toroSOL Backfill & Read APIs (0 NaN, 0 Infinity, 0 KV writes)', () => {
-  test('backfills real mainnet toroSOL candles, events & assets with 0 NaN and 0 KV writes', async () => {
+  test('serves real mainnet events & assets with 0 NaN and 0 KV writes, and no candles without Atlas', async () => {
     const trap = createZeroWriteTrapKv()
     const env: WorkerEnv = {
       TOROSOL_KV: trap.kv,
       RPC_URL: 'https://api.mainnet-beta.solana.com',
     }
-    const store = getIndexerStore(env)
-
-    const backfilled = await fetchAndBackfillCandles(env, store, ADDR.TORO_MINT, '15m', 60, ADDR.ORCA_SOL_POOL)
-    expect(backfilled.candles.length).toBeGreaterThan(0)
-    expect(Number.isFinite(backfilled.latestSpotSol)).toBe(true)
-    expect(Number.isFinite(backfilled.latestNavFloorSol)).toBe(true)
-    expect(backfilled.latestNavFloorSol).toBeGreaterThanOrEqual(1.0)
-
-    for (let i = 0; i < backfilled.candles.length; i++) {
-      const c = backfilled.candles[i]!
-      expect(Number.isFinite(c.open) && c.open > 0).toBe(true)
-      expect(Number.isFinite(c.high) && c.high >= c.open && c.high >= c.close).toBe(true)
-      expect(Number.isFinite(c.low) && c.low > 0 && c.low <= c.open && c.low <= c.close).toBe(true)
-      expect(Number.isFinite(c.close) && c.close > 0).toBe(true)
-      expect(Number.isFinite(c.navFloor) && c.navFloor > 0).toBe(true)
-      expect(Number.isFinite(c.volSol) && c.volSol >= 0).toBe(true)
-      expect(Number.isFinite(c.volUsd) && c.volUsd >= 0).toBe(true)
-      if (i > 0) {
-        expect(c.bucketTs).toBeGreaterThan(backfilled.candles[i - 1]!.bucketTs)
-        expect(c.navFloor).toBeGreaterThanOrEqual(backfilled.candles[i - 1]!.navFloor - 1e-6)
-      }
-    }
-
     const [candlesRes, eventsRes, assetsRes] = await Promise.all([
       handleGetCandles(env, { mint: ADDR.TORO_MINT, tf: '15m', limit: 60 }),
       handleGetEvents(env, { mint: ADDR.TORO_MINT, limit: 25 }),
       handleGetAssets(env),
     ])
 
-    expect(candlesRes.candles.length).toBeGreaterThan(0)
+    expect(candlesRes).toMatchObject({ status: 'unavailable', reason: 'atlas_unbound', candles: [] })
     expect(assetsRes.totalToroRigs).toBeGreaterThanOrEqual(51)
     expect(assetsRes.assets.some((a) => a.mint === ADDR.TORO_MINT)).toBe(true)
     expect(assetsRes.rigs.some((r) => r.pool === ADDR.ORCA_DROPIN_PIPPIN_POOL)).toBe(true)
@@ -785,39 +751,18 @@ describe('Live Mainnet toroSOL Backfill & Read APIs (0 NaN, 0 Infinity, 0 KV wri
 
     const data = await handleGetPortfolio(env, ADDR.OPERATOR)
     expect(data.wallet).toBe(ADDR.OPERATOR)
-    expect(Number.isFinite(data.navSol) && data.navSol >= 1).toBe(true)
-    expect(Number.isFinite(data.solUsd) && data.solUsd > 0).toBe(true)
-    expect(Number.isFinite(data.summary.totalFloorValueSol) && data.summary.totalFloorValueSol >= 0).toBe(true)
-    expect(Number.isFinite(data.summary.totalFloorValueUsd) && data.summary.totalFloorValueUsd >= 0).toBe(true)
-    expect(Number.isFinite(data.summary.autoFloorGainSol) && data.summary.autoFloorGainSol >= 0).toBe(true)
-    expect(Number.isFinite(data.summary.autoFloorGainPct) && data.summary.autoFloorGainPct >= 0).toBe(true)
+    // A rate-limited read reports null, never a substitute number.
+    expect(data.navSol === null || data.navSol >= 1).toBe(true)
+    expect(data.solUsd === null || data.solUsd > 0).toBe(true)
+    expect(data.summary.totalFloorValueSol === null || data.summary.totalFloorValueSol! >= 0).toBe(true)
+    expect(data.summary.totalFloorValueUsd === null || data.summary.totalFloorValueUsd! >= 0).toBe(true)
+    expect(data.summary.autoFloorGainSol === null || data.summary.autoFloorGainSol! >= 0).toBe(true)
+    expect(data.summary.autoFloorGainPct === null || data.summary.autoFloorGainPct! >= 0).toBe(true)
     expect(data.holdings.length).toBeGreaterThan(0)
     expect(trap.writes).toBe(0)
   }, 20_000)
 
-  test('navHistory cold-PoP fallback produces multi-day bars & /api/assets computes recursive wrapDepth', async () => {
-    // 1. Cold-PoP navHistory fallback guarantees rich multi-day chart even if both Jupiter & GeckoTerminal 429!
-    const navBars = buildCandlesFromRealNavHistory(
-      ADDR.TORO_MINT,
-      '4h',
-      [
-        { ts: '2026-11-24T19:40:29Z', navSol: 1.0, fills: 0 },
-        { ts: '2026-11-25T12:00:00Z', navSol: 1.15, fills: 900 },
-        { ts: '2026-11-27T12:00:00Z', navSol: 1.22, fills: 1500 },
-        { ts: '2026-11-29T18:00:00Z', navSol: 1.32, fills: 2200 },
-        { ts: '2026-11-30T19:00:00Z', navSol: 2.04, fills: 5000 },
-        { ts: '2026-12-01T03:00:00Z', navSol: 2.134, fills: 7145 },
-      ],
-      { navSol: 2.134, spotSol: 2.18, tvlSol: 19.6, solUsd: 73.5, nowSec: Math.floor(Date.now() / 1000) },
-      new Map(),
-      new Map(),
-    )
-    expect(navBars.length).toBe(6)
-    for (let i = 1; i < navBars.length; i++) {
-      expect(navBars[i]!.bucketTs).toBeGreaterThan(navBars[i - 1]!.bucketTs)
-      expect(navBars[i]!.navFloor).toBeGreaterThanOrEqual(navBars[i - 1]!.navFloor)
-    }
-
+  test('/api/assets computes recursive wrapDepth', async () => {
     // 2. Recursive PR #694 Shield Stacking wrapDepth & stackedFloorMultiplier on /api/assets
     const trap = createZeroWriteTrapKv()
     const env: WorkerEnv = { TOROSOL_KV: trap.kv, RPC_URL: 'http://127.0.0.1:1' }
@@ -863,8 +808,13 @@ describe('Live Mainnet toroSOL Backfill & Read APIs (0 NaN, 0 Infinity, 0 KV wri
     expect(wUsdc.wrapDepth).toBe(1)
     expect(wToro.wrapDepth).toBe(2)
     expect(wwToro.wrapDepth).toBe(3)
-    expect(wToro.stackedFloorMultiplier).toBeGreaterThan(toro.navFloorSol)
-    expect(wwToro.stackedFloorMultiplier).toBeGreaterThan(wToro.stackedFloorMultiplier)
+    if (toro.navFloorSol === null) {
+      // This RPC is dead, so toroSOL's NAV may be unknown. Then everything stacked on it is unknown too.
+      expect([wToro.stackedFloorMultiplier, wwToro.stackedFloorMultiplier]).toEqual([null, null])
+    } else {
+      expect(wToro.stackedFloorMultiplier!).toBeGreaterThan(toro.navFloorSol)
+      expect(wwToro.stackedFloorMultiplier!).toBeGreaterThan(wToro.stackedFloorMultiplier!)
+    }
     expect(trap.writes).toBe(0)
   }, 15_000)
 
@@ -1027,18 +977,8 @@ describe('Live Mainnet toroSOL Backfill & Read APIs (0 NaN, 0 Infinity, 0 KV wri
       },
     ])
 
-    const staccResult = await fetchAndBackfillCandles(env, store, STACC_MINT, '1h', 100, undefined, 1.034128)
-    expect(staccResult.candles.length).toBeGreaterThan(0)
-    for (const bar of staccResult.candles) {
-      expect(bar.high).toBeLessThan(1.55)
-      expect(bar.close).toBeLessThan(1.55)
-      expect(bar.navFloor).toBeLessThanOrEqual(1.034128 + 1e-6)
-    }
-    const bucket115600 = staccResult.candles.find((b) => b.bucketTs === 1796115600)
-    if (bucket115600) {
-      expect(bucket115600.high).toBeLessThan(1.55)
-      expect(bucket115600.navFloor).toBeLessThanOrEqual(1.034128 + 1e-6)
-    }
+    // Stored rows are never served as candles, so a poisoned row cannot reach a chart.
+    expect((await handleGetCandles(env, { mint: STACC_MINT, tf: '1h' })).candles).toEqual([])
 
     // Pre-seed completely poisoned toroUSDC synthetic FEE_LEVER bar (all OHLC = 2.226164)
     await store.upsertCandles(
@@ -1060,11 +1000,7 @@ describe('Live Mainnet toroSOL Backfill & Read APIs (0 NaN, 0 Infinity, 0 KV wri
       ],
       'replace',
     )
-    const usdcResult = await fetchAndBackfillCandles(env, store, TOROUSDC_MINT, '1h', 100, undefined, 1.087375)
-    for (const bar of usdcResult.candles) {
-      expect(bar.high).toBeLessThan(1.65)
-      expect(bar.navFloor).toBeLessThanOrEqual(1.087375 + 1e-6)
-    }
+    expect((await handleGetCandles(env, { mint: TOROUSDC_MINT, tf: '1h' })).candles).toEqual([])
     expect(trap.writes).toBe(0)
   }, 15_000)
 
@@ -1160,94 +1096,6 @@ describe('Live Mainnet toroSOL Backfill & Read APIs (0 NaN, 0 Infinity, 0 KV wri
     expect(decodedSweep.events[0]!.label).toBe('T22 FEE SWEEP -> SOL')
     expect(decodedSweep.events[0]!.toroBurned).toBe(0)
 
-    // 4. Read-time toroSOL spike repair + historical burn markers + live non-toroSOL current bucket + diff-only persistence
-    const trap = createZeroWriteTrapKv()
-    const env: WorkerEnv = { TOROSOL_KV: trap.kv }
-    const store = getIndexerStore(env)
-    const nowSec = Math.floor(Date.now() / 1000)
-    const staleBucket = bucketTimestamp(nowSec - 72_000, '15m')
-    const toroSpikeBucket = bucketTimestamp(nowSec - 3_600, '15m')
-    const toroDownWickBucket = bucketTimestamp(nowSec - 5_400, '15m')
-
-    await store.upsertCandles(
-      [
-        {
-          mint: ADDR.TORO_MINT,
-          tf: '15m',
-          bucketTs: toroSpikeBucket,
-          open: 2.21,
-          high: 8.3756,
-          low: 2.18,
-          close: 2.22,
-          navFloor: 2.21,
-          volSol: 12.5,
-          volUsd: 900,
-          burnsCount: 42,
-          swapsCount: 15,
-        },
-        {
-          mint: ADDR.TORO_MINT,
-          tf: '15m',
-          bucketTs: toroDownWickBucket,
-          open: 2.203,
-          high: 2.262,
-          low: 1.1553,
-          close: 2.212,
-          navFloor: 2.212657,
-          volSol: 10.8,
-          volUsd: 791,
-          burnsCount: 5,
-          swapsCount: 12,
-        },
-      ],
-      'replace',
-    )
-    const toroRes = await fetchAndBackfillCandles(env, store, ADDR.TORO_MINT, '15m', 200, ADDR.ORCA_SOL_POOL)
-    for (const bar of toroRes.candles) {
-      expect(bar.high).toBeLessThan(bar.navFloor * 1.36)
-      expect(bar.low).toBeGreaterThanOrEqual(bar.navFloor * 0.84)
-    }
-    const markers = extractBurnMarkers([], '15m', toroRes.candles[0]!.bucketTs, toroRes.candles[toroRes.candles.length - 1]!.bucketTs, toroRes.candles)
-    expect(markers.some((m) => m.time === toroSpikeBucket && m.label === '42 BURNS')).toBe(true)
-
-    // Non-toroSOL stale bar (20h old at 1.0102) must get live current bucket at 1.087375
-    const TOROUSDC_MINT = 'FYyD1er1MQAquZBfncbVbUcoQyrcucyMLrpMTQnUwwG4'
-    await store.upsertCandles(
-      [
-        {
-          mint: TOROUSDC_MINT,
-          tf: '15m',
-          bucketTs: staleBucket,
-          open: 1.0102,
-          high: 1.0102,
-          low: 1.0102,
-          close: 1.0102,
-          navFloor: 1.0102,
-          volSol: 0,
-          volUsd: 0,
-          burnsCount: 1,
-          swapsCount: 0,
-        },
-      ],
-      'replace',
-    )
-    const usdcFresh = await fetchAndBackfillCandles(env, store, TOROUSDC_MINT, '15m', 100, undefined, 1.087375, 1.087375)
-    const lastBar = usdcFresh.candles[usdcFresh.candles.length - 1]!
-    expect(nowSec - lastBar.bucketTs).toBeLessThan(1_800)
-    expect(lastBar.navFloor).toBeCloseTo(1.087375, 5)
-
-    // Diff-only persistence: second read with identical state performs 0 candle writes!
-    let spyWrites = 0
-    const spyStore = {
-      ...store,
-      upsertCandles: async (bars: any[], mode?: 'replace' | 'accumulate') => {
-        spyWrites += bars.length
-        return store.upsertCandles(bars, mode)
-      },
-    }
-    await fetchAndBackfillCandles(env, spyStore, TOROUSDC_MINT, '15m', 100, undefined, 1.087375, 1.087375)
-    expect(spyWrites).toBe(0)
-    expect(trap.writes).toBe(0)
   }, 20_000)
 
   test('#1148 red-team security hardenings: SSRF + 65KB stream cap, OG callback replacers, webhook secret isolation', async () => {

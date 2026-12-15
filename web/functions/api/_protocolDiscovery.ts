@@ -332,6 +332,8 @@ export function parseT22TokenMetadata(
 }
 
 export interface DiscoveredProtocolSummary {
+  /** True when the program scan answered. Otherwise `assets` is the known seed list and may miss coins. */
+  scanned?: boolean
   discoveredCount: number
   protocolTotalTorosolBurned: number
   protocolSlotRef?: {
@@ -352,6 +354,32 @@ export function resetProtocolDiscoveryCacheForTest(): void {
   dynamicDiscoveredPdas.clear()
 }
 
+/** Escrow per wrapped token. Unread accounts are unknown; an empty vault wraps 1:1; a drained one is a real zero. */
+export function wrapNav(read: boolean, escrow: bigint, supply: bigint): number | undefined {
+  if (!read) return undefined
+  return supply > 0n ? roundNum(Number(escrow) / Number(supply), 6) : 1
+}
+
+/** Escrow value in SOL, only for backing assets with a measured SOL price. Token counts are not SOL. */
+export function backingInSol(
+  mint: string,
+  amount: number,
+  solUsd: number | null,
+  toroNavSol: number | null,
+): number | undefined {
+  if (amount === 0) return 0
+  if (mint === ADDR.WSOL_MINT) return roundNum(amount, 4)
+  if (mint === ADDR.TORO_MINT) return toroNavSol === null ? undefined : roundNum(amount * toroNavSol, 4)
+  if (mint === ADDR.USDC_MINT || mint === ADDR.USDT_MINT) return solUsd ? roundNum(amount / solUsd, 4) : undefined
+  return undefined
+}
+
+/** The stored row has no way to say "unknown", so a partial read is never written over a measured one. */
+async function persistKnown(store: IndexerStore, patch: Partial<StoredLaunchedAsset> & { mint: string }): Promise<void> {
+  if (patch.navFloor === undefined || patch.spotPrice === undefined || patch.tvlSol === undefined) return
+  await store.upsertAsset(patch)
+}
+
 /**
  * Queries live Solana mainnet `62c8kgj1MYxCsXqVkxBuTcdKZaBu5rwvkrH1uRpLAiHm` accounts,
  * computes exact on-chain floor NAVs (`StakePool totalLamports / supply` for LSTs and
@@ -362,7 +390,8 @@ export function resetProtocolDiscoveryCacheForTest(): void {
 export async function discoverLiveToroProtocolAssets(
   env: WorkerEnv,
   store: IndexerStore,
-  solUsd = 73.0,
+  solUsd: number | null = null,
+  toroNavSol: number | null = null,
 ): Promise<DiscoveredProtocolSummary> {
   const now = Date.now()
   if (discoveryCache && now - discoveryCache.at < DISCOVERY_TTL_MS) {
@@ -822,8 +851,8 @@ export async function discoverLiveToroProtocolAssets(
     const pair = managedPairByMint.get(lst.mint)
     const feeAuthClass = classifyFeeAuth(parsedMint?.transferFeeConfigAuthority || null, knownToroPdas)
 
-    const navFloor = sp && Number.isFinite(sp.navSol) && sp.navSol > 0 ? roundNum(sp.navSol, 6) : 1.0
-    const tvlSol = sp ? roundNum(Number(sp.totalLamports) / 1e9, 4) : 0
+    const navFloor = sp ? roundNum(sp.navSol, 6) : undefined
+    const tvlSol = sp ? roundNum(Number(sp.totalLamports) / 1e9, 4) : undefined
     const feeBps = parsedMint?.transferFeeBps ?? lst.transferFeeBps
     const symbol = t22Meta.symbol || `toroLST-${lst.mint.slice(0, 4)}`
     const name = t22Meta.name || `toroLST (${lst.mint.slice(0, 6)})`
@@ -907,7 +936,7 @@ export async function discoverLiveToroProtocolAssets(
       managedPairPda: pair?.pda || (isNonZeroPk(lst.managedPairPda) ? lst.managedPairPda : ''),
       hasManagedPair: Boolean(pair) || lst.hasManagedPair,
     }
-    await store.upsertAsset(patch)
+    await persistKnown(store, patch)
     upserts.push(patch)
   }
 
@@ -934,10 +963,8 @@ export async function discoverLiveToroProtocolAssets(
 
     const escrowAtoms = escrowBytes && escrowBytes.length >= 72 ? readU64LE(escrowBytes, 64) : 0n
     const wrappedSupply = parsedMint?.supply ?? 0n
-    const navFloor =
-      wrappedSupply > 0n && escrowAtoms > 0n
-        ? roundNum(Number(escrowAtoms) / Number(wrappedSupply), 6)
-        : 1.0
+    const escrowRead = Boolean(escrowBytes && escrowBytes.length >= 72)
+    const navFloor = wrapNav(escrowRead && parsedMint !== null, escrowAtoms, wrappedSupply)
 
     const parentSym = resolvedSymByMint.get(wv.unwrappedMint)
     let fallbackSym: string
@@ -983,10 +1010,7 @@ export async function discoverLiveToroProtocolAssets(
 
     const dec = wv.unwrappedDecimals || 9
     const escrowUi = Number(escrowAtoms) / 10 ** dec
-    const tvlSol =
-      wv.unwrappedMint === ADDR.USDC_MINT || wv.unwrappedMint === ADDR.USDT_MINT || parentSym?.includes('USDC')
-        ? roundNum(solUsd > 0 ? escrowUi / solUsd : 0, 4)
-        : roundNum(escrowUi, 4)
+    const tvlSol = escrowRead ? backingInSol(wv.unwrappedMint, escrowUi, solUsd, toroNavSol) : undefined
 
     const isNonZeroPk = (k?: string) => Boolean(k && k !== ZERO_PK_STR)
     const liveWp = liveWhirlpoolByMint.get(wv.wrappedMint)?.pubkey
@@ -1044,8 +1068,8 @@ export async function discoverLiveToroProtocolAssets(
         slotRefSlowFloorBps: wv.slotRefSlowFloorBps,
         slotRefSlowCapBps: wv.slotRefSlowCapBps,
       },
-      navFloor: safePositive(navFloor, 1.0),
-      spotPrice: safePositive(navFloor, 1.0),
+      navFloor,
+      spotPrice: navFloor,
       tvlSol,
       totalBurned: roundNum(Number(wv.totalWrappedBurned) / 10 ** dec, 6),
       totalToroSolBurned: roundNum(
@@ -1069,7 +1093,7 @@ export async function discoverLiveToroProtocolAssets(
       hasManagedPair: Boolean(pair),
       vaultId: wv.vaultId.toString(),
     }
-    await store.upsertAsset(patch)
+    await persistKnown(store, patch)
     upserts.push(patch)
   }
 
@@ -1198,18 +1222,13 @@ export async function discoverLiveToroProtocolAssets(
         const escData = escRes?.value?.[i]?.data?.[0] ? base64ToBytes(escRes.value[i]!.data![0]) : null
         const escrowBal = escData && escData.length >= 72 ? readU64LE(escData, 64) : 0n
         const wrappedSupply = parsedMint?.supply ?? 0n
-        const navFloor =
-          wrappedSupply > 0n && escrowBal > 0n ? roundNum(Number(escrowBal) / Number(wrappedSupply), 6) : 1.0
+        const escrowRead = Boolean(escData && escData.length >= 72)
+        const navFloor = wrapNav(escrowRead && parsedMint !== null, escrowBal, wrappedSupply)
         const feeBps = parsedMint?.transferFeeBps ?? 2500
         const img = await resolveImageUrlFromMetadataUri(env, t22Meta.uri, pl.wrappedMint)
         const dec = bp.decimals ?? 9
         const escrowUi = Number(escrowBal) / 10 ** dec
-        const tvlSol =
-          bp.unwrappedMint === ADDR.WSOL_MINT
-            ? roundNum(escrowUi, 4)
-            : bp.unwrappedMint === ADDR.USDC_MINT || bp.unwrappedMint === ADDR.USDT_MINT
-              ? roundNum(escrowUi / Math.max(1, solUsd), 4)
-              : 0
+        const tvlSol = escrowRead ? backingInSol(bp.unwrappedMint, escrowUi, solUsd, toroNavSol) : undefined
         const patch: Partial<StoredLaunchedAsset> & { mint: string } = {
           mint: pl.wrappedMint,
           symbol: t22Meta.symbol || pl.fallbackSymbol || `x${pl.wrappedMint.slice(0, 4)}`,
@@ -1244,8 +1263,8 @@ export async function discoverLiveToroProtocolAssets(
             slotRefSlowFloorBps: 0,
             slotRefSlowCapBps: 0,
           },
-          navFloor: safePositive(navFloor, 1.0),
-          spotPrice: safePositive(navFloor, 1.0),
+          navFloor,
+          spotPrice: navFloor,
           tvlSol,
           totalBurned: 0,
           totalToroSolBurned: 0,
@@ -1261,7 +1280,7 @@ export async function discoverLiveToroProtocolAssets(
           burnShareBps: 10_000,
           addLiqShareBps: 0,
         }
-        await store.upsertAsset(patch)
+        await persistKnown(store, patch)
         upserts.push(patch)
       }
     } catch {}
@@ -1324,9 +1343,7 @@ export async function discoverLiveToroProtocolAssets(
         slotRefSlowFloorBps: protocolSlotRef?.slowFloorBps ?? 5,
         slotRefSlowCapBps: protocolSlotRef?.slowCapBps ?? 1000,
       },
-      navFloor: 1.0,
-      spotPrice: 1.0,
-      tvlSol: 0,
+      // NAV, spot and TVL are not read for these mints, so they stay unknown.
       totalBurned: 0,
       totalToroSolBurned: 0,
       creator: isPolCoin ? '' : ADDR.OPERATOR,
@@ -1346,12 +1363,13 @@ export async function discoverLiveToroProtocolAssets(
       hasManagedPair: poolHasLiq,
       vaultId: boot.module,
     }
-    await store.upsertAsset(patch)
+    await persistKnown(store, patch)
     upserts.push(patch)
     seenUpsertMints.add(boot.mint)
   }
 
   const summary: DiscoveredProtocolSummary = {
+    scanned: fromProgramScan,
     discoveredCount: upserts.length,
     protocolTotalTorosolBurned,
     protocolSlotRef,

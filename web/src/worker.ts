@@ -1,3 +1,4 @@
+import { byKnownDesc, derive, finiteOrNull, show } from './lib/nullable'
 import { blenderStream } from '../functions/api/_blenderStream'
 import { ALLOWED_TORO_FUNNEL_KEYS, getToroFunnelSnapshot } from '../functions/api/_funnel'
 import { ADDR, base64ToBytes, jsonResponse, parseStakePool, rpcCall, type WorkerEnv } from '../functions/api/_shared'
@@ -306,8 +307,8 @@ export class ToroIndexerDO {
 
   private async runAlarmRefresh(): Promise<{
     ok: boolean
-    navSol: number
-    spotSol: number
+    navSol: number | null
+    spotSol: number | null
     discoveredAssets: number
     clientsNotified: number
     alarmRuns: number
@@ -315,8 +316,8 @@ export class ToroIndexerDO {
     const nowMs = Date.now()
     const nowSec = Math.floor(nowMs / 1000)
     const nowIso = new Date(nowMs).toISOString()
-    let navSol = 0
-    let spotSol = 0
+    let navSol: number | null = null
+    let spotSol: number | null = null
     let discoveredAssets = 0
     let clientsNotified = 0
 
@@ -337,16 +338,20 @@ export class ToroIndexerDO {
       const snap = await fetchLiveToroSpotAndNav(this.env)
       navSol = snap.navSol
       spotSol = snap.spotSol
-      const rolled = rollupTickAcrossAllTimeframes({
-        mint: ADDR.TORO_MINT,
-        blockTime: nowSec,
-        spotSol: spotSol > 0 ? spotSol : navSol,
-        navFloorSol: navSol,
-        volSol: 0,
-        volUsd: 0,
-      })
+      // No tick without a real read of both NAV and spot.
+      const rolled =
+        navSol !== null && spotSol !== null
+          ? rollupTickAcrossAllTimeframes({
+              mint: ADDR.TORO_MINT,
+              blockTime: nowSec,
+              spotSol,
+              navFloorSol: navSol,
+              volSol: 0,
+              volUsd: 0,
+            })
+          : []
       // Conserve D1 daily write quota: write alarm candles on NAV movement (> 1e-5) or every 5th alarm
-      const shouldPersistCandles = Math.abs(navSol - prevNavSol) > 1e-5 || prevAlarmRuns % 5 === 0
+      const shouldPersistCandles = (navSol !== null && Math.abs(navSol - prevNavSol) > 1e-5) || prevAlarmRuns % 5 === 0
       if (rolled.length > 0 && shouldPersistCandles) {
         await store.upsertCandles(rolled)
       }
@@ -357,10 +362,8 @@ export class ToroIndexerDO {
       }
 
       const sockets = this.state.getWebSockets()
-      const c1m = rolled.find((c) => c.tf === '1m')
       for (const sock of sockets) {
         try {
-          if (c1m) sock.send(JSON.stringify({ event: 'candle', data: c1m }))
           sock.send(
             JSON.stringify({
               event: 'heartbeat',
@@ -390,7 +393,7 @@ export class ToroIndexerDO {
          VALUES (1, ?1, ?2, ?3, ?4)`,
         nowIso,
         new Date(lastActivityMs).toISOString(),
-        navSol,
+        navSol ?? prevNavSol, // keep the last measured NAV when this read failed
         alarmRuns,
       )
     } catch {}
@@ -1014,7 +1017,7 @@ export class ToroIndexerDO {
           alarmRuns: Number(meta?.alarm_runs ?? 0),
           lastAlarmAt: meta?.last_alarm_at || null,
           lastActivityAt: meta?.last_activity_at || null,
-          lastNavSol: Number(meta?.last_nav_sol ?? 0),
+          lastNavSol: Number(meta?.last_nav_sol) || null, // the column starts at 0 before the first read
         },
         200,
       )
@@ -1055,9 +1058,6 @@ export class ToroIndexerDO {
         try {
           for (const ev of evs) {
             sock.send(JSON.stringify({ event: 'protocol_event', data: ev }))
-          }
-          for (const c of cands) {
-            sock.send(JSON.stringify({ event: 'candle', data: c }))
           }
         } catch {}
       }
@@ -1252,19 +1252,10 @@ async function resolveLiveToroNavForOg(
   return null
 }
 
-function buildMonotonicSparkline(raw: number[] | undefined, endFloor: number): number[] {
-  const clean = (raw ?? []).filter((n) => Number.isFinite(n) && n > 0)
-  if (clean.length >= 3) return clean
-  const target = Number.isFinite(endFloor) && endFloor > 0 ? endFloor : 1.01
-  const start = target >= 1 ? 1.0 : target * 0.96
-  const out: number[] = []
-  for (let i = 0; i <= 10; i += 1) {
-    const t = i / 10
-    // Gentle up-only stair/ease curve reflecting cumulative fee burns
-    const eased = Math.pow(t, 1.35)
-    out.push(start + (target - start) * eased)
-  }
-  return out
+/** Measured points only. Fewer than two means the card says there is no history. */
+function realSparkline(raw: Array<number | null> | undefined): number[] {
+  const clean = (raw ?? []).filter((n): n is number => n !== null && Number.isFinite(n) && n > 0)
+  return clean.length >= 2 ? clean : []
 }
 
 function describeAssetForOg(a: assets.AssetScreenerItem): {
@@ -1272,45 +1263,46 @@ function describeAssetForOg(a: assets.AssetScreenerItem): {
   badgeTone: 'emerald' | 'gold' | 'cyan' | 'crimson'
   floorText: string
   stackedText: string
-  gainPct: number
+  gainPct: number | null
   sparkline: number[]
 } {
   if (a.kind === 'TOROSOL' || a.mint === ADDR.TORO_MINT) {
-    const nav = a.navFloorSol > 0 ? a.navFloorSol : 2.17
-    const gain = (nav - 1) * 100
+    const nav = a.navFloorSol
+    const gain = derive([nav], (n) => (n - 1) * 100)
     return {
       badge: 'FLAGSHIP LST',
       badgeTone: 'emerald',
-      floorText: `${nav.toFixed(4)} SOL`,
-      stackedText: `+${gain.toFixed(1)}% VS 1 SOL`,
+      floorText: `${show(nav, (n) => n.toFixed(4), '--')} SOL`,
+      stackedText: `${show(gain, (n) => `+${n.toFixed(1)}%`, '--')} VS 1 SOL`,
       gainPct: gain,
-      sparkline: buildMonotonicSparkline(a.sparkline, nav),
+      sparkline: realSparkline(a.sparkline),
     }
   }
   if (a.kind === 'WRAPPED_SPL_T22') {
     const depth = Math.max(1, a.wrapDepth || 1)
     const symUp = a.symbol.toUpperCase()
     const unit = symUp.includes('USDC') ? 'USDC' : symUp.includes('USDT') ? 'USDT' : symUp.includes('SOL') ? 'SOL' : 'BASE'
-    const effFloor = depth >= 2 && a.stackedFloorMultiplier > 1 ? a.stackedFloorMultiplier : a.navFloorSol
-    const effGain = effFloor > 0 ? (effFloor - 1) * 100 : a.floorGainPct
+    const effFloor = depth >= 2 ? a.stackedFloorMultiplier : a.navFloorSol
+    const effGain = derive([effFloor], (n) => (n - 1) * 100)
+    const effText = show(effFloor, (n) => n.toFixed(4), '--')
     return {
       badge: `SHIELD x${depth}`,
       badgeTone: depth >= 2 ? 'gold' : 'cyan',
-      floorText: `${effFloor.toFixed(4)} ${unit}`,
-      stackedText: depth >= 2 ? `${effFloor.toFixed(4)}x STACKED` : `${effFloor.toFixed(4)}x ${unit}`,
+      floorText: `${effText} ${unit}`,
+      stackedText: depth >= 2 ? `${effText}x STACKED` : `${effText}x ${unit}`,
       gainPct: effGain,
-      sparkline: buildMonotonicSparkline(a.sparkline, effFloor),
+      sparkline: realSparkline(a.sparkline),
     }
   }
-  const lstFloor = a.navFloorSol > 0 ? a.navFloorSol : 1.015
-  const lstGain = (lstFloor - 1) * 100
+  const lstFloor = a.navFloorSol
+  const lstGain = derive([lstFloor], (n) => (n - 1) * 100)
   return {
     badge: 'SOL LST',
     badgeTone: 'emerald',
-    floorText: `${lstFloor.toFixed(4)} SOL`,
+    floorText: `${show(lstFloor, (n) => n.toFixed(4), '--')} SOL`,
     stackedText: '100% SOL STAKED',
     gainPct: lstGain,
-    sparkline: buildMonotonicSparkline(a.sparkline, lstFloor),
+    sparkline: realSparkline(a.sparkline),
   }
 }
 
@@ -1369,8 +1361,8 @@ async function handleOgPngRoute(
   if (normalized.startsWith('/api/og/blink/')) {
     const assetsRes = await withTimeout(assets.handleGetAssets(env), 2_200, null)
     const toro = assetsRes?.assets.find((a) => a.mint === ADDR.TORO_MINT || a.kind === 'TOROSOL')
-    const toroSpark = buildMonotonicSparkline(toro?.sparkline, toro?.navFloorSol || 2.36)
-    const toroGain = toro?.navFloorSol ? (toro.navFloorSol - 1) * 100 : undefined
+    const toroSpark = realSparkline(toro?.sparkline)
+    const toroGain = derive([toro?.navFloorSol], (n) => (n - 1) * 100) ?? undefined
     const toroCard = { title: 'toroSOL', ...(toroGain !== undefined ? { gainPct: toroGain } : {}) }
     if (normalized === '/api/og/blink/mint.png') {
       png = await renderBlinkSquareIconPng({
@@ -1407,14 +1399,14 @@ async function handleOgPngRoute(
     } else if (normalized.startsWith('/api/og/blink/token/')) {
       const mint = safeDecode(normalized.slice('/api/og/blink/token/'.length, -'.png'.length))
       const found = assetsRes?.assets.find((a) => a.mint === mint)
-      const spark = buildMonotonicSparkline(found?.sparkline, found?.navFloorSol || 1.05)
+      const spark = realSparkline(found?.sparkline)
       const accent: readonly [number, number, number] =
         found?.kind === 'WRAPPED_SPL_T22' ? [245, 158, 11] : [16, 185, 129]
       png = await renderBlinkSquareIconPng({
         accentRgb: accent,
         sparkline: spark,
         title: found?.symbol || (mint ? `${mint.slice(0, 4)}...${mint.slice(-4)}` : 'toroSOL'),
-        ...(found?.navFloorSol ? { gainPct: (found.navFloorSol - 1) * 100 } : {}),
+        gainPct: derive([found?.navFloorSol], (n) => (n - 1) * 100) ?? undefined,
         actionLabel: 'BUY',
         caption: 'Mint at floor on torosol.fun',
       })
@@ -1427,19 +1419,19 @@ async function handleOgPngRoute(
     const toro = assetsRes?.assets.find((a) => a.mint === ADDR.TORO_MINT || a.kind === 'TOROSOL')
     const navSol =
       (await resolveLiveToroNavForOg(env, toro?.navFloorSol)) ??
-      (isLiveNav(liveSnap?.navSol) ? liveSnap.navSol : 2.1703)
-    const solUsd = liveSnap?.solUsd || 73.5
+      (isLiveNav(liveSnap?.navSol) ? liveSnap.navSol : null)
+    const solUsd = liveSnap?.solUsd ?? null
     png = await renderArenaOgPng({
       navSol,
-      navUsd: navSol * solUsd,
-      gainPct: (navSol - 1) * 100,
-      tvlSol: toro?.tvlSol || 20.33,
-      vol24hUsd: toro?.vol24hUsd || 24_850,
+      navUsd: derive([navSol, solUsd], (n, p) => n * p),
+      gainPct: derive([navSol], (n) => (n - 1) * 100),
+      tvlSol: toro?.tvlSol ?? null,
+      vol24hUsd: toro?.vol24hUsd ?? null,
       rigsCount: assetsRes?.totalToroRigs || 51,
       activePools: assetsRes?.empireSummary.activeProto25Pools || 178,
-      burntToroSol: assetsRes?.totalBurntToroSol || 13.13,
+      burntToroSol: assetsRes?.totalBurntToroSol ?? null,
       transferFeeBps: toro?.currentFeeBps || 200,
-      sparkline: buildMonotonicSparkline(toro?.sparkline, navSol),
+      sparkline: realSparkline(toro?.sparkline),
     })
   } else if (normalized === '/api/og/explore.png') {
     const [assetsRes, liveSnap] = await Promise.all([
@@ -1448,11 +1440,9 @@ async function handleOgPngRoute(
     ])
     const rawList = assetsRes?.assets ?? []
     const sorted = [...rawList].sort((a, b) => {
-      const ga = describeAssetForOg(a).gainPct
-      const gb = describeAssetForOg(b).gainPct
-      return gb - ga
+      return byKnownDesc(describeAssetForOg(a).gainPct, describeAssetForOg(b).gainPct)
     })
-    const liveNavFallback = liveSnap?.navSol && liveSnap.navSol > 1 ? liveSnap.navSol : 2.17
+    const liveNavFallback = liveSnap?.navSol ?? null
     const mapped: ExploreOgAsset[] =
       sorted.length > 0
         ? sorted.slice(0, 4).map((a) => {
@@ -1472,10 +1462,10 @@ async function handleOgPngRoute(
               symbol: 'toroSOL',
               badge: 'FLAGSHIP LST',
               badgeTone: 'emerald',
-              floorText: `${liveNavFallback.toFixed(4)} SOL`,
-              gainPct: (liveNavFallback - 1) * 100,
+              floorText: `${show(liveNavFallback, (n) => n.toFixed(4), '--')} SOL`,
+              gainPct: derive([liveNavFallback], (n) => (n - 1) * 100),
               feeBps: 200,
-              sparkline: buildMonotonicSparkline(undefined, liveNavFallback),
+              sparkline: realSparkline(undefined),
             },
           ]
     png = await renderExploreOgPng({
@@ -1500,7 +1490,7 @@ async function handleOgPngRoute(
         stackedText: desc.stackedText,
         gainPct: desc.gainPct,
         feeBps: found.currentFeeBps || 200,
-        tvlText: found.tvlSol >= 0.01 ? `${found.tvlSol.toFixed(2)} SOL` : 'LIVE ON-CHAIN',
+        tvlText: show(found.tvlSol, (n) => `${n.toFixed(2)} SOL`, 'TVL UNAVAILABLE'),
         preset: found.aggroPreset || 'MostAggro',
         sparkline: desc.sparkline,
       })
@@ -1511,13 +1501,13 @@ async function handleOgPngRoute(
         name: '62c8kgj1 Permissionless Asset',
         badge: 'TORO PROTOCOL',
         badgeTone: 'emerald',
-        floorText: '1.0000+ FLOOR',
-        stackedText: 'UP-ONLY BACKING',
-        gainPct: 0,
+        floorText: 'FLOOR UNAVAILABLE',
+        stackedText: 'NOT INDEXED',
+        gainPct: null,
         feeBps: 200,
         tvlText: 'LIVE ON-CHAIN',
         preset: 'MostAggro',
-        sparkline: buildMonotonicSparkline(undefined, 1.02),
+        sparkline: realSparkline(undefined),
       })
     }
   } else if (normalized === '/api/og/portfolio.png' || normalized.startsWith('/api/og/portfolio/')) {
@@ -1529,10 +1519,10 @@ async function handleOgPngRoute(
         ? await withTimeout(portfolio.handleGetPortfolio(env, rawWallet), 3_500, null)
         : null
     const holdings: PortfolioOgHolding[] = (port?.holdings ?? []).slice(0, 4).map((h) => {
-      const totalSol = Math.max(1e-9, port?.summary.totalFloorValueSol || 1)
-      const pct = Math.min(100, Math.max(1, (h.floorValueSol / totalSol) * 100))
+      // A bar needs both the holding and the total; unknown draws an empty bar.
+      const pct = derive([h.floorValueSol, port?.summary.totalFloorValueSol], (v, t) => Math.min(100, (v / t) * 100)) ?? 0
       const balStr = h.balance >= 100 ? h.balance.toFixed(2) : h.balance >= 1 ? h.balance.toFixed(3) : h.balance.toFixed(4)
-      const valStr = h.floorValueUsd >= 0.01 ? `$${h.floorValueUsd.toFixed(2)}` : `${h.floorValueSol.toFixed(4)} SOL`
+      const valStr = h.floorValueUsd !== null && h.floorValueUsd >= 0.01 ? `$${h.floorValueUsd.toFixed(2)}` : `${show(h.floorValueSol, (n) => n.toFixed(4), '--')} SOL`
       return {
         symbol: h.symbol,
         balanceText: balStr,
@@ -1542,10 +1532,10 @@ async function handleOgPngRoute(
     })
     png = await renderPortfolioOgPng({
       wallet: rawWallet,
-      totalValueSol: port?.summary.totalFloorValueSol ?? 0,
-      totalValueUsd: port?.summary.totalFloorValueUsd ?? 0,
-      autoGainSol: port?.summary.autoFloorGainSol ?? 0,
-      autoGainPct: port?.summary.autoFloorGainPct ?? 117.0,
+      totalValueSol: port?.summary.totalFloorValueSol ?? null,
+      totalValueUsd: port?.summary.totalFloorValueUsd ?? null,
+      autoGainSol: port?.summary.autoFloorGainSol ?? null,
+      autoGainPct: port?.summary.autoFloorGainPct ?? null,
       holderRank: port?.summary.holderRank ?? null,
       totalHolders: port?.summary.totalHolders ?? 82,
       holderTier: port?.summary.holderTier ?? 'UP-ONLY PORTFOLIO',
@@ -1566,7 +1556,7 @@ async function handleOgPngRoute(
           .filter((n: number) => Number.isFinite(n) && n > 0)
       : []
     const toro = assetsRes?.assets.find((a) => a.mint === ADDR.TORO_MINT)
-    const navSol = Number(sum?.navSol) || toro?.navFloorSol || 2.172
+    const navSol = finiteOrNull(sum?.navSol) ?? toro?.navFloorSol ?? null
     png = await renderFleetOgPng({
       toroRigs: assetsRes?.totalToroRigs || 51,
       activePools: Number(sum?.activePools) || assetsRes?.empireSummary.activeProto25Pools || 178,
@@ -1577,16 +1567,16 @@ async function handleOgPngRoute(
       detonations: Number(sum?.totalKeeperWaves) || 5486,
       snipeRatePct: Number(sum?.snipeRatePct) || 99.5,
       navSol,
-      sparkline: buildMonotonicSparkline(navPts.length >= 3 ? navPts : toro?.sparkline, navSol),
+      sparkline: realSparkline(navPts),
     })
   } else if (normalized === '/api/og/create.png' || normalized === '/api/og/router.png') {
     const assetsRes = await withTimeout(assets.handleGetAssets(env), 2_500, null)
     const toro = assetsRes?.assets.find((a) => a.mint === ADDR.TORO_MINT)
-    const navSol = toro?.navFloorSol || 2.1703
+    const navSol = toro?.navFloorSol ?? null
     png = await renderLaunchpadOrRouterOgPng({
       mode: normalized === '/api/og/create.png' ? 'create' : 'router',
       totalLaunches: assetsRes?.assets.length || 4,
-      topFloorGainPct: (navSol - 1) * 100,
+      topFloorGainPct: derive([navSol], (n) => (n - 1) * 100),
       topSymbol: 'toroSOL',
       activePools: assetsRes?.empireSummary.activeProto25Pools || 178,
       navSol,
@@ -1667,8 +1657,12 @@ async function resolveLiveOgTagsForRoute(
     if (found) {
       const desc = describeAssetForOg(found)
       return {
-        title: `${found.symbol} (+${desc.gainPct.toFixed(2)}% Floor, ${desc.floorText}) | torosol.fun`,
-        description: `Live ${found.symbol} (${found.name}) on torosol.fun: ${desc.badge}, ${desc.floorText} (${desc.stackedText}), ${found.currentFeeBps}bp live transfer fee, and PDA-owned 60/40 POL.`,
+        // Share text leaves unknown numbers out instead of printing a dash.
+        title:
+          desc.gainPct === null
+            ? `${found.symbol} | Up-Only Terminal on torosol.fun`
+            : `${found.symbol} (+${desc.gainPct.toFixed(2)}% Floor, ${desc.floorText}) | torosol.fun`,
+        description: `Live ${found.symbol} (${found.name}) on torosol.fun: ${desc.badge}, ${desc.gainPct === null ? '' : `${desc.floorText} (${desc.stackedText}), `}${found.currentFeeBps}bp live transfer fee, and PDA-owned 60/40 POL.`,
         image: `${origin}/api/og/token/${encodedMint}.png?v=${v}`,
         url: `${origin}/token/${encodedMint}`,
       }
@@ -1692,13 +1686,14 @@ async function resolveLiveOgTagsForRoute(
       rawWallet.length >= 32
         ? await withTimeout(portfolio.handleGetPortfolio(env, rawWallet), 2_500, null)
         : null
-    if (rawWallet && port) {
-      const usd = port.summary.totalFloorValueUsd.toFixed(2)
+    if (rawWallet && port && port.summary.totalFloorValueSol !== null) {
       const sol = port.summary.totalFloorValueSol.toFixed(3)
+      const usd = show(port.summary.totalFloorValueUsd, (n) => n.toFixed(2), '')
+      const gain = show(port.summary.autoFloorGainSol, (n) => `+${n.toFixed(4)} SOL auto gain, `, '')
       const rankPart = port.summary.holderRank ? `Rank #${port.summary.holderRank} ` : ''
       return {
-        title: `Portfolio ${shortWallet} ($${usd} / ${sol} SOL) | toroSOL`,
-        description: `${rankPart}${port.summary.holderTier} on torosol.fun: ${sol} SOL ($${usd}) live floor value, +${port.summary.autoFloorGainSol.toFixed(4)} SOL auto gain, ${port.summary.burnsCount} burns, ${port.summary.cranksCount} cranks.`,
+        title: `Portfolio ${shortWallet} (${usd && `$${usd} / `}${sol} SOL) | toroSOL`,
+        description: `${rankPart}${port.summary.holderTier} on torosol.fun: ${sol} SOL${usd && ` ($${usd})`} live floor value, ${gain}${port.summary.burnsCount} burns, ${port.summary.cranksCount} cranks.`,
         image: `${origin}/api/og/portfolio/${encodeURIComponent(rawWallet)}.png?v=${v}`,
         url: `${origin}/portfolio/${encodeURIComponent(rawWallet)}`,
       }
@@ -1739,10 +1734,10 @@ async function resolveLiveOgTagsForRoute(
       const assetsRes = await withTimeout(assets.handleGetAssets(env), 2_000, null)
       const found = assetsRes?.assets.find((a) => a.mint === coinMint)
       const sym = found?.symbol || coinMint.slice(0, 6)
-      const floor = found && found.navFloorSol > 0 ? found.navFloorSol : 1.0
-      const gain = Math.max(0, (floor - 1) * 100)
+      const floor = found?.navFloorSol ?? null
+      const floorTxt = show(floor, (n) => `${n.toFixed(2)}x Floor (+${((n - 1) * 100).toFixed(1)}%)`, 'Floor unavailable')
       return {
-        title: `${sym} · ${floor.toFixed(2)}x Floor (+${gain.toFixed(1)}%) | Up-Only on torosol.fun`,
+        title: `${sym} · ${floorTxt} | Up-Only on torosol.fun`,
         description: `Every trade burns ${sym} supply while the locked vault stays full. Buy or exit with SOL in 1 click.`,
         image: `${origin}/og-wrap.png?v=${v}`,
         url: `${origin}${pathname}`,
@@ -2179,14 +2174,6 @@ export default {
       }
     }
 
-    // Serve TradingView Advanced Charts static bundle directly from CF Static Assets (never SPA-wrapped!)
-    if (pathname.startsWith('/charting_library/')) {
-      const tvRes = await env.ASSETS.fetch(request)
-      const h = new Headers(tvRes.headers)
-      if (!h.has('Cache-Control')) h.set('Cache-Control', 'public, max-age=604800')
-      return new Response(tvRes.body, { status: tvRes.status, headers: h })
-    }
-
     // Serve SPA asset + inject dynamic live OG / Twitter cards on `/` and all deep links.
     // With `not_found_handling = "none"`, unknown paths reach the Worker and return genuine HTTP 404 (#1168),
     // while canonical SPA routes serve `index.html` with HTTP 200.
@@ -2262,8 +2249,6 @@ export default {
       const store = getIndexerStore(env)
       await Promise.all([
         events.ensureRecentMainnetEventsHydrated(env, store),
-        candles.handleGetCandles(env, { tf: '1m', limit: 60 }),
-        candles.handleGetCandles(env, { tf: '15m', limit: 120 }),
         assets.handleGetAssets(env),
         warmX402GamesCache(env).catch(() => {}),
       ])

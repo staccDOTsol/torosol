@@ -27,6 +27,8 @@ export interface WorkerEnv {
   TORO_DB?: D1Database
   TOROSOL_MEDIA?: R2Bucket
   TORO_INDEXER_DO?: DurableObjectNamespace
+  /** Private Atlas candles reader (service binding). Absent means charts are unavailable, never synthesized. */
+  ATLAS?: { fetch(input: string, init?: RequestInit): Promise<Response> }
   PUBLIC_ORIGIN?: string
 }
 
@@ -2523,31 +2525,38 @@ async function persistVolCache(cfCache: any, _env: WorkerEnv, fresh: CachedVol24
   }
 }
 
-let solUsdCache: { price: number; jitoPerSol: number; msolPerSol: number; infPerSol: number; at: number } | null = null
+let solUsdCache: { price: number; jitoPerSol: number | null; msolPerSol: number | null; infPerSol: number | null; at: number } | null = null
 
-export function getCachedJitoPerSol(): number {
-  return solUsdCache?.jitoPerSol ?? 1.314
+export function getCachedJitoPerSol(): number | null {
+  return solUsdCache?.jitoPerSol ?? null
 }
 
-export function getCachedMsolPerSol(): number {
-  return solUsdCache?.msolPerSol ?? 1.42
+export function getCachedMsolPerSol(): number | null {
+  return solUsdCache?.msolPerSol ?? null
 }
 
-export function getCachedInfPerSol(): number {
-  return solUsdCache?.infPerSol ?? 1.44
+export function getCachedInfPerSol(): number | null {
+  return solUsdCache?.infPerSol ?? null
 }
 
 const ORCA_MAINNET_SOL_USDC_4BP = 'Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE'
 
+const SOL_USD_MAX_AGE_MS = 10 * 60_000
+
+export function resetSolUsdCacheForTest(): void {
+  solUsdCache = null
+}
+
+/** Throws when no provider answered and nothing recent was measured. */
 export async function fetchSolUsd(env?: WorkerEnv): Promise<number> {
   const now = Date.now()
   if (solUsdCache && now - solUsdCache.at < 30_000) return solUsdCache.price
   const setSolCache = (p: number, jito?: number, msol?: number, inf?: number): number => {
     solUsdCache = {
       price: p,
-      jitoPerSol: jito ?? (solUsdCache?.jitoPerSol ?? 1.314),
-      msolPerSol: msol ?? (solUsdCache?.msolPerSol ?? 1.42),
-      infPerSol: inf ?? (solUsdCache?.infPerSol ?? 1.44),
+      jitoPerSol: jito ?? (solUsdCache?.jitoPerSol ?? null),
+      msolPerSol: msol ?? (solUsdCache?.msolPerSol ?? null),
+      infPerSol: inf ?? (solUsdCache?.infPerSol ?? null),
       at: now,
     }
     return p
@@ -2608,5 +2617,15 @@ export async function fetchSolUsd(env?: WorkerEnv): Promise<number> {
       }
     } catch {}
   }
-  return solUsdCache?.price ?? 72.1
+  // A short provider outage may reuse the last measured price. There is no fixed price.
+  if (solUsdCache && now - solUsdCache.at < SOL_USD_MAX_AGE_MS) return solUsdCache.price
+  throw new Error('Live SOL/USD price is unavailable')
+}
+
+/** Live StakePool NAV, or an error. Quotes and transactions must never be priced on a substitute. */
+export function requireStakePoolNav(sp: { navSol: number } | null | undefined): number {
+  if (!sp || !Number.isFinite(sp.navSol) || sp.navSol <= 0) {
+    throw new Error('Live toroSOL NAV is unavailable, so no quote was made. Try again shortly.')
+  }
+  return sp.navSol
 }
