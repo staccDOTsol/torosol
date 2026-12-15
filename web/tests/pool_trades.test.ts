@@ -335,6 +335,30 @@ describe('nodes that forget history', () => {
     expect([b.lost?.map(([s]) => s), b.unread.length, Number(b.oldestSig.slice(1)) < 300]).toEqual([['s300'], 1, true])
   })
 
+  test('a trade put back in line is stored once, even when a newer one shows up beside it', async () => {
+    const whole = { 'full.test': 1e6 }
+    for (const depth of [400, 1400]) {
+      const end = 2100 - depth // the book's oldest
+      const [newer, gone] = [end - 1, end - 2]
+      nodes(2100, whole)
+      let b = (await extendBook(multi, null, depth, NOW))!
+      if (depth > 1000) b = (await extendBook(multi, b, depth - 1000, NOW))!
+      expect(b.oldestSig).toBe(`s${end}`)
+      // The first node leaves out `newer` and has no log of `gone`. The next leaves out `gone` and stops right after.
+      nodes(2100, whole, { skip: { 'full.test': [newer] }, noLog: { 'full.test': [gone] } })
+      b = (await extendBook(multi, b, 400, NOW + 1))!
+      expect(b.stuck?.sig).toBe(`s${gone}`)
+      nodes(2100, whole, { skip: { 'full.test': [gone] }, noLog: { 'full.test': [end - 3] } })
+      b = (await extendBook(multi, b, 400, NOW + 2))!
+      nodes(2100, whole)
+      b = (await extendBook(multi, b, 400, NOW + 3))!
+      const times = b.trades.map((t) => t[0])
+      expect(new Set(times).size).toBe(times.length)
+      expect(times).toEqual([...times].sort((x, y) => x - y))
+      expect(times.length).toBe(depth + 400 + 2)
+    }
+  })
+
   test('a new trade the release before stopped at is not filed as old history', async () => {
     const whole = { 'full.test': 1e6 }
     nodes(500, whole)

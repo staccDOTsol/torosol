@@ -272,11 +272,18 @@ export async function extendBook(env: WorkerEnv, book: TradeBook | null, budget:
   const left = budget - run.length - found.length
   if (cron && !next.complete && left > 0 && upToDate) {
     // No node going further back must not cost the new trades above.
-    const older = await signatures(env, pool, { before: next.oldestSig, limit: Math.min(PAGE, left) }, (list) =>
+    let older = await signatures(env, pool, { before: next.oldestSig, limit: Math.min(PAGE, left) }, (list) =>
       list.every((s) => s.signature !== next.oldestSig && timeOf(s) <= next.coveredFrom)).catch((): SigInfo[] => [])
-    // It comes right before the book, so it belongs in the list even when this node leaves it out or has no list.
+    // It stays next in line even when this node leaves it out or has no list. Its place is by time: a node can also
+    // list a newer one that the node before left out.
     const { sig, time } = book.stuck ?? {}
-    if (sig && time && !older.some((s) => s.signature === sig)) older.unshift({ signature: sig, blockTime: time, err: null })
+    if (sig && time && !older.some((s) => s.signature === sig)) {
+      const at = older.findIndex((s) => timeOf(s) > 0 && timeOf(s) <= time)
+      older.splice(at < 0 ? older.length : at, 0, { signature: sig, blockTime: time, err: null })
+    }
+    // Nodes can order one second differently, so a transaction may come up again past the end of the book.
+    const got = new Set(next.sigs.map(([s]) => s))
+    older = older.filter((s) => !got.has(s.signature))
     const back = await readRun(env, pool, older, singles, giveUp)
     const stop = older[back.length]
     next.stuck = stop && { sig: stop.signature, runs: (waited.get(stop.signature) ?? 0) + 1, time: timeOf(stop) || next.coveredFrom }
