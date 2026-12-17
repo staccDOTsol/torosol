@@ -37,7 +37,6 @@ import {
   BLENDER_BINARY_PROGRAM_ID,
   BLENDER_KERNEL_PROGRAM_ID,
   BLENDER_MAINNET_ACCOUNTS,
-  BLENDER_RETIRED_PROGRAM_IDS,
   BLENDER_VAULTS_PROGRAM_ID,
   BLENDER_VENUE_PROGRAM_ID,
 } from '../src/lib/blenderInteropMath'
@@ -667,7 +666,12 @@ describe('torosol.fun holosol.game.v1 Verifiable x402 Games, Parlay Wares & Disc
         // Never leak closed 62c8kgj1 or retired legacy Blender v1 IDs inside live games[]
         const serializedGame = JSON.stringify(g)
         expect(serializedGame).not.toContain('62c8kgj1')
-        for (const retiredId of BLENDER_RETIRED_PROGRAM_IDS) {
+        for (const retiredId of [
+          '8gyrzcYivmXj4itFgTTbXbdnusVUQRQ6AyqhQvqo8XXQ',
+          '9ENg28pf5XrzQb9syLZyb9VWmUT4widnNyR3aaCN43k7',
+          '55U6wiXKCSjh8YzN1hmcaag2cEmRKW7NXGVpC15dKwen',
+          '2kCbCB4G2DZ4k6fCYTbVPAdAkDizsNgKrpAbQ7B356Xf',
+        ]) {
           expect(serializedGame).not.toContain(retiredId)
         }
       }

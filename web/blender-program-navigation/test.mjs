@@ -1,84 +1,20 @@
 import assert from 'node:assert/strict';
-import vm from 'node:vm';
-import worker from './worker.mjs';
-const src = '<html><body><script src="/blender/assets/index-BYBIhj43.js"></script></body></html>';
-globalThis.fetch = async (request) => request.url.endsWith('.js') ? new Response('exact unchanged JS', {headers:{'Content-Type':'text/javascript'}}) : new Response(src, {headers:{'Content-Type':'text/html'}});
-globalThis.HTMLRewriter = class {
-  on(_selector, handler) { this.handler = handler; return this; }
-  async transform(response) {
-    let added;
-    this.handler.element({prepend(s) { added = s; }});
-    return new Response((await response.text()).replace('<body>', '<body>' + added));
-  }
-};
-const html = await (await worker.fetch(new Request('https://torosol.fun/blender/?tab=short'))).text();
-assert.ok(html.includes('index-BYBIhj43.js'));
-assert.ok(html.includes('MAINNET ARCHIVE'));
-const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
-class Form {
-  constructor({ role, parent, product } = {}) { Object.assign(this, {role,parent,product}); }
-  closest(selector) {
-    if (selector === this.parent) return this;
-    if (selector === '.bmx-ticket-col-inner' && this.role) return {querySelector:()=>({textContent:this.role})};
-    if (selector === 'section.hero-card' && this.product) return {querySelector:()=>({textContent:'Launch a blend'})};
-    return null;
-  }
-  querySelector() { return this.product ? {value:this.product} : null; }
-}
-class Button {
-  constructor(form, text='Submit', type='submit', parent) { Object.assign(this,{form,textContent:text,type,parent,hidden:false,disabled:false,attrs:{}}); }
-  closest(s) { if (s === 'button' || s === this.parent) return this; return null; }
-  hasAttribute(k) { return k === 'data-blender-retired-control' ? this.hidden : Boolean(this.attrs[k]); }
-  setAttribute(k, v) { this.attrs[k] = v; }
-  toggleAttribute(_key, value) { this.hidden = value; }
-}
-const crankBtns = [
-  new Button(null, 'Rebalance vault', 'button'),
-  new Button(null, 'Rebalance pool', 'button'),
-  new Button(null, 'Harvest fees', 'button'),
-];
-const chartFallbackEl = { textContent: 'Streaming confirmed mainnet price history...', children: [] };
-const cases = [
-  [new Button(new Form({role:'Tokenized vault'})),true],
-  [new Button(new Form({role:'Spot AMM · 0.30%'})),true],
-  [new Button(new Form({parent:'.trade-ticket-wrap'})),true],
-  [new Button(new Form({parent:'#credit-markets'})),true],
-  [new Button(null,'Freeze new borrowing','button','#credit-markets'),true],
-  [new Button(new Form({product:'Vault'})),true],
-  [new Button(new Form({product:'Leveraged pool'})),true],
-  [new Button(new Form({product:'Lending bank'})),true],
-  [new Button(new Form({product:'Binary market'})),false],
-  [new Button(new Form({role:'Router'}),'Buy TORO'),false],
-  [new Button(new Form({role:'Tranches'}),'Create series'),false],
-  [new Button(new Form({role:'Spot AMM · 0.30%'}),'See receipt','button'),false],
-];
-const events = {};
-const document = {
-  querySelectorAll:(sel)=>sel==='button'?[...cases.map(([b])=>b), ...crankBtns]:sel.includes('.bmx-pane-empty')?[chartFallbackEl]:[],
-  body:{},
-  addEventListener(type,f,capture){assert.equal(capture,true);events[type]=f;},
-};
-vm.runInNewContext(script,{HTMLFormElement:Form,HTMLButtonElement:Button,Element:Button,document,MutationObserver:class{observe(){}},queueMicrotask:f=>f(),setTimeout:()=>{}});
-for (const [button, expected] of cases) {
-  assert.equal(button.hidden,expected,button.textContent);
-  let prevented = false;
-  events.click({target:button,stopImmediatePropagation(){},preventDefault(){prevented = true;}});
-  assert.equal(prevented,expected,button.textContent);
-}
-for (const cb of crankBtns) {
-  assert.equal(cb.disabled, true, cb.textContent);
-  assert.ok(cb.textContent.includes('(Retired)'), cb.textContent);
-  let prevented = false;
-  events.click({target:cb,stopImmediatePropagation(){},preventDefault(){prevented = true;}});
-  assert.equal(prevented, true, cb.textContent);
-}
-assert.equal(chartFallbackEl.textContent, 'No recent mainnet receipt trades (read-only archive).');
-cases[5][0].form.product='Binary market';
-events.change();
-assert.equal(cases[5][0].hidden,false);
-let blocked=false;
-events.submit({target:cases[0][0].form,stopImmediatePropagation(){},preventDefault(){blocked=true}});
-assert.ok(blocked);
-const asset = await worker.fetch(new Request('https://torosol.fun/blender/assets/live.js'));
-assert.equal(await asset.text(),'exact unchanged JS');
-console.log('Passed: retired action selector/capture fixtures; Binary, Router, Tranches and read-only control preservation; query-path injection; exact JS passthrough');
+import worker, { manifest } from './worker.mjs';
+let proxied = null;
+globalThis.fetch = async (request) => { proxied = request.url; return new Response('asset-ok', { headers: { 'Content-Type': 'text/javascript' } }); };
+const manifestRes = await worker.fetch(new Request('https://torosol.fun/.well-known/blender-programs.json'));
+assert.equal(manifestRes.status, 200);
+const m = await manifestRes.json();
+assert.equal(m.programs.vaults, 'HirHjxmZgxUyigcAPQQVwhu2Q1JxSAtxPcjhHfUKdBkM');
+assert.equal(m.programStatus.binary, 'live_sbfv3');
+assert.ok(!JSON.stringify(m).includes('8gyrzcYi'));
+const html = await (await worker.fetch(new Request('https://torosol.fun/blender/'))).text();
+assert.ok(html.includes('4/4 sBPFv3 LIVE ON MAINNET'));
+assert.ok(html.includes('+ Create coin'));
+assert.ok(!html.includes('0 mainnet products'));
+assert.ok(html.includes('HirHjxmZgxUyigcAPQQVwhu2Q1JxSAtxPcjhHfUKdBkM'));
+const asset = await worker.fetch(new Request('https://torosol.fun/blender/assets/app.js'));
+assert.equal(await asset.text(), 'asset-ok');
+assert.ok(proxied && proxied.endsWith('/blender/assets/app.js'));
+assert.equal(manifest.architecture, 'sBPFv3');
+console.log('blender nav tests: pass');

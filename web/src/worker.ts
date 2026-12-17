@@ -77,6 +77,7 @@ import {
   handleActionsBlenderShort,
 } from '../functions/api/_blenderActions'
 import {
+  handleAgentDiscoveryRoute,
   handleLlmsRoute,
   handleOpenApiRoute,
   handleRobotsRoute,
@@ -216,6 +217,12 @@ export class ToroIndexerDO {
           );
 
           CREATE TABLE IF NOT EXISTS do_fleet_snapshot (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            updated_at TEXT NOT NULL,
+            payload TEXT NOT NULL
+          );
+
+          CREATE TABLE IF NOT EXISTS do_arena_state (
             id INTEGER PRIMARY KEY CHECK (id = 1),
             updated_at TEXT NOT NULL,
             payload TEXT NOT NULL
@@ -659,6 +666,51 @@ export class ToroIndexerDO {
           })
         } catch {
           return jsonResponse({ error: 'DO fleet read failed' }, 500)
+        }
+      }
+      return jsonResponse({ error: 'Method not allowed' }, 405)
+    }
+
+    // Last-known full arena state snapshot so /api/state never 502s when public RPC blips.
+    if (url.pathname === '/internal/arena-state') {
+      try {
+        this.state.storage.sql.exec(
+          `CREATE TABLE IF NOT EXISTS do_arena_state (id INTEGER PRIMARY KEY CHECK (id = 1), updated_at TEXT NOT NULL, payload TEXT NOT NULL)`,
+        )
+      } catch {}
+      if (request.method === 'PUT') {
+        const rawText = await request.text().catch(() => '')
+        if (!rawText || rawText.length > 524_288) return jsonResponse({ error: 'Invalid arena state payload size' }, 400)
+        const updatedAt = request.headers.get('X-Updated-At') || new Date().toISOString()
+        try {
+          this.state.storage.sql.exec(
+            `INSERT OR REPLACE INTO do_arena_state (id, updated_at, payload) VALUES (1, ?1, ?2)`,
+            updatedAt,
+            rawText,
+          )
+          return jsonResponse({ ok: true, updatedAt, bytes: rawText.length, storage: 'do' }, 200)
+        } catch (err) {
+          return jsonResponse({ error: err instanceof Error ? err.message : 'DO arena state write failed' }, 500)
+        }
+      }
+      if (request.method === 'GET') {
+        try {
+          const row = this.state.storage.sql
+            .exec<{ updated_at: string; payload: string }>(
+              'SELECT updated_at, payload FROM do_arena_state WHERE id = 1 LIMIT 1',
+            )
+            .toArray()[0]
+          if (!row?.payload) return jsonResponse({ error: 'Not found' }, 404)
+          return new Response(row.payload, {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/json; charset=utf-8',
+              'X-Updated-At': row.updated_at,
+              'X-Storage': 'do',
+            },
+          })
+        } catch {
+          return jsonResponse({ error: 'DO arena state read failed' }, 500)
         }
       }
       return jsonResponse({ error: 'Method not allowed' }, 405)
@@ -1915,6 +1967,10 @@ export default {
     }
 
     // Standardized cumulative multi-rail funnel telemetry (0 KV writes, #1324)
+    if (pathname === '/api/agent-discovery') {
+      return handleAgentDiscoveryRoute(request, env)
+    }
+
     if (pathname === '/api/funnel') {
       const origin = (env.PUBLIC_ORIGIN || 'https://torosol.fun').replace(/\/$/, '')
       if (request.method === 'OPTIONS') {
@@ -2203,7 +2259,7 @@ export default {
           const injected = injectCompleteOgHtml(rawHtml, og)
           const headers = new Headers(assetRes.headers)
           headers.delete('Content-Length')
-          headers.set('Cache-Control', 'public, max-age=30, stale-while-revalidate=120')
+          headers.set('Cache-Control', 'no-store')
           if (pathname === '/' || pathname === '/wrap' || pathname.startsWith('/wrap/')) {
             const wares = await getHolosolWares(ctx)
             const origin = (env.PUBLIC_ORIGIN || 'https://torosol.fun').replace(/\/$/, '')
@@ -2230,6 +2286,7 @@ export default {
       const wares = await getHolosolWares(ctx)
       const origin = (env.PUBLIC_ORIGIN || 'https://torosol.fun').replace(/\/$/, '')
       const headers = new Headers(assetRes.headers)
+      headers.set('Cache-Control', 'no-store')
       headers.set('Vary', 'Accept')
       for (const [k, v] of Object.entries(buildWaresHeaders(wares, origin))) headers.set(k, v)
       return new Response(request.method === 'HEAD' ? null : assetRes.body, {

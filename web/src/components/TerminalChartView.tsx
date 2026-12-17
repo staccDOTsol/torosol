@@ -19,6 +19,7 @@ import { buildCurrentHowShareUrl } from './HowCursorTour'
 import { TokenAvatar } from './TokenAvatar'
 import { TokenSelector } from './TokenSelector'
 import { TradingViewWrapChart } from './TradingViewWrapChart'
+import { FloorNavChart } from './FloorNavChart'
 import { usePhone } from '../hooks/usePhone'
 import type {
   ArenaState,
@@ -349,7 +350,7 @@ export function TerminalChartView({
           <div className="x402-comp-head">
             <div className="x402-comp-title">
               <Flame size={15} style={{ color: 'var(--gold)' }} />
-              <strong>Stars War #1123 · toroSOL Pot</strong>
+              <strong>Stars War · toroSOL Pot</strong>
               <span className="x402-live-pill gold">LIVE ON MAINNET</span>
             </div>
             <a
@@ -358,7 +359,7 @@ export function TerminalChartView({
               rel="noreferrer"
               className="x402-jump-chip gold"
             >
-              <span>Play #1123</span>
+              <span>Play live</span>
               <ExternalLink size={11} />
             </a>
           </div>
@@ -501,18 +502,22 @@ export function TerminalChartView({
           </div>
 
           <div className="v2-lw-chart-container" data-how-step="term-floor">
-            <TradingViewWrapChart
-              mint={mint}
-              symbol={asset.symbol}
-              rawSymbol={rawBaseSym}
-              name={asset.name}
-              theme="dark"
-              defaultInterval={tvInterval}
-            />
+            {isToroSol ? (
+              <FloorNavChart theme="dark" />
+            ) : (
+              <TradingViewWrapChart
+                mint={mint}
+                symbol={asset.symbol}
+                rawSymbol={rawBaseSym}
+                name={asset.name}
+                theme="dark"
+                defaultInterval={tvInterval}
+              />
+            )}
           </div>
 
           <div className="d4-chart-legend">
-            <span><i style={{ background: '#10F5A0' }} /> Pool trades</span>
+            <span><i style={{ background: '#10F5A0' }} /> {isToroSol ? 'Floor / NAV · reserve per supply · USD inferred' : 'Pool trades'}</span>
             {burnMarkers.length > 0 && <span><i style={{ background: '#ffb800', borderRadius: '50%' }} /> Burns ({burnMarkers.length})</span>}
             {candlesLoading && <span className="muted">Syncing...</span>}
           </div>

@@ -8379,3 +8379,109 @@ html[data-fx="off"] .ts-modal,
     display: none;
   }
 }
+
+/* ── UI/UX fullpass: compact header, one primary CTA, zero overlap ── */
+.hud-bar { gap: 10px; flex-wrap: nowrap; }
+.hud-left { min-width: 0; flex: 1 1 auto; }
+.hud-right { flex: 0 0 auto; }
+.site-nav-switch { display: flex; align-items: center; gap: 4px; overflow: visible; flex-wrap: nowrap; }
+.site-nav-btn { white-space: nowrap; padding: 6px 10px; font-size: 12px; min-height: 30px; }
+.nav-more { position: relative; }
+.nav-more > summary { list-style: none; cursor: pointer; display: inline-flex; align-items: center; }
+.nav-more > summary::-webkit-details-marker { display: none; }
+.nav-more-menu { position: absolute; top: calc(100% + 6px); right: 0; z-index: 80; display: flex; flex-direction: column; min-width: 158px; padding: 6px; gap: 2px; background: #0d0f12; border: 1px solid #2a3038; border-radius: 12px; box-shadow: 0 18px 44px rgba(0,0,0,.55); }
+.nav-more-menu a, .nav-more-menu button { display: block; width: 100%; text-align: left; padding: 8px 10px; border: 0; border-radius: 8px; background: transparent; color: #dfe5db; font: inherit; font-size: 12px; font-weight: 600; text-decoration: none; cursor: pointer; }
+.nav-more-menu a:hover, .nav-more-menu button:hover { background: rgba(255,255,255,.07); color: #fff; }
+.x402-hero { padding: 16px; gap: 12px; }
+.x402-hero-top { padding: 0; }
+.x402-floor-row { flex-wrap: wrap; gap: 8px 12px; align-items: baseline; }
+.x402-floor-giant { font-size: clamp(34px, 5vw, 62px); line-height: 1; }
+.x402-status-compact { margin-top: 8px; gap: 6px; flex-wrap: wrap; }
+.x402-action-bar { margin-top: 4px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.x402-mint-cluster { display: flex; align-items: center; gap: 8px; flex: 1 1 100%; flex-wrap: wrap; }
+.x402-hero-cta { flex: 1 1 220px; min-height: 48px; font-size: 16px; }
+.x402-disclosure { margin-top: 2px; font-size: 11px; opacity: .78; }
+@media (max-width: 720px) {
+  .hud-bar { padding: 8px 10px; gap: 6px; }
+  .brand-title { display: none; }
+  .site-nav-switch { gap: 2px; }
+  .site-nav-btn { padding: 6px 8px; font-size: 11px; }
+  .hud-right .wallet-btn span { display: none; }
+  .x402-hero { padding: 12px; }
+}
+
+/* Home: single floor hero; hide duplicated internal hero strip */
+.d4-hero-strip.is-toro { display: none !important; }
+
+/* Chart + home action dock polish */
+.v2-lw-chart-container { height: 330px; min-height: 330px; }
+.v2-chart-toolbar [data-testid="share-copy-how-btn"] { display: none; }
+.v2-chart-toolbar { gap: 8px; }
+.v2-chart-toolbar .d4-chart-right-tools { margin-left: auto; }
+.v2-home-sell .mint-redeem-switch { display: none; }
+.v2-sell-card { display: flex; flex-direction: column; gap: 10px; }
+.v2-sell-card .cta-secondary { display: inline-flex; align-items: center; justify-content: center; gap: 7px; width: 100%; padding: 12px 14px; border-radius: 12px; border: 1px solid rgba(255,255,255,.16); background: rgba(255,255,255,.04); color: #f3f5ef; font-weight: 700; font-size: 13.5px; cursor: pointer; }
+.v2-sell-card .cta-secondary:hover { background: rgba(255,255,255,.09); }
+.v2-dock-panel .copy-mini { cursor: pointer; }
+.d4-hero-strip { display: none !important; }
+@media (min-width: 760px) {
+  .v2-terminal-grid.is-toro { grid-template-columns: minmax(0, 1.9fr) minmax(250px, .85fr); }
+}
+
+/* Compact empty chart state: never show a giant blank TradingView box */
+.cc-tv-chart-shell.is-empty { height: 150px !important; min-height: 150px !important; display: flex; align-items: center; justify-content: center; }
+.cc-tv-chart-shell.is-empty .cc-tv-chart-host { display: none; }
+.cc-tv-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; text-align: center; padding: 14px; color: var(--cc-mute, #9aa39a); }
+.cc-tv-empty strong { font-family: var(--mono, monospace); font-size: 12px; letter-spacing: .06em; color: inherit; }
+.cc-tv-empty span { font-size: 12px; opacity: .8; }
+.cc-tv-empty .copy-mini { margin-top: 4px; }
+/* Keep Create page header compact: no extra tour/copy/terminal clutter */
+.cc-how-copy, .cc-link-term { display: none !important; }
+
+/* /wrap discover: one CTA, no ticker wall, no filter-choice soup, no toy card */
+.cc-tape-bar, .cc-filter-pills, .cc-toy-card, .cc-discover-lead, .cc-trust-pills,
+.cc-discover-ctas .cc-btn.s {
+  display: none !important;
+}
+.cc-discover-hero { grid-template-columns: 1fr !important; }
+.cc-discover-hero-left { max-width: 720px; }
+/* coin page: strip share clutter + nutrition wall; compact kitchen CTA */
+.cc-ca-row .cc-ca:nth-child(n+3), .cc-how-share { display: none !important; }
+.cc-coin-left .cc-rl { display: none !important; }
+[data-testid="give-it-a-kitchen-card"] { padding: 14px !important; }
+[data-testid="give-it-a-kitchen-card"] p,
+[data-testid="give-it-a-kitchen-card"] > .cc-label { display: none !important; }
+[data-testid="give-it-a-kitchen-card"] > div[style*="font"] { font-size: 18px !important; margin: 0 0 8px !important; }
+/* mobile bottom tabbar: don't cover content, smaller */
+.cc-tabbar { z-index: 40; }
+@media (max-width: 720px) { .cc-wrap { padding-bottom: 84px; } }
+
+/* Reserve/supply floor NAV chart (USD inferred) */
+.cc-nav-chart-shell { position: relative; width: 100%; height: 100%; min-height: 320px; background: #060D17; border-radius: 10px; overflow: hidden; }
+.cc-nav-chart-shell.cream { background: #FFFCF6; min-height: 300px; height: 300px; border: 1px solid rgba(58,40,30,.12); }
+.v2-lw-chart-container .cc-nav-chart-shell { border: 0; height: 100%; border-radius: 0; }
+.cc-nav-chart-host { position: absolute; inset: 0; }
+.cc-nav-chart-hud { position: absolute; left: 12px; top: 10px; z-index: 2; display: flex; flex-direction: column; gap: 2px; pointer-events: none; }
+.cc-nav-chart-k { font-family: var(--mono, monospace); font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: #94A3B8; }
+.cc-nav-chart-shell.cream .cc-nav-chart-k { color: #8A7464; }
+.cc-nav-chart-vals { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.cc-nav-chart-vals strong { font-family: var(--mono, monospace); font-size: 18px; font-weight: 800; color: #10F5A0; }
+.cc-nav-chart-shell.cream .cc-nav-chart-vals strong { color: #0E9F73; }
+.cc-nav-chart-vals span { font-family: var(--mono, monospace); font-size: 12px; color: #e5efe8; opacity: .9; }
+.cc-nav-chart-shell.cream .cc-nav-chart-vals span { color: #4D3A2E; }
+.cc-nav-chart-vals em { font-style: normal; font-family: var(--mono, monospace); font-size: 11px; font-weight: 700; color: #FFD166; }
+.cc-nav-chart-empty { position: absolute; inset: 0; display: grid; place-items: center; font-family: var(--mono, monospace); font-size: 12px; color: #9aa39a; }
+
+/* No duplicate floating mobile tabbar: header nav stays compact and scrolls */
+.cc-tabbar { display: none !important; }
+@media (max-width: 760px) {
+  .cc-world { padding-bottom: 18px !important; }
+  .cc-nav { gap: 8px; }
+  .cc-links { display: flex; gap: 10px; min-width: 0; overflow-x: auto; flex-wrap: nowrap; white-space: nowrap; scrollbar-width: none; }
+  .cc-links::-webkit-scrollbar { display: none; }
+  .cc-logo em { display: none; }
+  .cc-navr { flex: 0 0 auto; }
+}
+
+/* Cards are the click target; no competing Buy buttons per card */
+.cc-dish-buy { display: none !important; }

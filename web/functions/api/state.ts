@@ -1001,7 +1001,7 @@ export async function buildArenaState(env: WorkerEnv) {
 }
 
 const STATE_EDGE_TTL_MS = 15_000
-const STATE_STALE_FALLBACK_MAX_MS = 120_000
+const STATE_STALE_FALLBACK_MAX_MS = 24 * 60 * 60 * 1000
 const STATE_CACHE_KEY = 'https://torosol.fun/__internal_cache/arena_state_v54_62c8kgj1'
 let stateIsolateCache: { data: Awaited<ReturnType<typeof buildArenaState>>; at: number } | null = null
 
@@ -1009,7 +1009,119 @@ export function resetStateCacheForTest(): void {
   stateIsolateCache = null
 }
 
-export const onRequestGet: PagesFunction<WorkerEnv> = async ({ env }) => {
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | null> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(null), ms)
+    p.then(
+      (v) => {
+        clearTimeout(timer)
+        resolve(v)
+      },
+      () => {
+        clearTimeout(timer)
+        resolve(null)
+      },
+    )
+  })
+}
+
+async function readArenaSnapshotFromDo(
+  env: WorkerEnv,
+): Promise<{ state: Awaited<ReturnType<typeof buildArenaState>>; updatedAt: string } | null> {
+  if (!env.TORO_INDEXER_DO) return null
+  for (const hubName of ['global-hub', 'toro-mainnet-v2']) {
+    try {
+      const stub = env.TORO_INDEXER_DO.get(env.TORO_INDEXER_DO.idFromName(hubName))
+      const r = await stub.fetch('https://toro-indexer.internal/internal/arena-state', { method: 'GET' })
+      if (r.ok) {
+        const parsed = (await r.json()) as Awaited<ReturnType<typeof buildArenaState>>
+        if (parsed && typeof parsed === 'object' && parsed.prices) {
+          return { state: parsed, updatedAt: r.headers.get('X-Updated-At') || '' }
+        }
+      }
+    } catch {}
+  }
+  return null
+}
+
+async function writeArenaSnapshotToDo(
+  env: WorkerEnv,
+  state: Awaited<ReturnType<typeof buildArenaState>>,
+): Promise<void> {
+  if (!env.TORO_INDEXER_DO) return
+  try {
+    const stub = env.TORO_INDEXER_DO.get(env.TORO_INDEXER_DO.idFromName('global-hub'))
+    await stub.fetch('https://toro-indexer.internal/internal/arena-state', {
+      method: 'PUT',
+      headers: {
+        'content-type': 'application/json',
+        'X-Updated-At': new Date().toISOString(),
+      },
+      body: JSON.stringify(state),
+    })
+  } catch {}
+}
+
+async function buildEmergencyFallback(env: WorkerEnv): Promise<Awaited<ReturnType<typeof buildArenaState>>> {
+  const [solUsdRaw, snap] = await Promise.all([
+    withTimeout(fetchSolUsd(env), 2500).then((v) => v ?? 0),
+    withTimeout(loadLiveFleetSnapshot(env), 2500),
+  ])
+  const solUsd = Number.isFinite(Number(solUsdRaw)) && Number(solUsdRaw) > 0 ? Number(solUsdRaw) : 0
+  const summary = (snap?.summary || snap?.headline || {}) as Record<string, unknown>
+  const navSolRaw = Number(summary.navSol ?? summary.nav_sol ?? 0)
+  const navSol = Number.isFinite(navSolRaw) && navSolRaw > 0 ? navSolRaw : 0
+  const gainRaw = Number(summary.navGainPct ?? summary.nav_gain_pct ?? (navSol > 0 ? (navSol - 1) * 100 : 0))
+  const navGainPct = Number.isFinite(gainRaw) ? gainRaw : 0
+  const fallback = {
+    fetchedAt: new Date().toISOString(),
+    stale: true,
+    epoch: {
+      current: 0,
+      slot: 0,
+      slotIndex: 0,
+      slotsInEpoch: 0,
+      progressPct: 0,
+      poolLastUpdateEpoch: 0,
+      needsEpochCrank: false,
+    },
+    prices: {
+      solUsd,
+      navSol,
+      navUsd: solUsd * navSol,
+      navGainPct,
+      vol24hUsd: null,
+      vol24hSource: 'unavailable',
+      vol24hUpdatedAt: null,
+    },
+    backing: {
+      tvlSol: 0,
+      tvlUsd: 0,
+      poolTokenSupply: 0,
+      solDepositFeeBps: null,
+      solWithdrawalFeeBps: null,
+      mintSupply: null,
+      supplyDrift: null,
+      reserveSol: 0,
+      liquidReserveSol: 0,
+      operatorSol: 0,
+      transferFeeBps: null,
+      nextEpochFeeBps: null,
+      nextFeeEpoch: null,
+      scheduledFeeEtaHours: null,
+    },
+    stakes: [],
+    pools: { solToro: { spotSolPerToro: 0, tvlUsd: 0 } },
+    hero: {},
+    holders: [],
+    holderSummary: {},
+    holderLeaderboard: { entries: [] },
+    recentEvents: [],
+  }
+  return fallback as unknown as Awaited<ReturnType<typeof buildArenaState>>
+}
+
+export const onRequestGet: PagesFunction<WorkerEnv> = async ({ env, waitUntil }) => {
   const now = Date.now()
   if (stateIsolateCache && now - stateIsolateCache.at < STATE_EDGE_TTL_MS) {
     return jsonResponse(stateIsolateCache.data, 200, {
@@ -1019,6 +1131,7 @@ export const onRequestGet: PagesFunction<WorkerEnv> = async ({ env }) => {
   }
 
   const cfCache = typeof caches !== 'undefined' ? (caches as any).default : null
+  let edgeStale: Awaited<ReturnType<typeof buildArenaState>> | null = null
   if (cfCache) {
     try {
       const hit = await cfCache.match(STATE_CACHE_KEY)
@@ -1032,13 +1145,25 @@ export const onRequestGet: PagesFunction<WorkerEnv> = async ({ env }) => {
             'X-State-Cache': 'edge-hit',
           })
         }
+        if (parsed && parsed.prices) edgeStale = parsed
       }
     } catch {}
   }
 
-  try {
-    const state = await buildArenaState(env)
-    stateIsolateCache = { data: state, at: now }
+  const buildWithRetry = async () => {
+    let lastErr: unknown
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        return await buildArenaState(env)
+      } catch (err) {
+        lastErr = err
+        if (attempt === 0) await new Promise((r) => setTimeout(r, 250))
+      }
+    }
+    throw lastErr
+  }
+
+  const persistStateSnapshot = async (state: Awaited<ReturnType<typeof buildArenaState>>) => {
     if (cfCache) {
       try {
         await cfCache.put(
@@ -1052,18 +1177,56 @@ export const onRequestGet: PagesFunction<WorkerEnv> = async ({ env }) => {
         )
       } catch {}
     }
+    await writeArenaSnapshotToDo(env, state)
+  }
+
+  try {
+    const state = await buildWithRetry()
+    stateIsolateCache = { data: state, at: now }
+    const persist = persistStateSnapshot(state)
+    if (typeof waitUntil === 'function') waitUntil(persist)
+    else void persist
     return jsonResponse(state, 200, {
       'Cache-Control': 'public, max-age=10, s-maxage=15, stale-while-revalidate=60',
       'X-State-Cache': 'miss',
     })
   } catch (e: any) {
-    if (stateIsolateCache && now - stateIsolateCache.at < STATE_STALE_FALLBACK_MAX_MS) {
-      return jsonResponse({ ...stateIsolateCache.data, stale: true }, 200, {
-        'Cache-Control': 'public, max-age=2, stale-while-revalidate=15',
-        'X-State-Cache': 'stale-fallback',
+    // Recover immediately in the background so the next poll gets fresh values instead of staying stale.
+    const refresh = buildWithRetry()
+      .then(async (fresh) => {
+        stateIsolateCache = { data: fresh, at: Date.now() }
+        await persistStateSnapshot(fresh)
       })
+      .catch(() => {})
+    if (typeof waitUntil === 'function') waitUntil(refresh)
+
+    let fallback: Awaited<ReturnType<typeof buildArenaState>> | null = null
+    let fallbackSource = 'emergency-fallback'
+    if (stateIsolateCache && now - stateIsolateCache.at < STATE_STALE_FALLBACK_MAX_MS) {
+      fallback = stateIsolateCache.data
+      fallbackSource = 'isolate-fallback'
     }
-    return jsonResponse({ error: e?.message || 'Failed to hydrate mainnet state' }, 502)
+    if (!fallback && edgeStale) {
+      fallback = edgeStale
+      fallbackSource = 'edge-fallback'
+    }
+    if (!fallback) {
+      const doSnap = await withTimeout(readArenaSnapshotFromDo(env), 1500)
+      if (doSnap?.state) {
+        fallback = doSnap.state
+        fallbackSource = 'do-fallback'
+        const at = doSnap.state.fetchedAt ? Date.parse(doSnap.state.fetchedAt) : now
+        if (Number.isFinite(at)) stateIsolateCache = { data: doSnap.state, at }
+      }
+    }
+    if (!fallback) {
+      fallback = await buildEmergencyFallback(env)
+    }
+    const payload = { ...fallback, stale: true, staleReason: fallbackSource }
+    return jsonResponse(payload, 200, {
+      'Cache-Control': 'public, max-age=2, stale-while-revalidate=15',
+      'X-State-Cache': fallbackSource,
+    })
   }
 }
 

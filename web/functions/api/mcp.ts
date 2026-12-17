@@ -1393,7 +1393,7 @@ export function buildAgentCard(origin = 'https://torosol.fun') {
             ],
             closedReadOnlyArchive: [
               'legacy toro-protocol 62c8kgj1',
-              'legacy Blender v1 (8gyrzcYi, 9ENg28pf, 55U6wiXK, 2kCbCB4G)',
+              'legacy Blender v1 programs (closed; superseded by Wave 3 sBPFv3 Vaults/Venue/Binary/Kernel)',
             ],
           },
         },

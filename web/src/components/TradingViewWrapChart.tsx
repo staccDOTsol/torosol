@@ -25,6 +25,10 @@ export interface TradingViewWrapChartProps {
   defaultInterval?: '1' | '5' | '15' | '60' | '240' | '1D'
   /** Shows timeframe buttons in the chart. Leave off where the page has its own. */
   timeframes?: boolean
+  /** Reserve/supply floor shown when there is no trade market yet. */
+  floorValue?: number | null
+  floorUnit?: string
+  floorUsd?: number | null
 }
 
 const POLL_MS = 20_000
@@ -151,6 +155,9 @@ export function TradingViewWrapChart({
   theme = 'cream',
   defaultInterval = '15',
   timeframes = false,
+  floorValue = null,
+  floorUnit = '',
+  floorUsd = null,
 }: TradingViewWrapChartProps) {
   const hostRef = useRef<HTMLDivElement | null>(null)
   const drawn = useRef<Rendered | null>(null)
@@ -245,31 +252,44 @@ export function TradingViewWrapChart({
 
   return (
     <div
-      className={`cc-tv-chart-shell ${theme === 'dark' ? 'dark' : 'cream'}`}
+      className={`cc-tv-chart-shell ${theme === 'dark' ? 'dark' : 'cream'} ${empty ? 'is-empty' : ''} ${!shown ? 'is-loading' : ''}`}
       data-testid="tv-wrap-chart"
       data-tv-ready={shown && !empty ? '1' : '0'}
       aria-label={`${name}: ${symbol} price in ${rawSymbol}`}
     >
       <div ref={hostRef} className="cc-tv-chart-host" />
-      <div className="cc-tv-bar">
-        {timeframes && (
-          <div className="cc-tv-tfs" role="group" aria-label="Timeframe">
-            {TFS.map((t) => (
-              <button key={t} type="button" aria-pressed={t === tf} onClick={() => setTf(t)}>
-                {t}
-              </button>
-            ))}
-          </div>
-        )}
-        {label && !empty && (
-          <span className={`cc-tv-feed ${label.tone}`} role="status" data-testid="chart-feed" data-feed-status={shown?.status}>
-            {label.text}
-          </span>
-        )}
-      </div>
+      {!empty && (
+        <div className="cc-tv-bar">
+          {timeframes && (
+            <div className="cc-tv-tfs" role="group" aria-label="Timeframe">
+              {TFS.map((t) => (
+                <button key={t} type="button" aria-pressed={t === tf} onClick={() => setTf(t)}>
+                  {t}
+                </button>
+              ))}
+            </div>
+          )}
+          {label && !empty && (
+            <span className={`cc-tv-feed ${label.tone}`} role="status" data-testid="chart-feed" data-feed-status={shown?.status}>
+              {label.text}
+            </span>
+          )}
+        </div>
+      )}
       {label && empty && (
-        <div className="cc-tv-chart-err" role="status" data-testid="chart-feed" data-feed-status={shown?.status}>
-          <span>{label.text}</span>
+        <div className="cc-tv-empty" role="status" data-testid="chart-feed" data-feed-status={shown?.status}>
+          {floorValue != null ? (
+            <>
+              <strong>FLOOR {floorValue.toFixed(4)} {floorUnit}</strong>
+              {floorUsd != null && <span>≈ ${floorUsd.toFixed(2)} USD inferred · reserve / supply</span>}
+              <span>{shown?.status === 'unavailable' ? 'Chart feed temporarily unavailable' : 'Chart appears after the first trade'}</span>
+            </>
+          ) : (
+            <>
+              <strong>{label.text}</strong>
+              <span>{shown?.status === 'unavailable' ? 'Chart feed temporarily unavailable' : 'Chart appears after the first trade'}</span>
+            </>
+          )}
           {shown?.status === 'unavailable' && (
             <button type="button" className="copy-mini" onClick={() => setReload((n) => n + 1)}>
               Retry

@@ -54,6 +54,10 @@ export function useArenaLive(args: {
 
       setState(next)
       setError(next.stale ? 'showing the last measured values' : null)
+      if (next.stale) {
+        // Recover from a stale edge fallback quickly instead of waiting for the next 18s poll.
+        window.setTimeout(() => { void refreshNow() }, 2000)
+      }
       if (next.epoch.slot > 0) setLiveSlot((s) => Math.max(s, next.epoch.slot))
 
       setEvents((prev) => {

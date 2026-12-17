@@ -24,6 +24,7 @@ import {
   type WrapSubTab,
 } from './WrapLaunchpadData'
 import { TradingViewWrapChart } from './TradingViewWrapChart'
+import { FloorNavChart } from './FloorNavChart'
 import { buildCurrentHowShareUrl } from './HowCursorTour'
 
 interface StarterQuickCook {
@@ -692,7 +693,7 @@ export function ExploreMenuView({
         {filteredDishes.length === 0 && !pastedMintInfo && (
           <div className="cc-card cc-empty" style={{ gridColumn: '1 / -1' }}>
             <div style={{ font: '600 24px var(--cc-display)' }}>no live coin matches "{query}"</div>
-            <button type="button" className="cc-btn p sm" onClick={onGoLaunch}>
+            <button type="button" className="cc-btn s sm" onClick={onGoLaunch}>
               + launch it yourself -&gt;
             </button>
           </div>
@@ -785,7 +786,18 @@ export function CoinDetailView({
   onTapePush: (item: WrapLiveTapeItem) => void
 }) {
   const [side, setSide] = useState<'cook' | 'uncook' | 'crank'>(initialSide)
+  const [solUsd, setSolUsd] = useState<number | null>(null)
+  useEffect(() => {
+    let alive = true
+    fetch('/api/state', { headers: { accept: 'application/json' } })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => { if (alive) { const v = Number(j?.prices?.solUsd); setSolUsd(Number.isFinite(v) && v > 0 ? v : null) } })
+      .catch(() => {})
+    return () => { alive = false }
+  }, [])
   const isUnderlyingSol = dish.isFlagship || dish.underlyingMint === CHAIN.WSOL_MINT
+  const rawLow = dish.rawSymbol.toLowerCase()
+  const floorUsd = dish.backing == null ? null : rawLow.includes('usdc') || rawLow.includes('usdt') ? dish.backing : isUnderlyingSol && solUsd != null ? dish.backing * solUsd : null
   const [payWithSol, setPayWithSol] = useState<boolean>(true) // Default = SOL IN (#1065)
   const [outputMode, setOutputMode] = useState<'sol' | 'raw'>(initialOut) // Default = SOL OUT (#1065)
   const [amtStr, setAmtStr] = useState(initialAmount || '0.25')
@@ -1096,7 +1108,7 @@ export function CoinDetailView({
     <section className="cc-wrap cc-section" data-testid="wrap-coin-view">
       <button type="button" className="cc-back" onClick={onBackExplore}>
         <ArrowLeft size={14} />
-        <span>explore menu</span>
+        <span>Explore</span>
       </button>
 
       <div className="cc-coinhead">
@@ -1172,15 +1184,22 @@ export function CoinDetailView({
                 {show(dish.backing, (n) => n.toFixed(7))} · live mainnet{slot > 0 ? ` · #${slot.toLocaleString('en-US')}` : ''}
               </div>
             </div>
-            <TradingViewWrapChart
-              mint={dish.mint}
-              symbol={dish.isFlagship ? 'toroSOL' : dish.wrappedSymbol}
-              rawSymbol={dish.rawSymbol}
-              name={dish.name}
-              theme="cream"
-              defaultInterval={dish.isFlagship ? '15' : '1'}
-              timeframes
-            />
+            {dish.isFlagship ? (
+              <FloorNavChart theme="cream" />
+            ) : (
+              <TradingViewWrapChart
+                mint={dish.mint}
+                symbol={dish.isFlagship ? 'toroSOL' : dish.wrappedSymbol}
+                rawSymbol={dish.rawSymbol}
+                name={dish.name}
+                theme="cream"
+                defaultInterval={dish.isFlagship ? '15' : '1'}
+                timeframes
+                floorValue={dish.backing}
+                floorUnit={dish.rawSymbol}
+                floorUsd={floorUsd}
+              />
+            )}
             <div className="cc-math">
               <div>
                 <b>{show(dish.tvlSol, fmtCompact)} SOL</b>
@@ -2175,16 +2194,16 @@ export function MobileTabbar({
   return (
     <nav className="cc-tabbar" aria-label="Launchpad navigation" data-testid="mobile-tabbar">
       <button type="button" className={isDiscover ? 'on' : ''} onClick={() => onSelectTab('explore')}>
-        discover
+        Explore
       </button>
       <button type="button" className={activeTab === 'launch' ? 'on' : ''} onClick={() => onSelectTab('launch')}>
-        launch
+        Create
       </button>
       <button type="button" className={activeTab === 'kitchens' ? 'on' : ''} onClick={() => onSelectTab('kitchens')}>
-        kitchens
+        Coins
       </button>
       <button type="button" className={activeTab === 'plate' ? 'on' : ''} onClick={() => onSelectTab('plate')}>
-        plate
+        Portfolio
       </button>
     </nav>
   )

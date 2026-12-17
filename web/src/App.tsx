@@ -52,6 +52,15 @@ function getInitialMintSubTab(): MintSubTab {
 
 export function App() {
   const hypeLink = useMemo(() => resolveHypeBacklink(), [])
+  useEffect(() => {
+    const onDocClick = (e: MouseEvent) => {
+      const t = e.target as HTMLElement | null
+      if (t?.closest('details.nav-more')) return
+      document.querySelectorAll('details.nav-more[open]').forEach((d) => { (d as HTMLDetailsElement).open = false })
+    }
+    document.addEventListener('click', onDocClick)
+    return () => document.removeEventListener('click', onDocClick)
+  }, [])
   const [route, setRoute] = useState<AppRoute>(() => parseRouteFromLocation())
   const [mintSubTab, setMintSubTab] = useState<MintSubTab>(getInitialMintSubTab)
   const [walletMenuOpen, setWalletMenuOpen] = useState(false)
@@ -624,17 +633,6 @@ export function App() {
                 <Flame size={13} />
                 Buy
               </button>
-              <a
-                href="/wrap"
-                className="site-nav-btn cc-candy-nav"
-                style={{ textDecoration: 'none' }}
-                onClick={(e) => {
-                  e.preventDefault()
-                  navigate({ view: 'create', mode: 'wrap', aggro: 'aggro', underlying: CHAIN.TORO_MINT })
-                }}
-              >
-                wrap forge
-              </a>
               <button
                 type="button"
                 className={`site-nav-btn ${route.view === 'explore' ? 'active' : ''}`}
@@ -643,6 +641,17 @@ export function App() {
                 <Compass size={13} />
                 Tokens
               </button>
+              <a
+                href="/wrap"
+                className="site-nav-btn"
+                style={{ textDecoration: 'none' }}
+                onClick={(e) => {
+                  e.preventDefault()
+                  navigate({ view: 'create', mode: 'wrap', aggro: 'aggro', underlying: CHAIN.TORO_MINT })
+                }}
+              >
+                Create
+              </a>
               <button
                 type="button"
                 className={`site-nav-btn ${route.view === 'router' ? 'active' : ''}`}
@@ -651,70 +660,47 @@ export function App() {
                 <ArrowRightLeft size={13} />
                 Swap
               </button>
-              <button
-                type="button"
-                className={`site-nav-btn ${route.view === 'fleet' ? 'active' : ''}`}
-                onClick={() => navigate({ view: 'fleet', rig: null, subview: 'map' })}
-              >
-                <Rocket size={13} />
-                Fleet
-              </button>
-              <a
-                href="/blender/"
-                className="site-nav-btn"
-                style={{ textDecoration: 'none' }}
-              >
-                <ShieldCheck size={13} />
-                Blender
-              </a>
-              <a
-                href={LINKS.STACCGOLDMINE}
-                target="_blank"
-                rel="noreferrer"
-                className="site-nav-btn"
-                style={{ textDecoration: 'none' }}
-              >
-                <Zap size={13} />
-                Goldmine
-              </a>
+              <details className="nav-more">
+                <summary className="site-nav-btn">More ▾</summary>
+                <div className="nav-more-menu">
+                  <button type="button" onClick={(e) => { const d = e.currentTarget.closest('details'); if (d) d.open = false; navigate({ view: 'fleet', rig: null, subview: 'map' }) }}>Fleet</button>
+                  <a href="/blender/" onClick={(e) => { const d = e.currentTarget.closest('details'); if (d) d.open = false }}>Blender</a>
+                  <a href={LINKS.STACCGOLDMINE} target="_blank" rel="noreferrer" onClick={(e) => { const d = e.currentTarget.closest('details'); if (d) d.open = false }}>Goldmine</a>
+                  <button
+                    type="button"
+                    data-testid="header-how-btn"
+                    onClick={(e) => {
+                      const d = e.currentTarget.closest('details'); if (d) d.open = false
+                      setTermHowStep(0)
+                      setTermHowOpen(true)
+                      if (typeof window !== 'undefined') {
+                        const u = new URL(window.location.href)
+                        u.searchParams.set('how', '1')
+                        window.history.pushState(null, '', u.pathname + '?' + u.searchParams.toString())
+                      }
+                    }}
+                  >
+                    ? how
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="header-copy-how-btn"
+                    onClick={(e) => {
+                      const d = e.currentTarget.closest('details'); if (d) d.open = false
+                      const link = buildCurrentHowShareUrl(1)
+                      navigator.clipboard?.writeText(link).catch(() => {})
+                      setTermHowCopied(true)
+                      window.setTimeout(() => setTermHowCopied(false), 1500)
+                    }}
+                  >
+                    {termHowCopied ? 'copied ?how!' : 'copy ?how link'}
+                  </button>
+                </div>
+              </details>
             </nav>
           </div>
 
           <div className="hud-right">
-            <div className="hud-how-group">
-              <button
-                type="button"
-                className="hud-how-btn"
-                data-testid="header-how-btn"
-                title="Play interactive ?how tour"
-                onClick={() => {
-                  setTermHowStep(0)
-                  setTermHowOpen(true)
-                  if (typeof window !== 'undefined') {
-                    const u = new URL(window.location.href)
-                    u.searchParams.set('how', '1')
-                    window.history.pushState(null, '', u.pathname + '?' + u.searchParams.toString())
-                  }
-                }}
-              >
-                ? how
-              </button>
-              <button
-                type="button"
-                className="hud-how-copy"
-                data-testid="header-copy-how-btn"
-                title="Copy shareable ?how tour link"
-                onClick={() => {
-                  const link = buildCurrentHowShareUrl(1)
-                  navigator.clipboard?.writeText(link).catch(() => {})
-                  setTermHowCopied(true)
-                  window.setTimeout(() => setTermHowCopied(false), 1500)
-                }}
-              >
-                {termHowCopied ? <Check size={11} className="pos" /> : <Copy size={11} />}
-                <span>{termHowCopied ? 'copied ?how!' : 'link ?how'}</span>
-              </button>
-            </div>
             {wallet.connected ? (
               <div className="d4-wallet-wrap">
                 <button
@@ -766,6 +752,7 @@ export function App() {
         </header>
 
         <main className="container">
+          {route.view === 'terminal' && (
           <X402GamesStrip
             state={state}
             liveSlot={live.liveSlot}
@@ -795,12 +782,8 @@ export function App() {
             receipt={threeWayReceipt}
             slim={route.view !== 'terminal' || route.mint !== CHAIN.TORO_MINT}
           />
-
-          {live.error && (
-            <div className="sim-box bad" style={{ marginBottom: 14 }}>
-              Live RPC sync notice: {live.error}. Retrying automatically.
-            </div>
           )}
+
 
           {/* =============================================================== */}
           {/* ROUTE 1: TERMINAL & CHART (/ and /token/:mint)                  */}
@@ -877,7 +860,7 @@ export function App() {
                   />
                 )}
                 renderMintRedeemSlot={() => (
-                  <div className="v2-dock-panel">
+                  <div className={`v2-dock-panel ${route.view === 'terminal' && route.mint === CHAIN.TORO_MINT && mintSubTab === 'mint' ? 'v2-home-sell' : ''}`}>
                     <div className="mint-redeem-switch" role="tablist" aria-label="Buy or sell">
                       <button
                         type="button"
@@ -899,7 +882,15 @@ export function App() {
                       </button>
                     </div>
 
-                    {mintSubTab === 'mint' ? (
+                    {mintSubTab === 'mint' ? route.view === 'terminal' && route.mint === CHAIN.TORO_MINT ? (
+                      <div className="v2-sell-card">
+                        <div className="d4-dock-title">Sell toroSOL</div>
+                        <div className="d4-micro-note">Instant exit at the on-chain SOL floor.</div>
+                        <button type="button" className="cta-secondary" onClick={() => setMintSubTab('redeem')}>
+                          <ArrowRightLeft size={15} /> Sell toroSOL →
+                        </button>
+                      </div>
+                    ) : (
                       <>
                         <div className="d4-input-card">
                           <div className="d4-input-top">
@@ -1049,6 +1040,11 @@ export function App() {
                         <div className="d4-micro-note">
                           Redeems directly at the on-chain SOL floor
                         </div>
+                        {route.view === 'terminal' && route.mint === CHAIN.TORO_MINT && (
+                          <button type="button" className="copy-mini" style={{ alignSelf: 'flex-start' }} onClick={() => setMintSubTab('mint')}>
+                            ← Back to buy
+                          </button>
+                        )}
                       </>
                     )}
                   </div>

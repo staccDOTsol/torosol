@@ -13,7 +13,6 @@ import {
   ixWrapTokens,
   TOKEN_2022_PROGRAM_PK,
   TOKEN_PROGRAM_PK,
-  TORO_PROTOCOL_PROGRAM_PK,
   USDC_MINT_PK,
 } from '../src/lib/protocolTx'
 import { handlePrepareRoute, resetRouterDiscoveryCacheForTest } from '../functions/api/prepare-route'
@@ -146,7 +145,7 @@ const MOCK_LIVE_ASSETS: LaunchedAssetItem[] = [
 // Needs live Solana mainnet. CI sets OFFLINE=1 because public RPCs refuse these reads at random.
 const live = process.env.OFFLINE ? test.skip : test
 
-describe('toroWtvp /router 100% Dynamic Discovery, USD-Normalized Quotes & Live Mainnet Execution (#876/#901/#904)', () => {
+describe('toro_protocol v2 /router 100% Dynamic Discovery, USD-Normalized Quotes & Live Mainnet Execution (#876/#901/#904)', () => {
   test('ZERO static launch, WrapVault, or Whirlpool tables in prepare-route.ts and protocolTx.ts', () => {
     const routerSrc = fs.readFileSync(path.join(import.meta.dir, '../functions/api/prepare-route.ts'), 'utf8')
     const txSrc = fs.readFileSync(path.join(import.meta.dir, '../src/lib/protocolTx.ts'), 'utf8')
@@ -201,7 +200,7 @@ describe('toroWtvp /router 100% Dynamic Discovery, USD-Normalized Quotes & Live 
     expect(termSrc).toContain('const assetElimDisplay = isToroSol ? totalBurntToroSol : asset.totalBurned')
     expect(termSrc).toContain('const vol24hUsd = firstKnown(asset.vol24hUsd, isToroSol ? state?.prices.vol24hUsd : null)')
 
-    // Iron-Law #904: ZERO static tables of toroWtvp launches, wraps, pairs, or Whirlpools!
+    // Iron-Law #904: ZERO static tables of launches, wraps, pairs, or Whirlpools!
     const forbiddenStaticTokens = [
       'KNOWN_WRAP_VAULTS',
       'KNOWN_LAUNCHED_LSTS',
@@ -285,22 +284,21 @@ describe('toroWtvp /router 100% Dynamic Discovery, USD-Normalized Quotes & Live 
     expect(qSolToStacc.netReceived).toBeCloseTo(0.05, 4)
   })
 
-  test('toroWtvp wrap/unwrap/actorRef PDA derivations and instruction layouts match deployed mainnet PDAs', () => {
-    // These vaults were created by the first program, which still owns them on mainnet.
-    const firstProgram = new PublicKey('toroWtvp7DNVwSBp3RiYf3g8yydrmRUgmmvfHkwBbqG')
-    const pdas1 = deriveWrapVaultSubPdas(USDC_MINT_PK, 1n, firstProgram)
-    expect(pdas1.wrapVault.toBase58()).toBe('54gbPDBLWzNP3bjFVfc43cMp4QNUeFVucUkwADDPZsDL')
-    expect(pdas1.wrappedMint.toBase58()).toBe(TORO_USDC_MINT)
-    expect(pdas1.escrow.toBase58()).toBe('68GF6dQP2hnf2KLPvAZTjKmebbvGSiJBrwhSjjcZLpRH')
+  test('toro_protocol v2 wrap/unwrap/actorRef PDA derivations and instruction layouts use the live v2 program', () => {
+    const liveProgram = new PublicKey(CHAIN.TORO_PROTOCOL_V2_PROGRAM)
+    const pdas1 = deriveWrapVaultSubPdas(USDC_MINT_PK, 1n, liveProgram)
+    expect(pdas1.wrapVault.toBase58()).toBe('8NbpWfEHVQLqm74cBAZpSLSTJnXrTBonAZxVyrD5LYB7')
+    expect(pdas1.wrappedMint.toBase58()).toBe('2DbVUafSEtSnhj3BMSbCih7RPVDs3rcsv4JSLJ2xGdek')
+    expect(pdas1.escrow.toBase58()).toBe('ADPb6WDa4ES1TUrkiSRfMMbRTvU1zr2EuVT2DxqJd5R5')
 
-    const pdas2 = deriveWrapVaultSubPdas(pdas1.wrappedMint, 2n, firstProgram)
-    expect(pdas2.wrapVault.toBase58()).toBe('7pK3m1kMLgzGgyNvXAqKvdyWmk497ELJv8QujJptCPqt')
-    expect(pdas2.wrappedMint.toBase58()).toBe(TORO_2USDC_MINT)
-    expect(pdas2.escrow.toBase58()).toBe('9xr4TdDa4imHxZEgvere2ptc4Cwyr8XKL18VwySmR7WL')
+    const pdas2 = deriveWrapVaultSubPdas(pdas1.wrappedMint, 2n, liveProgram)
+    expect(pdas2.wrapVault.toBase58()).toBe('GmqkYvvi1ujs69ctYbZ89c3iNSKjaRcfeWExwFnUytq5')
+    expect(pdas2.wrappedMint.toBase58()).toBe('5DQgn7F6gMvGdpwkZNgpffyYzXueAGutYy4Z8mBzbveq')
+    expect(pdas2.escrow.toBase58()).toBe('9KWspjEfwn5X5jdrTKCVWX4hVasZVdfTvokKZ2ZbYMYg')
 
     const user = Keypair.generate().publicKey
-    const ixRef = ixInitWrapActorRef({ payer: user, wrapVault: pdas1.wrapVault, actor: user })
-    expect(ixRef.programId.equals(TORO_PROTOCOL_PROGRAM_PK)).toBe(true)
+    const ixRef = ixInitWrapActorRef({ payer: user, wrapVault: pdas1.wrapVault, actor: user, programId: liveProgram })
+    expect(ixRef.programId.equals(liveProgram)).toBe(true)
     expect(ixRef.data[0]).toBe(19)
     expect(ixRef.keys.length).toBe(5)
 
@@ -316,6 +314,7 @@ describe('toroWtvp /router 100% Dynamic Discovery, USD-Normalized Quotes & Live 
       userWrappedAta: deriveAtaPk(user, pdas1.wrappedMint, TOKEN_2022_PROGRAM_PK),
       amount: 1_000_000n,
       minWrappedOut: 900_000n,
+      programId: liveProgram,
     })
     expect(ixWrap.data[0]).toBe(11)
     expect(ixWrap.data.length).toBe(17)
@@ -332,6 +331,7 @@ describe('toroWtvp /router 100% Dynamic Discovery, USD-Normalized Quotes & Live 
       userUnwrappedAta: deriveAtaPk(user, USDC_MINT_PK, TOKEN_PROGRAM_PK),
       amount: 900_000n,
       minUnwrappedOut: 850_000n,
+      programId: liveProgram,
     })
     expect(ixUnwrap.data[0]).toBe(12)
     expect(ixUnwrap.data.length).toBe(17)

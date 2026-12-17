@@ -6,7 +6,7 @@
 // HARD RULES ENFORCED IN CODE:
 // - NEVER fabricate APYs, win rates, liquidity, or PnL.
 // - NEVER build transactions targeting closed program 62c8kgj1MYxCsXqVkxBuTcdKZaBu5rwvkrH1uRpLAiHm
-//   or retired Blender programs (8gyrzcYi..., 9ENg28pf..., 55U6wiXK..., 2kCbCB4G...).
+//   or retired legacy Blender v1 programs.
 // - NEVER broadcast transactions; return unsigned V0 transactions + simulateTransaction diffs only.
 // - ZERO KV writes, ZERO secrets, ZERO raw server IPv4s.
 
@@ -79,7 +79,6 @@ import {
   BLENDER_GENESIS_TX_SIGS,
   BLENDER_KERNEL_PROGRAM_ID,
   BLENDER_MAINNET_ACCOUNTS,
-  BLENDER_RETIRED_PROGRAM_IDS,
   BLENDER_VAULTS_PROGRAM_ID,
   BLENDER_VENUE_PROGRAM_ID,
   BLENDER_WAVE3_DEPLOY_SIGS,

@@ -10,7 +10,6 @@ import {
   BLENDER_BINARY_PROGRAM_ID,
   BLENDER_KERNEL_PROGRAM_ID,
   BLENDER_MAINNET_ACCOUNTS,
-  BLENDER_RETIRED_PROGRAM_IDS,
   BLENDER_VAULTS_PROGRAM_ID,
   BLENDER_VENUE_PROGRAM_ID,
 } from '../../src/lib/blenderInteropMath'
@@ -79,7 +78,7 @@ export async function buildLlmsTxt(env: WorkerEnv, full = false): Promise<string
 
 ## Program Status Truth (Mainnet Verified)
 - LIVE: toroSOL Sanctum StakePool (${ADDR.STAKE_POOL}, direct SOL <-> toroSOL mint/redeem), Orca SOL/toroSOL pools, Wave 3 sBPFv3 Blender Suite (4/4 live + 5/5 Genesis PDAs initialized: BlenderVaults ${BLENDER_VAULTS_PROGRAM_ID} vault ${BLENDER_MAINNET_ACCOUNTS.vault}, BlenderVenue ${BLENDER_VENUE_PROGRAM_ID} market ${BLENDER_MAINNET_ACCOUNTS.venueMarket} & bank ${BLENDER_MAINNET_ACCOUNTS.venueBank}, BlenderBinary ${BLENDER_BINARY_PROGRAM_ID} market ${BLENDER_MAINNET_ACCOUNTS.binaryMarket}, BlenderKernel ${BLENDER_KERNEL_PROGRAM_ID}), Wave 4 sBPFv3 toro_protocol (${ADDR.TORO_PROTOCOL_V2_PROGRAM}, ProtocolConfig ${ADDR.TORO_PROTOCOL_V2_CONFIG} & RouterConfig ${ADDR.TORO_PROTOCOL_V2_ROUTER_CONFIG} initialized live), toroSOL ray-gauges (Reactor ${ADDR.RAY_GAUGES_REACTOR_PROGRAM} config ${ADDR.RAY_GAUGES_REACTOR_CONFIG}, Gauge ${ADDR.RAY_GAUGES_GAUGE_PROGRAM} config ${ADDR.RAY_GAUGES_GAUGE_CONFIG}), Stars War (Hbu4EByGc17GxHYyiazxDMvtL6VvKxV4aRsZW95uzfu7, live toroSOL Game #1123), canonical Holosol sBPFv3 rails (wrap_nav_pinocchio ${ADDR.WRAP_NAV_PINOCCHIO_PROGRAM}, doublemint v2 ${ADDR.DOUBLEMINT_V2_PROGRAM}), and read/x402 APIs (/api/x402/games, /api/state, /api/assets, /api/rpc/health, /api/blender/discover).
-- CLOSED (read-only archive): legacy toro-protocol monolith 62c8kgj1 (${ADDR.TORO_PROTOCOL_PROGRAM}) and retired legacy Blender v1 IDs (${BLENDER_RETIRED_PROGRAM_IDS.join(', ')}) are never targeted. Do not build/submit txs against closed programs.
+- CLOSED (read-only archive): legacy toro-protocol monolith 62c8kgj1 (${ADDR.TORO_PROTOCOL_PROGRAM}) and retired legacy Blender v1 programs (superseded by the Wave 3 sBPFv3 Blender suite: BlenderVaults ${BLENDER_VAULTS_PROGRAM_ID}, BlenderVenue ${BLENDER_VENUE_PROGRAM_ID}, BlenderBinary ${BLENDER_BINARY_PROGRAM_ID}) are never targeted. Do not build/submit txs against closed programs.
 - RPC Backbone: Powered by Holosol x402 RPC (https://holosol.xyz · https://rpc.holosol.xyz · https://holosol.xyz/.well-known/x402.json) with automatic Helius + public failover.
 
 ## Verifiable x402 v2 Capital-Allocation Games (holosol.game.v1)
@@ -880,6 +879,120 @@ export function buildOpenApiSpec(origin = 'https://torosol.fun') {
       },
     },
   }
+}
+
+/** `GET /api/agent-discovery` — one machine-readable index of every shipped product surface and unified API. */
+export function buildAgentDiscovery(origin = 'https://torosol.fun') {
+  const o = origin.replace(/\/$/, '')
+  return {
+    schema: 'holosol.agent-discovery.v1',
+    product: 'torosol.fun',
+    operator: 'Dunn Creative Services / Holosol',
+    description:
+      'Non-custodial Solana Token-2022 Up-Only LST (toroSOL), /wrap coin launcher, Sanctum SP12tWFx analytics, Blender vaults, x402 v2 paywall, MCP + A2A agent surfaces.',
+    origin: o,
+    discovery: {
+      llmsTxt: `${o}/llms.txt`,
+      llmsFull: `${o}/llms-full.txt`,
+      skill: `${o}/skill.md`,
+      openapi: `${o}/openapi.json`,
+      swagger: `${o}/swagger.json`,
+      mcp: `${o}/mcp`,
+      mcpServerCard: `${o}/mcp/server-card`,
+      mcpManifest: `${o}/.well-known/mcp.json`,
+      a2a: `${o}/a2a`,
+      agentCard: `${o}/.well-known/agent-card.json`,
+      x402Manifest: `${o}/.well-known/x402.json`,
+      apiCatalog: `${o}/.well-known/api-catalog`,
+      aiCatalog: `${o}/.well-known/ai-catalog.json`,
+      agentSkills: `${o}/.well-known/agent-skills/index.json`,
+      did: `${o}/.well-known/did.json`,
+      actions: `${o}/actions.json`,
+      sitemap: `${o}/sitemap.xml`,
+      robots: `${o}/robots.txt`,
+    },
+    products: [
+      { path: '/', name: 'Terminal' },
+      { path: '/wrap', name: 'Wrap Launchpad' },
+      { path: '/explore', name: 'Explore' },
+      { path: '/router', name: 'Router' },
+      { path: '/create', name: 'Create' },
+      { path: '/launch', name: 'Launch' },
+      { path: '/mint', name: 'Mint' },
+      { path: '/swap', name: 'Swap' },
+      { path: '/crank', name: 'Crank' },
+      { path: '/fleet', name: 'Fleet' },
+      { path: '/portfolio', name: 'Portfolio' },
+      { path: '/blender/', name: 'Blender Vaults' },
+    ],
+    apis: {
+      reads: [
+        '/api/state',
+        '/api/assets',
+        '/api/candles',
+        '/api/events',
+        '/api/fleet',
+        '/api/lp-pools',
+        '/api/lp-positions',
+        '/api/portfolio',
+        '/api/wallet-balance',
+        '/api/mint-info',
+        '/api/token-meta',
+        '/api/bounties',
+        '/api/rpc/health',
+        '/api/blender/discover',
+        '/api/blender/vault',
+        '/api/agent-discovery',
+      ],
+      streams: ['/api/stream', '/api/ws', '/api/wrap-stream', '/api/blender/stream'],
+      prepare: [
+        '/api/prepare-mint',
+        '/api/prepare-burn',
+        '/api/prepare-create',
+        '/api/prepare-crank',
+        '/api/prepare-creator-action',
+        '/api/prepare-lp',
+        '/api/prepare-route',
+        '/api/prepare-wrap-trade',
+        '/api/blender/prepare-tx',
+      ],
+      write: ['/api/send-tx', '/api/rpc', '/api/wrap-announce', '/api/metadata/upload'],
+      x402: ['/api/x402/games', '/api/x402/game/:slug', '/api/x402/wrap/trade', '/api/x402/wrap/launch'],
+      actions: ['/api/actions/mint', '/api/actions/swap', '/api/actions/crank', '/api/actions/launch', '/api/actions/wrap-launch', '/api/actions/wrap-trade'],
+      media: ['/api/token-icon/:mint', '/api/img/:hash', '/api/media/:hash', '/api/meta/:hash', '/api/og/arena.png'],
+      agent: ['/api/mcp', '/api/funnel', '/api/agent-discovery'],
+    },
+    custody: 'non-custodial: every prepare-* and MCP tool returns an unsigned Solana transaction',
+    payment: 'x402 v2',
+  }
+}
+
+export function handleAgentDiscoveryRoute(request: Request, env: WorkerEnv): Response {
+  const origin = (env.PUBLIC_ORIGIN || 'https://torosol.fun').replace(/\/$/, '')
+  if (request.method === 'OPTIONS') {
+    return new Response(null, {
+      status: 204,
+      headers: {
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type, Accept',
+        Link: buildOwnOriginLinkHeader(origin),
+      },
+    })
+  }
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return jsonResponse({ error: `Method ${request.method} not allowed` }, 405, {
+      Allow: 'GET, HEAD, OPTIONS',
+      'Access-Control-Allow-Origin': '*',
+    })
+  }
+  const res = jsonResponse(buildAgentDiscovery(origin), 200, {
+    'Cache-Control': `public, max-age=${DISCOVERY_EDGE_TTL_S}, s-maxage=${DISCOVERY_EDGE_TTL_S}, stale-while-revalidate=${DISCOVERY_EDGE_TTL_S * 4}`,
+    'Access-Control-Allow-Origin': '*',
+    'X-Content-Type-Options': 'nosniff',
+    Link: buildOwnOriginLinkHeader(origin),
+  })
+  return request.method === 'HEAD' ? new Response(null, { status: 200, headers: res.headers }) : res
 }
 
 export async function handleLlmsRoute(

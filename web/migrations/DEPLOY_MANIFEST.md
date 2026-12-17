@@ -85,7 +85,7 @@ Point Helius Enhanced Webhook (`transactionTypes: ["ANY"]`, `webhookType: "enhan
   - `Gmd2K22WVRjhMH7eFfAWNa2y782zKSgHcgd8Gd457Mzt` (`toroSOL` T22 mint)
   - `3X1zrKG6mkWPrbKNuBckNEwUKeQkEB3FEcbSAUdzzAfp` (`toroSOL` StakePool)
   - `3m5V1UfeYiFUiMRQxvdZQv6kktUcSCHzbMa4HsVSt2Up` (`SOL/toroSOL` Flagship Whirlpool)
-  - `toroWtvp7DNVwSBp3RiYf3g8yydrmRUgmmvfHkwBbqG` (`toro-protocol` Anchor v2 program)
+  - `62sN5ruWpmEssLxmfwgvEPpsE9oAcUAhJgtWeDdNahHP` (`toro_protocol` v2 sBPFv3 program, live successor to legacy `toro-protocol`)
 
 ## 7. Allow Token Indexers (`Python-urllib` / Cloudflare Error 1010 Fix)
 

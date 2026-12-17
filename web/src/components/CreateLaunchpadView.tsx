@@ -1430,7 +1430,7 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
                 goSubRoute({ tab: 'explore' })
               }}
             >
-              discover
+              Explore
             </a>
             <a
               href={subRoute.kitchenMint ? `/wrap/launch?mint=${encodeURIComponent(subRoute.kitchenMint)}` : '/wrap/launch'}
@@ -1448,7 +1448,7 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
                 goSubRoute({ tab: 'launch', ...(inheritedMint ? { prefillMint: inheritedMint } : {}) })
               }}
             >
-              + launch a coin
+              + Create coin
             </a>
             <a
               href="/wrap/kitchens"
@@ -1458,7 +1458,7 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
                 goSubRoute({ tab: 'kitchens' })
               }}
             >
-              kitchens
+              Coins
             </a>
             <a
               href="/wrap/plate"
@@ -1468,7 +1468,7 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
                 goSubRoute({ tab: 'plate' })
               }}
             >
-              my plate
+              Portfolio
             </a>
             <a
               href="/"
@@ -1509,7 +1509,7 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
 
             <button
               type="button"
-              className="cc-btn p sm"
+              className="cc-btn s sm"
               onClick={onOpenConnectWallet}
             >
               <Wallet size={13} />

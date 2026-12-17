@@ -70,7 +70,7 @@ const HX402_DECODE_URL = `https://holosol.xyz/api/x402/t22/${HX402_MINT}`
 
 function spotlightToUrl(sp: ParlaySpotlight | null): { label: string; url: string } {
   if (!sp || !sp.product) {
-    return { label: 'Stars War #1123', url: STARS_WAR_1123_URL }
+    return { label: 'Stars War', url: STARS_WAR_1123_URL }
   }
   const prod = sp.product.replace(/^https?:\/\//, '').replace(/\/.*$/, '')
   const url = prod.includes('.') ? `https://${prod}` : STARS_WAR_1123_URL
@@ -342,10 +342,10 @@ export function X402GamesStrip({
               target="_blank"
               rel="noreferrer"
               className="x402-live-pill gold link"
-              title="Live toroSOL-denominated Stars War pot #1123"
+              title="Live toroSOL-denominated Stars War pot"
             >
               <Sparkles size={11} />
-              STARS WAR #1123 LIVE
+              STARS WAR LIVE
             </a>
             <a
               href="/api/x402/games"
@@ -601,32 +601,32 @@ export function X402GamesStrip({
             <span className="x402-realized-badge">{show(navGainPct, (n) => `${n >= 0 ? '+' : ''}${Math.round(n)}%`)} REALIZED</span>
             <span className="x402-usd-chip">{show(rawNavFloorUsd, (n) => `$${n.toFixed(2)}`)}</span>
           </div>
-
-          {statusPills}
-
-</div>
+          <div className="x402-status-pills x402-status-compact" aria-label="Live mainnet protocol status">
+            <span className={`x402-live-pill x402-sse-pill ${sse.connected ? 'emerald' : 'cyan'}`}>
+              <i className="x402-dot" />
+              <span>{sse.connected ? 'LIVE' : 'SYNC'}</span>
+              {displaySlot > 0 && <strong className="x402-slot-num">#{displaySlot.toLocaleString('en-US')}</strong>}
+            </span>
+            <a href={LINKS.SOLSCAN_PROTOCOL_V2} target="_blank" rel="noreferrer" className="x402-live-pill emerald link">
+              <i className="x402-dot" />
+              {toroV2Live ? 'toro v2 LIVE' : 'toro v2'}
+            </a>
+            <a href="/api/x402/games" target="_blank" rel="noreferrer" className="x402-live-pill cyan link">
+              <Zap size={11} />
+              {playableCount !== null && totalGames !== null ? `${playableCount}/${totalGames} ` : ''}games
+            </a>
+          </div>
+        </div>
       </div>
 
-      {/* LIVE OTHER-PLAYERS PLAY TAPE (Real on-chain + sub-50ms SSE fleet plays, zero fake plays) */}
-      {playsTape}
-
-<div className="x402-action-bar">
+      <div className="x402-action-bar">
         <div className="x402-mint-cluster">
           {amountChips}
+          {mintButton}
+        </div>
+      </div>
 
-{mintButton}
-
-</div>
-
-        {jumpCluster}
-
-</div>
-
-      {/* LIVE 3-WAY RECEIPT PILL ON CTA ACTION */}
       {receiptPill}
-
-{/* 1-LINE 3-WAY SYNC BAR: ON-CHAIN · x402 · PULSE */}
-      {syncBar}
 
 <div className="x402-disclosure">
         <span>
