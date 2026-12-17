@@ -1,3 +1,9 @@
+<a href="https://fullstacc.fun"><img src="https://fullstacc.fun/hero.svg" alt="FullStacc Radio — Night Shift 24/7. Listen live." width="100%"></a>
+
+▶ **[Listen live — FullStacc Radio 24/7](https://fullstacc.fun)** · [Embed the player](https://fullstacc.fun/embed) · [Stream URL](https://fullstacc.fun/stream)
+
+---
+
 # toroSOL - The Undying Bull
 
 **100% SOL-backed Token-2022 Liquid Staking Token** running on the unmodified [Sanctum SPL Stake Pool](https://solscan.io/account/SP12tWFxD9oJsVWNavTTBZvMbA6gkAmxtVgxdqvyvhY) (`SP12tWFx`), combining **native validator staking (Holosol)** with an automated **Token-2022 transfer-fee burn-loop**, **24/7 Orca CLMM liquidity**, and the live web terminal at **[https://torosol.fun](https://torosol.fun)**.
