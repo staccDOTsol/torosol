@@ -457,4 +457,30 @@ describe('Hedged Multi-RPC Race + 120s Circuit-Breaker & 62c8kgj1 Migration', ()
       resetRpcCircuitBreakersForTest()
     }
   })
+  test('probeRpcHealth marks an endpoint that trails the pool tip as unhealthy and rests it', async () => {
+    resetRpcCircuitBreakersForTest()
+    const origFetch = globalThis.fetch
+    const lagging = PUBLIC_RPC_RACE_POOL[0]!
+    try {
+      ;(globalThis as any).fetch = async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url.includes('/health')) return new Response('down', { status: 503 })
+        const slot = url.startsWith(lagging) ? 483090473 : 483091151
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: slot }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      const health = await probeRpcHealth({})
+      const row = health.endpoints.find((e) => e.endpoint === redactRpcUrl(lagging))!
+      expect(row.ok).toBe(false)
+      expect(row.error).toBe('behind by 678 slots')
+      expect(health.fastestEndpoint).not.toBe(redactRpcUrl(lagging))
+      expect(isRpcTripped(lagging)).toBe(true)
+      expect(resolveHealthyRpcEndpoints({})).not.toContain(lagging)
+    } finally {
+      globalThis.fetch = origFetch
+      resetRpcCircuitBreakersForTest()
+    }
+  })
 })

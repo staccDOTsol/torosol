@@ -68,6 +68,8 @@ const HOLOSOL_HEALTH_EDGE_CACHE_KEY = 'https://torosol.fun/__internal_cache/holo
 
 export const DEFAULT_RPC = PUBLIC_RPC_RACE_POOL[0]
 export const RPC_COOLDOWN_MS = 120_000
+/** About a minute of slots. An endpoint further behind the pool tip is treated as unhealthy. */
+export const RPC_MAX_SLOT_LAG = 150
 export const RPC_HEDGE_STAGGER_MS = 1_500
 
 interface EndpointCooldown {
@@ -751,8 +753,10 @@ export function resolvePrimaryRpcEndpoints(env: WorkerEnv, now = Date.now()): st
   const holosolPromoted = Boolean(holosolCache?.status.autoPromoted) && !isRpcTripped(activeHolosolUrl, now)
   const hasHolosolAuth = getHolosolApiKeys(env).length > 0
   const holosolRejected402 = holosolCache?.status.mode === 'x402-payment-required'
+  // A fleet leaf that is still catching up serves state minutes old, so it is not asked first.
+  const holosolCatchingUp = holosolCache?.status.mode === 'catching-up'
   const fleetFallbacks =
-    hasHolosolAuth && !holosolRejected402
+    hasHolosolAuth && !holosolRejected402 && !holosolCatchingUp
       ? [HOLOSOL_CHI1_HTTP_URL, HOLOSOL_EDGE_RPC_URL].filter((u) => !isRpcTripped(u, now))
       : []
   const raw = [
@@ -1631,6 +1635,22 @@ export async function probeRpcHealth(env: WorkerEnv): Promise<{
     }),
   )
 
+  // An endpoint that answers but trails the pool tip serves stale state: count it unhealthy and rest it.
+  const tipSlot = results.reduce((mx, r) => (r.ok && typeof r.slot === 'number' ? Math.max(mx, r.slot) : mx), 0)
+  results.forEach((r, i) => {
+    if (!r.ok || typeof r.slot !== 'number' || tipSlot <= 0) return
+    const behind = tipSlot - r.slot
+    if (behind > RPC_MAX_SLOT_LAG) {
+      tripRpcEndpoint(endpoints[i]!, `behind by ${behind} slots`)
+      results[i] = {
+        ...r,
+        ok: false,
+        tripped: true,
+        cooldownRemainingMs: getRpcCooldownRemainingMs(endpoints[i]!),
+        error: `behind by ${behind} slots`,
+      }
+    }
+  })
   const healthy = results.filter((r) => r.ok).sort((a, b) => a.rttMs - b.rttMs)
   const holosolProbeResult = results.find((r) => r.endpoint === holosol.rpcUrl)
   let liveHolosol: HolosolStatus = getCachedHolosolStatus(env)
