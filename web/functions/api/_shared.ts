@@ -370,6 +370,34 @@ export function getCachedHolosolStatus(env: WorkerEnv): HolosolStatus {
   }
 }
 
+/** Highest slot the public pool reports right now, or 0 when none answers in time. */
+async function publicTipSlot(timeoutMs: number): Promise<number> {
+  const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getSlot', params: [] })
+  const slots = await Promise.all(
+    PUBLIC_RPC_RACE_POOL.map(async (url) => {
+      try {
+        const r = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body,
+          signal: AbortSignal.timeout(timeoutMs),
+        })
+        if (!r.ok) return 0
+        const j = (await r.json()) as { result?: unknown }
+        return typeof j.result === 'number' && j.result > 0 ? j.result : 0
+      } catch {
+        return 0
+      }
+    }),
+  )
+  return Math.max(0, ...slots)
+}
+
+/** True when `slot` trails the public tip by more than RPC_MAX_SLOT_LAG. Unknown tip never blocks. */
+function trailsPublicTip(slot: number, tip: number): boolean {
+  return tip > 0 && slot > 0 && tip - slot > RPC_MAX_SLOT_LAG
+}
+
 export async function refreshHolosolHealth(env: WorkerEnv, force = false): Promise<HolosolStatus> {
   const now = Date.now()
   if (!force && holosolCache && now - holosolCache.atMs < HOLOSOL_HEALTH_TTL_MS) {
@@ -453,9 +481,16 @@ export async function refreshHolosolHealth(env: WorkerEnv, force = false): Promi
           if (probe.status === 200) {
             const pj = (await probe.json()) as { result?: number; error?: unknown }
             if (!pj.error && typeof pj.result === 'number' && pj.result > 0) {
-              autoPromoted = true
-              mode = cand.hasAuth ? 'promoted-auth' : 'promoted-live'
-              rpcCooldownMap.delete(cand.httpUrl)
+              const tip = await publicTipSlot(HOLOSOL_HEALTH_TIMEOUT_MS)
+              if (trailsPublicTip(pj.result, tip)) {
+                // Answers, but minutes behind the chain: keep it out of first place until it catches up.
+                mode = 'catching-up'
+                tripRpcEndpoint(cand.httpUrl, `behind by ${tip - pj.result} slots`)
+              } else {
+                autoPromoted = true
+                mode = cand.hasAuth ? 'promoted-auth' : 'promoted-live'
+                rpcCooldownMap.delete(cand.httpUrl)
+              }
             } else {
               mode = 'unreachable'
             }
@@ -512,7 +547,13 @@ export async function refreshHolosolHealth(env: WorkerEnv, force = false): Promi
               )
               if (probe.status === 200) {
                 const pj = (await probe.json()) as { result?: number; error?: unknown }
-                if (!pj.error && typeof pj.result === 'number' && pj.result > 0) {
+                const tip =
+                  !pj.error && typeof pj.result === 'number' && pj.result > 0
+                    ? await publicTipSlot(HOLOSOL_HEALTH_TIMEOUT_MS)
+                    : 0
+                if (typeof pj.result === 'number' && trailsPublicTip(pj.result, tip)) {
+                  tripRpcEndpoint(HOLOSOL_CHI1_HTTP_URL, `behind by ${tip - pj.result} slots`)
+                } else if (!pj.error && typeof pj.result === 'number' && pj.result > 0) {
                   rpcCooldownMap.delete(HOLOSOL_CHI1_HTTP_URL)
                   const st: HolosolStatus = {
                     healthUrl: HOLOSOL_CHI1_HEALTH_URL,

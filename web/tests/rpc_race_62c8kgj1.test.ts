@@ -483,4 +483,31 @@ describe('Hedged Multi-RPC Race + 120s Circuit-Breaker & 62c8kgj1 Migration', ()
       resetRpcCircuitBreakersForTest()
     }
   })
+  test('holosol is not promoted while it answers but trails the public tip', async () => {
+    resetRpcCircuitBreakersForTest()
+    const origFetch = globalThis.fetch
+    try {
+      ;(globalThis as any).fetch = async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url.includes('/health')) {
+          return new Response(JSON.stringify({ status: 'ok', leaves: [{ healthy: true, slot: 483476067, rttMs: 9 }] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        }
+        const slot = url.includes('holosol') ? 483476067 : 483489299
+        return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: slot }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      const st = await refreshHolosolHealth({}, true)
+      expect(st.autoPromoted).toBe(false)
+      expect(st.mode).toBe('catching-up')
+      expect(resolveRpcEndpoints({})[0]).toBe('https://solana-rpc.publicnode.com')
+    } finally {
+      globalThis.fetch = origFetch
+      resetRpcCircuitBreakersForTest()
+    }
+  })
 })
