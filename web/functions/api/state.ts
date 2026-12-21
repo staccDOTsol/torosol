@@ -825,9 +825,11 @@ export async function buildArenaState(env: WorkerEnv) {
       upgradeAuthority: protocolUpgradeAuthority,
       moduleMask: MONOLITH_CAPABILITIES.moduleMask,
       moduleMaskHex: MONOLITH_CAPABILITIES.moduleMaskHex,
-      liveModuleCount: protocolProgramClosed ? 0 : MONOLITH_CAPABILITIES.liveModuleCount,
+      liveModuleCount: protocolProgramClosed ? 0 : MONOLITH_CAPABILITIES.liveModules.length,
       totalModuleCount: MONOLITH_CAPABILITIES.totalModuleCount,
-      liveModules: MONOLITH_CAPABILITIES.liveModules,
+      // A closed program runs nothing: the built list moves to builtModules so liveModules matches liveModuleCount.
+      liveModules: protocolProgramClosed ? [] : MONOLITH_CAPABILITIES.liveModules,
+      builtModules: MONOLITH_CAPABILITIES.liveModules,
       appUrl: MONOLITH_CAPABILITIES.appUrl,
       orcaPolConfig: ADDR.TORO_ORCA_CONFIG,
       bootstrappedAssets: MONOLITH_BOOTSTRAPPED_ASSETS,

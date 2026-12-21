@@ -131,6 +131,8 @@ export interface ArenaState {
     liveModuleCount: number
     totalModuleCount: number
     liveModules: readonly string[]
+    /** Modules in the deployed build; live only while the program is open. */
+    builtModules?: readonly string[]
     appUrl: string
     orcaPolConfig: string
     bootstrappedAssets: ReadonlyArray<{
