@@ -123,7 +123,7 @@ describe('Self-Hosted toroSOL Logo PNG, toro.json & Static Asset Headers', () =>
     expect(parsed.website).toBe('https://torosol.fun/')
     expect(parsed.external_url).toBe('https://torosol.fun/')
     expect(parsed.extensions.website).toBe('https://torosol.fun/')
-    expect(parsed.extensions.twitter).toBe('https://x.com/STACCart')
+    expect(parsed.extensions.twitter).toBe('https://x.com/staccoverflow')
     expect(parsed.extensions.github).toBe('https://github.com/staccDOTsol/torosol')
     const rootToroJson = path.resolve(WEB_ROOT, '..', 'toro.json')
     if (fs.existsSync(rootToroJson)) {
