@@ -6,7 +6,9 @@
 
 # toroSOL - The Undying Bull
 
-**100% SOL-backed Token-2022 Liquid Staking Token** running on the unmodified [Sanctum SPL Stake Pool](https://solscan.io/account/SP12tWFxD9oJsVWNavTTBZvMbA6gkAmxtVgxdqvyvhY) (`SP12tWFx`), combining **native validator staking (Holosol)** with an automated **Token-2022 transfer-fee burn-loop**, **24/7 Orca CLMM liquidity**, and the live web terminal at **[https://torosol.fun](https://torosol.fun)**.
+**100% SOL-backed Token-2022 Liquid Staking Token** running on the unmodified [Sanctum SPL Stake Pool](https://solscan.io/account/SP12tWFxD9oJsVWNavTTBZvMbA6gkAmxtVgxdqvyvhY) (`SP12tWFx`), combining **native validator staking** with an automated **Token-2022 transfer-fee burn-loop**, **24/7 Orca CLMM liquidity**, and the live web terminal at **[https://torosol.fun](https://torosol.fun)**.
+
+Live chain snapshot: [`LIVE_SNAPSHOT.md`](./LIVE_SNAPSHOT.md) (`2026-12-23T16:15:29Z`, slot `485061703`, epoch `1122`).
 
 ---
 
@@ -16,18 +18,20 @@
 |---|---|
 | **toroSOL Mint (Token-2022, dynamic transfer fee, `freezeAuthority = None`)** | [`Gmd2K22WVRjhMH7eFfAWNa2y782zKSgHcgd8Gd457Mzt`](https://solscan.io/token/Gmd2K22WVRjhMH7eFfAWNa2y782zKSgHcgd8Gd457Mzt) |
 | **Sanctum SPL Stake Pool (`SP12tWFx`, unmodified)** | [`3X1zrKG6mkWPrbKNuBckNEwUKeQkEB3FEcbSAUdzzAfp`](https://solscan.io/account/3X1zrKG6mkWPrbKNuBckNEwUKeQkEB3FEcbSAUdzzAfp) |
-| **Target validator vote account** | [Holosol · `MJnfCZPZFDjKVMDSiNAug4gdeURDM1CpJQtFyL23NL9`](https://solscan.io/account/MJnfCZPZFDjKVMDSiNAug4gdeURDM1CpJQtFyL23NL9) |
+| **Live pool validator votes (epoch 1122)** | [`5s3vajJvaAbabQvxFdiMfg14y23b2jvK6K2Mw4PYcYK`](https://solscan.io/account/5s3vajJvaAbabQvxFdiMfg14y23b2jvK6K2Mw4PYcYK) · [`B1w6SZcyvjyp6zEyStcc8u9AxXAh2AbYvNzMmP9rRKE9`](https://solscan.io/account/B1w6SZcyvjyp6zEyStcc8u9AxXAh2AbYvNzMmP9rRKE9) |
+| **Holosol vote (not in live pool list; delinquent)** | [`MJnfCZPZFDjKVMDSiNAug4gdeURDM1CpJQtFyL23NL9`](https://solscan.io/account/MJnfCZPZFDjKVMDSiNAug4gdeURDM1CpJQtFyL23NL9) |
 | **Primary Orca Whirlpool (`SOL / toroSOL`, `ts=8`, dynamic fee)** | [`3m5V1UfeYiFUiMRQxvdZQv6kktUcSCHzbMa4HsVSt2Up`](https://www.geckoterminal.com/solana/pools/3m5V1UfeYiFUiMRQxvdZQv6kktUcSCHzbMa4HsVSt2Up) |
 | **Secondary Orca Whirlpool (`USDC / toroSOL`, `ts=64`, dynamic fee)** | [`559rsvoXtSiwdXZJX6rYhvanz7frfrCb7V1HHSfEXAd3`](https://www.geckoterminal.com/solana/pools/559rsvoXtSiwdXZJX6rYhvanz7frfrCb7V1HHSfEXAd3) |
 | **Orca `WhirlpoolsConfig` (25% Protocol Fee Rake)** | [`2JFwRaPCGHEaMKBqHWzAx4bZS8ZRQ9GohUzG3fKYB52Z`](https://solscan.io/account/2JFwRaPCGHEaMKBqHWzAx4bZS8ZRQ9GohUzG3fKYB52Z) |
-| **Launchpad & Wrapper Program (`toro-protocol`, Anchor v2 Beta)** | [`toroWtvp7DNVwSBp3RiYf3g8yydrmRUgmmvfHkwBbqG`](https://solscan.io/account/toroWtvp7DNVwSBp3RiYf3g8yydrmRUgmmvfHkwBbqG) ([Repo](https://github.com/staccDOTsol/toro-protocol)) |
-| **BlenderVaults Program (Delta-Neutral Vaults, Solana Mainnet)** | [`8gyrzcYivmXj4itFgTTbXbdnusVUQRQ6AyqhQvqo8XXQ`](https://solscan.io/account/8gyrzcYivmXj4itFgTTbXbdnusVUQRQ6AyqhQvqo8XXQ) ([Repo](https://github.com/staccDOTsol/blender-vaults)) |
-| **BlenderVenue Program (Perp + CLMM Venue, Solana Mainnet)** | [`9ENg28pf5XrzQb9syLZyb9VWmUT4widnNyR3aaCN43k7`](https://solscan.io/account/9ENg28pf5XrzQb9syLZyb9VWmUT4widnNyR3aaCN43k7) |
-| **BlenderBinary Program (Gamma Shield, Solana Mainnet)** | [`55U6wiXKCSjh8YzN1hmcaag2cEmRKW7NXGVpC15dKwen`](https://solscan.io/account/55U6wiXKCSjh8YzN1hmcaag2cEmRKW7NXGVpC15dKwen) |
-| **BlenderVaults `toroSOL/USDC` Mainnet Vault (id=1)** | [`DjZvjPiaZKgmfmgZoypAME6xJKPware2RTb1d62bxFon`](https://solscan.io/account/DjZvjPiaZKgmfmgZoypAME6xJKPware2RTb1d62bxFon) (ShortPool [`Gnsbrqxu...`](https://solscan.io/account/GnsbrqxuWD2bgAow7DYxJAdnbEBFANmt2jjKBK7zWDJP), VenueMarket [`FwX2X3iF...`](https://solscan.io/account/FwX2X3iFyk41A6PwQAYnBfMCf313j4YbptgWWUbiyERi), VenueBank [`DeNZ5P3o...`](https://solscan.io/account/DeNZ5P3ohEDJ4YjRKEMfTPYtDLVVF2BSyLrAYGQu3xuh), BinaryMarket [`HnmDxSe9...`](https://solscan.io/account/HnmDxSe9Bmn1cw6LkEhPa46w3avycMMVxjRVjLqCsdDJ)) |
+| **Wave 4 launchpad program (live; programData present)** | [`62sN5ruWpmEssLxmfwgvEPpsE9oAcUAhJgtWeDdNahHP`](https://solscan.io/account/62sN5ruWpmEssLxmfwgvEPpsE9oAcUAhJgtWeDdNahHP) |
+| **Legacy launchpad `toroWtvp` (program account executable; programData missing)** | [`toroWtvp7DNVwSBp3RiYf3g8yydrmRUgmmvfHkwBbqG`](https://solscan.io/account/toroWtvp7DNVwSBp3RiYf3g8yydrmRUgmmvfHkwBbqG) ([Repo](https://github.com/staccDOTsol/toro-protocol)) |
+| **BlenderVaults (program account executable; programData missing)** | [`8gyrzcYivmXj4itFgTTbXbdnusVUQRQ6AyqhQvqo8XXQ`](https://solscan.io/account/8gyrzcYivmXj4itFgTTbXbdnusVUQRQ6AyqhQvqo8XXQ) ([Repo](https://github.com/staccDOTsol/blender-vaults)) |
+| **BlenderVenue (program account executable; programData missing)** | [`9ENg28pf5XrzQb9syLZyb9VWmUT4widnNyR3aaCN43k7`](https://solscan.io/account/9ENg28pf5XrzQb9syLZyb9VWmUT4widnNyR3aaCN43k7) |
+| **BlenderBinary (program account executable; programData missing)** | [`55U6wiXKCSjh8YzN1hmcaag2cEmRKW7NXGVpC15dKwen`](https://solscan.io/account/55U6wiXKCSjh8YzN1hmcaag2cEmRKW7NXGVpC15dKwen) |
+| **BlenderVaults `toroSOL/USDC` vault account (id=1; owner programData missing)** | [`DjZvjPiaZKgmfmgZoypAME6xJKPware2RTb1d62bxFon`](https://solscan.io/account/DjZvjPiaZKgmfmgZoypAME6xJKPware2RTb1d62bxFon) (ShortPool [`Gnsbrqxu...`](https://solscan.io/account/GnsbrqxuWD2bgAow7DYxJAdnbEBFANmt2jjKBK7zWDJP), VenueMarket [`FwX2X3iF...`](https://solscan.io/account/FwX2X3iFyk41A6PwQAYnBfMCf313j4YbptgWWUbiyERi), VenueBank [`DeNZ5P3o...`](https://solscan.io/account/DeNZ5P3ohEDJ4YjRKEMfTPYtDLVVF2BSyLrAYGQu3xuh), BinaryMarket [`HnmDxSe9...`](https://solscan.io/account/HnmDxSe9Bmn1cw6LkEhPa46w3avycMMVxjRVjLqCsdDJ)) |
 
 - **Live App & Explorer**: [https://torosol.fun](https://torosol.fun)
-- **Live On-Chain Receipts**: [`RECEIPTS.md`](./RECEIPTS.md) · [`receipts.json`](./receipts.json) (verifiable slot, NAV, validator stake accounts, burn totals & Solscan tx proofs)
+- **Live On-Chain Receipts**: [`LIVE_SNAPSHOT.md`](./LIVE_SNAPSHOT.md) · [`live_snapshot.json`](./live_snapshot.json) (2026-12-23 epoch 1122). Historical 2026-12-01 record: [`RECEIPTS.md`](./RECEIPTS.md) · [`receipts.json`](./receipts.json)
 - **Trade on Jupiter**: [jup.ag/swap/SOL-Gmd2K22WVRjhMH7eFfAWNa2y782zKSgHcgd8Gd457Mzt](https://jup.ag/swap/SOL-Gmd2K22WVRjhMH7eFfAWNa2y782zKSgHcgd8Gd457Mzt)
 - **Live Charts (GeckoTerminal)**: [toroSOL / SOL](https://www.geckoterminal.com/solana/pools/3m5V1UfeYiFUiMRQxvdZQv6kktUcSCHzbMa4HsVSt2Up) · [toroSOL / USDC](https://www.geckoterminal.com/solana/pools/559rsvoXtSiwdXZJX6rYhvanz7frfrCb7V1HHSfEXAd3)
 
@@ -50,13 +54,13 @@ Every authority, fee parameter, and stake balance below is verifiable directly o
 | **Mint Authority** | `yGRadR1WvSvozEPdJ318qvABDZ4nY1aAg1eovx6ia8k` | Unmodified Sanctum `SP12tWFx` withdraw-authority PDA; only SOL deposits into `3X1zrKG6…` can mint `toroSOL` |
 | **StakePool `manager` & `staker`** | `331nEBz4i3XjyaUHVyHnpw9xBoW7D6P1qMPnUPd76Mth` | Operator EOA managing delegation policy and epoch cranks; `solWithdrawAuthority` is unset so reserve redemptions remain permissionless |
 | **T22 `transferFeeConfigAuthority` & `withdrawWithheldAuthority`** | `331nEBz4i3XjyaUHVyHnpw9xBoW7D6P1qMPnUPd76Mth` | Operator EOA (keeper-burned by policy via `src/03_keeper_service.ts`, NOT a program PDA) |
-| **StakePool Fees** | `0%` deposit (`0/10000`) · `0%` epoch (`0/100`) · `0.50%` instant SOL withdrawal (`50/10000`) | Withdrawal fee remains inside `3X1zrKG6…`, raising backing NAV for remaining holders |
-| **Token-2022 Transfer Fee** | Dynamic on-chain (`olderTransferFee` / `newerTransferFee`) | Updated dynamically per epoch by on-chain dials; verify live via `spl-token display` |
-| **SOL Backing Split (Epoch `1102`, slot `476078697`)** | `22.3392 SOL` total (`NAV = 2.193248 SOL/toroSOL`, `+119.32%` since launch) | `18.7748 SOL` (`~84.0%`) gross `ReserveStake` (`18.7725 SOL` immediately withdrawable after rent) vs `3.5660 SOL` (`~16.0%`) Holosol (`MJnfCZPZ…`) VSA + activating TSA; keeper auto-delegation caps staked share at `<= 20%` |
+| **StakePool Fees (epoch 1122)** | `0%` deposit (`0/10000`) · `0%` epoch (`0/100`) · `0.22%` instant SOL/stake withdrawal (`22/10000`) | Withdrawal fee remains inside `3X1zrKG6…`, raising backing NAV for remaining holders. `src/config.ts` `INITIAL_WITHDRAWAL_FEE` `50/10000` is the deploy-time default, not the live fee |
+| **Token-2022 Transfer Fee** | newer `300` bps from epoch `1120`; older `100` bps from epoch `1117` | Updated dynamically per epoch by on-chain dials; verify live via `spl-token display` |
+| **SOL Backing (epoch `1122`, slot `485061703`)** | `20.370775422 SOL` total (`NAV = 3.320088408982 SOL/toroSOL`) | Pool supply `6135612343` matches mint supply. ReserveStake `FewUSFpS…` holds `210680854` lamports; live 200-byte rent is `844600`, so liquid reserve after rent is `209836254` lamports. Remaining backing is validator stake on `5s3vaj…` (`19157311703`) and `B1w6SZ…` (`1003627465`). See [`LIVE_SNAPSHOT.md`](./LIVE_SNAPSHOT.md) |
 
-### 2. Factory Launchpad Protocol (`toro-protocol` v2: `toroWtvp7DNVwSBp3RiYf3g8yydrmRUgmmvfHkwBbqG`)
+### 2. Factory Launchpad Protocol
 
-For net-new LST launches, recursive PR #694 appreciating wrappers, and PDA-held protocol-owned liquidity, see [`github.com/staccDOTsol/toro-protocol`](https://github.com/staccDOTsol/toro-protocol):
+Live Wave 4 program is `62sN5ruWpmEssLxmfwgvEPpsE9oAcUAhJgtWeDdNahHP` with programData `5BB2Q8MtChtNcJVX89NNoy7nTZtUwi4DtvXUgDKhK3Sb` present at the 2026-12-23 snapshot. Legacy `toroWtvp7DNVwSBp3RiYf3g8yydrmRUgmmvfHkwBbqG` remains an executable program account whose programData `4jGmdfREbvB4s4sfF8HD2JMnbbJBQ6TeE73j8YvZoYcw` is missing, so it is archive, not live execution. Historical factory notes below describe the earlier `toroWtvp` rollout. Source: [`github.com/staccDOTsol/toro-protocol`](https://github.com/staccDOTsol/toro-protocol).
 
 | Capability / Authority | Verified On-Chain State & Disclosure |
 |---|---|
@@ -70,7 +74,7 @@ For net-new LST launches, recursive PR #694 appreciating wrappers, and PDA-held 
 
 ## Delegation and Withdrawals
 
-NAV includes pool stake during activation and cooldown. A native `WithdrawSol` executes permissionlessly against the available `ReserveStake` balance after stake-account rent (`18.7725 SOL` liquid at slot `476078697` in Epoch `1102`). Deposits and cooled-down stake replenish that reserve, while swaps on Orca Whirlpools use each pool's market liquidity and price.
+NAV includes pool stake during activation and cooldown. A native `WithdrawSol` executes permissionlessly against the available `ReserveStake` balance after stake-account rent. At slot `485061703` the reserve held `210680854` lamports; live rent exemption for 200 bytes is `844600`, so liquid reserve after rent is `209836254` lamports. Most pool backing is currently in validator stake, not the reserve. Deposits and cooled-down stake replenish that reserve, while swaps on Orca Whirlpools use each pool's market liquidity and price. Orca SOL/toroSOL spot at the same snapshot was `3.425056` SOL per toroSOL, distinct from NAV `3.320088`.
 
 ## How the Flywheel Works
 
@@ -78,7 +82,7 @@ NAV includes pool stake during activation and cooldown. A native `WithdrawSol` e
                  +-----------------------------------+
                  |   Sanctum Stake Pool (SP12tWFx)   |
                  |  - WithdrawSol within available reserve|
-                 |  - Holosol validator delegation |
+                 |  - live validator stake         |
                  |  - NAV = totalLamports / supply   |
                  +-----------------+-----------------+
                                    |

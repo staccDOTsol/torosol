@@ -1,6 +1,12 @@
 # toroSOL On-Chain Receipts
 
-## Live `v2.2` + Fix Wave 1 Mainnet Snapshot (`2026-12-01T10:19:36Z`, Slot `476129481`, Epoch `1102`)
+## Current live snapshot (`2026-12-23T16:15:29Z`, slot `485061703`, epoch `1122`)
+
+See [`LIVE_SNAPSHOT.md`](./LIVE_SNAPSHOT.md) and [`live_snapshot.json`](./live_snapshot.json). Flagship NAV is `3.320088408982` SOL/toroSOL on `20.370775422` SOL backing. Live withdrawal fee is `22/10000`. Live pool validators are `5s3vajJvaAbabQvxFdiMfg14y23b2jvK6K2Mw4PYcYK` and `B1w6SZcyvjyp6zEyStcc8u9AxXAh2AbYvNzMmP9rRKE9`. Wave 4 program `62sN5ruWpmEssLxmfwgvEPpsE9oAcUAhJgtWeDdNahHP` has programData present. Legacy `toroWtvp`, `62c8`, BlenderVaults, BlenderVenue, and BlenderBinary program accounts remain executable while their programData accounts are missing. Remeasure at `2026-12-23T16:20:40Z` slot `485063152` confirmed the same flagship totals.
+
+The sections below are the historical `2026-12-01` epoch `1102` record and are not the current live state.
+
+## Historical `v2.2` + Fix Wave 1 Mainnet Snapshot (`2026-12-01T10:19:36Z`, Slot `476129481`, Epoch `1102`)
 
 Independently verifiable Solana mainnet proof snapshot generated directly from live RPC state at **slot `476129481`** (`2026-12-01T10:19:36.016Z`, Epoch `1102`).
 Machine-readable JSON: [`receipts.json`](./receipts.json).
