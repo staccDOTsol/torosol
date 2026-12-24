@@ -1,3 +1,4 @@
+import { RoundTripRisk } from './RoundTripRisk'
 import { byKnownDesc, derive, finiteOrNull, firstKnown, needsNewLook, show } from '../lib/nullable'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -388,6 +389,10 @@ export function DishCard({
         <MiniFloorSparkline pts={dish.sparkline} />
       </div>
 
+      <div className="cc-dish-sub" title={dish.latestActivitySignature ? `Confirmed transaction ${dish.latestActivitySignature}` : 'No confirmed activity observed'}>
+        {dish.latestActivitySlot ? `Last activity · #${dish.latestActivitySlot.toLocaleString('en-US')}` : 'Activity unavailable'}
+      </div>
+      <RoundTripRisk mint={dish.mint} amount={0.25} compact disabledReason={!dish.isLiveExecutable ? 'No executable trade route reported' : undefined} />
       <div className="cc-dish-foot">
         <span className="cc-fees">
           🔥 {fmtBpsPct(dish.transferFeeBps)} burn tax · {fmtBpsPct(dish.cookFeeBps)} in / {fmtBpsPct(dish.uncookFeeBps)} out
@@ -400,7 +405,7 @@ export function DishCard({
             onOpenCoin(dish.mint)
           }}
         >
-          Buy · 0.25 SOL
+          {dish.isLiveExecutable ? "Buy · 0.25 SOL" : "View · unavailable"}
         </button>
       </div>
     </div>
@@ -415,6 +420,8 @@ type ExploreFilterKey = 'all' | 'trending' | 'burn' | 'new'
 
 export function ExploreMenuView({
   dishes,
+  loading = false,
+  catalogAvailable = true,
   navSol,
   liveTicks = 0,
   initialTab = 'all',
@@ -424,6 +431,8 @@ export function ExploreMenuView({
   onGoLaunch,
 }: {
   dishes: LaunchpadDish[]
+  loading?: boolean
+  catalogAvailable?: boolean
   navSol: number | null
   liveTicks?: number
   initialTab?: ExploreFilterKey
@@ -533,11 +542,8 @@ export function ExploreMenuView({
       if (filter === 'trending') {
         return (b.isLiveExecutable ? 1 : 0) - (a.isLiveExecutable ? 1 : 0) || byKnownDesc(a.tvlSol, b.tvlSol) || byKnownDesc(a.boostPct, b.boostPct)
       }
-      // Default `all` tab: flagship toroSOL #1, then ALL live playable Fwd8W2RJ/62sN5ruW launches in Row 1-2 ABOVE archived coins!
-      const tier = (d: LaunchpadDish) => (d.isFlagship ? 3 : d.isLiveExecutable ? 2 : 1)
-      const tierDiff = tier(b) - tier(a)
-      if (tierDiff !== 0) return tierDiff
-      return byKnownDesc(a.boostPct, b.boostPct) || byKnownDesc(a.transferFeeBps, b.transferFeeBps) || b.createdSlot - a.createdSlot
+      // Identical to canonical Tokens: confirmed account activity first, never gain/flagship priority.
+      return byKnownDesc(a.latestActivitySlot, b.latestActivitySlot) || a.mint.localeCompare(b.mint)
     })
     return list
   }, [dishes, query, filter])
@@ -555,18 +561,18 @@ export function ExploreMenuView({
         <div className="cc-discover-hero-left">
           <span className="cc-chip">
             <i />
-            <span>live on solana · locked vault (no rug)</span>
+            <span>on Solana mainnet · vault-backed design</span>
           </span>
           <h1 className="cc-display cc-discover-h1">
             Up-only <i>Solana</i> coins.
           </h1>
           <p className="cc-discover-lead">
-            Every trade burns supply. The locked vault stays full. Floor only climbs.
+            Explore vault-backed tokens and their actual on-chain activity. Backing per token is distinct from market price.
           </p>
           <div className="cc-trust-pills">
-            <span>vault locked forever</span>
-            <span>every trade burns supply</span>
-            <span>redeem to SOL anytime</span>
+            <span>vault-backed design</span>
+            <span>configured trade burn</span>
+            <span>redemption subject to route availability</span>
           </div>
           <div className="cc-discover-ctas">
             <button
@@ -612,10 +618,10 @@ export function ExploreMenuView({
           <div className="cc-filter-pills" role="group" aria-label="Filter coins">
             {(
               [
-                ['all', 'all'],
-                ['trending', '🔥 trending'],
-                ['burn', '⚡ highest burn'],
-                ['new', '✨ new'],
+                ['all', 'Recent Activity'],
+                ['trending', 'Top TVL'],
+                ['burn', 'Highest Burn Tax'],
+                ['new', 'Newest Launches'],
               ] as const
             ).map(([key, label]) => (
               <button
@@ -679,7 +685,8 @@ export function ExploreMenuView({
         </div>
       )}
 
-      {/* LIVE COIN GRID */}
+      {/* Complete real catalog, including explicitly read-only assets. */}
+      <div className="cc-sh" style={{ marginTop: 18 }}><div><h2 className="cc-display cc-h2">Tokens ({dishes.length})</h2><div className="cc-label">{loading ? 'Loading complete catalog…' : !catalogAvailable ? 'Catalog unavailable · partial on-chain view' : 'Mainnet catalog · confirmed activity order by default'}</div></div></div>
       <div className="cc-menu">
         {filteredDishes.map((dish, idx) => (
           <DishCard
@@ -689,7 +696,7 @@ export function ExploreMenuView({
             onOpenCoin={(m) => onOpenCoin(m, { side: 'cook', amount: '0.25' })}
           />
         ))}
-        {filteredDishes.length === 0 && !pastedMintInfo && (
+        {!loading && filteredDishes.length === 0 && !pastedMintInfo && (
           <div className="cc-card cc-empty" style={{ gridColumn: '1 / -1' }}>
             <div style={{ font: '600 24px var(--cc-display)' }}>no live coin matches "{query}"</div>
             <button type="button" className="cc-btn p sm" onClick={onGoLaunch}>
@@ -1159,6 +1166,7 @@ export function CoinDetailView({
         </a>
       </div>
 
+      <RoundTripRisk mint={dish.mint} amount={side === 'cook' && amtNum > 0 ? amtNum : 0.25} baseMint={side === 'cook' && !isUnderlyingSol && !payWithSol ? dish.underlyingMint : CHAIN.WSOL_MINT} baseSymbol={side === 'cook' && !isUnderlyingSol && !payWithSol ? dish.rawSymbol : 'SOL'} disabledReason={!dish.isLiveExecutable ? 'No executable trade route reported' : undefined} />
       <div className="cc-coin-split">
         {/* LEFT COLUMN: LIVE BACKING CARD + STAIR-STEP SVG + FDA RECIPE FACTS */}
         <div className="cc-coin-left">
@@ -1177,7 +1185,7 @@ export function CoinDetailView({
               symbol={dish.isFlagship ? 'toroSOL' : dish.wrappedSymbol}
               rawSymbol={dish.rawSymbol}
               name={dish.name}
-              theme="cream"
+              theme="dark"
               defaultInterval={dish.isFlagship ? '15' : '1'}
               timeframes
             />
@@ -1209,11 +1217,11 @@ export function CoinDetailView({
             </div>
             <div className="cc-rule" />
             <div className="cc-label" style={{ color: 'var(--cc-ink)' }}>
-              in and out costs
+              wrap/unwrap fee-only cost (not max risk)
             </div>
             <div className="cc-rl-big">{show(dish.roundTripPct, (n) => `${n.toFixed(2)}%`)}</div>
             <div style={{ fontSize: 12, marginTop: 4 }}>
-              cook then uncook. backing must rise <b>{show(dish.breakEvenPct, (n) => `+${n.toFixed(2)}%`)}</b> to break even.
+              excludes swap, slippage, transfer and network costs. backing must rise <b>{show(dish.breakEvenPct, (n) => `+${n.toFixed(2)}%`)}</b> to break even.
             </div>
             <div className="cc-rule thin" />
             <div className="cc-rr">
@@ -1247,13 +1255,13 @@ export function CoinDetailView({
               <b>{fmtBpsPct(dish.creatorHarvestBps)}</b>
             </div>
             <div className="cc-label" style={{ color: 'var(--cc-ink)', marginTop: 12 }}>
-              what it guarantees
+              backing behavior
             </div>
             <div className="cc-rr">
               <span>
                 {dish.rawSymbol} per {dish.wrappedSymbol}
               </span>
-              <span className="ok">only rises ✓</span>
+              <span className="ok">designed to rise with burns</span>
             </div>
             <div className="cc-rr">
               <span>{dish.rawSymbol} dollar price</span>
@@ -1500,7 +1508,7 @@ export function CoinDetailView({
             {isArchivedReadOnly && (
               <div className="cc-receipt err" role="status">
                 <span>
-                  {liveQuote?.reason || 'Archived 62c8kgj1 vault (read-only). Cook a fresh 62sN5ruW wrapper in 1 click!'}
+                  {liveQuote?.reason || 'No executable trade route reported for this mint. Read-only view; you can configure a new wrapper.'}
                 </span>
               </div>
             )}
@@ -2111,6 +2119,7 @@ export function MyPlateView({
                     <div className="cc-dish-big">{show(h.redeemableRaw, fmtNum)}</div>
                     <div className="cc-dish-unit">redeemable {h.rawSymbol}</div>
                   </div>
+                  <RoundTripRisk mint={h.mint} compact />
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                     <button
                       type="button"

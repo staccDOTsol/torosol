@@ -62,6 +62,10 @@ export interface AssetScreenerItem {
   totalToroSolBurned: number
   creator: string
   createdSlot: number
+  latestActivitySlot: number | null
+  latestActivitySignature: string | null
+  latestActivityAt: number | null
+  latestActivitySource: string | null
   liveOnChain: boolean
   playableNow?: boolean
   imageUrl: string
@@ -174,6 +178,17 @@ function buildAllToroRigsList(): AssetsRigItem[] {
   return [...CORE_TORO_RIGS, ...polMeshRigs, ...bridgeRigs]
 }
 
+type ActivityReceipt = { slot: number; signature: string; blockTime: number | null; source: string }
+async function loadAssetActivity(store: ReturnType<typeof getIndexerStore>, assets: Array<{ mint: string }>) {
+  const mints = new Set(assets.map(a => a.mint))
+  const values = new Map<string, ActivityReceipt>()
+  for (const e of await store.getEvents({limit:500}).catch(() => [])) {
+    if (!mints.has(e.mint) || !e.sig || !Number.isSafeInteger(e.slot) || e.slot <= 0) continue
+    if (e.slot > (values.get(e.mint)?.slot ?? 0)) values.set(e.mint,{slot:e.slot,signature:e.sig,blockTime:e.blockTime||null,source:'indexed_event'})
+  }
+  return values
+}
+
 export async function handleGetAssets(
   env: WorkerEnv,
   filters?: { kind?: string | null; aggro?: string | null; sort?: string | null; q?: string | null; mint?: string | null },
@@ -184,7 +199,7 @@ export async function handleGetAssets(
   if (isolateAssetsCache && now - isolateAssetsCache.at < ASSETS_EDGE_TTL_MS) {
     basePayload = isolateAssetsCache.data
   } else {
-    const edgeUrl = 'https://torosol.fun/__internal_cache/assets_v33_playable_flag'
+    const edgeUrl = 'https://torosol.fun/__internal_cache/assets_v35_recent_activity_light'
     const edgeHit = await matchEdgeCache<AssetsApiResponse>(edgeUrl)
     if (edgeHit && edgeHit.updatedAt && now - Date.parse(edgeHit.updatedAt) < ASSETS_EDGE_TTL_MS) {
       isolateAssetsCache = { data: edgeHit, at: now }
@@ -421,6 +436,7 @@ export async function handleGetAssets(
       // Real trade closes only. NAV history is not a candle series, so `sparkline` stays empty here.
       const toroSpotSparkline = (sparkCandles?.candles ?? []).map((c) => c.close)
 
+      const activityByMint = await loadAssetActivity(store, liveAssetsList)
       const assets: AssetScreenerItem[] = await Promise.all(
         liveAssetsList.map(async (a) => {
           const navFloorSol = unknownNav.has(a.mint) ? null : finiteOrNull(a.navFloor)
@@ -484,6 +500,10 @@ export async function handleGetAssets(
             totalToroSolBurned: roundNum(a.totalToroSolBurned, 6),
             creator: a.creator,
             createdSlot: a.createdSlot,
+            latestActivitySlot: activityByMint.get(a.mint)?.slot ?? null,
+            latestActivityAt: activityByMint.get(a.mint)?.blockTime ?? null,
+            latestActivitySignature: activityByMint.get(a.mint)?.signature ?? null,
+            latestActivitySource: activityByMint.get(a.mint)?.source ?? null,
             liveOnChain: a.liveOnChain,
             playableNow,
             imageUrl: resolvedImg,
@@ -590,13 +610,9 @@ export async function handleGetAssets(
   // Apply optional query filters/sort cleanly on a shallow copy
   const kindFilter = (filters?.kind || 'all').toLowerCase()
   const aggroFilter = (filters?.aggro || 'all').toLowerCase()
-  const sortKey = (filters?.sort || 'climb').toLowerCase()
+  const sortKey = (filters?.sort || 'activity').toLowerCase()
   const q = (filters?.q || '').trim().toLowerCase()
   const mintExact = (filters?.mint || '').trim()
-
-  if (kindFilter === 'all' && aggroFilter === 'all' && !q && !mintExact && sortKey === 'climb') {
-    return basePayload
-  }
 
   let filtered = [...basePayload.assets]
   if (mintExact) {
@@ -628,7 +644,8 @@ export async function handleGetAssets(
     if (sortKey === 'tvl') return byKnownDesc(a.tvlSol, b.tvlSol)
     if (sortKey === 'burned') return b.totalToroSolBurned - a.totalToroSolBurned
     if (sortKey === 'new') return b.createdSlot - a.createdSlot
-    return byKnownDesc(a.floorGainPct, b.floorGainPct) || byKnownDesc(a.tvlSol, b.tvlSol)
+    if (sortKey === 'climb') return byKnownDesc(a.floorGainPct, b.floorGainPct) || byKnownDesc(a.tvlSol, b.tvlSol)
+    return byKnownDesc(a.latestActivitySlot, b.latestActivitySlot) || a.mint.localeCompare(b.mint)
   })
 
   return {

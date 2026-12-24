@@ -58,6 +58,8 @@ export interface LaunchpadDish {
   totalBurned: number
   totalToroSolBurned: number
   createdSlot: number
+  latestActivitySlot?: number | null
+  latestActivitySignature?: string | null
   creator: string
   pool: string
   wrapDepth: number
@@ -340,6 +342,8 @@ export function assetToDish(
     totalBurned: Number(a.totalBurned ?? 0),
     totalToroSolBurned: Number(a.totalToroSolBurned ?? 0),
     createdSlot: Number(a.createdSlot ?? 0),
+    latestActivitySlot: a.latestActivitySlot,
+    latestActivitySignature: a.latestActivitySignature,
     creator: a.creator || '',
     pool: a.torosolPool || '',
     wrapDepth: Math.max(1, Number(a.wrapDepth ?? 1)),

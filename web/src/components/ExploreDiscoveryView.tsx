@@ -12,6 +12,8 @@ import type {
   LaunchedAssetItem,
 } from '../lib/types'
 import { TokenAvatar } from './TokenAvatar'
+import { RoundTripRisk } from './RoundTripRisk'
+import { useTokenActivity } from '../hooks/useTokenActivity'
 import './ExploreDiscoveryView.css'
 
 function getAggroColor(preset: AggroPresetKey): string {
@@ -82,7 +84,7 @@ function AssetAvatar({ asset }: { asset: LaunchedAssetItem }) {
 
 export function ExploreDiscoveryView(props: ExploreDiscoveryViewProps) {
   const {
-    assets,
+    assets: rawAssets,
     loading,
     solUsd,
     sort,
@@ -95,6 +97,7 @@ export function ExploreDiscoveryView(props: ExploreDiscoveryViewProps) {
     onOpenSwap,
   } = props
 
+  const assets = useTokenActivity(rawAssets)
   const showFilterBar = assets.length > 12
 
   const filteredAssets = useMemo(() => {
@@ -113,7 +116,8 @@ export function ExploreDiscoveryView(props: ExploreDiscoveryViewProps) {
     })
 
     list.sort((a, b) => {
-      if (showFilterBar && sort === 'tvl') return byKnownDesc(a.tvlSol, b.tvlSol)
+      if (!showFilterBar || sort === 'activity') return byKnownDesc(a.latestActivitySlot, b.latestActivitySlot) || a.mint.localeCompare(b.mint)
+      if (sort === 'tvl') return byKnownDesc(a.tvlSol, b.tvlSol)
       if (showFilterBar && sort === 'burned') return (b.totalToroSolBurned || 0) - (a.totalToroSolBurned || 0)
       if (showFilterBar && sort === 'new') return (b.createdSlot || 0) - (a.createdSlot || 0)
       return byKnownDesc(computeFloorGainPct(a), computeFloorGainPct(b))
@@ -163,6 +167,7 @@ export function ExploreDiscoveryView(props: ExploreDiscoveryViewProps) {
           <div className="v2-filter-pills">
             {(
               [
+                { k: 'activity', l: 'Recent Activity' },
                 { k: 'climb', l: 'Top Gain' },
                 { k: 'tvl', l: 'Top TVL' },
                 { k: 'burned', l: 'Most Burned' },
@@ -241,6 +246,11 @@ export function ExploreDiscoveryView(props: ExploreDiscoveryViewProps) {
                   <FloorSpotSparkline asset={a} idSuffix={a.mint} />
                 </div>
 
+                <div className="d4-card-activity" title={a.latestActivitySignature ? `Confirmed transaction ${a.latestActivitySignature}` : 'No confirmed activity observed'}>
+                  <span>{a.mint.slice(0, 5)}…{a.mint.slice(-4)}</span>
+                  <span>{a.latestActivitySlot ? `Last activity · #${a.latestActivitySlot.toLocaleString('en-US')}` : 'Activity unavailable'}</span>
+                </div>
+                <RoundTripRisk mint={a.mint} amount={0.1} compact disabledReason={a.playableNow === false ? "No executable trade route reported" : undefined} />
                 <div className="d4-card-clean-foot">
                   <div className="d4-card-clean-stats">
                     <span>
@@ -256,6 +266,7 @@ export function ExploreDiscoveryView(props: ExploreDiscoveryViewProps) {
                     className="d4-open-btn"
                     onClick={(e) => {
                       e.stopPropagation()
+                      if (a.playableNow === false) { onSelectToken(a.mint, { action: 'trade' }); return }
                       if (onOpenSwap) {
                         onOpenSwap(CHAIN.WSOL_MINT, a.mint, '0.1')
                       } else {
@@ -263,7 +274,7 @@ export function ExploreDiscoveryView(props: ExploreDiscoveryViewProps) {
                       }
                     }}
                   >
-                    Buy
+                    {a.playableNow === false ? 'View' : 'Buy'}
                   </button>
                 </div>
               </div>

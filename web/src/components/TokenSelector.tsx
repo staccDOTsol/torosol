@@ -1,3 +1,4 @@
+import { RoundTripRisk } from './RoundTripRisk'
 import { byKnownDesc, derive, show, feePct } from '../lib/nullable'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -475,6 +476,7 @@ export function TokenSelector({
                             <span className="ts-row-dot" aria-hidden="true">·</span>
                             <span className="ts-row-mint mono">{shortAddr(opt.mint, 5)}</span>
                           </div>
+                          {opt.mint !== CHAIN.WSOL_MINT && <RoundTripRisk mint={opt.mint} compact />}
                         </div>
 
                         <div className="ts-row-right">

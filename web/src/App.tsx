@@ -1,3 +1,4 @@
+import { RoundTripRisk } from './components/RoundTripRisk'
 import { derive, show, feePct } from './lib/nullable'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -308,7 +309,7 @@ export function App() {
       const res = await fetch('/api/prepare-mint', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ payer: activeWallet.address, solAmount: num }),
+        body: JSON.stringify({ payer: activeWallet.address, solAmount: num, referrer: route.view === 'terminal' ? route.ref ?? undefined : undefined }),
       })
       const json = (await res.json()) as PrepareMintResponse & { error?: string }
       if (!res.ok) throw new Error(json.error || 'Could not prepare buy transaction')
@@ -528,65 +529,11 @@ export function App() {
     signAndBroadcast: wallet.signAndBroadcast,
   }
 
-  const isCreamForgeRoute = route.view === 'create'
-
   return (
     <FxContext.Provider value={false}>
       <SwapModalContext.Provider value={swapModalCtx}>
-      {isCreamForgeRoute ? (
-        <CreateLaunchpadView
-          initialMode={route.mode}
-          initialAggro={route.aggro}
-          initialUnderlying={route.underlying}
-          assets={indexer.assets}
-          rigs={indexer.rigs}
-          events={indexer.events}
-          walletAddress={wallet.connected?.address ?? null}
-          walletConnected={Boolean(wallet.connected)}
-          onOpenConnectWallet={() => {
-            pendingLaunchCbRef.current = null
-            setPendingWalletAction(null)
-            setShowWalletPicker(true)
-          }}
-          onConnectOneTap={wallet.connectOneTap}
-          onRequestWalletLaunch={(cb) => {
-            pendingLaunchCbRef.current = cb
-            setPendingWalletAction('launch')
-            setShowWalletPicker(true)
-          }}
-          onSignAndBroadcast={wallet.signAndBroadcast}
-          onSignAndBroadcastBatch={wallet.signAndBroadcastBatch}
-          onRefreshBalances={wallet.refreshBalances}
-          onRefreshAssets={indexer.refreshAll}
-          onSyncQuery={(patch) =>
-            navigate(
-              {
-                ...route,
-                mode: patch.mode ?? route.mode,
-                aggro: patch.aggro ?? route.aggro,
-                underlying: patch.underlying ?? route.underlying,
-              },
-              true,
-            )
-          }
-          onNavigateToken={(mint, opts) =>
-            navigate({
-              view: 'terminal',
-              mint,
-              tf: '15m',
-              action: opts?.action ?? 'trade',
-              ref: wallet.connected?.address ?? null,
-            })
-          }
-          onNavigateExplore={() =>
-            navigate({ view: 'explore', sort: 'new', kind: 'all', aggro: 'all', q: '' })
-          }
-          toroNavSol={navSol}
-          solUsd={solUsd}
-        />
-      ) : (
       <div className="arena-shell" data-fx="off">
-        {/* SINGLE-ROW CONSUMER HEADER: Brand + Links + Cream-Candy Wrap Forge Pill + Connect */}
+        {/* CANONICAL PRIMARY HEADER: shared by all routes */}
         <header className="hud-bar">
           <div className="hud-left">
             <a
@@ -625,20 +572,26 @@ export function App() {
                 Buy
               </button>
               <a
-                href="/wrap"
-                className="site-nav-btn cc-candy-nav"
+                href="/wrap/launch"
+                className={`site-nav-btn ${route.view === 'create' ? 'active' : ''}`}
                 style={{ textDecoration: 'none' }}
                 onClick={(e) => {
                   e.preventDefault()
-                  navigate({ view: 'create', mode: 'wrap', aggro: 'aggro', underlying: CHAIN.TORO_MINT })
+                  if (route.view === 'create') {
+                    window.history.pushState(null, '', '/wrap/launch')
+                    window.dispatchEvent(new PopStateEvent('popstate'))
+                  } else {
+                    navigate({ view: 'create', mode: 'wrap', aggro: 'aggro', underlying: CHAIN.TORO_MINT })
+                    window.history.replaceState(null, '', '/wrap/launch')
+                  }
                 }}
               >
-                wrap forge
+                Create
               </a>
               <button
                 type="button"
                 className={`site-nav-btn ${route.view === 'explore' ? 'active' : ''}`}
-                onClick={() => navigate({ view: 'explore', sort: 'climb', kind: 'all', aggro: 'all', q: '' })}
+                onClick={() => navigate({ view: 'explore', sort: 'activity', kind: 'all', aggro: 'all', q: '' })}
               >
                 <Compass size={13} />
                 Tokens
@@ -688,6 +641,7 @@ export function App() {
                 data-testid="header-how-btn"
                 title="Play interactive ?how tour"
                 onClick={() => {
+                  if (route.view === 'create') { window.dispatchEvent(new Event('torosol:wrap-how')); return }
                   setTermHowStep(0)
                   setTermHowOpen(true)
                   if (typeof window !== 'undefined') {
@@ -766,6 +720,7 @@ export function App() {
         </header>
 
         <main className="container">
+          {route.view === 'terminal' && (
           <X402GamesStrip
             state={state}
             liveSlot={live.liveSlot}
@@ -787,6 +742,7 @@ export function App() {
             mintErr={mintErr}
             walletConnected={Boolean(wallet.connected)}
             walletAddress={wallet.connected?.address ?? null}
+            refWallet={route.ref}
             walletName={wallet.connected?.name ?? null}
             onOpenWalletModal={() => {
               setPendingWalletAction(null)
@@ -795,6 +751,7 @@ export function App() {
             receipt={threeWayReceipt}
             slim={route.view !== 'terminal' || route.mint !== CHAIN.TORO_MINT}
           />
+          )}
 
           {live.error && (
             <div className="sim-box bad" style={{ marginBottom: 14 }}>
@@ -805,7 +762,60 @@ export function App() {
           {/* =============================================================== */}
           {/* ROUTE 1: TERMINAL & CHART (/ and /token/:mint)                  */}
           {/* =============================================================== */}
-          {route.view === 'terminal' ? (
+          {route.view === 'create' ? (
+            <CreateLaunchpadView
+              initialMode={route.mode}
+              initialAggro={route.aggro}
+              initialUnderlying={route.underlying}
+              assets={indexer.assets}
+              assetsLoading={indexer.assetsLoading}
+              assetsCatalogAvailable={indexer.assetsCatalogAvailable}
+              rigs={indexer.rigs}
+              events={indexer.events}
+              walletAddress={wallet.connected?.address ?? null}
+              walletConnected={Boolean(wallet.connected)}
+              onOpenConnectWallet={() => {
+                pendingLaunchCbRef.current = null
+                setPendingWalletAction(null)
+                setShowWalletPicker(true)
+              }}
+              onConnectOneTap={wallet.connectOneTap}
+              onRequestWalletLaunch={(cb) => {
+                pendingLaunchCbRef.current = cb
+                setPendingWalletAction('launch')
+                setShowWalletPicker(true)
+              }}
+              onSignAndBroadcast={wallet.signAndBroadcast}
+              onSignAndBroadcastBatch={wallet.signAndBroadcastBatch}
+              onRefreshBalances={wallet.refreshBalances}
+              onRefreshAssets={indexer.refreshAll}
+              onSyncQuery={(patch) =>
+                navigate(
+                  {
+                    ...route,
+                    mode: patch.mode ?? route.mode,
+                    aggro: patch.aggro ?? route.aggro,
+                    underlying: patch.underlying ?? route.underlying,
+                  },
+                  true,
+                )
+              }
+              onNavigateToken={(mint, opts) =>
+                navigate({
+                  view: 'terminal',
+                  mint,
+                  tf: '15m',
+                  action: opts?.action ?? 'trade',
+                  ref: wallet.connected?.address ?? null,
+                })
+              }
+              onNavigateExplore={() =>
+                navigate({ view: 'explore', sort: 'activity', kind: 'all', aggro: 'all', q: '' })
+              }
+              toroNavSol={navSol}
+              solUsd={solUsd}
+            />
+          ) : route.view === 'terminal' ? (
             <>
               <TerminalChartView
                 mint={route.mint}
@@ -899,6 +909,7 @@ export function App() {
                       </button>
                     </div>
 
+                    <RoundTripRisk mint={mintSubTab === 'mint' ? CHAIN.TORO_MINT : CHAIN.WSOL_MINT} baseMint={mintSubTab === 'mint' ? CHAIN.WSOL_MINT : CHAIN.TORO_MINT} baseSymbol={mintSubTab === 'mint' ? 'SOL' : 'toroSOL'} amount={mintSubTab === 'mint' ? solAmtNum : redeemAmtNum} compact />
                     {mintSubTab === 'mint' ? (
                       <>
                         <div className="d4-input-card">
@@ -1462,7 +1473,6 @@ export function App() {
           </footer>
         </main>
       </div>
-      )}
 
       <SwapModal
         open={swapModal.open}
@@ -1498,7 +1508,7 @@ export function App() {
         typeof document !== 'undefined' &&
         createPortal(
           <div
-            className={`d4-wallet-modal-backdrop ${isCreamForgeRoute ? 'cc-modal-theme' : ''}`}
+            className="d4-wallet-modal-backdrop"
             role="dialog"
             aria-modal="true"
             aria-label="Choose Solana Wallet"
@@ -1516,7 +1526,7 @@ export function App() {
             >
               <div className="d4-wallet-modal-head">
                 <div className="d4-wallet-modal-title">
-                  <Wallet size={16} style={{ color: isCreamForgeRoute ? '#F06292' : 'var(--gold)' }} />
+                  <Wallet size={16} style={{ color: 'var(--gold)' }} />
                   <span>{wallet.connected ? 'Switch Solana Wallet' : 'Choose Solana Wallet'}</span>
                 </div>
                 <button

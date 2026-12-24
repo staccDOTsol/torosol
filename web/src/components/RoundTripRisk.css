@@ -1,0 +1,6 @@
+.roundtrip-risk{display:flex;flex-direction:column;gap:3px;min-width:0;margin:8px 0;padding:8px 10px;border:1px solid rgba(255,184,0,.22);border-radius:8px;background:rgba(255,184,0,.035);font-size:12px;line-height:1.35;text-align:left;white-space:normal;color:inherit}
+.roundtrip-risk strong{font-size:11px;color:#ffb800;letter-spacing:.02em}
+.roundtrip-risk .risk-value{color:#ffb800;font-weight:650}
+.roundtrip-risk .risk-unavailable{color:#b3bac6}
+.roundtrip-risk small{font-size:10px;color:#a1a8b5;line-height:1.3}
+.roundtrip-risk.compact{padding:4px 6px;margin:4px 0;font-size:10px}

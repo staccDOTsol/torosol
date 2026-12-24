@@ -973,6 +973,7 @@ export interface ArenaOgData {
   rigsCount: number | null
   activePools: number | null
   burntToroSol: number | null
+  burnsIndexedOnly?: boolean
   transferFeeBps: number | null
   sparkline: number[]
 }
@@ -1015,16 +1016,16 @@ export async function renderArenaOgPng(data: ArenaOgData): Promise<Uint8Array> {
 
   // Right live floor curve card
   drawFloorChart(s, 646, 114, 510, 340, data.sparkline, C_EMERALD, {
-    title: 'LIVE FLOOR CURVE',
+    title: 'OBSERVED NAV HISTORY',
     rightLabel: `${num(data.navSol, (n) => n.toFixed(4))} SOL`,
-    bottomLeft: '1.0000 SOL GENESIS',
-    bottomRight: 'UP-ONLY ATH',
+    bottomLeft: 'FIRST OBSERVED',
+    bottomRight: 'LATEST OBSERVED',
   })
 
   drawKpiRow(s, [
     { label: 'TOTAL VALUE LOCKED', value: `${num(data.tvlSol, (n) => n.toFixed(2))} SOL`, sub: '100% Native Staked' },
     { label: 'KINGMAKER RIGS', value: `${num(data.rigsCount, String)}+ RIGS`, sub: `${num(data.activePools, String)} Active Pools`, accent: C_GOLD },
-    { label: 'BURNT toroSOL', value: num(data.burntToroSol, (n) => n.toFixed(2)), sub: 'Permanent Floor Lift', accent: C_CRIMSON },
+    { label: data.burnsIndexedOnly ? 'INDEXED toroSOL BURNS' : 'BURNT toroSOL', value: num(data.burntToroSol, (n) => n.toFixed(2)), sub: data.burnsIndexedOnly ? 'Indexed Events Only' : 'Permanent Floor Lift', accent: C_CRIMSON },
     { label: '24H POOL VOLUME', value: fmtCompactUsd(data.vol24hUsd), sub: 'SOL / toroSOL on-chain', accent: C_CYAN },
   ])
 

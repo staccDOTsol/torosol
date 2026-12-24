@@ -13,7 +13,7 @@ import type {
 
 const VALID_TF = new Set<CandleTimeframe>(['1m', '5m', '15m', '1h', '4h', '1d'])
 const VALID_ACTION = new Set<TokenActionKey>(['trade', 'mint', 'wrap', 'crank'])
-const VALID_SORT = new Set<ExploreSortKey>(['climb', 'tvl', 'burned', 'new'])
+const VALID_SORT = new Set<ExploreSortKey>(['activity', 'climb', 'tvl', 'burned', 'new'])
 const VALID_KIND = new Set<ExploreKindFilter>(['all', 'lst', 'wrap'])
 const VALID_AGGRO = new Set<ExploreAggroFilter>(['all', 'chill', 'balanced', 'aggro'])
 const VALID_FLEET_VIEW = new Set<FleetViewKey>(['map', 'heatmap', 'dials', 'pol'])
@@ -74,7 +74,7 @@ export function parseRouteFromLocation(loc?: { pathname: string; search: string;
   }
 
   if (pathname === '/explore' || legacyTab === 'explore') {
-    const sortRaw = (params.get('sort') || 'climb').toLowerCase() as ExploreSortKey
+    const sortRaw = (params.get('sort') || 'activity').toLowerCase() as ExploreSortKey
     const kindRaw = (params.get('kind') || 'all').toLowerCase() as ExploreKindFilter
     const aggroRaw = (params.get('aggro') || 'all').toLowerCase()
     const aggroNorm: ExploreAggroFilter =
@@ -85,7 +85,7 @@ export function parseRouteFromLocation(loc?: { pathname: string; search: string;
           : 'all'
     return {
       view: 'explore',
-      sort: VALID_SORT.has(sortRaw) ? sortRaw : 'climb',
+      sort: VALID_SORT.has(sortRaw) ? sortRaw : 'activity',
       kind: VALID_KIND.has(kindRaw) ? kindRaw : 'all',
       aggro: aggroNorm,
       q: (params.get('q') || '').slice(0, 80),
@@ -183,7 +183,7 @@ export function serializeRoute(route: AppRoute): string {
   }
 
   if (route.view === 'explore') {
-    if (route.sort !== 'climb') qs.set('sort', route.sort)
+    if (route.sort !== 'activity') qs.set('sort', route.sort)
     if (route.kind !== 'all') qs.set('kind', route.kind)
     if (route.aggro !== 'all') qs.set('aggro', route.aggro)
     if (route.q.trim()) qs.set('q', route.q.trim())

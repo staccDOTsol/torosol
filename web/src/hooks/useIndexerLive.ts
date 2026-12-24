@@ -125,7 +125,11 @@ export function useIndexerLive(args: {
     try {
       const data = await fetchAssets(signal)
       if (data) {
-        setAssetsRes(data)
+        setAssetsRes((prev) => ({ ...data, assets: data.assets.map((a) => {
+          const prior = prev?.assets.find((p) => p.mint === a.mint)
+          return prior?.latestActivitySlot != null && (a.latestActivitySlot == null || prior.latestActivitySlot > a.latestActivitySlot)
+            ? { ...a, latestActivitySlot: prior.latestActivitySlot, latestActivityAt: prior.latestActivityAt, latestActivitySignature: prior.latestActivitySignature, latestActivitySource: prior.latestActivitySource } : a
+        }) }))
         if (data.totalBurntToroSol > 0) {
           setTotalBurntToroSol((prev) => Math.max(prev, data.totalBurntToroSol))
         }
@@ -199,6 +203,7 @@ export function useIndexerLive(args: {
             if (exists) return prev
             return [{ ...item, isNew: true }, ...prev].slice(0, 120)
           })
+          if (item.slot > 0 && item.sig && item.mint) setAssetsRes((prev) => prev ? { ...prev, assets: prev.assets.map((a) => a.mint === item.mint && item.slot > (a.latestActivitySlot ?? 0) ? { ...a, latestActivitySlot: item.slot, latestActivityAt: item.blockTime || null, latestActivitySignature: item.sig, latestActivitySource: 'indexed_event' } : a) } : prev)
           if (item.toroBurned > 0) {
             setTotalBurntToroSol((v) => v + item.toroBurned)
             setTotalBurnsCount((c) => c + 1)
@@ -214,7 +219,7 @@ export function useIndexerLive(args: {
           setAssetsRes((prev) => {
             const list = prev?.assets ?? []
             const idx = list.findIndex((a) => a.mint === item.mint)
-            const nextAssets = idx >= 0 ? list.map((a, i) => (i === idx ? item : a)) : [item, ...list]
+            const nextAssets = idx >= 0 ? list.map((a, i) => (i !== idx ? a : a.latestActivitySlot != null && (item.latestActivitySlot == null || a.latestActivitySlot > item.latestActivitySlot) ? { ...item, latestActivitySlot: a.latestActivitySlot, latestActivityAt: a.latestActivityAt, latestActivitySignature: a.latestActivitySignature, latestActivitySource: a.latestActivitySource } : item)) : [item, ...list]
             return {
               updatedAt: new Date().toISOString(),
               totalToroRigs: prev?.totalToroRigs ?? 0,
@@ -382,6 +387,7 @@ export function useIndexerLive(args: {
     assets,
     rigs: assetsRes?.rigs ?? [],
     assetsLoading,
+    assetsCatalogAvailable: Boolean(assetsRes),
     totalToroRigs,
     streamStatus,
     refreshAll: () => {

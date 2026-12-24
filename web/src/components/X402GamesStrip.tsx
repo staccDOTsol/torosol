@@ -1,3 +1,5 @@
+import { ReferralProgram } from './ReferralProgram'
+import { RoundTripRisk } from './RoundTripRisk'
 import { derive, firstKnown, show, feePct } from '../lib/nullable'
 import { useEffect, useMemo, useState } from 'react'
 import { Check, Copy, ExternalLink, Flame, Radio, Share2, ShieldCheck, Sparkles, Terminal, Zap } from 'lucide-react'
@@ -56,6 +58,7 @@ interface X402GamesStripProps {
   mintErr?: string | null
   walletConnected: boolean
   walletAddress?: string | null
+  refWallet?: string | null
   walletName?: string | null
   onOpenWalletModal?: () => void
   receipt?: ThreeWayReceipt | null
@@ -109,6 +112,7 @@ export function X402GamesStrip({
   mintErr,
   walletConnected,
   walletAddress,
+  refWallet,
   walletName,
   onOpenWalletModal,
   receipt,
@@ -561,6 +565,8 @@ export function X402GamesStrip({
         {!slim && amountChips}
         {!slim && mintButton}
         {receiptPill}
+        <RoundTripRisk mint={CHAIN.TORO_MINT} amount={parsedSol} compact={slim} />
+        {!slim && <ReferralProgram currentFee={typeof state?.backing.solReferralFeePct === 'number' && typeof state?.backing.solDepositFeeBps === 'number' ? { sharePct: state.backing.solReferralFeePct, depositFeeBps: state.backing.solDepositFeeBps } : null} wallet={walletAddress} referrer={refWallet} onConnect={onOpenWalletModal} />}
         {!slim && (
           <>
             <p className="x402-phone-fees">
@@ -624,6 +630,8 @@ export function X402GamesStrip({
 
       {/* LIVE 3-WAY RECEIPT PILL ON CTA ACTION */}
       {receiptPill}
+      <RoundTripRisk mint={CHAIN.TORO_MINT} amount={parsedSol} />
+      <ReferralProgram currentFee={typeof state?.backing.solReferralFeePct === 'number' && typeof state?.backing.solDepositFeeBps === 'number' ? { sharePct: state.backing.solReferralFeePct, depositFeeBps: state.backing.solDepositFeeBps } : null} wallet={walletAddress} referrer={refWallet} onConnect={onOpenWalletModal} />
 
 {/* 1-LINE 3-WAY SYNC BAR: ON-CHAIN · x402 · PULSE */}
       {syncBar}

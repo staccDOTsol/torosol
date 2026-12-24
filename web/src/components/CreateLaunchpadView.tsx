@@ -13,6 +13,7 @@ import {
 import { CHAIN, shortAddr } from '../lib/constants'
 import { isLikelyPubkey } from '../lib/router'
 import { useAnimatedNumber } from '../hooks/usePulseSse'
+import { useTokenActivity } from '../hooks/useTokenActivity'
 import type { ConnectedWallet, CreateLaunchpadViewProps, FeeLeverModeKey } from '../lib/types'
 import {
   announceWrapEvent,
@@ -34,7 +35,7 @@ import {
   KitchensView,
   LaunchpadStatsStrip,
   LiveActivityTape,
-  MobileTabbar,
+
   MyPlateView,
   TokenDot,
 } from './WrapLaunchpadViews'
@@ -436,12 +437,12 @@ function PotScene({
             className="cc-story-line"
             d="M40 330 H90 V298 H150 V262 H200 V240 H215 V196 H275 V150 H320 V120 H345 V90 H390"
             fill="none"
-            stroke="#F06292"
+            stroke="var(--emerald)"
             strokeWidth="6"
             strokeLinejoin="round"
             strokeLinecap="round"
           />
-          <circle cx="390" cy="90" r="9" fill="#F06292" />
+          <circle cx="390" cy="90" r="9" fill="var(--emerald)" />
           <text x="40" y="370" className="cc-chart-txt">per {wrapSym}, over time</text>
         </svg>
       )}
@@ -470,17 +471,17 @@ function StairFloorChart({ baseSym, wrapSym, targetRatio }: { baseSym: string; w
       className="cc-stair-svg"
       viewBox={`0 0 ${W} ${H}`}
       role="img"
-      aria-label={`${baseSym} per ${wrapSym}: 1.00 start to ${targetRatio.toFixed(2)} at 10x volume`}
+      aria-label={`Hypothetical configuration projection: ${baseSym} per ${wrapSym}, 1.00 start to ${targetRatio.toFixed(2)} at 10x volume`}
     >
       <line x1={pad} y1={y(1)} x2={x3} y2={y(1)} stroke="#C2A98E" strokeDasharray="4 6" />
       <text x="0" y={y(1) + 4} className="cc-chart-txt">1.00</text>
       <text x="0" y={Math.max(14, y(targetRatio) + 4)} className="cc-chart-txt">
         {targetRatio.toFixed(2)}
       </text>
-      <path d={d} fill="none" stroke="#F06292" strokeWidth="3.5" strokeLinejoin="round" strokeLinecap="round" />
-      <circle cx={x3} cy={y(targetRatio)} r="5.5" fill="#F06292" />
+      <path d={d} fill="none" stroke="var(--emerald)" strokeWidth="3.5" strokeLinejoin="round" strokeLinecap="round" />
+      <circle cx={x3} cy={y(targetRatio)} r="5.5" fill="var(--emerald)" />
       <text x={x0} y={H - 4} className="cc-chart-txt">launch 1:1</text>
-      <text x={x2 - 18} y={H - 4} className="cc-chart-txt">0 drops</text>
+      <text x={x2 - 18} y={H - 4} className="cc-chart-txt">modeled path</text>
       <text x={x3 - 48} y={H - 4} className="cc-chart-txt">10x vol</text>
     </svg>
   )
@@ -491,6 +492,8 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
     initialMode,
     initialUnderlying,
     assets = [],
+    assetsLoading = false,
+    assetsCatalogAvailable = true,
     rigs = [],
     events = [],
     walletAddress,
@@ -559,13 +562,22 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
     )
   }, [assets, wrapStream.navSol, wrapStream.freshMints, toroNavSol])
 
+  // Directory must include the complete real catalog; execution eligibility is separate.
+  // Only run activity network lookups while the directory is mounted.
+  const directoryAssets = useTokenActivity(subRoute.tab === 'explore' ? assets : [])
+  const directoryDishes = useMemo(() => directoryAssets.map((a) =>
+    assetToDish(a, firstKnown(wrapStream.navSol, toroNavSol), wrapStream.freshMints),
+  ), [directoryAssets, wrapStream.navSol, toroNavSol, wrapStream.freshMints])
+  const allDishes = useMemo(() => assets.map((a) =>
+    assetToDish(a, firstKnown(wrapStream.navSol, toroNavSol), wrapStream.freshMints),
+  ), [assets, wrapStream.navSol, toroNavSol, wrapStream.freshMints])
   const matchedLiveDish = useMemo(() => {
     if (!subRoute.mint) return liveDishes[0] ?? null
     return (
-      liveDishes.find((d) => d.mint === subRoute.mint || d.mint.startsWith(subRoute.mint!)) ??
+      allDishes.find((d) => d.mint === subRoute.mint || d.mint.startsWith(subRoute.mint!)) ??
       null
     )
-  }, [liveDishes, subRoute.mint])
+  }, [liveDishes, allDishes, subRoute.mint])
 
   // Direct on-chain resolver for newly launched / Fwd8W2RJ / uncached coins on /wrap/coin/:mint
   // NEVER silently falls back to flagship toroSOL!
@@ -784,6 +796,12 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
       }
     }
   }, [])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined
+    window.addEventListener('torosol:wrap-how', openHowTour)
+    return () => window.removeEventListener('torosol:wrap-how', openHowTour)
+  }, [openHowTour])
 
   const closeHowTour = useCallback(() => {
     setHowTourOpen(false)
@@ -1399,29 +1417,9 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
       data-live-slot={wrapStream.slot}
       data-wrap-tab={subRoute.tab}
     >
-      <div className="cc-bg" aria-hidden="true" />
-
-      {/* STICKY FROSTED-CREAM HEADER */}
-      <header className="cc-header">
-        <div className="cc-wrap cc-nav">
-          <a
-            href="/wrap"
-            className="cc-logo"
-            onClick={(e) => {
-              e.preventDefault()
-              goSubRoute({ tab: 'explore' })
-            }}
-          >
-            <svg width="34" height="34" viewBox="0 0 34 34" aria-hidden="true">
-              <circle cx="13" cy="10" r="5" fill="#FFC93C" stroke="#C48F12" strokeWidth="1.5" />
-              <rect x="18" y="6" width="8" height="8" rx="2.5" fill="#F06292" />
-              <path d="M3 15h28c0 9-6 15-14 15S3 24 3 15z" fill="#B8EFD4" stroke="#3A2418" strokeWidth="2.5" strokeLinejoin="round" />
-            </svg>
-            <b>toroSOL</b>
-            <em>up-only coins</em>
-          </a>
-
-          <nav className="cc-links" aria-label="Launchpad navigation">
+      {/* Wrap-specific views remain reachable under the shared site header. */}
+      <div className="cc-wrap cc-secondary-nav">
+        <nav className="cc-links" aria-label="Launchpad navigation">
             <a
               href="/wrap"
               className={subRoute.tab === 'explore' || subRoute.tab === 'coin' ? 'on' : ''}
@@ -1482,42 +1480,7 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
             </a>
           </nav>
 
-          <div className="cc-navr">
-            <div className="cc-how-group">
-              <button
-                type="button"
-                className="cc-how-pill"
-                aria-label="Interactive page tour"
-                title="Play interactive ?how tour on this page"
-                data-testid="header-how-btn"
-                onClick={openHowTour}
-              >
-                ? how
-              </button>
-              <button
-                type="button"
-                className="cc-how-copy"
-                aria-label="Copy ?how tour link"
-                title="Copy shareable ?how tour link"
-                data-testid="header-copy-how-btn"
-                onClick={() => copyText(buildCurrentHowShareUrl(1), 'copied ?how!')}
-              >
-                <Copy size={11} />
-                <span>link ?how</span>
-              </button>
-            </div>
-
-            <button
-              type="button"
-              className="cc-btn p sm"
-              onClick={onOpenConnectWallet}
-            >
-              <Wallet size={13} />
-              <span>{walletConnected && walletAddress ? shortAddr(walletAddress, 4) : 'connect'}</span>
-            </button>
-          </div>
-        </div>
-      </header>
+      </div>
 
       {/* REALTIME CREAM-CANDY LIVE ACTIVITY TAPE (500ms SSE) */}
       <LiveActivityTape
@@ -1532,7 +1495,9 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
       {/* VIEW ROUTER: DISCOVER DEFAULT (/wrap), LAUNCH (/wrap/launch), COIN, KITCHENS, PLATE */}
       {subRoute.tab === 'explore' ? (
         <ExploreMenuView
-          dishes={liveDishes}
+          dishes={directoryDishes}
+          loading={assetsLoading}
+          catalogAvailable={assetsCatalogAvailable}
           navSol={animNav}
           liveTicks={wrapStream.ticks}
           initialTab={subRoute.exploreTab}
@@ -1637,7 +1602,7 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
         />
       ) : (
       /* LAUNCH CREATOR STUDIO (/wrap/launch) */
-      <main className="cc-wrap cc-main" data-testid="wrap-launch-view">
+      <section className="cc-wrap cc-main" data-testid="wrap-launch-view">
         <div className="cc-forge-grid">
           {/* LEFT COLUMN: COIN PICKER, PIC/GIF + IDENTITY + SOCIALS, 6 WIDE VIBES, COLLAPSED KNOBS, 1 CTA */}
           <div className="cc-left-col">
@@ -1648,7 +1613,7 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
               <div className="cc-chip-row">
                 <span className="cc-chip">
                   <i />
-                  <span>live on solana · locked vault (no rug)</span>
+                  <span>on Solana mainnet · vault-backed design</span>
                 </span>
                 <button
                   type="button"
@@ -1663,7 +1628,7 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
                 make any coin <i>up-only</i>.
               </h1>
               <p className="cc-lead">
-                wrap any coin. every trade burns supply. price floor only climbs.
+                Configure a vault-backed token and its fees. Backing-per-token and market price are different measures.
               </p>
             </div>
 
@@ -2471,9 +2436,9 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
           <div className="cc-right-col">
             <div className="cc-card cc-pot-card">
               <div className="cc-pot-card-top">
-                <span className="cc-label">live floor preview</span>
+                <span className="cc-label">configuration projection (not live)</span>
                 <span className="cc-up-pill" data-testid="forge-lift-10x">
-                  +{animLift10x.toFixed(2)}% @ 10x vol
+                  modeled +{animLift10x.toFixed(2)}% @ 10x vol
                 </span>
               </div>
               <PotScene
@@ -2486,9 +2451,9 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
                 targetRatio={liveStats.projectedRatio10x}
               />
               <div className="cc-trust-pills" style={{ marginTop: 48, justifyContent: 'center' }}>
-                <span>vault locked forever</span>
-                <span>every trade burns supply</span>
-                <span>redeem to SOL anytime</span>
+                <span>vault-backed design</span>
+                <span>configured trade burn</span>
+                <span>redemption subject to route availability</span>
               </div>
             </div>
 
@@ -2525,7 +2490,7 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
                 <div className="cc-rl-big" data-testid="forge-round-trip">
                   {animRoundTrip.toFixed(2)}%
                 </div>
-                <span className="cc-up-pill">+{animLift10x.toFixed(1)}% @ 10x</span>
+                <span className="cc-up-pill">modeled +{animLift10x.toFixed(1)}% @ 10x</span>
               </div>
               <div className="cc-rl-be">
                 buy then sell. floor must climb <b>+{animBreakEven.toFixed(2)}%</b> to break even.
@@ -2568,13 +2533,13 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
               </div>
 
               <div className="cc-label" style={{ color: 'var(--cc-ink)', marginTop: 12 }}>
-                what it guarantees
+                modeled backing behavior
               </div>
               <div className="cc-rr">
                 <span>
                   {baseSym} per {wrapSymClean}
                 </span>
-                <span className="ok">only rises ✓</span>
+                <span className="ok">designed to rise with burns</span>
               </div>
               <div className="cc-rr">
                 <span>{baseSym} dollar price</span>
@@ -2590,7 +2555,7 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
               </div>
 
               <p>
-                floor = vault balance / circulating supply (~0.04 SOL Solana account rent + 0.005 SOL toroSOL burn). 10x lift models 1x entry/exit plus 10x trade turnover. Non-custodial, vault locked on Solana.
+                floor = vault balance / circulating supply (~0.04 SOL Solana account rent + 0.005 SOL toroSOL burn). 10x lift models 1x entry/exit plus 10x assumed trade turnover. This is configuration math, not observed history or a return forecast. Backing asset price, execution, liquidity and program risks remain.
               </p>
             </div>
           </div>
@@ -2616,18 +2581,12 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
             ))}
           </div>
         </section>
-      </main>
+      </section>
       )}
 
-      {/* MOBILE BOTTOM TABBAR (verbatim WE ALL EAT.html 1-thumb nav) */}
-      <MobileTabbar
-        activeTab={subRoute.tab}
-        onSelectTab={(tab) => goSubRoute({ tab })}
-      />
-
-      <footer className="cc-footer">
+      <section className="cc-footer" aria-label="Wrap program and API links">
         <div className="cc-wrap cc-footer-in">
-          <span>solana mainnet · 62sN5ruW · your coins, your call</span>
+          <span>Solana mainnet · Wrap protocol</span>
           <button
             type="button"
             className="cc-ca"
@@ -2646,7 +2605,7 @@ export function CreateLaunchpadView(props: CreateLaunchpadViewProps) {
             </a>
           </span>
         </div>
-      </footer>
+      </section>
 
       {/* INTERACTIVE 8-STEP STORY OVERLAY */}
       {storyOpen && (

@@ -1,8 +1,8 @@
-import { syncPoolTrades } from '../functions/api/_poolTrades'
+import { syncPoolTrades, fetchPoolVolume24h } from '../functions/api/_poolTrades'
 import { feePct, byKnownDesc, derive, finiteOrNull, show } from './lib/nullable'
 import { blenderStream } from '../functions/api/_blenderStream'
 import { ALLOWED_TORO_FUNNEL_KEYS, getToroFunnelSnapshot } from '../functions/api/_funnel'
-import { ADDR, base64ToBytes, jsonResponse, parseStakePool, rpcCall, type WorkerEnv } from '../functions/api/_shared'
+import { ADDR, base64ToBytes, jsonResponse, parseStakePool, parseMintT22, rpcCall, type WorkerEnv } from '../functions/api/_shared'
 import { escapeHtmlAttr, injectOgTagsIntoHtml, type OgMetaTags } from '../functions/api/_ogInject'
 import {
   getIndexerStore,
@@ -46,6 +46,7 @@ import * as prepareCreatorAction from '../functions/api/prepare-creator-action'
 import * as prepareLp from '../functions/api/prepare-lp'
 import * as prepareMint from '../functions/api/prepare-mint'
 import * as prepareRoute from '../functions/api/prepare-route'
+import * as referrals from '../functions/api/referrals'
 import * as prepareWrapTrade from '../functions/api/prepare-wrap-trade'
 import * as rpcProxy from '../functions/api/rpc'
 import * as rpcHealth from '../functions/api/rpc-health'
@@ -117,6 +118,7 @@ const API_ROUTES: Record<string, RouteEntry> = {
   '/api/ws': { GET: ws.onRequestGet },
   '/api/tx': { GET: tx.onRequestGet },
   '/api/send-tx': { POST: sendTx.onRequestPost, OPTIONS: sendTx.onRequestOptions },
+  '/api/referrals': { GET: referrals.onRequestGet },
   '/api/prepare-mint': { POST: prepareMint.onRequestPost, OPTIONS: prepareMint.onRequestOptions },
   '/api/prepare-burn': {
     GET: prepareBurn.onRequestGet,
@@ -1322,12 +1324,13 @@ async function fetchLiveFleetPayload(
   request: Request,
   env: Env,
   ctx: ExecutionContext,
+  timeoutMs = 3_000,
 ): Promise<Record<string, any> | null> {
   try {
     const fakeReq = new Request(new URL('/api/fleet', request.url).toString(), { method: 'GET' })
     const res = await withTimeout(
       Promise.resolve(fleet.onRequestGet(buildContext(fakeReq, env, ctx, '/api/fleet', {}))),
-      3_000,
+      timeoutMs,
       null as Response | null,
     )
     if (!res || !res.ok) return null
@@ -1335,6 +1338,41 @@ async function fetchLiveFleetPayload(
   } catch {
     return null
   }
+}
+
+// Arena OG must not depend on the entire assets screener for unrelated metrics.
+// Only timestamped observed reserve NAV samples, never market candles or a synthetic curve.
+function arenaNavHistory(raw: unknown): number[] {
+  if (!Array.isArray(raw)) return []
+  const pts = new Map<number, number>()
+  for (const p of raw) {
+    const time = typeof p?.ts === 'string' ? Date.parse(p.ts) : NaN
+    const nav = finiteOrNull(p?.navSol)
+    if (Number.isFinite(time) && time <= Date.now() && nav !== null && nav > 0) pts.set(time, nav)
+  }
+  return realSparkline([...pts.entries()].sort((a, b) => a[0] - b[0]).map(([, n]) => n))
+}
+
+async function readArenaT22Fee(env: WorkerEnv): Promise<number | null> {
+  const [mint, epoch] = await Promise.all([
+    rpcCall<{ value: { data?: [string, string] } | null }>(env, 'getAccountInfo', [ADDR.TORO_MINT, { encoding: 'base64', commitment: 'confirmed' }]),
+    rpcCall<{ epoch: number }>(env, 'getEpochInfo', [{ commitment: 'confirmed' }]),
+  ])
+  const raw = mint?.value?.data?.[0]
+  return raw ? parseMintT22(base64ToBytes(raw), finiteOrNull(epoch?.epoch)).transferFeeBps : null
+}
+
+async function readIndexedToroBurnsForOg(env: WorkerEnv): Promise<number | null> {
+  // Exact aggregate actually indexed, not INITIAL_TOROSOL_ASSET baseline.
+  const row = await env.TORO_DB?.prepare(
+    'SELECT SUM(toro_burned) AS burned, COUNT(*) AS n FROM protocol_events WHERE toro_burned > 0'
+  ).first<{ burned: number; n: number }>()
+  return row && Number(row.n) > 0 ? finiteOrNull(row.burned) : null
+}
+
+function freshOgFleet(data: Record<string, any> | null): boolean {
+  const age = Date.now() - Date.parse(data?.onChainHydratedAt || '')
+  return data?.source === 'onchain-live' && Number.isFinite(age) && age >= 0 && age < 15 * 60_000
 }
 
 async function handleOgPngRoute(
@@ -1348,7 +1386,8 @@ async function handleOgPngRoute(
 
   // Edge cache check via caches.default (60s TTL, zero KV writes)
   const cacheStorage = (globalThis as unknown as { caches?: { default?: Cache } }).caches?.default
-  const cacheKey = new Request(new URL(normalized, 'https://torosol.fun').toString(), { method: 'GET' })
+  const cachePath = normalized === '/api/og/arena.png' ? normalized + '?renderer=arena-v2' : normalized
+  const cacheKey = new Request(new URL(cachePath, 'https://torosol.fun').toString(), { method: 'GET' })
   if (cacheStorage && request.method === 'GET') {
     try {
       const hit = await cacheStorage.match(cacheKey)
@@ -1357,6 +1396,7 @@ async function handleOgPngRoute(
   }
 
   let png: Uint8Array | null = null
+  let cacheArena = true
 
   // 1:1 640x640 Solana Actions v2.2 / Dialect Blink square PNG icons (< 100KB, CORS *, 0 KV writes)
   if (normalized.startsWith('/api/og/blink/')) {
@@ -1413,27 +1453,43 @@ async function handleOgPngRoute(
       })
     }
   } else if (normalized === '/api/og/arena.png') {
-    const [assetsRes, liveSnap] = await Promise.all([
-      withTimeout(assets.handleGetAssets(env), 3_000, null),
-      withTimeout(fetchLiveToroSpotAndNav(env), 2_500, null),
+    const [assetsRes, liveSnap, fleetData, fleetRaw, volume, fee, indexedBurns] = await Promise.all([
+      withTimeout(assets.handleGetAssets(env), 7_500, null),
+      withTimeout(fetchLiveToroSpotAndNav(env), 5_500, null),
+      fetchLiveFleetPayload(request, env, ctx, 7_500),
+      withTimeout(fleet.loadLiveFleetSnapshot(env), 4_500, null),
+      withTimeout(fetchPoolVolume24h(env), 5_500, null),
+      withTimeout(readArenaT22Fee(env), 4_500, null),
+      withTimeout(readIndexedToroBurnsForOg(env), 4_500, null),
     ])
     const toro = assetsRes?.assets.find((a) => a.mint === ADDR.TORO_MINT || a.kind === 'TOROSOL')
-    const navSol =
-      (await resolveLiveToroNavForOg(env, toro?.navFloorSol)) ??
-      (isLiveNav(liveSnap?.navSol) ? liveSnap.navSol : null)
+    const navSol = isLiveNav(liveSnap?.navSol) ? liveSnap.navSol :
+      isLiveNav(toro?.navFloorSol) ? toro.navFloorSol :
+      await resolveLiveToroNavForOg(env)
     const solUsd = liveSnap?.solUsd ?? null
-    png = await renderArenaOgPng({
+    const rigs = freshOgFleet(fleetData) && Array.isArray(fleetData?.kingmakerRigs)
+      ? fleetData.kingmakerRigs.filter((r: any) => r?.mintA === ADDR.TORO_MINT || r?.mintB === ADDR.TORO_MINT)
+      : null
+    const hist = arenaNavHistory(fleetData?.navHistory)
+    const rawHist = arenaNavHistory(fleetRaw?.navHistory)
+    const sparkline = hist.length >= rawHist.length ? hist : rawHist
+    const data = {
       navSol,
       navUsd: derive([navSol, solUsd], (n, p) => n * p),
       gainPct: derive([navSol], (n) => (n - 1) * 100),
-      tvlSol: toro?.tvlSol ?? null,
-      vol24hUsd: toro?.vol24hUsd ?? null,
-      rigsCount: assetsRes?.totalToroRigs || null,
-      activePools: assetsRes?.empireSummary.activeProto25Pools || null,
-      burntToroSol: assetsRes?.totalBurntToroSol ?? null,
-      transferFeeBps: toro?.currentFeeBps ?? null,
-      sparkline: realSparkline(toro?.sparkline),
-    })
+      tvlSol: liveSnap?.tvlSol ?? toro?.tvlSol ?? null,
+      vol24hUsd: volume?.source === 'onchain' ? volume.vol24hUsd : toro?.vol24hUsd ?? null,
+      rigsCount: rigs?.length ?? (assetsRes?.coinsRead === true ? assetsRes.totalToroRigs : null),
+      activePools: rigs ? rigs.filter((r: any) => r.active === true).length : null,
+      burntToroSol: assetsRes?.coinsRead === true ? assetsRes.totalBurntToroSol : indexedBurns,
+      burnsIndexedOnly: assetsRes?.coinsRead !== true,
+      transferFeeBps: fee ?? toro?.currentFeeBps ?? null,
+      sparkline,
+    }
+    cacheArena = data.navSol !== null && data.tvlSol !== null && data.vol24hUsd !== null &&
+      data.rigsCount !== null && data.activePools !== null && data.burntToroSol !== null &&
+      data.transferFeeBps !== null && sparkline.length >= 2
+    png = await renderArenaOgPng(data)
   } else if (normalized === '/api/og/explore.png') {
     const [assetsRes, liveSnap] = await Promise.all([
       withTimeout(assets.handleGetAssets(env), 3_000, null),
@@ -1586,8 +1642,8 @@ async function handleOgPngRoute(
 
   if (!png) return null
 
-  const res = pngResponse(png)
-  if (cacheStorage && request.method === 'GET') {
+  const res = pngResponse(png, cacheArena ? undefined : { 'Cache-Control': 'no-store' })
+  if (cacheArena && cacheStorage && request.method === 'GET') {
     ctx.waitUntil(cacheStorage.put(cacheKey, res.clone()).catch(() => {}))
   }
   if (request.method === 'HEAD') {
@@ -1621,7 +1677,7 @@ async function resolveLiveOgTagsForRoute(
       return {
         title: 'toroSOL | Up-Only SOL Floor | torosol.fun',
         description: `Live toroSOL up-only SOL floor, ${fleetText}, 0% direct NAV mint, and atomic TransactionV1 launchpad.`,
-        image: `${origin}/api/og/arena.png?v=${v}`,
+        image: `${origin}/api/og/arena.png?v=arena-v2-${v}`,
         url: `${origin}/`,
       }
     }
@@ -1629,7 +1685,7 @@ async function resolveLiveOgTagsForRoute(
     return {
       title: `toroSOL (+${gainPct}% Up-Only SOL Floor, ${resolvedNav.toFixed(4)} SOL) | torosol.fun`,
       description: `Live toroSOL up-only floor at ${resolvedNav.toFixed(4)} SOL (+${gainPct}%), ${fleetText}, 0% direct NAV mint, and atomic TransactionV1 launchpad.`,
-      image: `${origin}/api/og/arena.png?v=${v}`,
+      image: `${origin}/api/og/arena.png?v=arena-v2-${v}`,
       url: `${origin}/`,
     }
   }
@@ -1765,7 +1821,7 @@ async function resolveLiveOgTagsForRoute(
     return {
       title: 'Mint toroSOL at 0% Direct NAV | torosol.fun',
       description: 'Up-only Sanctum StakePool LST, 100% on-chain backed, 0% direct NAV mint, with Orca rigs burning fees into NAV.',
-      image: `${origin}/api/og/arena.png?v=${v}`,
+      image: `${origin}/api/og/arena.png?v=arena-v2-${v}`,
       url: `${origin}${pathname}`,
     }
   }
@@ -1834,7 +1890,7 @@ export function isValidTorosolSpaRoute(rawPathname: string): boolean {
 
 function buildHtml404Response(pathname: string, method: string): Response {
   const safePath = pathname.replace(/[<>"'&]/g, '')
-  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>404 Not Found | toroSOL</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#FEF6E9;color:#3A2418;font-family:system-ui,-apple-system,sans-serif;padding:24px}.card{max-width:440px;width:100%;background:#FFFCF6;border:1px solid #EAD9C0;border-radius:24px;padding:28px;text-align:center;box-shadow:0 12px 30px -16px rgba(58,36,24,.18)}h1{margin:0 0 8px;font-size:44px;letter-spacing:-.03em}p{margin:0 0 18px;color:#6B4423;font-size:14px}code{background:#F8EBD2;padding:2px 6px;border-radius:6px;font-size:12px}.row{display:flex;gap:10px;justify-content:center;flex-wrap:wrap}a{display:inline-flex;align-items:center;height:40px;padding:0 18px;border-radius:999px;font-weight:700;font-size:14px;text-decoration:none}.p{background:#F06292;color:#fff}.s{background:#F8EBD2;color:#3A2418}</style></head><body><main class="card"><h1>404</h1><p>Page <code>${safePath}</code> does not exist on toroSOL.</p><div class="row"><a class="p" href="/wrap">Open /wrap</a><a class="s" href="/">Open Terminal</a></div></main></body></html>`
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>404 Not Found | toroSOL</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#080a0e;color:#e5e7eb;font-family:system-ui,-apple-system,sans-serif;padding:24px}.card{max-width:440px;width:100%;background:#10151d;border:1px solid #262c35;border-radius:24px;padding:28px;text-align:center;box-shadow:0 12px 30px -16px rgba(0,0,0,.45)}h1{margin:0 0 8px;font-size:44px;letter-spacing:-.03em}p{margin:0 0 18px;color:#9ca3af;font-size:14px}code{background:#161b23;padding:2px 6px;border-radius:6px;font-size:12px}.row{display:flex;gap:10px;justify-content:center;flex-wrap:wrap}a{display:inline-flex;align-items:center;height:40px;padding:0 18px;border-radius:999px;font-weight:700;font-size:14px;text-decoration:none}.p{background:#eab308;color:#080a0e}.s{background:#161b23;color:#e5e7eb}</style></head><body><main class="card"><h1>404</h1><p>Page <code>${safePath}</code> does not exist on toroSOL.</p><div class="row"><a class="p" href="/wrap">Open /wrap</a><a class="s" href="/">Open Terminal</a></div></main></body></html>`
   return new Response(method === 'HEAD' ? null : html, {
     status: 404,
     headers: {
@@ -2257,6 +2313,7 @@ export default {
         events.ensureRecentMainnetEventsHydrated(env, store),
         assets.handleGetAssets(env),
         warmX402GamesCache(env).catch(() => {}),
+        referrals.refreshReferralSnapshot(env).catch(() => {}),
       ])
     })().catch((err) => {
       console.error(

@@ -872,6 +872,7 @@ export async function buildArenaState(env: WorkerEnv) {
       tvlUsd: tvlSol * solUsd,
       poolTokenSupply,
       solDepositFeeBps: sp.solDepositFeeBps,
+      solReferralFeePct: sp.solReferralFeePct,
       solWithdrawalFeeBps: sp.solWithdrawalFeeBps,
       mintSupply,
       supplyDrift: derive([mintSupply], (m) => m - poolTokenSupply),

@@ -1,3 +1,4 @@
+import { RoundTripRisk } from './RoundTripRisk'
 import { derive, show, feePct, needsNewLook } from '../lib/nullable'
 import { useEffect, useMemo, useState } from 'react'
 import {
@@ -645,6 +646,8 @@ export function RouterSwapView({
           </span>
         </div>
       )}
+
+      <RoundTripRisk mint={outMint} baseMint={inMint} amount={parsedAmt} baseSymbol={displayInSym} disabledReason={routeTargetsClosed62c8 ? 'Route is closed or read-only' : undefined} />
 
       {/* ONE PRIMARY IN-WALLET CTA */}
       <button

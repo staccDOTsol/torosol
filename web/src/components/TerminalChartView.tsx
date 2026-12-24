@@ -1,3 +1,4 @@
+import { RoundTripRisk } from './RoundTripRisk'
 import { derive, firstKnown, show, feePct } from '../lib/nullable'
 import { useEffect, useMemo, useState } from 'react'
 import {
@@ -289,7 +290,7 @@ export function TerminalChartView({
         : 'SOL'
 
   const refShareLink = buildAbsoluteShareUrl(
-    buildTokenPath(mint, { tf, action, ref: connectedWallet || refWallet || CHAIN.OPERATOR }),
+    buildTokenPath(mint, { tf, action, ref: connectedWallet || refWallet }),
   )
 
   const displaySpot = latestSpot
@@ -438,6 +439,8 @@ export function TerminalChartView({
           </div>
         </div>
       </section>
+
+      <RoundTripRisk mint={asset.mint} disabledReason={asset.playableNow === false ? 'No executable trade route reported' : undefined} />
 
       {/* MAIN 2-COLUMN STAGE: CHART LEFT, BUY/SELL RIGHT (MOBILE: BUY FIRST!) */}
       <section className={`v2-terminal-grid ${isToroSol ? 'is-toro' : ''}`}>

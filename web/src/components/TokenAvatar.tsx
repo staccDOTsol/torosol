@@ -13,6 +13,7 @@ export function sanitizeAvatarImageUrl(rawUrl: string | undefined | null, mint?:
       trimmed.startsWith('http://') ||
       trimmed.startsWith('/api/img/') ||
       trimmed.startsWith('/api/media/') ||
+      (/^\/api\/token-icon\/[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(trimmed) && (!mint || trimmed === `/api/token-icon/${mint}`)) ||
       trimmed.startsWith('blob:')
     ) {
       return trimmed

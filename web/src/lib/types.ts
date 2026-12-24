@@ -186,6 +186,7 @@ export interface ArenaState {
     poolTokenSupply: number
     /** Read from the stake pool account. Missing on answers cached by older versions. */
     solDepositFeeBps?: number | null
+    solReferralFeePct?: number | null
     solWithdrawalFeeBps?: number | null
     mintSupply: number | null
     supplyDrift: number | null
@@ -833,6 +834,10 @@ export interface LaunchedAssetItem {
   totalToroSolBurned: number
   creator: string
   createdSlot: number
+  latestActivitySlot?: number | null
+  latestActivitySignature?: string | null
+  latestActivityAt?: number | null
+  latestActivitySource?: string | null
   liveOnChain: boolean
   playableNow?: boolean
   imageUrl?: string
@@ -906,7 +911,7 @@ export interface AssetsResponse {
   }>
 }
 
-export type ExploreSortKey = 'climb' | 'tvl' | 'burned' | 'new'
+export type ExploreSortKey = 'activity' | 'climb' | 'tvl' | 'burned' | 'new'
 export type ExploreKindFilter = 'all' | 'lst' | 'wrap'
 export type AggroSlug = 'chill' | 'balanced' | 'aggro'
 export type ExploreAggroFilter = 'all' | AggroSlug
@@ -1019,6 +1024,8 @@ export interface CreateLaunchpadViewProps {
   initialAggro: AggroSlug
   initialUnderlying: string
   assets?: LaunchedAssetItem[]
+  assetsLoading?: boolean
+  assetsCatalogAvailable?: boolean
   rigs?: NonNullable<AssetsResponse['rigs']>
   events?: ProtocolEventItem[]
   walletAddress: string | null

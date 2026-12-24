@@ -1,3 +1,4 @@
+import { RoundTripRisk } from './RoundTripRisk'
 import { show } from '../lib/nullable'
 import { useEffect, useState } from 'react'
 import {
@@ -316,6 +317,7 @@ export function PortfolioView({
                           )}
                         </div>
                         <div className="d4-card-kind">{h.balance.toFixed(4)} {h.symbol}</div>
+                        {h.mint !== CHAIN.WSOL_MINT && <RoundTripRisk mint={h.mint} compact />}
                       </div>
                     </div>
 

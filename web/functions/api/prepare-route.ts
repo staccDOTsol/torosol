@@ -65,7 +65,7 @@ import {
   WSOL_MINT_PK,
   type EdgeWhirlpool,
 } from './_orca'
-import { handlePrepareRedeem } from './_sanctumReserve'
+import { applyPoolFee, handlePrepareRedeem, parseStakePoolFees } from './_sanctumReserve'
 import { roundNum } from './_indexerStore'
 
 export interface PrepareRouteRequest {
@@ -1298,12 +1298,16 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
     const spBytes = spRes?.value?.data?.[0] ? base64ToBytes(spRes.value.data[0]) : null
     const sp = spBytes ? parseStakePool(spBytes) : null
     const navSol = requireStakePoolNav(sp)
-    const outToro = amountIn / navSol
+    if (!sp || !spBytes || sp.totalLamports <= 0n || sp.poolTokenSupply <= 0n) throw new Error('Unavailable StakePool totals')
+    const grossAtoms = BigInt(Math.round(amountIn * 1e9)) * sp.poolTokenSupply / sp.totalLamports
+    const netAtoms = applyPoolFee(grossAtoms, parseStakePoolFees(spBytes).solDepositFee).afterFeeTokens
+    const outToro = Number(netAtoms) / 1e9
     const inUsdValue = derive([solUsd], (p) => roundNum(amountIn * p, 4))
     const netOutUsd = derive([solUsd], (p) => roundNum(outToro * navSol * p, 4))
     return {
       ok: true,
       quoteOnly: true,
+      riskSnapshotOnly: true,
       txVersion: 'v0' as const,
       txCount: 1 as const,
       quote: {
@@ -1313,21 +1317,21 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
         outSymbol: 'toroSOL',
         amountIn: roundNum(amountIn, 8),
         inUsdValue,
-        grossOut: roundNum(outToro, 8),
+        grossOut: roundNum(Number(grossAtoms) / 1e9, 8),
         netOutPostT22: roundNum(outToro, 8),
         netOutUsd,
         minOut: roundNum(outToro * (1 - slippageBps / 10_000), 8),
         t22FeeBps: 0,
-        routerFeeBps: 0,
+        routerFeeBps: sp.solDepositFeeBps,
         estToroSolBurned: 0,
         effectiveRate: amountIn > 0 ? roundNum(outToro / amountIn, 8) : 0,
         pr694FloorRatio: roundNum(navSol, 6),
         routeKind: 'DIRECT_STAKEPOOL_MINT',
-        routeLabel: '0% NAV StakePool Mint',
+        routeLabel: 'Live StakePool Mint',
         routeProgram: ADDR.STAKE_POOL_PROGRAM,
         routeHops: [
           { label: 'SOL', detail: 'Native SOL' },
-          { label: '0% NAV', detail: 'SP12tWFx DepositSol' },
+          { label: 'NAV mint', detail: 'SP12tWFx DepositSol' },
           { label: 'toroSOL', detail: `${navSol.toFixed(4)} SOL floor` },
         ],
       },
@@ -1344,6 +1348,7 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
       })
       return {
         ok: true,
+        quoteOnly,
         txVersion: 'legacy' as const,
         txCount: 1 as const,
         txBytes: redeem.unsignedTxBase64 ? base64ToBytes(redeem.unsignedTxBase64).length : 0,
@@ -1390,12 +1395,15 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
       const spBytes = spRes?.value?.data?.[0] ? base64ToBytes(spRes.value.data[0]) : null
       const sp = spBytes ? parseStakePool(spBytes) : null
       const navSol = requireStakePoolNav(sp)
-      const feeBps = 15
-      const estSolOut = amountIn * navSol * (1 - feeBps / 10_000)
+      if (!sp || !spBytes || sp.totalLamports <= 0n || sp.poolTokenSupply <= 0n) throw new Error('Unavailable StakePool totals')
+      const feeBps = sp.solWithdrawalFeeBps
+      const afterFee = applyPoolFee(BigInt(Math.round(amountIn * 1e9)), parseStakePoolFees(spBytes).solWithdrawalFee).afterFeeTokens
+      const estSolOut = Number(afterFee * sp.totalLamports / sp.poolTokenSupply) / 1e9
       return {
         ok: true,
         quoteOnly: true,
         needsEpochCrank: true,
+        riskSnapshotOnly: true,
         txVersion: 'v0' as const,
         txCount: 1 as const,
         quote: {
@@ -1415,11 +1423,11 @@ export async function handlePrepareRoute(env: WorkerEnv, body: PrepareRouteReque
           effectiveRate: amountIn > 0 ? roundNum(estSolOut / amountIn, 8) : 0,
           pr694FloorRatio: roundNum(navSol, 6),
           routeKind: 'INSTANT_NAV_REDEEM',
-          routeLabel: 'Sanctum SP12tWFx Floor Redeem (auto-epoch sync)',
+          routeLabel: 'StakePool live fee snapshot (exit not verified)',
           routeProgram: ADDR.STAKE_POOL_PROGRAM,
           routeHops: [
             { label: 'toroSOL', detail: 'Input' },
-            { label: 'SP12tWFx', detail: '0.15% Reserve + Epoch Sync' },
+            { label: 'SP12tWFx', detail: `${feeBps}bp current fee; executable exit unverified` },
             { label: 'SOL', detail: 'Instant Floor' },
           ],
         },

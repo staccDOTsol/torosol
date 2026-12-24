@@ -34,6 +34,7 @@ import {
   sha256Sync,
 } from './_sol'
 import { handlePrepareMint } from './prepare-mint'
+import { quoteBackingRoundTrip } from './_roundTripBackingRisk'
 import { handlePrepareBurn } from './prepare-burn'
 import { runBurnCrankGame } from './_gamesEngine'
 import { handleWalletBalance } from './wallet-balance'
@@ -311,6 +312,7 @@ export async function resolveWrapVaultOnChain(
   env: WorkerEnv,
   mint: string,
   explicitVault?: string,
+  allowScan = true,
 ): Promise<ParsedWrapVaultOnChain | null> {
   // 1. Direct PDA fetch if caller passed wrapVault
   if (explicitVault && explicitVault.length >= 32) {
@@ -374,6 +376,8 @@ export async function resolveWrapVaultOnChain(
       }
     } catch {}
   }
+
+  if (!allowScan) return null
 
   // 2. Scan live 62sN5ruW first (memcmp wrapped_mint @ offset 72), then archived 62c8kgj1 for honest read-only detection
   for (const progId of [ADDR.TORO_PROTOCOL_V2_PROGRAM, ADDR.TORO_PROTOCOL_PROGRAM]) {
@@ -560,9 +564,17 @@ export interface PrepareWrapTradeRequest {
   outputMode?: 'sol' | 'raw'
   slippageBps?: number
   quoteOnly?: boolean
+  riskOnly?: boolean
 }
 
 export async function handlePrepareWrapTrade(env: WorkerEnv, body: PrepareWrapTradeRequest) {
+  if (body.riskOnly === true && body.quoteOnly === true) {
+    const mint = String(body.mint || '').trim()
+    const amount = Number(body.amount)
+    if (!mint || mint === ADDR.TORO_MINT || !Number.isFinite(amount) || amount <= 0) throw new Error('Invalid wrapped risk input')
+    const [vault, bp] = await Promise.all([resolveWrapVaultOnChain(env, mint, body.wrapVault, false), resolvePinocchioBackpointerOnChain(env, mint)])
+    return quoteBackingRoundTrip(env, mint, amount, vault, bp)
+  }
   const action = body.action === 'uncook' ? 'uncook' : body.action === 'crank' ? 'crank' : 'cook'
   const mint = String(body.mint || ADDR.TORO_MINT).trim()
   const payerStr = String(body.payer || body.wallet || '').trim()

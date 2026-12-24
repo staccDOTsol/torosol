@@ -585,3 +585,5 @@
     flex: 1 1 100%;
   }
 }
+
+.d4-card-activity{display:flex;justify-content:space-between;gap:8px;color:var(--muted,#a4adb9);font:11px var(--font-mono,monospace);padding:2px 0 7px;flex-wrap:wrap}
