@@ -8,11 +8,13 @@
 
 **Given SOL, hold yielding-SOL.** A bot pays a toll to close an edge. The toll is burned. Your claim on SOL steps up. That step opens the next edge. You are not the liquidity provider. You are not staking.
 
-That is the design. Below is the coin as it stands, every number with the time it was read and a way to read it again. The site is [torosol.fun](https://torosol.fun).
+That is the design. Below is the coin as it stands, every number with the time it was read and a way to read it again.
+
+Live: [torosol.fun](https://torosol.fun/) · [toroSOL's own page](https://torosol.fun/a/Gmd2K22WVRjhMH7eFfAWNa2y782zKSgHcgd8Gd457Mzt), with its line, the way in and the way out · the same numbers as JSON, for [toroSOL](https://torosol.fun/v1/assets/Gmd2K22WVRjhMH7eFfAWNa2y782zKSgHcgd8Gd457Mzt) and for [every coin on the site](https://torosol.fun/v1/assets)
 
 ## The ratio
 
-**20.213298508 SOL in the pool / 6.087208422 toroSOL = 3.321 SOL per toroSOL** (slot 485,870,121, 2026-12-25 16:51 UTC)
+**20.234019678 SOL in the pool / 6.086818608 toroSOL = 3.324 SOL per toroSOL** (slot 485,937,023, 2026-12-25 20:52 UTC)
 
 One line, no key, nobody to trust:
 
@@ -22,7 +24,7 @@ curl -s https://api.mainnet-beta.solana.com -H 'content-type: application/json' 
 
 There is no quoted rate to believe. The pool program pays every exit by this division, minus the exit toll.
 
-Every other state of the chain on this page comes from one read-only script (Python only, no key, nothing is sent; it also simulates both ways out and an entry):
+Every other state of the chain on this page comes from one read-only script (Python only, no key, nothing is sent; it also simulates an entry and two exits):
 
 ```bash
 python3 src/check_pool.py
@@ -41,12 +43,12 @@ Each row is one transaction that the pool program settled at that ratio.
 | 2026-12-04 01:22 | 3.009386 | [transaction](https://solscan.io/tx/5PcKE7DW3LmaPegWt5F7w8s65GSsBCR6cg4xbTY2tebuuZMv49sfDgriQJUQxxNWiJ5gjJGdTz615udmB49Eo8BD) |
 | 2026-12-12 21:33 | 3.282155 | [transaction](https://solscan.io/tx/EuZGnyGVgpkUHxTvWTAHj2AKmym9195wrpb2vwcVgGSWwXh1viW4qnekdXUSrJuykRVvffuvVaAtRDXMwfcNGAo) |
 | 2026-12-19 07:49 | 3.289499 | [transaction](https://solscan.io/tx/3bBsuTDUX5pmmSaKtZ6Z7DjaqHtvTo8wJFz5KTg8gW7df8R2XRr46WXDrrTZemeELxYiSagNuxU3VPpuV6J4GoAS) |
-| 2026-12-25 16:51 | 3.320619 | the command above |
+| 2026-12-25 20:52 | 3.324236 | the command above |
 
 The whole line was rebuilt from the chain on 2026-12-25: 60,068 transactions replayed from slot 473,464,968 to slot 485,888,803, 33,330 points, no step down anywhere. A second, separate replay agrees on every point.
 
-- **From 1.0 to 3.321 in 31 days, +232.1%.** The slope of that line: 2,745% simple and about 146 million percent compound, both annualized over 31 days, on 20.213 SOL in the pool and a supply of 6.087 toroSOL. A figure of that size says how short 31 days are. It says nothing about the next 31.
-- **The last 7 days:** from 3.289 to 3.321, +0.95%.
+- **From 1.0 to 3.324 in 31 days, +232.4%.** The slope of that line: 2,734% simple and about 137 million percent compound, both annualized over 31 days, on 20.234 SOL in the pool and a supply of 6.087 toroSOL. A figure of that size says how short 31 days are. It says nothing about the next 31.
+- **The last 7 days:** from 3.289 to 3.324, +1.06%.
 - For comparison, JitoSOL, an ordinary liquid staking token, went from 1.318434 to 1.318626 SOL in its last full epoch: 4.93% simple and 5.05% compound, annualized from that one epoch of 25.8 hours (pool `Jito4APyf642JPZPx3hGc6WWJ8zPKtRbRs4P815Awbb`, this epoch's pair against the last epoch's pair in the same account).
 
 How the slopes are made: `years = seconds since launch / 31,557,600`, `simple = (ratio - 1) / years`, `compound = ratio ^ (1 / years) - 1`, launch 2026-11-24 19:40:27 UTC ([pool creation](https://solscan.io/tx/yzpdV1Z3MKUqq5uXuL76oowQmPmmnMQKpVjQDb5F6SVMkaWSCkyxHDkMqpJBx5YNp23aYi7AVrgdyk7umkXt1nd)). They describe the past. They are not a forecast.
@@ -56,6 +58,7 @@ How the slopes are made: `years = seconds since launch / 31,557,600`, `simple = 
 - **The largest single step was the operator's own SOL.** On 2026-11-30 at 18:10:16 UTC the operator paid 2.147 SOL into the pool and burned the 1.516 toroSOL it got for it, in one [transaction](https://solscan.io/tx/2hh5Lt7SoaiRwQDNg6BxNxChicMQ44v3oAwVQvy97DqKbVHPQGGu5C1nRcEgE9qAWMnfi6jkdi3fsxJ6RCsYsuJY). The ratio went from 1.416 to 1.811, +27.9%. From 1 December on, no single step reached 1.2%.
 - **Most of the rest is burned tolls, in many small steps.** Judged by 1,100 transactions drawn at random from all successful ones since the launch, the operator's own keys moved 46% of the toroSOL that changed accounts and so left a toll (95% range: 37% to 55%). Other keys moved 54%, four of them nine tenths of that; who owns those is not known. Every burn of tolls in the sample was sent by the operator, whose script collects them.
 - **In the last seven days the operator paid nearly all of it itself.** 184 transactions touched the coin between 18 December 16:50 UTC and 25 December 16:51 UTC. 22.92 toroSOL were moved in them, 22.76 of it (99.3%) in transactions signed by the operator, mostly its own liquidity going in and out of the Orca pools. 0.086 toroSOL were burned: 0.081 of collected tolls and 0.005 that the operator had bought from the pool for it.
+- **The other coins add to it.** Part of the tolls collected on coins launched on [toro-protocol](https://github.com/staccDOTsol/toro-protocol) buys toroSOL from this pool and burns it. On 25 December at 19:02 UTC that was 0.017621 SOL in and 0.005305 toroSOL burned ([transaction](https://solscan.io/tx/zLziN8xyMBLV9SFTJmCgBryM1MMyjGSaF3D7odzhukxZsZ41zTJMFMsmqeQBccPukQR5J3KcJGRDhseWfqfBPED)), a step of 0.09%.
 - **Staking is the small part:** at the ordinary rate of about 5% a year, 20 SOL make less than 0.1 SOL in 31 days.
 - **The share that gets burned is the operator's choice.** No rule on the chain forces it. On 1 December the script burned 60% of what it collected and turned 40% into SOL ([example: 0.00166 collected, 0.00099 burned](https://solscan.io/tx/5iH5iP38jS3p8KHDnzSozojv8jqebM8Y18fwcfuN9imWzz9FhPC1aWoM7i1uhT6iCb6RcLsTzwGbyKrbVt3PcKMR)).
 
@@ -74,7 +77,8 @@ What a one-shot holder is charged today for the way in and the way out, and so w
 
 | Way | Toll in | Toll out | Climb needed after the entry |
 |---|---|---|---|
-| Through the pool | 0.02% | 0.22% | 0.24% |
+| Through the pool, out of the reserve or as a stake account | 0.02% | 0.22% | 0.24% |
+| Through the pool, stake sold at once, from about 0.305 toroSOL | 0.02% | 0.32% | 0.34% |
 | On a DEX | 3% | 3% | 6.3%, plus the DEX's own toll and the price it gives |
 
 **Can it get worse? Yes, and there is no ceiling in the coin.** The transfer toll is set by one plain wallet, `331nEBz4i3XjyaUHVyHnpw9xBoW7D6P1qMPnUPd76Mth`. It was 5% on 3 December, 1% from epoch 1117 and 3% since epoch 1120. A change is visible in the mint account at once and takes effect two epoch boundaries later. The same wallet can set the pool's entry toll at any time. The pool's exit toll can rise by at most half of itself and at most 0.5 percentage points per change, also after two epoch boundaries ([source of the pool program](https://github.com/solana-program/stake-pool/blob/main/program/src/state.rs)).
@@ -83,12 +87,32 @@ The tolls that a program moves by itself, inside fixed bounds, exist on other co
 
 ## The ways out
 
-1. **Instant, from the reserve: small amounts only.** The reserve holds 0.050 SOL, of which 0.0495 can be paid out, about 0.0149 toroSOL. Simulated on 2026-12-25 at slot 485,874,773, nothing sent: 0.01 toroSOL pays 0.033139 SOL, 3.313879 per toroSOL.
-2. **Through a stake account: from about 0.302 toroSOL upward.** That is the way for 20.16 of the 20.21 SOL. The pool hands you a piece of its stake in your own name. It is free from the next epoch boundary on. An epoch is about 26 hours long now, so that is the longest wait. It is a wait, not a lock. Simulated at slot 485,874,957: 0.331264 toroSOL gives 1.097767 SOL, also 3.313879 per toroSOL. Below 1 SOL the network makes no stake account, hence the lower limit.
-3. **Between those two sizes** there is no direct way in one piece. What remains is several small exits as the reserve fills again, or a DEX.
-4. **On a DEX: next to nothing.** The two Orca pools held $1.12 and $60.07 on 2026-12-25 at about 17:26 UTC, without a trade in the 24 hours before ([SOL pool](https://www.geckoterminal.com/solana/pools/3m5V1UfeYiFUiMRQxvdZQv6kktUcSCHzbMa4HsVSt2Up), [USDC pool](https://www.geckoterminal.com/solana/pools/559rsvoXtSiwdXZJX6rYhvanz7frfrCb7V1HHSfEXAd3)). A sale leaves 3% behind.
+On the site an exit is one transaction and pays SOL at once, at every size up to 18.14 SOL at a time:
 
-Both pool ways with the public tool, version 3.0.0 or later (`cargo install spl-stake-pool-cli`; older versions do not know `--program-id`):
+| You hand in | You get | Charged in all | Paid from |
+|---|---|---|---|
+| 0.01 toroSOL | 0.033169223 SOL | 0.22% | the reserve |
+| 0.019 toroSOL | 0.063021525 SOL | 0.22% | the reserve |
+| 0.02 toroSOL | 0.063149822 SOL | 5.02% | stake, sold in the same transaction |
+| 0.1 toroSOL | 0.329115881 SOL | 1.00% | stake, the same way |
+| 0.302 toroSOL | 1.000680182 SOL | 0.32% | stake, the same way |
+| 1 toroSOL | 3.313602344 SOL | 0.32% | stake, the same way |
+| 2.152754392 toroSOL, all that the largest holder has | 7.133369521 SOL | 0.32% | stake, the same way |
+| 5.475 toroSOL, the most in one transaction | 18.141942522 SOL | 0.32% | stake, the same way |
+
+Quoted by the site on 2026-12-25 between 20:55 and 21:01 UTC at 3.324236 SOL per toroSOL. A mainnet node then ran every row without a signature (slots 485,937,919 to 485,939,494) and paid the quoted amount to the lamport. Nothing was sent. In these runs another wallet paid the network fee and gave the holder the SOL to have at hand; for the last row it also entered the pool first, because nobody holds that much. Ask for any size yourself:
+
+```bash
+curl -s https://torosol.fun/v1/quote -H 'content-type: application/json' -d '{"mint":"Gmd2K22WVRjhMH7eFfAWNa2y782zKSgHcgd8Gd457Mzt","direction":"out","amount":"1","amount_unit":"toroSOL"}'
+```
+
+1. **Up to about 0.0197 toroSOL: from the reserve.** The pool keeps 0.068 SOL there; every entry adds to it. You pay the exit toll, 0.22%.
+2. **More than that: through stake.** The pool splits off a piece of its stake, and Sanctum's [unstake pool](https://solscan.io/account/FypPtwbY3FUfzJUtXHSyVRokVKG2jKtH29FmK4ebxRSd), with 623,904 SOL in it at the time, buys that piece for 0.10%. This comes on top of the 0.22%. One transaction can take what the larger of the two stake accounts gives while 1 SOL stays in it: 18.16 SOL of stake. Nobody holds that much.
+3. **Why 0.02 costs more than 0.302.** The network keeps no stake below 1 SOL. So for less than about 0.305 toroSOL the transaction first takes the missing SOL from your own wallet and returns it before it ends. The tolls then fall on the whole 1.01 SOL: 0.0032 to 0.0033 SOL, whatever you hand in. For that moment the wallet needs up to 0.95 SOL at hand.
+4. **For 0.22% only, with a wait: take the stake account itself,** from about 0.302 toroSOL upward. It is in your own name and free from the next epoch boundary on. An epoch is about 26 hours long now, so that is the longest wait. It is a wait, not a lock.
+5. **On a DEX: next to nothing.** The two Orca pools held $1.12 and $60.07 on 2026-12-25 at about 17:26 UTC, without a trade in the 24 hours before ([SOL pool](https://www.geckoterminal.com/solana/pools/3m5V1UfeYiFUiMRQxvdZQv6kktUcSCHzbMa4HsVSt2Up), [USDC pool](https://www.geckoterminal.com/solana/pools/559rsvoXtSiwdXZJX6rYhvanz7frfrCb7V1HHSfEXAd3)). A sale leaves 3% behind.
+
+Without the site, ways 1 and 4 work with the public tool, version 3.0.0 or later (`cargo install spl-stake-pool-cli`; older versions do not know `--program-id`):
 
 ```bash
 P="spl-stake-pool --program-id SP12tWFxD9oJsVWNavTTBZvMbA6gkAmxtVgxdqvyvhY"
@@ -96,7 +120,7 @@ P="spl-stake-pool --program-id SP12tWFxD9oJsVWNavTTBZvMbA6gkAmxtVgxdqvyvhY"
 # what the pool holds
 $P -v list 3X1zrKG6mkWPrbKNuBckNEwUKeQkEB3FEcbSAUdzzAfp
 
-# instant, for small amounts
+# at once, for small amounts
 $P withdraw-sol 3X1zrKG6mkWPrbKNuBckNEwUKeQkEB3FEcbSAUdzzAfp <YOUR_SOL_ADDRESS> <TOROSOL_AMOUNT>
 
 # as a stake account, from about 0.302 toroSOL
@@ -107,11 +131,11 @@ $P withdraw-stake 3X1zrKG6mkWPrbKNuBckNEwUKeQkEB3FEcbSAUdzzAfp <TOROSOL_AMOUNT>
 
 | Place | SOL |
 |---|---|
-| Delegated to validator [`5s3vajJvaAbabQvxFdiMfg14y23b2jvK6K2Mw4PYcYK`](https://solscan.io/account/5s3vajJvaAbabQvxFdiMfg14y23b2jvK6K2Mw4PYcYK), voting on 2026-12-25 | 19.160052399 |
-| Delegated to validator [`B1w6SZcyvjyp6zEyStcc8u9AxXAh2AbYvNzMmP9rRKE9`](https://solscan.io/account/B1w6SZcyvjyp6zEyStcc8u9AxXAh2AbYvNzMmP9rRKE9), voting on 2026-12-25 | 1.003785836 |
-| Reserve [`FewUSFpSCUorumAgnUjTTSG1zaQXTnKwNQjFo2fSRhuS`](https://solscan.io/account/FewUSFpSCUorumAgnUjTTSG1zaQXTnKwNQjFo2fSRhuS) | 0.050304873 |
+| Delegated to validator [`5s3vajJvaAbabQvxFdiMfg14y23b2jvK6K2Mw4PYcYK`](https://solscan.io/account/5s3vajJvaAbabQvxFdiMfg14y23b2jvK6K2Mw4PYcYK), voting on 2026-12-25 | 19.163077464 |
+| Delegated to validator [`B1w6SZcyvjyp6zEyStcc8u9AxXAh2AbYvNzMmP9rRKE9`](https://solscan.io/account/B1w6SZcyvjyp6zEyStcc8u9AxXAh2AbYvNzMmP9rRKE9), voting on 2026-12-25 | 1.003928656 |
+| Reserve [`FewUSFpSCUorumAgnUjTTSG1zaQXTnKwNQjFo2fSRhuS`](https://solscan.io/account/FewUSFpSCUorumAgnUjTTSG1zaQXTnKwNQjFo2fSRhuS) | 0.067858158 |
 
-The three rows add up to 20.214143108 SOL. The pool's own count, 20.213298508, is from its last update in epoch 1123; the next update counts again. Simulated, it gives 3.321186 SOL per toroSOL.
+The three rows add up to 20.234864278 SOL (slot 485,937,023). The pool counts 20.234019678 of it; the other 0.000844600 SOL are the deposit that keeps the reserve account open.
 
 None of it is with Holosol (`MJnfCZPZFDjKVMDSiNAug4gdeURDM1CpJQtFyL23NL9`), the validator earlier versions of this page named. Holosol last voted on 2026-11-30 at 14:21:49 UTC.
 
@@ -126,6 +150,18 @@ None of it is with Holosol (`MJnfCZPZFDjKVMDSiNAug4gdeURDM1CpJQtFyL23NL9`), the 
 | Pool manager and staker | `331nEBz4i3XjyaUHVyHnpw9xBoW7D6P1qMPnUPd76Mth`, a plain wallet | set the pool tolls, choose validators, or demand a second signature for the instant way out (`SetFundingAuthority`, not set today). It cannot take the pool's SOL: the program has no instruction for that |
 | Changing the transfer toll, collecting it | the same wallet | see "The cap" and "Where the climb came from" |
 | Upgrading the pool program | `47SND7bGKvNXrqfP1bjsLCbwTgZhFBzAgmZ42QSkRScz`, not ours | the program is Sanctum's |
+
+## The keeper
+
+Since 25 December 2026 a keeper runs on a server around the clock. Its key pays the network fees and has no right of its own: everything it calls is open to anybody. All it sends is public: [`9ayqb6XmQtLnSTENjtfgtx3w37ewvuzf3rima6ioLGpK`](https://solscan.io/account/9ayqb6XmQtLnSTENjtfgtx3w37ewvuzf3rima6ioLGpK).
+
+| It does | It does not |
+|---|---|
+| send the pool's update in every epoch. Until somebody has sent it, the pool takes no entry and pays no exit | burn the tolls collected on toroSOL. Only the operator's key `331n…` can take them out, and that key is not on the server |
+| gather toroSOL's withheld tolls in the mint, ready for that burn | set toroSOL's tolls, choose its validators or move the operator's liquidity |
+| collect the tolls of the coins on [toro-protocol](https://github.com/staccDOTsol/toro-protocol#the-keeper) and burn them; part of them buys toroSOL and burns it | bring crossings. No crossing, no toll, no step |
+
+So toroSOL's own tolls lift the ratio only when the operator burns them with its own key, as on [25 December at 19:03 UTC](https://solscan.io/tx/3KyRFJFYTeYJEZbLvbAgA2wSkUjw3P5i76uyMQv3kN6FunsRt3szbj6faJRuV88Vy2dKrSy7DYReS4VshmPmqqQN), 0.000259967 toroSOL.
 
 This page describes a mechanism. It is not advice.
 
@@ -142,7 +178,7 @@ Read from the chain on 2026-12-25 at slot 485,880,531.
 | toro-protocol, earlier address [`toroWtvp7DNVwSBp3RiYf3g8yydrmRUgmmvfHkwBbqG`](https://solscan.io/account/toroWtvp7DNVwSBp3RiYf3g8yydrmRUgmmvfHkwBbqG) | [closed on 2026-12-07](https://solscan.io/tx/4TdAYpLMa9nQE8xo3kFugVkbJwM7Lw5QywNDLKmifjC8XJogQmescpPBLZ6FoJ9AogXkFK53YUpMJXuZ2z2DryV1), for good |
 | BlenderVaults `8gyrzcYivmXj4itFgTTbXbdnusVUQRQ6AyqhQvqo8XXQ`, BlenderVenue `9ENg28pf5XrzQb9syLZyb9VWmUT4widnNyR3aaCN43k7`, BlenderBinary `55U6wiXKCSjh8YzN1hmcaag2cEmRKW7NXGVpC15dKwen` ([code](https://github.com/staccDOTsol/blender-vaults)) | closed. The vault `DjZvjPiaZKgmfmgZoypAME6xJKPware2RTb1d62bxFon` and its market accounts are leftovers that no program can use |
 
-**toroUSDC and toro2USDC cannot be paid out.** Their vaults answer only to the closed address `toroWtvp…`. 37.691622 USDC sit in the first (supply 16.718758 toroUSDC), 16.302822 toroUSDC in the second (supply 0.229674 toro2USDC), and no living program can release them: a closed program address [cannot be deployed to again](https://solana.com/docs/programs/deploying). Do not buy either coin as a dollar coin. tUSDC (`4RnKJDZ3EKsWnFqQ5zVgFeZfuf9WPFLfX8ZG7uRzSkHf`, supply 0.019408) is empty as well: its vault was drained on 18 December through a hole in its own test program, and it is no longer a claim on anything. The full list of coins, with escrow, supply, tolls and state, is in [toro-protocol](https://github.com/staccDOTsol/toro-protocol).
+**toroUSDC and toro2USDC cannot be paid out.** The site does not list them. Their vaults answer only to the closed address `toroWtvp…`. 37.691622 USDC sit in the first (supply 16.718758 toroUSDC), 16.302822 toroUSDC in the second (supply 0.229674 toro2USDC), and no living program can release them: a closed program address [cannot be deployed to again](https://solana.com/docs/programs/deploying). Do not buy either coin as a dollar coin. tUSDC (`4RnKJDZ3EKsWnFqQ5zVgFeZfuf9WPFLfX8ZG7uRzSkHf`, supply 0.019408) is empty: its escrow was emptied on 18 December. It is no longer a claim on anything and takes no new money. The full list of coins, with escrow, supply, tolls and state, is in [toro-protocol](https://github.com/staccDOTsol/toro-protocol).
 
 ## Addresses
 
@@ -154,7 +190,7 @@ Read from the chain on 2026-12-25 at slot 485,880,531.
 | Orca pool USDC / toroSOL (tick spacing 64, toll 0.30% on 2026-12-25) | [`559rsvoXtSiwdXZJX6rYhvanz7frfrCb7V1HHSfEXAd3`](https://www.geckoterminal.com/solana/pools/559rsvoXtSiwdXZJX6rYhvanz7frfrCb7V1HHSfEXAd3) |
 | Orca configuration of both pools (25% of the pool toll goes to it) | [`2JFwRaPCGHEaMKBqHWzAx4bZS8ZRQ9GohUzG3fKYB52Z`](https://solscan.io/account/2JFwRaPCGHEaMKBqHWzAx4bZS8ZRQ9GohUzG3fKYB52Z) |
 
-[`RECEIPTS.md`](./RECEIPTS.md) and [`receipts.json`](./receipts.json) hold the dated snapshot of 1 December with its transactions, and today's reading on top.
+[`RECEIPTS.md`](./RECEIPTS.md) and [`receipts.json`](./receipts.json) hold the dated snapshot of 1 December with its transactions, and a reading of 25 December on top.
 
 ## Disclosures
 
@@ -164,6 +200,8 @@ Read from the chain on 2026-12-25 at slot 485,880,531.
 - **Research forks:** links to `staccDOTsol/agave` or `staccDOTsol/lean-svm-jit` mean personal research forks and local test tools, not changes to Solana's validator or consensus.
 
 ## What the code does
+
+These are the operator's own scripts. They run with the operator's keys when it starts them. The keeper on the server is a separate program.
 
 1. **Collect, burn, update** (`src/03_keeper_service.ts`): one transaction collects withheld tolls, burns a share of them and sends the pool update, so that the new ratio counts at once.
 2. **Open edges** (`src/03_keeper_service.ts`, `src/08_fleet_inducer.ts`): the script shifts its own Orca liquidity so that the pool price and the ratio differ, and arbitrage bots close the gap. Each crossing leaves the transfer toll.
@@ -185,7 +223,7 @@ How much of this runs shows in the counts. Successful transactions that touched 
 | `src/01_deploy_lst.ts` | Deploy the Token-2022 mint, the Sanctum stake pool and the first SOL in it |
 | `src/02_deploy_orca_pool.ts` | Deploy primary `SOL/toroSOL` Orca Whirlpool (`ts=8`, 25% protocol rake) |
 | `src/05_deploy_usdc_pool.ts` | Deploy secondary `USDC/toroSOL` Orca Whirlpool (`ts=64`, 25% protocol rake) |
-| `src/03_keeper_service.ts` | Keeper for both Orca pools: collects, burns, updates, moves the liquidity |
+| `src/03_keeper_service.ts` | The operator's script for both Orca pools: collects, burns, updates, moves the liquidity |
 | `src/04_knobs.ts` | Live cockpit CLI (`status`, `harvest-burn`, `collect-fees`, `set-orca-fee`, `set-uri`, `jup-check`) |
 | `src/06_receipts.ts` | Writes `RECEIPTS.md` and `receipts.json` anew from the chain (`bun run receipts`). It still carries the wording of 1 December |
 | `RECEIPTS.md` / `receipts.json` | Dated readings with links to the transactions |
@@ -206,7 +244,7 @@ bun run knobs status
 # Dry-run keeper tick (simulates without broadcasting)
 DRY_RUN=1 bun run keeper --once
 
-# Run the keeper (sends transactions with the configured keys)
+# Run the operator's script (sends transactions with the configured keys)
 bun run keeper
 ```
 
