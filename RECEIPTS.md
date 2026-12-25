@@ -33,7 +33,7 @@ Read it again at any time: `python3 src/check_pool.py` (Python only, no key, not
 
 **What changed since 1 December**
 
-- toro-protocol at `toroWtvp…` was [closed on 7 December](https://solscan.io/tx/4TdAYpLMa9nQE8xo3kFugVkbJwM7Lw5QywNDLKmifjC8XJogQmescpPBLZ6FoJ9AogXkFK53YUpMJXuZ2z2DryV1). `toroUSDC` and `toro2USDC` depend on it: 37.691622 USDC and 16.302822 toroUSDC can no longer be paid out. The program lives on at `62sN5ruWpmEssLxmfwgvEPpsE9oAcUAhJgtWeDdNahHP`, with other coins.
+- toro-protocol at `toroWtvp…` was [closed on 7 December](https://solscan.io/tx/4TdAYpLMa9nQE8xo3kFugVkbJwM7Lw5QywNDLKmifjC8XJogQmescpPBLZ6FoJ9AogXkFK53YUpMJXuZ2z2DryV1). `toroUSDC` and `toro2USDC` depend on it: 37.691622 USDC (supply 16.718758 toroUSDC) and 16.302822 toroUSDC (supply 0.229674 toro2USDC) can no longer be paid out. The program lives on at `62sN5ruWpmEssLxmfwgvEPpsE9oAcUAhJgtWeDdNahHP`, with other coins.
 - The pool's SOL left the validator Holosol, which last voted on 30 November.
 - The transfer toll went from "dynamic" to a rate set by hand: 5% on 3 December, 1% from epoch 1117, 3% since epoch 1120.
 
