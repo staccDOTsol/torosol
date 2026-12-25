@@ -45,7 +45,7 @@ Each row is one transaction that the pool program settled at that ratio.
 
 The whole line was rebuilt from the chain on 2026-12-25: 60,068 transactions replayed from slot 473,464,968 to slot 485,888,803, 33,330 points, no step down anywhere. A second, separate replay agrees on every point.
 
-- **From 1.0 to 3.321 in 31 days, +232.1%.** The slope of that line: 2,745% simple and about 146 million percent compound, both annualized over 31 days. A figure of that size says how short 31 days are. It says nothing about the next 31.
+- **From 1.0 to 3.321 in 31 days, +232.1%.** The slope of that line: 2,745% simple and about 146 million percent compound, both annualized over 31 days, on 20.213 SOL in the pool and a supply of 6.087 toroSOL. A figure of that size says how short 31 days are. It says nothing about the next 31.
 - **The last 7 days:** from 3.289 to 3.321, +0.95%.
 - For comparison, JitoSOL, an ordinary liquid staking token, went from 1.318434 to 1.318626 SOL in its last full epoch: 4.93% simple and 5.05% compound, annualized from that one epoch of 25.8 hours (pool `Jito4APyf642JPZPx3hGc6WWJ8zPKtRbRs4P815Awbb`, this epoch's pair against the last epoch's pair in the same account).
 
