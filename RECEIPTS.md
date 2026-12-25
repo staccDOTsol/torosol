@@ -1,13 +1,61 @@
-# toroSOL On-Chain Receipts
+# toroSOL receipts
 
-## Live `v2.2` + Fix Wave 1 Mainnet Snapshot (`2026-12-01T10:19:36Z`, Slot `476129481`, Epoch `1102`)
+Two dated readings of the chain. The newest is on top. Everything under "Archive" is history and no longer the state.
+
+## 25 December 2026, slot 485,870,121, epoch 1124
+
+Read it again at any time: `python3 src/check_pool.py` (Python only, no key, nothing is sent). The seven-day count and the first line of the table were made with public RPC calls on the same day.
+
+| What | Reading |
+|---|---|
+| **Ratio** | **20.213298508 SOL in the pool / 6.087208422 toroSOL = 3.320619 SOL per toroSOL** |
+| Since the launch on 2026-11-24 19:40 UTC | from 1.0 to 3.321 in 31 days, +232.1% |
+| Last 7 days | from 3.289 to 3.321, +0.95% |
+| Pool's own previous-epoch pair | 3.320088 |
+| Tolls | 3% on every transfer (since epoch 1120, set by the key `331n…`), 0.02% entry, 0.22% exit, none on staking rewards |
+| SOL delegated | 19.160052399 to `5s3vajJvaAbabQvxFdiMfg14y23b2jvK6K2Mw4PYcYK`, 1.003785836 to `B1w6SZcyvjyp6zEyStcc8u9AxXAh2AbYvNzMmP9rRKE9`, both voting |
+| Reserve | 0.050304873 SOL, 0.0495 of it payable |
+| Supply in the mint, slot 485,874,733 | 6.087146583 = 6.086886616 in accounts + 0.000175736 withheld in accounts + 0.000084231 withheld in the mint |
+| Owners, slot 485,874,733 | 178, the largest 35.4%, the five largest 84.6% |
+| Instant exit, simulated at slot 485,874,773 | 0.01 toroSOL pays 0.033138792 SOL, 3.313879 per toroSOL |
+| Exit through a stake account, simulated at slot 485,874,957 | 0.331263562 toroSOL gives 1.097767433 SOL, 3.313879 per toroSOL, free from the next epoch on |
+| Entry, simulated at slot 485,874,773 | 0.01 SOL is accepted |
+| Orca pools, 17:26 UTC | $1.12 (SOL) and $60.07 (USDC), no trade in 24 hours, as GeckoTerminal shows it |
+
+**What moved in the last seven days** (every successful transaction that touched the coin between 2026-12-18 16:50 and 2026-12-25 16:51 UTC, 184 of them):
+
+| | toroSOL |
+|---|---|
+| Moved between accounts | 22.922 |
+| of it in transactions signed by the operator (`331n…`, `12Nq…`) | 22.760, 99.3% |
+| Burned from collected tolls | 0.0808, for example [0.017221181 on 19 December](https://solscan.io/tx/4iSRhkNhRrWSTUretMxU4fvWrFiV4AyCiAiQX6yA2ywxi7Zw9YgXDNZcTgz1VR8W1d1UNyVW7fmHto5NJiK2jzVJ) |
+| Burned by the operator after buying it from the pool | 0.0055 ([transaction](https://solscan.io/tx/3PVVDzL6nFS8f7PWvcPm22s6E3KEwXT9nNRZMCMnrdFsW4PhuJUb2ehPDGvXsa13xpuc2aJ9KFMsWdMx5Pv5voVL)) |
+
+**What changed since 1 December**
+
+- toro-protocol at `toroWtvp…` was [closed on 7 December](https://solscan.io/tx/4TdAYpLMa9nQE8xo3kFugVkbJwM7Lw5QywNDLKmifjC8XJogQmescpPBLZ6FoJ9AogXkFK53YUpMJXuZ2z2DryV1). `toroUSDC` and `toro2USDC` depend on it: 37.691622 USDC and 16.302822 toroUSDC can no longer be paid out. The program lives on at `62sN5ruWpmEssLxmfwgvEPpsE9oAcUAhJgtWeDdNahHP`, with other coins.
+- The pool's SOL left the validator Holosol, which last voted on 30 November.
+- The transfer toll went from "dynamic" to a rate set by hand: 5% on 3 December, 1% from epoch 1117, 3% since epoch 1120.
+
+**Two corrections to the snapshot of 1 December**
+
+- It names two burn totals, 30.3924 and 3.4337 toroSOL. Neither is the amount that lifted the ratio. The larger one is the site's sum, and the site's decoder can take an exit through the pool for a burn: the program burns the toroSOL there too, but pays SOL for it, and the ratio stays where it was. The smaller one is the counter of one script (`src/03_keeper_service.ts`) plus 0.0870 from before it; the 1.516 that the operator [bought and burned on 30 November](https://solscan.io/tx/2hh5Lt7SoaiRwQDNg6BxNxChicMQ44v3oAwVQvy97DqKbVHPQGGu5C1nRcEgE9qAWMnfi6jkdi3fsxJ6RCsYsuJY) are not in it. Judged by 1,100 transactions drawn at random from all successful ones, the burns without a payout up to that day come to about 4.7 toroSOL (95% range 3.5 to 6.8), those 1.516 included.
+- It says the exit toll is "retained in pool". It is not. It goes to the operator's token account `DruV37zLUcsTdDmPzMWZSw2jXKBrogcTo9BYCc2TQgLj` and lifts the ratio only if it is burned there.
+
+---
+
+# Archive: 1 December 2026
+
+The rest of this file is the snapshot of 1 December (slot 476,129,481, epoch 1102), kept as it was written. "Live" in it means live on that day. The two Holosol stake accounts it lists, `359PASXF…` and `FGYaf3CV…`, no longer exist: the pool's stake left that validator.
+
+## Snapshot of `v2.2` + Fix Wave 1 (`2026-12-01T10:19:36Z`, Slot `476129481`, Epoch `1102`)
 
 Independently verifiable Solana mainnet proof snapshot generated directly from live RPC state at **slot `476129481`** (`2026-12-01T10:19:36.016Z`, Epoch `1102`).
 Machine-readable JSON: [`receipts.json`](./receipts.json).
 
-> **Disclosure**: Historical floor gain since launch (`+124.87%` for `toroSOL`) is NOT an entry return guarantee; new mints enter at today's on-chain floor, and future floor growth depends strictly on future fee burns and base staking yield. DEX swap volume includes **declared operator keeper-induced arb flow** (`03_keeper_service.ts` + `08_fleet_inducer.ts` + `59_launch_muleta_waver.ts`) alongside organic DEX trades. Token-2022 transfer fees are **dynamically updated on-chain per mint** by fee levers (always read live `olderTransferFee` / `newerTransferFee` on-chain). `toroWtvp7DNVwSBp3RiYf3g8yydrmRUgmmvfHkwBbqG` (`v2.2`) is **Unaudited / Live Mainnet Beta** and currently retains `upgradeAuthority = 331nEBz4i3XjyaUHVyHnpw9xBoW7D6P1qMPnUPd76Mth` during `v2.x` rollout.
+> **Disclosure**: Historical floor gain since launch (`+124.87%` for `toroSOL`) is not a promise of any entry return; new mints enter at today's on-chain floor, and future floor growth depends strictly on future fee burns and base staking yield. DEX swap volume includes **declared operator keeper-induced arb flow** (`03_keeper_service.ts` + `08_fleet_inducer.ts` + `59_launch_muleta_waver.ts`) alongside organic DEX trades. Token-2022 transfer fees are **dynamically updated on-chain per mint** by fee levers (always read live `olderTransferFee` / `newerTransferFee` on-chain). `toroWtvp7DNVwSBp3RiYf3g8yydrmRUgmmvfHkwBbqG` (`v2.2`) is **Unaudited / Live Mainnet Beta** and currently retains `upgradeAuthority = 331nEBz4i3XjyaUHVyHnpw9xBoW7D6P1qMPnUPd76Mth` during `v2.x` rollout.
 
-### Live Protocol Floors, Fix Wave 1 Receipts & Production Endpoints (`Slot 476129481`)
+### Ratios, Fix Wave 1 receipts and endpoints on 1 December (slot 476129481)
 
 | Entity | Verified Mainnet State | Proof / Solscan |
 |---|---|---|
@@ -21,7 +69,7 @@ Machine-readable JSON: [`receipts.json`](./receipts.json).
 
 ---
 
-## 1. Backing, Authorities & On-Chain State (`toroSOL` Flagship)
+## 1. Backing, keys and state of toroSOL on 1 December
 
 | Proof | Verified On-Chain Value | Link |
 |---|---|---|
@@ -32,13 +80,13 @@ Machine-readable JSON: [`receipts.json`](./receipts.json).
 | **Freeze Authority** | `None (permanently revoked)` | Verifiable via `spl-token display` |
 | **Fee / Pool Authorities (`toroSOL` v1)** | `331nEBz4i3XjyaUHVyHnpw9xBoW7D6P1qMPnUPd76Mth` (operator EOA; keeper-burned by policy; `solWithdrawAuthority` unset) | [Solscan](https://solscan.io/account/331nEBz4i3XjyaUHVyHnpw9xBoW7D6P1qMPnUPd76Mth) |
 | **Token-2022 Transfer Fee** | Dynamically tuned on-chain (read live `olderTransferFee` / `newerTransferFee` via `spl-token display --program-2022`) | Swept & burned on-chain |
-| **Stake Pool Deposit / Epoch / Withdrawal Fee** | `0/10000` deposit · `0/100` epoch · dynamic withdrawal fee (retained in pool; verify live on-chain) | Live StakePool state |
+| **Stake Pool Deposit / Epoch / Withdrawal Fee** | `0/10000` deposit · `0/100` epoch · dynamic withdrawal fee (wrong here: "retained in pool", see the corrections at the top) | Live StakePool state |
 
 ---
 
-## 2. Live SOL Backing & Monotonic NAV Floor
+## 2. SOL in the pool and ratio on 1 December
 
-| Metric | Live Mainnet Value |
+| Metric | Value on 1 December |
 |---|---|
 | **On-Chain NAV Floor** | **`2.248656 SOL / toroSOL`** (**`+124.87%`** in SOL since `1.000000` launch) |
 | **Total SOL Backing (TVL)** | `21.829758 SOL` (`18.2654 SOL` gross reserve, `3.5660 SOL` in validator and transient stake accounts) |
@@ -56,7 +104,7 @@ Machine-readable JSON: [`receipts.json`](./receipts.json).
 
 ---
 
-## 3. Concentrated Orca Whirlpool
+## 3. Orca pool on 1 December
 
 | Pool | Address | Live Spot | Depth (Bid / Ask) | Liquidity (`L`) | Fees |
 |---|---|---|---|---|---|
@@ -64,7 +112,7 @@ Machine-readable JSON: [`receipts.json`](./receipts.json).
 
 ---
 
-## 4. Recent Confirmed Mainnet Transactions (Live Proof)
+## 4. Transactions of 1 December
 
 | UTC Timestamp | Action | On-Chain Result | Solscan Receipt |
 |---|---|---|---|
@@ -86,7 +134,7 @@ Machine-readable JSON: [`receipts.json`](./receipts.json).
 
 ---
 
-## 5. Verify Independently in 5 Seconds (No Trust Required)
+## 5. The checks of 1 December
 
 ```bash
 # 1. Verify Stake Pool is owned by unmodified Sanctum SP12tWFx program
@@ -105,10 +153,10 @@ bun run receipts
 
 ---
 
-## 6. Historical Archive (Superseded Snapshots, NOT Current State)
+## 6. Older snapshots
 
 > The entries below are retained strictly as dated historical milestones and MUST NOT be read as current live backing or NAV.
 
 - **2026-11-30 14:55 UTC (Epoch `1101`, slot `475803148`, ARCHIVED)**: `toroSOL` NAV `1.334652 SOL` (`+33.47%`), TVL `7.595143 SOL`, `2,811` waves (`99.3%` sniped), `1.6351 toroSOL` keeper-tracked burn.
 - **2026-12-01 07:18 UTC (Epoch `1102`, slot `476078697`, ARCHIVED)**: `toroSOL` NAV `2.193248 SOL` (`+119.32%`), TVL `22.3392 SOL`, `stacc` `1.007606 SOL`, `toroLST-ARpP` `1.030847 SOL`.
-- **2026-12-01 09:47 UTC (Epoch `1102`, slot `476120501`, ARCHIVED)**: `toroSOL` NAV `2.231566 SOL` (`+123.16%`), TVL `21.6037 SOL`, `stacc` `1.0351 SOL`, `toroLST-ARpP` `1.043915 SOL` (`toro_protocol` `v2.2` rollout, `torosol.fun` `etag: c6ed1f9893b7`). Superseded by the live Fix Wave 1 Epoch `1102` snapshot above (`2.248656 SOL` NAV / `etag: 602e38816bed`).
+- **2026-12-01 09:47 UTC (Epoch `1102`, slot `476120501`, ARCHIVED)**: `toroSOL` NAV `2.231566 SOL` (`+123.16%`), TVL `21.6037 SOL`, `stacc` `1.0351 SOL`, `toroLST-ARpP` `1.043915 SOL` (`toro_protocol` `v2.2` rollout, `torosol.fun` `etag: c6ed1f9893b7`). Superseded by the Fix Wave 1 snapshot of epoch `1102` above (`2.248656 SOL` NAV / `etag: 602e38816bed`).
