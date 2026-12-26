@@ -10,11 +10,26 @@
 
 That is the design. Below is the coin as it stands, every number with the time it was read and a way to read it again.
 
-Live: [torosol.fun](https://torosol.fun/) · [toroSOL's own page](https://torosol.fun/a/Gmd2K22WVRjhMH7eFfAWNa2y782zKSgHcgd8Gd457Mzt), with its line, the way in and the way out · the same numbers as JSON, for [toroSOL](https://torosol.fun/v1/assets/Gmd2K22WVRjhMH7eFfAWNa2y782zKSgHcgd8Gd457Mzt) and for [every coin on the site](https://torosol.fun/v1/assets)
+Live: [torosol.fun](https://torosol.fun/), every coin of the family that can be traded right now, SOL in and SOL out · [toroSOL's own page](https://torosol.fun/a/Gmd2K22WVRjhMH7eFfAWNa2y782zKSgHcgd8Gd457Mzt), with its line, the way in and the way out · [make a coin of your own](https://torosol.fun/create) · the same numbers as JSON, for [toroSOL](https://torosol.fun/v1/assets/Gmd2K22WVRjhMH7eFfAWNa2y782zKSgHcgd8Gd457Mzt) and for [every coin on the site](https://torosol.fun/v1/assets)
+
+## Straight questions
+
+| Question | Answer |
+|---|---|
+| What is one toroSOL worth? | The SOL in the pool divided by all toroSOL: 3.324 SOL on 26 December 2026. [Check it in one line](#the-ratio) |
+| Can I get out? | Yes, at once and in SOL, up to about 18 SOL in one transaction. It costs 0.32% from about 1 SOL up, 0.22% up to about 0.065 SOL, and a flat 0.0033 SOL in between. Nothing is locked. [Every size, tried](#the-ways-out) |
+| What makes the number rise? | Burned tolls: the same SOL for fewer toroSOL. One large step, on 30 November, was 2.147 SOL of the operator's own money. [The whole climb](#where-the-climb-came-from) |
+| Are holders paid with the deposits of newcomers? | No. Whoever enters gets toroSOL at the ratio of that moment and leaves the ratio where it was. The toll is paid by whoever moves toroSOL, old or new |
+| Does it go on? | Only while somebody trades and the tolls get burned. In the week before 25 December nearly all of the toll was the operator's own |
+| Is it staking income? | Hardly. The pool's SOL is staked, at the ordinary rate of about 5% a year, and that is the small part of the climb |
+| Can the operator take the SOL? | No. The pool runs on Sanctum's stake pool program, which has no instruction for that. Only Sanctum could change the program |
+| What is the worst the operator can do? | Raise the toll on transfers, which has no ceiling (it shows on the chain two epochs ahead). Raise the pool's tolls, the exit toll only in small steps. Demand a second signature for the way out of the reserve; the way out through the stake has no such switch. Or stop burning: then the number stands still |
+| How big is it? | Small: 20.23 SOL and 178 owners. The largest holds 35.4%, the five largest 84.6% |
+| Is it audited? | toroSOL, its scripts and toro-protocol are not. The stake pool program family has [published audits](https://github.com/solana-labs/solana-program-library#audits) |
 
 ## The ratio
 
-**20.234019678 SOL in the pool / 6.086818608 toroSOL = 3.324 SOL per toroSOL** (slot 485,937,023, 2026-12-25 20:52 UTC)
+**20.234019678 SOL in the pool / 6.086818608 toroSOL = 3.324 SOL per toroSOL** (slot 485,990,426, 2026-12-26 00:04 UTC)
 
 One line, no key, nobody to trust:
 
@@ -87,28 +102,28 @@ The tolls that a program moves by itself, inside fixed bounds, exist on other co
 
 ## The ways out
 
-On the site an exit is one transaction and pays SOL at once, at every size up to 18.14 SOL at a time:
+On the site an exit is one transaction and pays SOL at once, at every size up to 18.14 SOL at a time. The wallet needs no SOL for it beyond the network fee, less than 0.00001 SOL:
 
 | You hand in | You get | Charged in all | Paid from |
 |---|---|---|---|
-| 0.01 toroSOL | 0.033169223 SOL | 0.22% | the reserve |
-| 0.019 toroSOL | 0.063021525 SOL | 0.22% | the reserve |
-| 0.02 toroSOL | 0.063149822 SOL | 5.02% | stake, sold in the same transaction |
-| 0.1 toroSOL | 0.329115881 SOL | 1.00% | stake, the same way |
-| 0.302 toroSOL | 1.000680182 SOL | 0.32% | stake, the same way |
-| 1 toroSOL | 3.313602344 SOL | 0.32% | stake, the same way |
-| 2.152754392 toroSOL, all that the largest holder has | 7.133369521 SOL | 0.32% | stake, the same way |
-| 5.475 toroSOL, the most in one transaction | 18.141942522 SOL | 0.32% | stake, the same way |
+| 0.01 toroSOL | 0.033169220 SOL | 0.22% | the reserve |
+| 0.019 toroSOL | 0.063021522 SOL | 0.22% | the reserve |
+| 0.05 toroSOL | 0.162878616 SOL | 2.01% | stake, sold in the same transaction, the missing SOL borrowed inside it (point 3) |
+| 0.1 toroSOL | 0.329109066 SOL | 1.00% | stake, the same way |
+| 0.168607414 toroSOL, all that a holder with 0.009 SOL at hand has | 0.557201893 SOL | 0.59% | stake, the same way |
+| 0.302 toroSOL | 1.000680178 SOL | 0.32% | stake, without a loan |
+| 1 toroSOL | 3.313602338 SOL | 0.32% | stake, without a loan |
+| 2.152754392 toroSOL, all that the largest holder has | 7.133369511 SOL | 0.32% | stake, without a loan |
 
-Quoted by the site on 2026-12-25 between 20:55 and 21:01 UTC at 3.324236 SOL per toroSOL. A mainnet node then ran every row without a signature (slots 485,937,919 to 485,939,494) and paid the quoted amount to the lamport. Nothing was sent. In these runs another wallet paid the network fee and gave the holder the SOL to have at hand; for the last row it also entered the pool first, because nobody holds that much. Ask for any size yourself:
+Quoted by the site on 2026-12-26 at 00:10 UTC, at 3.324236 SOL per toroSOL. A mainnet node then ran every row without a signature: that of the holder with 0.009 SOL with its own address (slot 485,994,008), the others with the address of the largest holder, who has 0.0855 SOL at hand (slots 485,992,054 to 485,992,093). It paid 3 to 10 lamports more than quoted. Nothing was sent. Ask for any size yourself:
 
 ```bash
 curl -s https://torosol.fun/v1/quote -H 'content-type: application/json' -d '{"mint":"Gmd2K22WVRjhMH7eFfAWNa2y782zKSgHcgd8Gd457Mzt","direction":"out","amount":"1","amount_unit":"toroSOL"}'
 ```
 
-1. **Up to about 0.0197 toroSOL: from the reserve.** The pool keeps 0.068 SOL there; every entry adds to it. You pay the exit toll, 0.22%.
-2. **More than that: through stake.** The pool splits off a piece of its stake, and Sanctum's [unstake pool](https://solscan.io/account/FypPtwbY3FUfzJUtXHSyVRokVKG2jKtH29FmK4ebxRSd), with 623,904 SOL in it at the time, buys that piece for 0.10%. This comes on top of the 0.22%. One transaction can take what the larger of the two stake accounts gives while 1 SOL stays in it: 18.16 SOL of stake. Nobody holds that much.
-3. **Why 0.02 costs more than 0.302.** The network keeps no stake below 1 SOL. So for less than about 0.305 toroSOL the transaction first takes the missing SOL from your own wallet and returns it before it ends. The tolls then fall on the whole 1.01 SOL: 0.0032 to 0.0033 SOL, whatever you hand in. For that moment the wallet needs up to 0.95 SOL at hand.
+1. **Up to about 0.0197 toroSOL: from the reserve.** The pool keeps 0.068 SOL there; every entry adds to it. You pay the exit toll, 0.22%. For slightly more, up to about 0.0207, the site pays out what the reserve has and says how much stays with you, because the next way would bring less.
+2. **More than that: through stake.** The pool splits off a piece of its stake, and Sanctum's [unstake pool](https://solscan.io/account/FypPtwbY3FUfzJUtXHSyVRokVKG2jKtH29FmK4ebxRSd), with 623,904 SOL in it at the time, buys that piece for 0.10%. This comes on top of the 0.22%. One transaction can take what the larger of the two stake accounts gives while 1 SOL stays in it: 5.4746 toroSOL for 18.14 SOL. Nobody holds that much.
+3. **Why 0.05 costs a larger share than 0.302.** The network keeps no stake below 1 SOL. So for less than about 0.305 toroSOL the transaction first puts the missing SOL into the pool and takes it out again together with yours. The tolls then fall on the whole 1.01 SOL: 0.0032 to 0.0033 SOL, whatever you hand in. The missing SOL comes from your wallet. If the wallet has too little, it is borrowed from Kamino's [main market](https://solscan.io/account/d4A2prbA2whesmvHaL88BH6Ewn5N4bTSU2Ze8P6Bc4Q) and paid back inside the same transaction, for 0.001% of it.
 4. **For 0.22% only, with a wait: take the stake account itself,** from about 0.302 toroSOL upward. It is in your own name and free from the next epoch boundary on. An epoch is about 26 hours long now, so that is the longest wait. It is a wait, not a lock.
 5. **On a DEX: next to nothing.** The two Orca pools held $1.12 and $60.07 on 2026-12-25 at about 17:26 UTC, without a trade in the 24 hours before ([SOL pool](https://www.geckoterminal.com/solana/pools/3m5V1UfeYiFUiMRQxvdZQv6kktUcSCHzbMa4HsVSt2Up), [USDC pool](https://www.geckoterminal.com/solana/pools/559rsvoXtSiwdXZJX6rYhvanz7frfrCb7V1HHSfEXAd3)). A sale leaves 3% behind.
 
