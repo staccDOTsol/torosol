@@ -30,6 +30,9 @@ Read it again at any time: `python3 src/check_pool.py` (Python only, no key, not
 | of it in transactions signed by the operator (`331n…`, `12Nq…`) | 22.760, 99.3% |
 | Burned from collected tolls | 0.0808, for example [0.017221181 on 19 December](https://solscan.io/tx/4iSRhkNhRrWSTUretMxU4fvWrFiV4AyCiAiQX6yA2ywxi7Zw9YgXDNZcTgz1VR8W1d1UNyVW7fmHto5NJiK2jzVJ) |
 | Burned by the operator after buying it from the pool | 0.0055 ([transaction](https://solscan.io/tx/3PVVDzL6nFS8f7PWvcPm22s6E3KEwXT9nNRZMCMnrdFsW4PhuJUb2ehPDGvXsa13xpuc2aJ9KFMsWdMx5Pv5voVL)) |
+| Burned besides, from accounts and through toro-protocol | 0.0048 |
+
+The tolls of every day since the launch are in [`tolls_by_day.csv`](./tolls_by_day.csv); `python3 src/toll_books.py` counts them again.
 
 **What changed since 1 December**
 
@@ -39,7 +42,7 @@ Read it again at any time: `python3 src/check_pool.py` (Python only, no key, not
 
 **Two corrections to the snapshot of 1 December**
 
-- It names two burn totals, 30.3924 and 3.4337 toroSOL. Neither is the amount that lifted the ratio. The larger one is the site's sum, and the site's decoder can take an exit through the pool for a burn: the program burns the toroSOL there too, but pays SOL for it, and the ratio stays where it was. The smaller one is the counter of one script (`src/03_keeper_service.ts`) plus 0.0870 from before it; the 1.516 that the operator [bought and burned on 30 November](https://solscan.io/tx/2hh5Lt7SoaiRwQDNg6BxNxChicMQ44v3oAwVQvy97DqKbVHPQGGu5C1nRcEgE9qAWMnfi6jkdi3fsxJ6RCsYsuJY) are not in it. Judged by 1,100 transactions drawn at random from all successful ones, the burns without a payout up to that day come to about 4.7 toroSOL (95% range 3.5 to 6.8), those 1.516 included.
+- It names two burn totals, 30.3924 and 3.4337 toroSOL. Neither is the amount that lifted the ratio. The larger one is the site's sum, and the site's decoder can take an exit through the pool for a burn: the program burns the toroSOL there too, but pays SOL for it, and the ratio stays where it was. The smaller one is the counter of one script (`src/03_keeper_service.ts`) plus 0.0870 from before it; the 1.516 that the operator [bought and burned on 30 November](https://solscan.io/tx/2hh5Lt7SoaiRwQDNg6BxNxChicMQ44v3oAwVQvy97DqKbVHPQGGu5C1nRcEgE9qAWMnfi6jkdi3fsxJ6RCsYsuJY) are not in it. Counted from every successful transaction, the burns without a payout up to that slot (476,129,481) add up to 5.3128 toroSOL.
 - It says the exit toll is "retained in pool". It is not. It goes to the operator's token account `DruV37zLUcsTdDmPzMWZSw2jXKBrogcTo9BYCc2TQgLj` and lifts the ratio only if it is burned there.
 
 ---
