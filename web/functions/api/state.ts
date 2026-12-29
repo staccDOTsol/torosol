@@ -1005,11 +1005,45 @@ const STATE_STALE_FALLBACK_MAX_MS = 120_000
 const STATE_CACHE_KEY = 'https://torosol.fun/__internal_cache/arena_state_v54_62c8kgj1'
 let stateIsolateCache: { data: Awaited<ReturnType<typeof buildArenaState>>; at: number } | null = null
 
+let stateBuildInFlight: Promise<Awaited<ReturnType<typeof buildArenaState>>> | null = null
+
 export function resetStateCacheForTest(): void {
   stateIsolateCache = null
+  stateBuildInFlight = null
 }
 
-export const onRequestGet: PagesFunction<WorkerEnv> = async ({ env }) => {
+// One rebuild per isolate at a time. The cache time is stamped when the build
+// finishes, not when the request started, so a slow build (cold reads take
+// about 47 s) is not already expired on arrival.
+function refreshState(env: WorkerEnv, cfCache: any): Promise<Awaited<ReturnType<typeof buildArenaState>>> {
+  if (stateBuildInFlight) return stateBuildInFlight
+  const build = (async () => {
+    const state = await buildArenaState(env)
+    stateIsolateCache = { data: state, at: Date.now() }
+    if (cfCache) {
+      try {
+        await cfCache.put(
+          STATE_CACHE_KEY,
+          new Response(JSON.stringify(state), {
+            headers: {
+              'Content-Type': 'application/json; charset=utf-8',
+              'Cache-Control': `public, max-age=${STATE_STALE_FALLBACK_MAX_MS / 1000}`,
+            },
+          }),
+        )
+      } catch {}
+    }
+    return state
+  })()
+  stateBuildInFlight = build
+  const clear = () => {
+    if (stateBuildInFlight === build) stateBuildInFlight = null
+  }
+  build.then(clear, clear)
+  return build
+}
+
+export const onRequestGet: PagesFunction<WorkerEnv> = async ({ env, waitUntil }) => {
   const now = Date.now()
   if (stateIsolateCache && now - stateIsolateCache.at < STATE_EDGE_TTL_MS) {
     return jsonResponse(stateIsolateCache.data, 200, {
@@ -1032,32 +1066,30 @@ export const onRequestGet: PagesFunction<WorkerEnv> = async ({ env }) => {
             'X-State-Cache': 'edge-hit',
           })
         }
+        if (parsed && ageMs >= STATE_EDGE_TTL_MS && ageMs < STATE_STALE_FALLBACK_MAX_MS) {
+          if (!stateIsolateCache || now - ageMs > stateIsolateCache.at) stateIsolateCache = { data: parsed, at: now - ageMs }
+        }
       }
     } catch {}
   }
 
+  // Serve a copy up to 2 min old at once and rebuild behind it.
+  if (typeof waitUntil === 'function' && stateIsolateCache && now - stateIsolateCache.at < STATE_STALE_FALLBACK_MAX_MS) {
+    waitUntil(refreshState(env, cfCache).catch(() => {}))
+    return jsonResponse({ ...stateIsolateCache.data, stale: true }, 200, {
+      'Cache-Control': 'public, max-age=2, stale-while-revalidate=15',
+      'X-State-Cache': 'stale-while-refresh',
+    })
+  }
+
   try {
-    const state = await buildArenaState(env)
-    stateIsolateCache = { data: state, at: now }
-    if (cfCache) {
-      try {
-        await cfCache.put(
-          STATE_CACHE_KEY,
-          new Response(JSON.stringify(state), {
-            headers: {
-              'Content-Type': 'application/json; charset=utf-8',
-              'Cache-Control': 'public, max-age=15, stale-while-revalidate=60',
-            },
-          }),
-        )
-      } catch {}
-    }
+    const state = await refreshState(env, cfCache)
     return jsonResponse(state, 200, {
       'Cache-Control': 'public, max-age=10, s-maxage=15, stale-while-revalidate=60',
       'X-State-Cache': 'miss',
     })
   } catch (e: any) {
-    if (stateIsolateCache && now - stateIsolateCache.at < STATE_STALE_FALLBACK_MAX_MS) {
+    if (stateIsolateCache && Date.now() - stateIsolateCache.at < STATE_STALE_FALLBACK_MAX_MS) {
       return jsonResponse({ ...stateIsolateCache.data, stale: true }, 200, {
         'Cache-Control': 'public, max-age=2, stale-while-revalidate=15',
         'X-State-Cache': 'stale-fallback',
