@@ -434,6 +434,30 @@ async function resolveLastValidBlockHeight(env: WorkerEnv, existing: unknown): P
   }
 }
 
+/**
+ * True when a prepared transaction carries its own simulation and that
+ * simulation failed (for example UnsupportedProgramId after a program was
+ * closed). A paid route must not settle for a transaction that cannot land.
+ */
+export function simulationFailed(prepared: Record<string, unknown> | null | undefined): boolean {
+  const sim = prepared && typeof prepared === 'object' ? (prepared as Record<string, unknown>).simulation : undefined
+  return Boolean(sim && typeof sim === 'object' && (sim as Record<string, unknown>).ok === false)
+}
+
+function failedSimulationResult(prepared: Record<string, unknown>) {
+  const sim = (prepared.simulation ?? {}) as Record<string, unknown>
+  return {
+    ok: false as const,
+    status: 422,
+    payload: {
+      ...prepared,
+      ok: false,
+      playableNow: false,
+      error: `Transaction simulation failed${sim.err ? `: ${typeof sim.err === 'string' ? sim.err : JSON.stringify(sim.err)}` : ''}; not charged`,
+    },
+  }
+}
+
 export async function executeWrapTradeBuild(
   env: WorkerEnv,
   parsedBody: Record<string, unknown>,
@@ -481,6 +505,7 @@ export async function executeWrapTradeBuild(
   }
 
   const prepared = (await handlePrepareWrapTrade(env, req)) as Record<string, unknown>
+  if (simulationFailed(prepared)) return failedSimulationResult(prepared)
   if (prepared.ok === false || prepared.playableNow === false) {
     return {
       ok: false,
@@ -567,6 +592,7 @@ export async function executeWrapLaunchBuild(
   }
 
   const prepared = (await handlePrepareCreate(env, req)) as Record<string, unknown>
+  if (simulationFailed(prepared)) return failedSimulationResult(prepared)
   if (prepared.ok === false || !prepared.unsignedTxBase64) {
     return {
       ok: false,
