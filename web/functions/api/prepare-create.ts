@@ -2251,8 +2251,10 @@ export async function handlePrepareCreate(env: WorkerEnv, body: PrepareCreateReq
 
   // Live pre-flight simulation on mainnet RPC!
   // For 1-tx pure wrap launches, simulate the exact Legacy tx the wallet signs (walletTransactions[0]);
-  // for multi-step launches, simulate atomic V1 first and fall back to Step 1 legacy if V1 wire is unsupported.
-  let simulation: { ok: boolean; err: unknown; unitsConsumed: number; logs: string[] } | null = null
+  // for multi-step launches, simulate atomic V1. Fall back to Step 1 legacy only when the RPC returns no
+  // simulation result at all (e.g. V1 wire unsupported), and then say that only Step 1 was simulated.
+  // An atomic simulation that ran and failed is reported as failed: a later step may call a closed program.
+  let simulation: { ok: boolean; err: unknown; unitsConsumed: number; logs: string[]; scope?: 'atomic' | 'step1' } | null = null
   const primarySimTxBase64 =
     walletTransactions.length === 1 ? walletTransactions[0]!.unsignedTxBase64 : unsignedTxV1Base64
   if (rpcAvailable) {
@@ -2262,10 +2264,8 @@ export async function handlePrepareCreate(env: WorkerEnv, body: PrepareCreateReq
         'simulateTransaction',
         [primarySimTxBase64, { encoding: 'base64', sigVerify: false, replaceRecentBlockhash: true, commitment: 'confirmed' }],
       )
-      if (
-        primarySimTxBase64 !== walletTransactions[0]!.unsignedTxBase64 &&
-        sim?.value?.err !== null
-      ) {
+      let scope: 'atomic' | 'step1' = 'atomic'
+      if (primarySimTxBase64 !== walletTransactions[0]!.unsignedTxBase64 && !sim?.value) {
         const fallbackSim = await rpcCall<{ value: { err: unknown; unitsConsumed?: number; logs?: string[] } }>(
           env,
           'simulateTransaction',
@@ -2274,15 +2274,17 @@ export async function handlePrepareCreate(env: WorkerEnv, body: PrepareCreateReq
             { encoding: 'base64', sigVerify: false, replaceRecentBlockhash: true, commitment: 'confirmed' },
           ],
         ).catch(() => null)
-        if (fallbackSim?.value && fallbackSim.value.err === null) {
+        if (fallbackSim?.value) {
           sim = fallbackSim
+          scope = 'step1'
         }
       }
       simulation = {
-        ok: sim?.value?.err === null,
-        err: sim?.value?.err ?? null,
+        ok: Boolean(sim?.value) && sim?.value?.err === null,
+        err: sim?.value ? (sim.value.err ?? null) : 'Simulation returned no result',
         unitsConsumed: Number(sim?.value?.unitsConsumed ?? 0),
         logs: sim?.value?.logs ?? [],
+        scope,
       }
     } catch (e: any) {
       simulation = { ok: false, err: e?.message || 'Simulation unavailable', unitsConsumed: 0, logs: [] }
